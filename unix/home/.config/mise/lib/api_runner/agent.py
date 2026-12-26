@@ -82,20 +82,19 @@ def invalid(message: str) -> RunnerError:
 
 
 def git(
-    worktree: Path, *args: str, git_dir: Path | None = None, wrap: Sequence[str] = (), excludes: Path | None = None
+    worktree: Path, *args: str, git_dir: Path | None = None, wrap: Sequence[str] = (), extra: Sequence[str] = ()
 ) -> str:  # fmt: skip
     """Run git without hooks and without an index refresh.
 
     `git_dir` pins the git folder, so that a `.git` in the worktree is not looked at. After an agent's run, `wrap` is the
-    sandbox of `inspection`: a filter of the repository can be a script in the worktree, which the agent may have changed.
+    sandbox of `inspection` and `extra` its settings.
     """
     pin = [f"--git-dir={git_dir}", f"--work-tree={worktree}"] if git_dir else []
-    settings = ["core.fsmonitor=false", "core.hooksPath=/dev/null"]
+    settings = ["core.fsmonitor=false", "core.hooksPath=/dev/null", *extra]
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {"HK": "0"}  # fmt: skip
     if wrap:
-        # The user's own git settings are closed there, but their list of ignored files still counts.
+        # The user's own git settings are closed there.
         env |= {"GIT_CONFIG_GLOBAL": "/dev/null", "XDG_CONFIG_HOME": "/nonexistent"}
-        settings.append(f"core.excludesFile={excludes or ''}")
     try:
         proc = subprocess.run(
             [*wrap, "git", "--no-optional-locks", *(x for c in settings for x in ("-c", c)), "-C", str(worktree), *pin, *args],
@@ -108,12 +107,27 @@ def git(
     return proc.stdout.rstrip("\n")
 
 
+def get_config(root: Path, *args: str) -> str:
+    try:
+        return git(root, "config", *args)
+    except RunnerError:  # not set
+        return ""
+
+
+def without_filters(root: Path) -> list[str]:
+    """Settings that switch off every filter of the repository.
+
+    A filter can be a script in the worktree, which the agent may have changed. Without it, `git status` can only list
+    too many files, never too few.
+    """
+    keys = get_config(root, "--name-only", "--get-regexp", r"^filter\..").splitlines()
+    names = sorted({key.removeprefix("filter.").rpartition(".")[0] for key in keys})
+    return [f"filter.{n}.{x}" for n in names for x in ("clean=", "process=", "required=false")]  # fmt: skip
+
+
 def user_excludes(root: Path) -> Path:
     """The user's own list of ignored files."""
-    try:
-        name = git(root, "config", "--path", "--get", "core.excludesFile")
-    except RunnerError:
-        name = ""
+    name = get_config(root, "--path", "--get", "core.excludesFile")
     default = (
         Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
         / "git/ignore"
@@ -151,9 +165,14 @@ def ignored_files(root: Path, **how: Any) -> dict[str, int]:
 
 
 def nested_git(root: Path, skip: Iterable[str]) -> set[str]:
-    """Every `.git` below the root, which `git status` does not show. `skip`: ignored paths, read-only for the agent."""
+    """Every `.git` and unreadable folder below the root, which `git status` does not show. `skip`: ignored paths, read-only for the agent."""
     skipped, found = {str(root / name) for name in skip}, set()
-    for folder, dirs, files in os.walk(root):
+
+    def unreadable(exc: OSError) -> None:
+        # Git leaves such a folder out with a warning only, so name it here.
+        found.add(os.path.relpath(exc.filename, root))
+
+    for folder, dirs, files in os.walk(root, onerror=unreadable):
         found |= {os.path.relpath(os.path.join(folder, n), root) for n in (*dirs, *files) if n.lower() == ".git"}  # fmt: skip
         dirs[:] = [d for d in dirs if d.lower() != ".git" and os.path.join(folder, d) not in skipped]  # fmt: skip
     return found - {".git"}
@@ -179,6 +198,9 @@ def sandbox_profile(
     write = [root, *write]
 
     def paths(items: Iterable[Path]) -> str:
+        items = list(items)
+        if any(ord(char) < 32 and char not in "\t\n" for item in items for char in str(item)):  # fmt: skip
+            raise invalid("a git-ignored file has a control character in its name")
         return " ".join(f"(subpath {orjson.dumps(str(p)).decode()})" for p in items)
 
     writable = paths(write)
@@ -234,11 +256,11 @@ def sandbox_profile(
 
 
 def inspection(home: Path, root: Path, read: Iterable[Path]) -> list[str]:
-    """The sandbox for looking at the agent's work: it reads the worktree and `read`, and writes and sends nothing."""
+    """The sandbox for git after the run: it reads the worktree and `read`; it writes, sends and starts nothing."""
     if sys.platform != "darwin":
         return []
     rules = sandbox_profile(home, root, [], [], read, None)
-    rules += '\n(deny file-write*)\n(allow file-write* (literal "/dev/null"))\n(deny network*)'
+    rules += '\n(deny file-write*)\n(allow file-write* (literal "/dev/null"))\n(deny network* process-fork)'
     return ["/usr/bin/sandbox-exec", "-D", "PROXY=localhost:1", "-p", rules]
 
 
@@ -583,6 +605,14 @@ def agent(
             if claude
             else opencode_argv(binary, port := free_port())
         )
+        excludes = user_excludes(root)
+        inspect: dict[str, Any] = {
+            "git_dir": git_dir,
+            "wrap": inspection(Path.home(), root, [common, excludes, excludes.resolve()]),
+            "extra": [f"core.excludesFile={excludes}", *without_filters(root)],
+        }  # fmt: skip
+        # Settings of the repository that this git cannot read must show up before the run is paid.
+        git(root, "status", "--porcelain", **inspect)
         result = None
         if not dry_run:
             for sub in ("home", "tmp", "proxy", "bin"):
@@ -590,18 +620,19 @@ def agent(
             shell = run_dir / "bin/bash"
             shell.write_text(tool_shell(root, run_dir))
             shell.chmod(0o500)
-            excludes = user_excludes(root)
             before = ignored_files(root, git_dir=git_dir)
             git_before = nested_git(root, before)
             tools = {Path(binary).parent, Path(binary).resolve().parent}
             box = run_dir.resolve()
             read = [*sorted(tools), Path.home() / ".local/share/mise/installs", box]
             if claude:
-                # OpenAI may train on what it gets, and local branches of other work can be private. So no git there.
                 read.append(common)
             frozen = [root / name for name in (".git", *before)]
             # Ignored files can be private and go to the provider when the agent reads them. It needs only the tools.
             hidden = [root / name for name in before if Path(name).name not in TOOL_FOLDERS]  # fmt: skip
+            if not claude:
+                # OpenAI may train on what it gets, and local branches of other work can be private. So no git there.
+                hidden.append(common)
             rules = sandbox_profile(
                 Path.home(), root, [box / "home", box / "tmp"], frozen, read, port, hidden
             )  # fmt: skip
@@ -627,6 +658,8 @@ def agent(
                 if handler != signal.SIG_IGN:  # nohup
                     signal.signal(number, stop)
             started = time.time()
+            # What goes wrong after the run must not lose its answer and cost.
+            late: list[ApiRunnerErrorEntry] = []
 
             def reap() -> None:
                 end_leftovers(box / "tmp", box, started)
@@ -641,11 +674,16 @@ def agent(
                 ignore_signals()
                 try:
                     reap()
+                except RunnerError as exc:
+                    late.append(exc.entry)
                 finally:
                     for number, handler in before_run.items():
                         signal.signal(number, handler)
-            look = inspection(Path.home(), root, [common, excludes, excludes.resolve()])
-            changed = changes(root, before, git_before, git_dir=git_dir, wrap=look, excludes=excludes)  # fmt: skip
+            try:
+                changed = changes(root, before, git_before, **inspect)
+            except (RunnerError, OSError) as exc:
+                late.append(_failed(f"the run is finished, but its changes could not be listed: {exc}"))  # fmt: skip
+            result = result.model_copy(update={"guard_errors": [*result.guard_errors, *late]})  # fmt: skip
     except (RunnerError, OSError, ValueError) as exc:
         text = str(exc.errors()[0]["msg"]) if isinstance(exc, ValidationError) else str(exc)  # fmt: skip
         entry = exc.entry if isinstance(exc, RunnerError) else ApiRunnerErrorEntry(code=ApiRunnerErrorCode.ERR_INVALID_INPUT, message=text[:300])  # fmt: skip

@@ -281,6 +281,9 @@ def test_git_after_the_run_gives_a_script_of_the_repository_no_power(
     root, git_dir, common = agent.check_worktree(linked)
     marker = linked.parent / "ran"
     git("-C", root, "config", "filter.x.clean", "sh filter.sh")
+    git("-C", root, "config", "filter.x.required", "true")
+    off = agent.without_filters(root)
+    assert off == ["filter.x.clean=", "filter.x.process=", "filter.x.required=false"]
     (root / "filter.sh").write_text(f"touch {shlex.quote(str(marker))}\ncat\n")
     (root / ".gitattributes").write_text("*.txt filter=x\n")
     (root / "a.txt").write_text("b\n")
@@ -288,7 +291,11 @@ def test_git_after_the_run_gives_a_script_of_the_repository_no_power(
     assert marker.exists()  # the filter does run
     marker.unlink()
     look = agent.inspection(linked.parent, root, [common])
-    assert " M a.txt" in agent.changes(root, {}, [], git_dir=git_dir, wrap=look)
+    assert " M a.txt" in agent.changes(root, {}, [], git_dir=git_dir, wrap=look, extra=off)  # fmt: skip
+    assert not marker.exists()
+    # Even a filter that is left on cannot start anything.
+    with pytest.raises(RunnerError):
+        agent.changes(root, {}, [], git_dir=git_dir, wrap=look)
     assert not marker.exists()
 
 
@@ -325,6 +332,10 @@ def test_a_git_folder_planted_by_the_agent_is_reported(linked: Path) -> None:
     git("init", "-q", root / "sub")
     assert "!! sub/.git" in agent.changes(root, {}, [], git_dir=git_dir)
     assert "!! sub/.git" not in agent.changes(root, {}, ["sub/.git"], git_dir=git_dir)
+    (root / "closed").mkdir(mode=0o000)
+    if not os.access(root / "closed", os.R_OK):  # root can read everything
+        assert "!! closed" in agent.changes(root, {}, [], git_dir=git_dir)
+    (root / "closed").chmod(0o700)
 
 
 def test_a_repository_with_submodules_is_refused(linked: Path) -> None:
@@ -376,3 +387,40 @@ def test_the_time_limit_also_ends_an_orphan_that_holds_the_output(
     result = agent.run_opencode(argv, {"PATH": "/usr/bin:/bin"}, tmp_path, "x", 1.0, 1, tmp_path / "err.log", reap)  # fmt: skip
     assert result.guard_errors[0].code.value == "ERR_TIMEOUT"
     assert time.monotonic() - start < 10
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the sandbox is macOS only")
+def test_a_paid_run_keeps_its_answer_when_its_changes_cannot_be_listed(linked: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:  # fmt: skip
+    base = linked.parent
+    events = [{"type": "text", "part": {"text": "done"}}, step(0.1, "stop")]
+    script = "cat >/dev/null; " + "; ".join(f"echo {shlex.quote(json.dumps(e))}" for e in events)  # fmt: skip
+    monkeypatch.setattr(
+        agent, "opencode_argv", lambda binary, port: ["/bin/sh", "-c", script]
+    )
+    monkeypatch.setattr(agent, "wrapper", lambda profile, rules, env_file: ["/usr/bin/sandbox-exec", "-D", "PROXY=localhost:1", "-p", rules])  # fmt: skip
+    monkeypatch.setenv("HOME", str(base))
+    (base / ".opencode/bin").mkdir(parents=True)
+    (base / ".opencode/bin/opencode").symlink_to("/usr/bin/true")
+    (base / "p.txt").write_text("task")
+    settle = base / "settle.json"
+    monkeypatch.setenv("API_LEDGER_SETTLE_FILE", str(settle))
+    argv = ["--pool", "openai", "--worktree", str(linked), "--prompt-file", str(base / "p.txt"), "--state-dir", str(base / "state"), "--json"]  # fmt: skip
+    assert agent.main(argv) == 0
+    good = json.loads(capsys.readouterr().out)
+    assert Path(good["result_path"]).read_text() == "done" and settle.exists()
+
+    def broken(*_args: object, **_kw: object) -> list[str]:
+        raise agent.invalid("git status failed in the worktree")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(agent, "changes", broken)
+        assert agent.main(argv) == 1
+    bad = json.loads(capsys.readouterr().out)
+    assert Path(bad["result_path"]).read_text() == "done"
+    assert bad["usage"]["total_cost_usd"] == 0.1
+    assert "could not be listed" in bad["errors"][0]["message"]
+    # A repository setting that git cannot read in there is refused before anything is paid.
+    (base / "extra").write_text("[core]\n")
+    git("-C", linked, "config", "include.path", base / "extra")
+    assert agent.main([*argv, "--dry-run"]) == 2
+    assert "git status failed" in capsys.readouterr().out
