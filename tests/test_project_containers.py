@@ -187,7 +187,7 @@ def _with_ssh_log(env: dict[str, str], tmp_path: Path) -> Path:
         """#!/bin/sh
 printf '%s\\n' "$*" >>"$SSH_LOG"
 case "$*" in
-  *project-locks* | *omarchy-update.lock*) echo LOCKED; cat >/dev/null ;;
+  *project-locks*) echo LOCKED; cat >/dev/null ;;
   *agents:register*) printf '%s' "$KEYS" ;;
   *'printf "%s" "$HOME"'*) printf '/tmp/pc-home' ;;
   *'--get dotfiles-v2.project'*) printf '%s\\n' "${CHECKOUT_OWNER:-<new>}" ;;
@@ -420,7 +420,7 @@ def test_container_down_refuses_without_yes_and_never_targets_dotfiles_v2(
     )
     _write_executable(
         tmp_path / "ssh",
-        '#!/bin/sh\ncase "$*" in *project-locks* | *omarchy-update.lock*) echo LOCKED; cat >/dev/null; exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
+        '#!/bin/sh\ncase "$*" in *project-locks*) echo LOCKED; cat >/dev/null; exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
     )
     no_yes = subprocess.run(
         ["/bin/bash", str(CONTAINER_DOWN)],
@@ -463,7 +463,7 @@ esac
         )
         _write_executable(
             tmp_path / "ssh",
-            '#!/bin/sh\ncase "$*" in *project-locks* | *omarchy-update.lock*) echo LOCKED; cat >/dev/null; exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
+            '#!/bin/sh\ncase "$*" in *project-locks*) echo LOCKED; cat >/dev/null; exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
         )
         res = subprocess.run(
             ["/bin/bash", str(CONTAINER_DOWN)],
@@ -1182,7 +1182,7 @@ def test_container_down_aborts_when_docker_cannot_answer(tmp_path: Path) -> None
     )
     _write_executable(
         tmp_path / "ssh",
-        '#!/bin/sh\ncase "$*" in *project-locks* | *omarchy-update.lock*) echo LOCKED; cat >/dev/null; exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
+        '#!/bin/sh\ncase "$*" in *project-locks*) echo LOCKED; cat >/dev/null; exit 0 ;; esac\necho ssh-called >&2\nexit 9\n',
     )
     res = subprocess.run(
         ["/bin/bash", str(CONTAINER_DOWN)],

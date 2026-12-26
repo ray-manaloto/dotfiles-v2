@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import importlib.util
 import io
 import json
@@ -1094,23 +1093,6 @@ def test_the_command_in_the_notice_starts_an_unscheduled_run(tmp_path):
     assert call.endswith(" - run --drain-cap-minutes 30")
 
 
-@pytest.mark.parametrize(("lock_free", "starts"), [(75, False), (0, True), (2, True)])
-def test_a_scheduled_run_starts_only_when_no_sync_holds_the_lock(
-    tmp_path, lock_free, starts
-):
-    ssh = tmp_path / "ssh"
-    ssh.write_text(
-        f'#!/bin/sh\necho "$@" >>{tmp_path}/calls\n'
-        f'case "$*" in *" lock-free") exit {lock_free} ;; esac\n'
-    )
-    ssh.chmod(0o755)
-    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path)}
-    env["usage_scheduled"] = "true"
-    task = ["bash", str(ROOT / "tasks/pc/update")]
-    subprocess.run(task, env=env, check=True, stdin=subprocess.DEVNULL)
-    assert ("omarchy-update-lock run" in (tmp_path / "calls").read_text()) is starts
-
-
 def test_a_restart_whose_effect_is_unknown_also_waits(pc):
     pc.reboot.update(required=True, marker=True)
     pc.night()
@@ -1395,19 +1377,3 @@ def test_a_scheduled_run_that_cannot_list_the_guests_defers(
     assert (report["outcome"], report["errors"]) == ("deferred", [])
     assert "every guest (unreadable)" in json.dumps(report["steps"])
     assert (len(listings), pc.updates, _stops(pc)) == (fails_from, 0, [])
-
-
-def test_a_night_defers_while_a_sync_holds_the_update_lock(
-    monkeypatch, tmp_path, capsys
-):
-    monkeypatch.setattr(pu, "STATE_DIR", str(tmp_path))
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    (tmp_path / "detect.json").write_text(json.dumps(_state()))
-    assert pu.main(["lock-free"]) == pu.EXIT_OK  # no lock file yet
-    with open(tmp_path / "omarchy-update.lock", "w") as sync:
-        fcntl.flock(sync, fcntl.LOCK_SH)
-        assert pu.main(["lock-free"]) == pu.EXIT_LOCKED
-    assert "image build" in capsys.readouterr().out
-    saved = json.loads((tmp_path / "detect.json").read_text())
-    assert "image build" in saved["deferral"]["detail"]
-    assert pu.main(["lock-free"]) == pu.EXIT_OK

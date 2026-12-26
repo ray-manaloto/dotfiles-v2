@@ -1,2 +1,0 @@
-python3 -I -B "${root}/tasks/py/pc_update_hold.py" --host "${host}" -- true
-DOCKER_BUILDKIT=1 "${pc_build[@]}" "${root}"

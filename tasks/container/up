@@ -54,10 +54,6 @@ if [[ ${target} == mac && (${usage_cuda:-false} == true || ${usage_no_cuda:-fals
 	echo "container:up: CUDA selection requires --target pc or all" >&2
 	exit 1
 fi
-# The whole pc run waits for a running pc:update, which restarts the guest, and holds off the next one (#1480).
-if [[ ${target} == pc && -z ${DOTFILES_PC_UPDATE_HELD:-} ]]; then
-	DOTFILES_PC_UPDATE_HELD=1 exec python3 -I -B "${root}/tasks/py/pc_update_hold.py" --host "${host}" -- "${BASH}" "${BASH_SOURCE[0]}" "$@"
-fi
 # Private scratch for the ref check and candidate names.
 profile_tmp_dir="$(mktemp -d)"
 meta_tmp=""
@@ -1327,8 +1323,10 @@ run_all_containers() {
 	log_mac="${_tmp_all_dir}/mac.log"
 
 	# Each parallel worker owns its metadata temp; the parent owns the shared profile and logs.
-	# The pc leg is its own run, so that only it waits for a pc:update.
-	usage_target=pc "${BASH}" "${BASH_SOURCE[0]}" >"${log_pc}" 2>&1 &
+	(
+		trap cleanup_build_metadata EXIT
+		up_pc
+	) >"${log_pc}" 2>&1 &
 	pid_pc=$!
 	(
 		trap cleanup_build_metadata EXIT

@@ -5,7 +5,7 @@
 #USAGE flag "--dry-run" help="Describe synchronization without connecting"
 #USAGE flag "--sha <sha>" help="Pin to this commit (40 hex, must be on origin/main) instead of the origin/main tip"
 # Exit codes: 3 refused by the clean-tree or monotonic guard, 5 guest mise older than the min_version floor, 4 target offline, 75 another
-# pc:sync holds the target's lock or a pc:update did not end in an hour; anything else is the remote command's own failure.
+# pc:sync holds the target's lock; anything else is the remote command's own failure.
 # Bootstrap runs `--only dotfiles,tools,task`: the `files`, `services` and `firewall` parts (gha-slot
 # script and units, ufw rules, hw-watch units, which can restart the live runner) belong to
 # `pc:apply-system` (guarded preview/apply; `pc:up` does not apply them either).
@@ -27,9 +27,7 @@ if ! ssh "${ssh_opts[@]}" -- "$host" true </dev/null >/dev/null 2>&1; then
 	echo "pc:sync: ${host} is offline (ssh connect failed); not synced" >&2
 	exit 4
 fi
-# No pc:update starts during the sync, and the sync waits for a running one (#1480).
-python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/../py/pc_update_hold.py" --host "$host" -- \
-	ssh "${ssh_opts[@]}" -- "$host" env "SYNC_SHA=${sha}" /bin/bash -euo pipefail <<'REMOTE'
+ssh "${ssh_opts[@]}" -- "$host" env "SYNC_SHA=${sha}" /bin/bash -euo pipefail <<'REMOTE'
 # One sync per target: the lock fd stays open for the whole script and dies with it.
 lock_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2"
 mkdir -p "$lock_dir"

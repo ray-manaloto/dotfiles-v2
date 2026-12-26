@@ -478,7 +478,7 @@ def test_cpp_cert_guard_block_runs_under_bash_32(tmp_path: Path) -> None:
     bash = "/bin/bash" if Path("/bin/bash").exists() else "bash"
     script_path = tmp_path / "probe.sh"
     script_path.write_text(
-        "set -euo pipefail\nf() {\n local label=$1 root=/r host=pc\n local -a bcmd=(docker buildx build)\n"
+        "set -euo pipefail\nf() {\n local label=$1 root=/r\n local -a bcmd=(docker buildx build)\n"
         + block
         + 'printf "%s\\n" "${bcmd[@]}"\n}\nf "$1"\n',
         encoding="utf-8",

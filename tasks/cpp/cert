@@ -255,9 +255,6 @@ run_one_target() (
 		if [[ ${label} == mac || (${label} == local && "$(uname -s)" == Darwin && ${DOCKER_HOST:-} != ssh://*) ]]; then
 			bcmd=(python3 -I -B "${root}/tasks/py/mac_build_guard.py" -- "${bcmd[@]}")
 		fi
-		if [[ ${label} == pc ]]; then
-			bcmd=(python3 -I -B "${root}/tasks/py/pc_update_hold.py" --host "${host}" -- "${bcmd[@]}")
-		fi
 		env -u BUILDX_BUILDER DOCKER_BUILDKIT=1 "${bcmd[@]}" "${root}"
 		built_here=1
 		if [[ ${keep_image} == "true" ]]; then

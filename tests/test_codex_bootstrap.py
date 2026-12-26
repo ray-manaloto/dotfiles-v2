@@ -193,7 +193,6 @@ def test_recreate_protects_legacy_codex_state(
             "CODEX_VOLUME": volume,
             "usage_codex_state_backed_up": backed_up,
             "REMOVAL_LOG": str(removal_log),
-            "DOTFILES_PC_UPDATE_HELD": "1",  # do not start the real run
         },
         capture_output=True,
         text=True,

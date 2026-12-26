@@ -33,7 +33,6 @@ FAKE_SSH = """#!/bin/bash
 for a in "$@"; do
   case "$a" in SYNC_SHA=*) cat >/dev/null; exit 0 ;; esac
 done
-case "$*" in *omarchy-update.lock*) echo LOCKED; cat >/dev/null; exit 0 ;; esac
 case "$*" in *" true"*) exit 0 ;; esac
 exec /bin/bash -s
 """

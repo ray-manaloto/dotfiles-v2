@@ -246,10 +246,7 @@ exit 0
         """#!/bin/sh
 case "$*" in *'checkout -q'*) printf 'ssh %s\\n' "$*" >>"$CHECKOUT_LOG" ;; esac
 case "$*" in
-  *omarchy-update.lock*) [ -z "${RESTARTED_GUEST:-}" ] || printf '%s\\n' "$RESTARTED_GUEST" >"$SINGLETON_STATE" ;;
-esac
-case "$*" in
-  *project-locks* | *omarchy-update.lock*) echo LOCKED; cat >/dev/null ;;
+  *project-locks*) echo LOCKED; cat >/dev/null ;;
   *agents:register*) printf '%s' "$KEYS" ;;
   *'printf "%s" "$HOME"'*) printf '/tmp/pc-home' ;;
   *'test -s'*) exit 0 ;;
@@ -560,18 +557,6 @@ def test_successful_preflight_removes_the_simulated_existing_container(
     removal_index = next(i for i, args in enumerate(commands) if "rm -f" in args)
     assert preflight_index < removal_index
     assert "existing-container-id" in commands[removal_index]
-
-
-def test_a_guest_that_the_awaited_update_restarted_is_not_a_concurrent_change(
-    tmp_path: Path,
-) -> None:
-    env, _ = _harness(tmp_path)
-    guest = f"{env['OLD_CONTAINER_ID']}|false|%s|{OLD_IMAGE_ID}"
-    Path(env["SINGLETON_STATE"]).write_text(guest % "false" + "\n", encoding="utf-8")
-    env |= {"SIMULATE_EXISTING": "true", "RESTARTED_GUEST": guest % "true"}
-    result = _run("pc", env)
-    assert "changed during this build" not in result.stderr
-    assert f"REMOVED {env['OLD_CONTAINER_ID']}" in Path(env["DOCKER_LOG"]).read_text()
 
 
 def _pending(env: dict[str, str], key: str) -> Path:

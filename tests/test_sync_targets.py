@@ -210,8 +210,7 @@ def test_pc_sync_remote_command_failure_is_not_misread_as_offline(
     # Probe (`ssh ... true`) succeeds; the real remote command exits 255 on its own.
     bindir = stubs(
         tmp_path,
-        ssh='case "$*" in *omarchy-update.lock*) echo LOCKED; cat >/dev/null; exit 0 ;; esac; '
-        '[ "$(printf %s "$*" | grep -c " true")" -ge 1 ] && exit 0; exit 255',
+        ssh='[ "$(printf %s "$*" | grep -c " true")" -ge 1 ] && exit 0; exit 255',
     )
     result = subprocess.run(
         ["bash", str(PC_SYNC)],

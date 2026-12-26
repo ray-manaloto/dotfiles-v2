@@ -395,10 +395,7 @@ esac
 """
     )
     ssh = tmp_path / "ssh"
-    ssh.write_text(
-        '#!/bin/sh\ncase "$*" in *omarchy-update.lock*) echo LOCKED; cat >/dev/null; exit 0 ;; esac\n'
-        'printf "/tmp/dev\\n"\n'
-    )
+    ssh.write_text('#!/bin/sh\nprintf "/tmp/dev\\n"\n')
     docker.chmod(0o755)
     ssh.chmod(0o755)
     log = tmp_path / "docker.log"
@@ -2375,10 +2372,7 @@ def test_cpp_cert_build_pins_builder_and_platform_from_daemon(tmp_path: Path) ->
             log_buildx_builder=True,
         )
         for name, body in (
-            (
-                "ssh",
-                '#!/bin/sh\ncase "$*" in *omarchy-update.lock*) echo LOCKED; cat >/dev/null; exit 0 ;; esac\necho no\n',
-            ),
+            ("ssh", "#!/bin/sh\necho no\n"),
             ("curl", "#!/bin/sh\nexit 1\n"),
             (
                 "uname",

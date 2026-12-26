@@ -25,7 +25,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
-import fcntl
 import json
 import os
 import re
@@ -1606,27 +1605,6 @@ def cmd_resume(args) -> int:
     )
 
 
-def cmd_lock_free(args) -> int:
-    """75 when a sync, an image build or another update holds Omarchy's update lock, and record why the night waits."""
-    path = os.path.join(
-        os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}",
-        "omarchy-update.lock",
-    )
-    try:
-        with open(path, "rb") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        why = "a sync, an image build or another update is running on pc"
-        state = read_json(os.path.join(STATE_DIR, "detect.json"))
-        if isinstance(state, dict):
-            record_deferral(state, why)
-        sys.stdout.write(f"pc:update: deferred, {why}; retried at the next slot\n")
-        return EXIT_LOCKED
-    except OSError:
-        pass  # no lock file yet, or omarchy-update-lock itself says what is wrong
-    return EXIT_OK
-
-
 def cmd_detect(args) -> int:
     document = detect()
     sys.stdout.write(json.dumps(document, indent=2, sort_keys=True) + "\n")
@@ -1641,7 +1619,6 @@ def main(argv=None) -> int:
     sub.add_parser("detect")
     sub.add_parser("plan")
     sub.add_parser("resume")
-    sub.add_parser("lock-free")
     run = sub.add_parser("run")
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--scheduled", action="store_true")
@@ -1652,7 +1629,6 @@ def main(argv=None) -> int:
         "plan": cmd_plan,
         "run": cmd_run,
         "resume": cmd_resume,
-        "lock-free": cmd_lock_free,
     }[args.cmd](args)
 
 
