@@ -7,6 +7,11 @@ Search this file before any owner question (see the "Research gate & error resol
 [owner-directives.md](owner-directives.md). `mise run decisions:check` and the hk step
 `decisions-log` validate this file.
 
+Rulings from before dotfiles-v2 are in [cpp-standard-decisions.md](cpp-standard-decisions.md) (the archived
+cpp-standard log, ids `cs:D<n>`) and [rulings/](rulings/) (one file per ruling, November 2026;
+shortened, and two left out, because this repository is public). A bare `D<n>` always means this table. When a new row
+here replaces one of those, add a "Replaced in dotfiles-v2" note there.
+
 ## How to add a ruling
 
 - Append a row with the next free `D<number>` (never reuse or renumber an id; D8 and D10 are

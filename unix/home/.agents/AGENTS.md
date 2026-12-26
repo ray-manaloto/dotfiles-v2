@@ -82,7 +82,9 @@ hosts, Linux containers, and macOS VMs.
   `tenacity`, `cyclopts`), keep `/usr/bin/python3` Antigravity hooks stdlib-only
   (`3.9.6` syntax), and escalate repeated `/learn` issues (`>= 2x`) up the
   5-tier ladder (`hk.pkl -> mise doctor project -> hook -> Skill -> Rule`).
-- **Research gate & error resolution:** Run multi-source research (local
+- **Research gate & error resolution:** Run route 0 first: grep the topic in dotfiles-v2 `docs/decisions/`
+  (`decisions-log.md` for `D<n>`, `cpp-standard-decisions.md` for `cs:D<n>`, `rulings/`) and cite the ids that apply.
+  Then run multi-source research (local
   offline repos/docs, session/git history, OpenWiki, Context7, Exa, Firecrawl,
   Last30Days, and GitHub issues/PRs/discussions/code) before proposing custom
   builds, and report every route run plus any failed route (`Research checked:`).
@@ -92,8 +94,7 @@ hosts, Linux containers, and macOS VMs.
   research route first, then ask the owner decisions interactively (the harness
   question tool, never the reverse): recommended option first, concise
   pros/cons, and only what research cannot settle. Before any owner question,
-  search the repo's `docs/decisions/decisions-log.md` and cite the D-id instead
-  of re-asking. The canonical eight routes
+  run route 0 and cite the id instead of re-asking. The canonical eight routes
   and their `Research checked:` form are in `docs/pr-shipping-protocol.md`
   (Stage 1); per route: `local` (`git grep` / `rg --hidden`), `history`
   (`agentsview-finding-history` skill), `openwiki` (`openwiki_search` MCP),
