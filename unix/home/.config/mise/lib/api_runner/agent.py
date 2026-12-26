@@ -2,9 +2,16 @@
 
 anthropic runs `claude -p` through `runner.run` (the guards of `api:review`); openai runs OpenCode, because OpenAI does
 not cover Codex on an API key. Either one runs behind the strict fnox proxy and inside one macOS sandbox: it writes only
-the worktree and its own run folder, reads nothing else in the home folder but the tools it needs, and reaches only the
-proxy, which adds the key and lets nothing through but the provider's API. This module stays outside, so the agent cannot
-touch the ledger or the cost report. The agent cannot commit or push either; the caller reviews and commits.
+the worktree and two folders of its own, reads nothing else in the home folder but the tools it needs, and reaches only
+the proxy, which adds the key and lets nothing through but the provider's API. This module stays outside, so the agent
+cannot touch the ledger or the cost report. The agent cannot commit or push either; the caller reviews and commits.
+
+What runs outside the sandbox must not trust what the agent wrote. So the worktree's `.git` and every git-ignored file
+that was there before (`.venv`, `mise.local.toml`) are read-only, new ignored files are listed with the changes, and the
+answer and the logs go where the agent cannot write.
+
+The commands that the agent runs get a clean environment without the proxy's password, so a script cannot make paid calls
+that the budget does not see. This stops mistakes; it is no promise against an agent that attacks its own CLI.
 
 fnox has a sandbox of its own (`proxy run --sandbox`), but on macOS it either refuses OpenCode's private server or opens
 every local port, the relay of the owner's browser included. These rules open exactly one port.
@@ -15,6 +22,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import shlex
 import socket
 import subprocess
 import sys
@@ -60,6 +68,7 @@ CLAUDE_TOOLS = ("Bash", "Edit", "Glob", "Grep", "Read", "Write")
 DEFAULT_MODEL = {ApiPool.ANTHROPIC: "sonnet", ApiPool.OPENAI: "gpt-6.2-sol"}
 PROFILE = {ApiPool.ANTHROPIC: "api-credit", ApiPool.OPENAI: "api-coding"}
 OPENAI_KEY = "OPENAI_CODING_API_KEY"
+SYSTEM_PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 
 def invalid(message: str) -> RunnerError:
@@ -68,8 +77,8 @@ def invalid(message: str) -> RunnerError:
 
 def git(worktree: Path, *args: str) -> str:
     proc = subprocess.run(
-        ["git", "-C", str(worktree), *args], capture_output=True, text=True, check=False
-    )
+        ["git", "-c", "core.fsmonitor=false", "-C", str(worktree), *args], capture_output=True, text=True, check=False
+    )  # fmt: skip
     if proc.returncode != 0:
         raise invalid(f"git {args[0]} failed in the worktree")
     return proc.stdout.strip()
@@ -93,9 +102,22 @@ def check_worktree(path: Path) -> tuple[Path, Path]:
     return root, common
 
 
+def ignored_files(root: Path) -> dict[str, int]:
+    """Git-ignored paths and their inodes; a folder that is ignored as a whole is one entry."""
+    listed = git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")  # fmt: skip
+    paths = (name.rstrip("/") for name in listed.split("\0") if name)
+    return {name: (root / name).lstat().st_ino for name in paths}
+
+
+def changes(root: Path, ignored_before: Mapping[str, int]) -> list[str]:
+    """What the caller has to review: `git status` lines, then ignored paths that are new (`!!`)."""
+    new = [f"!! {name}" for name, inode in ignored_files(root).items() if ignored_before.get(name) != inode]  # fmt: skip
+    return git(root, "status", "--porcelain", "--ignore-submodules=all").splitlines() + new  # fmt: skip
+
+
 def sandbox_profile(
-    home: Path, write: Iterable[Path], read: Iterable[Path], port: int | None
-) -> str:
+    home: Path, write: Iterable[Path], frozen: Iterable[Path], read: Iterable[Path], port: int | None
+) -> str:  # fmt: skip
     """Seatbelt rules; the last matching rule wins. `port` is the one local port the agent may serve and use."""
 
     def paths(items: Iterable[Path]) -> str:
@@ -112,6 +134,14 @@ def sandbox_profile(
         f"(allow file-read* {writable} {paths(read)})",
         "(deny file-write*)",
         f'(allow file-write* {writable} (subpath "/dev"))',
+        f"(deny file-write* {paths(frozen)})",
+        # The environment of the user's other processes can hold tokens.
+        '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+        "(deny process-info*)",
+        "(allow process-info* (target same-sandbox))",
+        "(deny mach-priv-task-port)",
+        "(deny signal)",
+        "(allow signal (target same-sandbox))",
         f"(deny mach-lookup {' '.join(f'(global-name "com.apple.{name}")' for name in services)})",
         # `open` would start a program outside the sandbox.
         "(deny lsopen)",
@@ -140,34 +170,49 @@ def outer_env(parent: Mapping[str, str], run_dir: Path) -> dict[str, str]:
     """What fnox itself needs. Everything else (logins, tokens, sockets) never reaches the agent."""
     keep = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")  # fmt: skip
     env = {name: parent[name] for name in keep if name in parent}
-    return env | {"TMPDIR": str(run_dir / "tmp")}
+    return env | {"TMPDIR": str(run_dir / "proxy")}
 
 
-def private_env(worktree: Path, run_dir: Path) -> dict[str, str]:
+def private_env(run_dir: Path) -> dict[str, str]:
     """A private home, so no user config, login or history is used."""
     home = run_dir / "home"
     return {
         "HOME": str(home),
         "TMPDIR": str(run_dir / "tmp"),
-        "PATH": f"{worktree}/.venv/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        "PATH": SYSTEM_PATH,
+        "SHELL": str(run_dir / "bin/bash"),
         **{f"XDG_{kind}_HOME": str(home / kind.lower()) for kind in ("CONFIG", "DATA", "STATE", "CACHE")},
     }  # fmt: skip
 
 
+def tool_shell(worktree: Path, run_dir: Path) -> str:
+    """The shell for the agent's commands: bash with nothing of the agent's own environment."""
+    env = private_env(run_dir) | {
+        "PATH": f"{worktree}/.venv/bin:{SYSTEM_PATH}",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "LANG": "en_US.UTF-8",
+        "TERM": "dumb",
+    }
+    pairs = " ".join(shlex.quote(f"{k}={v}") for k, v in env.items())
+    return f'#!/bin/sh\nexec /usr/bin/env -i {pairs} /bin/bash "$@"\n'
+
+
 def claude_env(run_dir: Path) -> dict[str, str]:
     return FORCED_ENV | {
+        "CLAUDE_CODE_SHELL": str(run_dir / "bin/bash"),
         "CLAUDE_CONFIG_DIR": str(run_dir / "home" / "claude"),
         "CLAUDE_CODE_TMPDIR": str(run_dir / "tmp"),
     }
 
 
-def opencode_config(model: str) -> dict:
+def opencode_config(model: str, shell: Path) -> dict:
     deny = ("subagent", "webfetch", "websearch", "question")
     return {
         "$schema": "https://opencode.ai/config.json",
         "model": f"openai/{model}",
         "update": "disable",
         "share": "disabled",
+        "shell": str(shell),
         # Compaction calls a model whose cost the event stream does not show.
         "compaction": {"auto": False},
         "policies": [
@@ -202,9 +247,11 @@ def free_port() -> int:
         return server.getsockname()[1]
 
 
-def opencode_env(model: str) -> dict[str, str]:
+def opencode_env(model: str, run_dir: Path) -> dict[str, str]:
     return {
-        "OPENCODE_CONFIG_CONTENT": orjson.dumps(opencode_config(model)).decode(),
+        "OPENCODE_CONFIG_CONTENT": orjson.dumps(
+            opencode_config(model, run_dir / "bin/bash")
+        ).decode(),
         "OPENCODE_CONFIG_PROJECT_DISABLE": "1",
         "OPENCODE_DISABLE_AUTOUPDATE": "1",
         "OPENCODE_DISABLE_MODELS_FETCH": "1",
@@ -309,7 +356,8 @@ def run_opencode(
                 if isinstance(event, dict) and (problem := meter.feed(event)):
                     errors.append(problem)
                     break
-        except OSError as exc:
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            # An event in a shape we do not know cannot be metered, so the run ends.
             errors.append(_failed(f"{type(exc).__name__}: {exc}"))
         finally:
             watchdog.cancel()
@@ -365,6 +413,7 @@ def agent(
     run_dir = state / f"agent-{ns}"
     model = model or DEFAULT_MODEL.get(pool, "")
     argv: list[str] = []
+    changed: list[str] = []
     try:
         if pool not in DEFAULT_MODEL:
             raise invalid(f"no agent for pool {pool.value}")
@@ -389,19 +438,33 @@ def agent(
         )
         result = None
         if not dry_run:
-            for sub in ("home", "tmp"):
+            for sub in ("home", "tmp", "proxy", "bin"):
                 (run_dir / sub).mkdir(parents=True, mode=0o700)
+            shell = run_dir / "bin/bash"
+            shell.write_text(tool_shell(root, run_dir))
+            shell.chmod(0o500)
+            before = ignored_files(root)
             tools = {Path(binary).parent, Path(binary).resolve().parent}
-            read = [*sorted(tools), Path.home() / ".local/share/mise/installs", common]
-            rules = sandbox_profile(Path.home(), [root, run_dir.resolve()], read, port)
-            env, inner = outer_env(os.environ, run_dir), private_env(root, run_dir)
-            inner |= claude_env(run_dir) if claude else opencode_env(model)
+            box = run_dir.resolve()
+            read = [
+                *sorted(tools),
+                Path.home() / ".local/share/mise/installs",
+                common,
+                box,
+            ]
+            frozen = [root / name for name in (".git", *before)]
+            rules = sandbox_profile(
+                Path.home(), [root, box / "home", box / "tmp"], frozen, read, port
+            )
+            env, inner = outer_env(os.environ, run_dir), private_env(run_dir)
+            inner |= claude_env(run_dir) if claude else opencode_env(model, run_dir)
             wrap = wrapper(PROFILE[pool], rules, inner)
             result = (
                 run(spec, prompt, env, tools=CLAUDE_TOOLS, wrap=wrap)
                 if claude
                 else run_opencode([*wrap, *argv], env, root, prompt, max_budget_usd, timeout_sec, run_dir / "opencode-stderr.log")
             )  # fmt: skip
+            changed = changes(root, before)
     except (RunnerError, OSError, ValueError) as exc:
         text = str(exc.errors()[0]["msg"]) if isinstance(exc, ValidationError) else str(exc)  # fmt: skip
         entry = exc.entry if isinstance(exc, RunnerError) else ApiRunnerErrorEntry(code=ApiRunnerErrorCode.ERR_INVALID_INPUT, message=text[:300])  # fmt: skip
@@ -423,7 +486,7 @@ def agent(
         argv=argv,
         usage=result.usage if result else None,
         result_path=str(answer) if answer else None,
-        changed_files=[] if rejected or dry_run else git(root, "status", "--porcelain").splitlines(),
+        changed_files=changed,
         timestamp=stamp,
         timestamp_unix_ns=ns,
         errors=errors,

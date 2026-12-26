@@ -88,6 +88,10 @@ def test_opencode_run_reports_cost_answer_and_every_failure(tmp_path: Path) -> N
     assert code([step(0.1, "stop")], "sys.exit(3)") == "ERR_COMMAND_FAILED"
     assert code([step(0.1)], "time.sleep(30)", timeout=1) == "ERR_TIMEOUT"
     assert code([step(0.6)], "time.sleep(30)") == "ERR_BUDGET_EXCEEDED"
+    odd = {"type": "step_finish", "part": {"cost": 0.1, "tokens": {"input": {"x": 1}}}}
+    start = time.monotonic()
+    assert code([odd], "time.sleep(30)") == "ERR_COMMAND_FAILED"
+    assert time.monotonic() - start < 10
     key = "sk-" + "a" * 20
     failed = run_stub(tmp_path, [{"type": "error", "error": {"message": f"bad {key}"}}])
     assert failed.guard_errors[0].message == "OpenCode reported: bad <redacted>"
@@ -115,7 +119,12 @@ def test_sandbox_confines_files_and_network(linked: Path, tmp_path: Path) -> Non
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     (tmp_path / "secret").write_text("x")
-    rules = agent.sandbox_profile(tmp_path, [root, run_dir], [common, Path(sys.base_prefix)], None)  # fmt: skip
+    (root / ".venv").mkdir()
+    (common / "info/exclude").write_text(".venv\nmise.local.toml\n")
+    before = agent.ignored_files(root)
+    assert set(before) == {".venv"}
+    frozen = [root / ".git", root / ".venv"]
+    rules = agent.sandbox_profile(tmp_path, [root, run_dir], frozen, [common, Path(sys.base_prefix)], None)  # fmt: skip
     proxy, other = agent.socket.create_server(("127.0.0.1", 0)), agent.socket.create_server(("127.0.0.1", 0))  # fmt: skip
     ports = [s.getsockname()[1] for s in (proxy, other)]
     connect = "exec 3<>/dev/tcp/127.0.0.1/{}"
@@ -135,3 +144,35 @@ def test_sandbox_confines_files_and_network(linked: Path, tmp_path: Path) -> Non
         assert not allowed(f"echo x > {q(str(tmp_path / 'f'))}")
         assert not allowed(f"echo x > {q(str(common / 'hooks/f'))}")
         assert not allowed("open -g -j -a Calculator")
+        # What runs outside the sandbox later must not come from the agent.
+        assert not allowed("rm .git || mv .git gone")
+        assert not allowed("echo x > .venv/python || mv .venv gone")
+        assert allowed("echo x > mise.local.toml")
+        assert agent.changes(root, before) == ["?? new.txt", "!! mise.local.toml"]
+        other = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"], env={"MARK": "marker" + "-value"})  # fmt: skip
+        try:
+            # `ps` is refused as a set-user-id program, so ask the kernel directly.
+            code = (
+                "import ctypes as c, sys; n = c.c_size_t(1 << 20); b = c.create_string_buffer(1 << 20); "
+                f"c.CDLL(None).sysctl((c.c_int * 3)(1, 49, {other.pid}), 3, b, c.byref(n), None, 0); "
+                "sys.exit(b'marker-value' not in b.raw)"
+            )
+            peek = f"{q(sys.executable)} -I -c {q(code)}"
+            assert allowed(f"{q(sys.executable)} -I -c 'import ctypes'")
+            assert subprocess.run(["/bin/bash", "-c", peek]).returncode == 0
+            assert not allowed(peek)
+            assert not allowed(f"kill {other.pid}")
+        finally:
+            other.kill()
+            other.wait()
+
+
+def test_the_agents_commands_get_no_credential_of_the_agent(tmp_path: Path) -> None:
+    (tmp_path / "bin").mkdir()
+    shell = tmp_path / "bin/bash"
+    shell.write_text(agent.tool_shell(tmp_path / "it's a tree", tmp_path))
+    shell.chmod(0o500)
+    env = {"HTTPS_PROXY": "http://u:p@127.0.0.1:1", "OPENCODE_PASSWORD": "p", "ANTHROPIC_API_KEY": "k"}  # fmt: skip
+    out = subprocess.run([shell, "-c", 'env; echo "arg=$1"', "x", "a b"], env=env, capture_output=True, text=True, check=True).stdout  # fmt: skip
+    assert "arg=a b" in out and f"{tmp_path}/it's a tree/.venv/bin:" in out
+    assert not [name for name in env if name in out]

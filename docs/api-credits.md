@@ -143,14 +143,18 @@ mise run api:agent --pool openai --worktree ../my-task --prompt-file task.txt --
 - **Worktree.** It has to be the root of a clean, linked git worktree. The agent leaves its changes
   uncommitted; review, test and commit them yourself.
 - **Containment.** The agent runs behind a strict fnox proxy, inside a macOS sandbox. It can write only the
-  worktree and its own run folder, cannot read the rest of your home folder, and reaches nothing but the
-  provider's API. So it cannot fetch packages, push, or use your logins. In its shell, `mktemp` fails; `$TMPDIR` works.
+  worktree and two folders of its own, cannot read the rest of your home folder or the environment of your other
+  processes, and reaches nothing but the provider's API. So it cannot fetch packages, push, or use your logins. The
+  worktree's `.git` and every git-ignored file that was there before (`.venv`, `mise.local.toml`) are read-only. In its
+  shell, `mktemp` fails; `$TMPDIR` works.
   fnox's own sandbox is not used, because on macOS it can open either no local port or all of them, and
   OpenCode needs one.
 - **Budget.** `--max-budget-usd` (at most 25) is reserved first. Claude stops itself at the budget. OpenCode has no such
   limit, so the task adds up the cost that OpenCode reports for each step and stops it before the next step of the same
-  size would pass the budget. A step without a cost stops the run.
-- **Output.** `--json` prints the cost, the changed files and the path of the answer.
+  size would pass the budget. A step without a cost stops the run. Commands that the agent runs do not get the proxy's
+  password, so a script or test cannot make paid calls beside the budget. That stops mistakes; an agent that attacks
+  its own CLI is not ruled out, so give it no task text from people you do not trust.
+- **Output.** `--json` prints the cost, the changed files (new git-ignored files as `!!`) and the path of the answer.
 
 `api:code` (see [responses-coding-profile.md](responses-coding-profile.md)) stays for edits to a fixed list of files.
 
