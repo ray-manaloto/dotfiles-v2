@@ -319,13 +319,18 @@ def _result(label: str, rc: int, out: str) -> str:
     if rc == 0:
         return f"{label}: rc=0"
     message = f"{FAIL}{label}: rc={rc} {out.strip()}".rstrip()
-    return re.sub(
+    message = re.sub(
         r"(?i)(?<=://)[^/\s]+@|\?\S+|[\w.-]{1,253}\.ts\.net\b|"
         r"(?:authorization|password|token|secret|api[_-]?key|cookie)[\"']?\s*[:=][^\r\n]*|"
         r"\b(?:bearer\s+|basic\s+|gh[pousr]_|github_pat_|sk-)\S+",
         "<redacted>",
         message.replace(str(Path.home()), "<home>"),
     )
+    if __name__ == "__main__":
+        sys.stdout.write(message + "\n")
+        sys.stdout.flush()  # A later stall may end the build.
+        return FAIL  # Keep the exit status without printing this failure twice.
+    return message
 
 
 def sync_failed(log: list[str]) -> bool:
@@ -1256,7 +1261,7 @@ def is_advisory(line: str) -> bool:
 
 
 def _emit(lines: list[str], empty: str) -> None:
-    sys.stdout.write(("\n".join(lines) or empty) + "\n")
+    sys.stdout.writelines(f"{line}\n" for line in lines or [empty] if line != FAIL)
 
 
 if __name__ == "__main__":

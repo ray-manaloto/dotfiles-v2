@@ -406,7 +406,7 @@ def _codex_only(lib, monkeypatch, plugins: list[str]) -> None:
     monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
 
 
-def test_plugin_download_limits_and_failure_log(monkeypatch) -> None:
+def test_plugin_download_limits_and_failure_log(monkeypatch, capsys) -> None:
     lib = _lib()
     key = "CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS"
     monkeypatch.delenv(key, raising=False)
@@ -435,6 +435,13 @@ def test_plugin_download_limits_and_failure_log(monkeypatch) -> None:
     assert calls == [(900, "600000")] * 2 + [(900, None)] * 2 + [(180, None)] * 2
     assert lib.sync_failed(log) and "owner/repo: rc=1 Git clone timed out" in log[0]
     assert "and the repository exists." in log[0] and secret not in log[0]
+    monkeypatch.setattr(lib, "__name__", "__main__")
+    failure = lib._result("owner/repo", 1, f"timeout\nToken: {secret}")
+    early = capsys.readouterr().out
+    assert "owner/repo: rc=1 timeout" in early and secret not in early
+    assert lib.sync_failed([failure])
+    lib._emit([failure, "other: rc=0"], "up to date")
+    assert capsys.readouterr().out == "other: rc=0\n"
 
 
 def test_run_reports_a_timeout_with_its_own_rc(monkeypatch) -> None:
