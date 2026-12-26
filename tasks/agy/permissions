@@ -19,7 +19,8 @@ So:
   (`command(regex:.*\bgh\s+secret.*)`, word-bounded so prose such as "through secret" in a heredoc does not match), so `echo $(gh secret list)` is denied too.
 - A Claude deny with an inner wildcard (`gh api*git/refs* -X*`), a leading flag (`gh -R o/r secret set`) or an
   environment prefix (`GH_HOST=x gh ...`) has no plain-line agy form. Those rules are listed by this task (also
-  under `--check`), and on plain lines such a command is left to agy's own review: it is never allowed here.
+  under `--check`), and on plain lines such a command runs unprompted under toolPermission "always-proceed"
+  unless AGY_ONLY_DENY covers it.
 - allow: omit prefixes overlapping a Claude ask or deny, and keep publication commands that need
   the file guard out of the allow list until #1154 (D185).
 - ask: not rendered. A declared ask array would replace the Mac host's live ask list.
@@ -67,6 +68,16 @@ AGY_ONLY_DENY = (
     # Nothing prompts under toolPermission "always-proceed" (#1113), so these hold only as denies: pushes go
     # through pr:ship, and agents never read Doppler values.
     "command(git push)",
+    "command(regex:git -C .* push)",
+    # Direct API writes (ref deletion, contents, dispatches) and a leading repo flag (`gh -R o/r secret set`),
+    # which the rules rendered from Claude cannot express on a plain line. Matching is by position, so a method
+    # flag behind two or more other arguments still gets through.
+    "command(gh -R)",
+    "command(gh --repo)",
+    "command(regex:gh api -X.*)",
+    "command(regex:gh api --method.*)",
+    "command(regex:gh api .* -X.*)",
+    "command(regex:gh api .* --method.*)",
     "command(doppler run)",
     "command(doppler secrets)",
     # Declared from the Mac host's live agy settings (2026-12-20), where they were set by hand.
@@ -247,7 +258,7 @@ def main() -> int:
 def _report_unexpressed(unexpressed: list[str]) -> None:
     sys.stdout.write(
         f"agy:permissions: {len(unexpressed)} Claude gh deny rules have no plain-line agy form "
-        "(denied on hidden-execution lines only; otherwise left to agy's review):\n"
+        "(denied on hidden-execution lines; on plain lines only where AGY_ONLY_DENY covers them):\n"
     )
     for rule in unexpressed:
         sys.stdout.write(f"  {rule}\n")
