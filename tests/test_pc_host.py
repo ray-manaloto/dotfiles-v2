@@ -236,9 +236,8 @@ def test_pc_overlay_and_zsh(tmp_path: Path) -> None:
     assert source.splitlines()[0] == "#:schema https://mise.jdx.dev/schema/mise.json"
     config = tomllib.loads(source)
     assert config["settings"]["upgrade"] == {"auto_prune": True, "prune_after": "24h"}
-    assert (
-        "env" not in config
-    )  # no age key on pc: fnox uses the Doppler CLI's stored token
+    # No age key on pc: fnox uses the Doppler CLI's stored token.
+    assert not any("AGE_KEY" in name for name in config["env"])
     dotfiles = config["dotfiles"]
     assert "~/.zshenv" not in dotfiles
     pc_fnox = "~/.config/fnox/config.pc.toml"
