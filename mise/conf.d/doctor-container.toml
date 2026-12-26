@@ -42,7 +42,7 @@ run = "python3 -I -B tasks/py/doctor_checks.py image-build-cache"
 hint = "Restore the GHCR registry cache in `.github/workflows/ci.yml`: no type=gha (its 10 GB LRU evicted referenced blobs), `packages: write` only on image-build-export, readers never export, and keep `ignore-error=true` on cache-to. Details: `mise run doctor:explain image-build-cache`."
 
 [doctor.checks.ci-queue-gates]
-description = "CI classifies the whole merge group, requires proof for skips and gates both image matrices on lint and all four pytest shards."
+description = "CI classifies the whole merge group, requires proof for skips and starts the read-only image builds right after Changes. The cache exporter and the required Image Build check wait for lint and all four pytest shards."
 run = '''
 set -e
 ci=.github/workflows/ci.yml
@@ -51,6 +51,12 @@ require_header() {
 }
 require_step() {
   sed -n "/^  $1:$/,/^  [^ ]/p" "$ci" | grep -v '^[[:space:]]*#' | grep -Fq -- "$2" || { echo "$1 needs $2" >&2; exit 1; }
+}
+# The job's whole needs and if must equal stdin, so a comment or an extra condition cannot satisfy it.
+require_gate() {
+  want=$(cat)
+  got=$(sed -n "/^  $1:$/,/^    runs-on:/p" "$ci" | awk '/^    if:/ { p = 1 } p || /^    needs:/ { print } / }}$/ { p = 0 }')
+  [ "$got" = "$want" ] || { printf '%s\n' "$1 must have exactly:" "$want" "found:" "$got" >&2; exit 1; }
 }
 grep -Eq '^ +BASE_SHA: .*github\.event\.merge_group\.base_sha' "$ci"
 # Split the Actions expression opener so mise does not render it as a template.
@@ -82,18 +88,33 @@ require_step lint-and-test "jq -e 'length == 6 and all(.[]; .result == \"success
 require_step lint-and-test 'ci_pytest.py verify'
 image="!cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false')"
 require_header compose-config "if: $expr $image }}"
-for job in image-build image-build-export; do
-  require_header "$job" 'needs: [changes, lint-and-test]'
-  require_header "$job" "$expr $image &&"
-done
-require_header image-build "needs.lint-and-test.result == 'success' &&"
-require_header image-build-export "(needs.lint-and-test.result == 'success' ||"
-require_header image-build-export "(needs.lint-and-test.result == 'skipped' && needs.changes.result == 'success' && needs.changes.outputs.queue_verified == 'true')) &&"
-require_header image-build-gate "if: $expr always() }}"
-require_header image-build-gate 'needs: [changes, lint-and-test, image-build, image-build-export, image-cache-leak-scan, compose-config]'
+push="(github.event_name == 'push' && github.ref == 'refs/heads/main')"
+export="(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.cache_export)"
+require_gate image-build <<EOF
+    needs: [changes]
+    if: >-
+      $expr !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.image != 'false' &&
+      !$push &&
+      !$export }}
+EOF
+require_gate image-build-export <<EOF
+    needs: [changes, lint-and-test]
+    if: >-
+      $expr $image &&
+      (needs.lint-and-test.result == 'success' ||
+      (needs.lint-and-test.result == 'skipped' && needs.changes.result == 'success' && needs.changes.outputs.queue_verified == 'true')) &&
+      ($push || $export) }}
+EOF
+require_gate image-build-gate <<EOF
+    if: $expr always() }}
+    needs: [changes, lint-and-test, image-build, image-build-export, image-cache-leak-scan, compose-config]
+EOF
+require_step image-build-gate "LINT: $expr needs.lint-and-test.result }}"
+require_step image-build-gate '[[ "${CHANGES}" == "success" ]] || exit 1'
+require_step image-build-gate '[[ "${LINT}" == "success" || ( "${LINT}" == "skipped" && "${SKIP_LINT}" == "true" ) ]] || exit 1'
 '''
 timeout = "30s"
-hint = "Pass merge_group.base_sha to the trusted classifier. Keep every shard behind Lint, Gates, and Tests with exact collection verification. Require that gate on both image jobs and allow an authorized exporter skip after a verified queue run."
+hint = "Pass merge_group.base_sha to the trusted classifier. Keep every shard behind Lint, Gates, and Tests with exact collection verification. Require that gate on the required Image Build check and on the cache exporter, which may also run after a verified queue run. The read-only image builds need only a successful Changes (D241)."
 
 [doctor.checks.ci-image-warnings]
 description = "The image step shared by the merge queue and main cache exporter declares an output. CI has no actions/cache or buildkit-cache-dance mount saves or bare buildx builds. The Phase 1b install runs with UV_LINK_MODE=copy."
