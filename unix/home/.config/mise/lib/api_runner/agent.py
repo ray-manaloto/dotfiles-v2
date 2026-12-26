@@ -1,4 +1,4 @@
-"""`mise run api:agent`: one write-capable coding agent in one linked worktree, paid from plan-included API credit (D336).
+"""`mise run api:agent`: one write-capable coding agent in one linked worktree, limited to plan-included API credit (D336).
 
 anthropic runs `claude -p` through `runner.run` (the guards of `api:review`); openai runs OpenCode, because OpenAI does
 not cover Codex on an API key. Either one runs behind the strict fnox proxy and inside one macOS sandbox: it writes only

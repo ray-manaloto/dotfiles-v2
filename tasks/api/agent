@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run one coding agent (Claude Code or OpenCode) in a linked worktree, paid from the free API credit of a plan (D336)"
+#MISE description="Run one coding agent (Claude Code or OpenCode) in a linked worktree, within the free API credit of a plan (D336)"
 #USAGE flag "--pool <pool>" required=#true help="anthropic runs claude -p, openai runs OpenCode" {
 #USAGE   choices "anthropic" "openai"
 #USAGE }

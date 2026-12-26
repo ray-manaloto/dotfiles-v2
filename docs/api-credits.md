@@ -46,8 +46,9 @@ Completions, the Agents SDK and Decisions. The help article excludes one use:
 > This benefit does not cover Codex usage through API keys.
 
 This means `codex exec`, or `openai/codex-action`, running on an API key. The credit covers "paid API
-Platform usage billed to the linked organization", so OpenCode on the Responses API (`api:agent`) and the
-Agents SDK on Responses (`api:code`) are covered. Neither page names other tools. When the free credit is
+Platform usage billed to the linked organization", which includes the Responses API that OpenCode (`api:agent`) and the
+Agents SDK (`api:code`) use. Neither page names those tools, and **it is not proven that their calls draw on the credit**:
+OpenAI has counted our test runs as [free daily tokens](#openais-free-daily-tokens-come-before-the-credit). When the free credit is
 used up, requests go on against purchased credit if there is any, so our own limit has to stop them.
 [Help Center](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions) ·
 [Developer guide](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)
