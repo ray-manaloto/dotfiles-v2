@@ -54,7 +54,7 @@ Applies to every agent-authored change in this public repository.
 | Task agent (any environment)                           | edits in its worktree, runs gates, ships with `pr:ship`, records the review at READY and stops | merge, force-push, delete branches                                       |
 | Lead agent                                             | merges READY PRs with the sanctioned form through `pr:finish`                                    | force-push, delete branches, `--squash`, `--rebase`, `--admin`, an auto-merge request before receipts |
 | Independent reviewer (fresh subagent)                  | reviews the exact diff read-only, reports verified findings                                      | edits files                                                              |
-| Review bots (Greptile, Graphify, CodeRabbit, Repowise) | review once when the PR opens                                                                    | block a merge (advisory; quota-skipped is a pass)                        |
+| Review bots (Greptile, Graphify, CodeRabbit, Repowise) | review once when the PR opens; Graphify also after a follow-up push                              | block a merge (advisory; quota-skipped is a pass)                        |
 | Owner                                                  | decisions, OAuth sign-ins                                                                        | routine steps                                                            |
 
 Single writer: one agent owns a worktree until its PR merges or closes.
@@ -106,7 +106,7 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       per D18 and without falling back to `claude -p`; Codex uses the [agy reviewer pool](pr-finish.md#pr-finish);
       harnesses without a native subagent tool run `mise run review:stage1 --head <sha> [--round N]`, which runs the
       headless `claude -p` reviewer and fails unless its report holds the block below); fix every CRITICAL, HIGH and
-      MEDIUM finding, then re-run 2.1. Every follow-up commit gets a new review round: bots do not re-review. Save the final report as
+      MEDIUM finding, then re-run 2.1. Every follow-up commit gets a new review round: no bot but Graphify re-reviews. Save the final report as
       `.planning/<PLAN_ID>/reviews/<name>.md` (git-ignored). Its machine-checked part is exactly one fenced block
       tagged ` ```json stage1-findings ` (schema: `schemas/stage1_findings.schema.json`); prose around it is for humans
       and is never parsed for findings. Do not hand-write it: `agy-code-review-guard.py --print-template [--head <sha>]
