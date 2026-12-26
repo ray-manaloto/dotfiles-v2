@@ -81,19 +81,32 @@ def test_a_stopped_sync_frees_the_lock_after_its_command(run, tmp_path):
     sync = run("sh", "-c", "trap 'echo cleaned; exit 3' TERM; echo up; read _")
     assert _line(sync.stdout) == "up\n"
     sync.send_signal(signal.SIGTERM)
+    assert (
+        sync.wait(timeout=20) == 3
+    )  # its stdin is still open: only the signal ends it
     assert sync.communicate(timeout=20)[0] == "cleaned\n"
-    assert sync.returncode == 3
     assert subprocess.run(_update(tmp_path, "true"), check=False).returncode == 0
 
 
-def test_a_rebooting_update_holds_a_sync_without_touching_the_lock(run, tmp_path):
+@pytest.mark.parametrize(
+    ("phase", "uptime", "waits"),
+    [("rebooting", 9999, True), ("draining", 30, True), ("draining", 9999, False)],
+)
+def test_the_resume_after_a_restart_gets_the_lock_first(
+    run, tmp_path, phase, uptime, waits
+):
     state = tmp_path / "state/dotfiles-v2/pc-update/run.json"
     state.parent.mkdir(parents=True)
-    state.write_text('{\n  "phase": "rebooting"\n}\n')
-    late = run("echo", "started")
-    assert late.communicate(timeout=20)[0] == ""
-    assert late.returncode == 75
-    assert not (tmp_path / "omarchy-update.lock").exists()
+    state.write_text(f'{{\n  "phase": "{phase}"\n}}\n')
+    cut = tmp_path / "cut"  # reads /proc/uptime
+    cut.write_text(f"#!/bin/sh\necho {uptime}\n")
+    cut.chmod(0o755)
+    path = f"{tmp_path}{os.pathsep}{os.environ['PATH']}"
+    late = run("echo", "started", PATH=path)
+    out = late.communicate(timeout=20)[0]
+    assert (tmp_path / "omarchy-update.lock").exists() is not waits
+    if waits:
+        assert (late.returncode, out) == (75, "")
 
 
 def test_an_offline_pc_starts_nothing(run, tmp_path):

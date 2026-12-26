@@ -24,11 +24,14 @@ RETRY_S = 15.0
 HOLD_MAX_S = 6 * 3600
 EX_OFFLINE, EX_BUSY = 4, 75
 
-# A rebooting update has no lock until pc-update-resume takes it: its run.json is read before the lock is touched, so a
-# waiting sync can never make the resume fail.
+# After a restart pc-update-resume takes the lock and fails if it is not free, so run.json is read before the lock is
+# touched. A `draining` record is a run that a power loss cut off, and only counts just after the boot: it also stays
+# behind after a failed restore, and that must not stop every sync.
 REMOTE = f"""
 state="${{XDG_STATE_HOME:-$HOME/.local/state}}/dotfiles-v2/pc-update/run.json"
 if grep -qs '"phase": "rebooting"' "$state"; then echo BUSY; exit 0; fi
+up=$(cut -d. -f1 /proc/uptime)
+if [ "${{up:-0}}" -lt 600 ] && grep -qs '"phase": "draining"' "$state"; then echo BUSY; exit 0; fi
 umask 077
 exec 9<>"${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}/omarchy-update.lock" || exit 1
 if ! flock --shared --nonblock 9; then echo BUSY; exit 0; fi
@@ -98,17 +101,24 @@ def main(argv: list[str]) -> int:
     if isinstance(held, int):
         return held
     child: subprocess.Popen[bytes] | None = None
+    # Signals while the command starts: leaving then would free the lock and orphan the command.
+    early: list[int] = []
 
     def forward(signum: int, _frame: object) -> None:
         if child is None:
-            raise SystemExit(128 + signum)
-        child.send_signal(signum)
+            early.append(signum)
+        else:
+            child.send_signal(signum)
 
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, forward)
     try:
         child = subprocess.Popen(command)
-        rc = child.wait()
+        for signum in early:
+            child.send_signal(signum)
+        while (rc := child.poll()) is None:
+            # Not a blocking wait, which can miss a signal that lands just before it.
+            time.sleep(0.1)
     except OSError as exc:
         say(str(exc))
         return 127
