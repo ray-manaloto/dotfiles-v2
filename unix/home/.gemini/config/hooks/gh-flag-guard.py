@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude PreToolUse guard for gh flags that permission globs cannot see (security review of #1059).
+"""PreToolUse guard for gh flags that permission globs cannot see (Claude + Antigravity; #1059, #1113).
 
 With classifyAllShell enabled, auto mode checks even explicitly allowed gh commands. Text globs
 cannot hold a flag rule, because shell quoting splits it (`--body-""file`, `'-d'`, `-\\d`, `{-d,}`).
@@ -898,32 +898,66 @@ def check(command: str, cwd: str, depth: int = 0) -> None:
                 continue
 
 
-def _deny(reason: str) -> dict:
+def _extract_command(payload: dict) -> str | None:
+    """Extract the shell command from either a Claude (`tool_input.command`) or agy (`toolCall.args.CommandLine`) payload."""
+    tool_call = payload.get("toolCall")
+    if isinstance(tool_call, dict):
+        args = tool_call.get("args")
+        if isinstance(args, dict):
+            cmd = args.get("CommandLine") or args.get("command")
+            if isinstance(cmd, str) and cmd:
+                return cmd
+        cmd = tool_call.get("CommandLine") or tool_call.get("command")
+        if isinstance(cmd, str) and cmd:
+            return cmd
+    tool_input = payload.get("tool_input")
+    if isinstance(tool_input, dict):
+        cmd = tool_input.get("CommandLine") or tool_input.get("command")
+        if isinstance(cmd, str) and cmd:
+            return cmd
+    return None
+
+
+def _allow(harness: str = "claude") -> dict:
+    if harness == "agy":
+        return {"decision": "allow"}
+    return {}
+
+
+def _deny(reason: str, harness: str = "claude") -> dict:
+    msg = f"gh-flag-guard: {reason}."
+    if harness == "agy":
+        return {"decision": "deny", "reason": msg}
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": f"gh-flag-guard: {reason}.",
+            "permissionDecisionReason": msg,
         }
     }
 
 
-def decide(payload: dict) -> dict:
-    tool_input = payload.get("tool_input") or {}
-    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+def decide(payload: dict, harness: str = "claude") -> dict:
+    command = _extract_command(payload)
     if not isinstance(command, str):
-        return {}
+        return _allow(harness)
     raw_cwd = payload.get("cwd")
-    cwd = raw_cwd if isinstance(raw_cwd, str) else os.getcwd()
+    # For agy, `cwd` is the agent workspace (empty when none); never fall back to the hook process's
+    # cwd (~/.gemini/config), which would wrongly allow publishing files from the config directory.
+    if harness == "agy":
+        cwd = raw_cwd if isinstance(raw_cwd, str) else ""
+    else:
+        cwd = raw_cwd if isinstance(raw_cwd, str) else os.getcwd()
     if len(command) > MAX_GH_COMMAND and _mentions_gh(command):
         return _deny(
-            f"a gh command longer than {MAX_GH_COMMAND} characters is not checked"
+            f"a gh command longer than {MAX_GH_COMMAND} characters is not checked",
+            harness,
         )
     try:
         check(command, cwd)
     except (Refuse, RecursionError) as exc:
-        return _deny(str(exc) or type(exc).__name__)
-    return {}
+        return _deny(str(exc) or type(exc).__name__, harness)
+    return _allow(harness)
 
 
 def _out_of_time(signum: int, frame: object) -> None:
@@ -932,34 +966,81 @@ def _out_of_time(signum: int, frame: object) -> None:
 
 def _raw_mentions_gh(raw: str) -> bool:
     try:
-        command = json.loads(raw)["tool_input"]["command"]
-        return _mentions_gh(command)
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            return True
+        command = _extract_command(payload)
+        return _mentions_gh(command) if isinstance(command, str) else False
     except Exception:
         return (
             True  # cannot tell: the wrapper only calls us for gh-looking input anyway
         )
 
 
-def main() -> int:
+def _parse_harness(argv: list[str]) -> str:
+    harness = "claude"
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--harness" and i + 1 < len(argv):
+            harness = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--harness="):
+            harness = arg.split("=", 1)[1]
+            i += 1
+            continue
+        raise ValueError(f"unsupported argument: {arg}")
+    if harness not in ("claude", "agy"):
+        raise ValueError(f"unsupported harness: {harness}")
+    return harness
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    try:
+        harness = _parse_harness(args)
+    except ValueError as exc:
+        # Fail closed in agy format if --harness agy / --harness=agy was requested, else Claude format.
+        want_agy = any(a == "--harness=agy" for a in args) or any(
+            args[idx] == "--harness" and idx + 1 < len(args) and args[idx + 1] == "agy"
+            for idx in range(len(args))
+        )
+        h = "agy" if want_agy else "claude"
+        sys.stdout.write(json.dumps(_deny(str(exc), h)) + "\n")
+        return 0
     raw = sys.stdin.buffer.read().decode("utf-8", "replace")
     if hasattr(signal, "SIGALRM"):
         signal.signal(signal.SIGALRM, _out_of_time)
         signal.alarm(TIME_BUDGET)
     try:
         payload = json.loads(raw)
-        out = decide(payload if isinstance(payload, dict) else {})
+        if not isinstance(payload, dict):
+            if harness == "agy":
+                out = _deny("hook payload must be a JSON object", harness)
+            else:
+                out = _allow(harness)
+        else:
+            out = decide(payload, harness)
         if hasattr(signal, "SIGALRM"):
             signal.alarm(0)
     except (
         Exception,
         OutOfTime,
-    ) as exc:  # fail closed only for commands that mention gh
+    ) as exc:  # fail closed on malformed agy payloads or any gh command
         if hasattr(signal, "SIGALRM"):
             signal.alarm(0)
         out = (
-            _deny(f"internal error ({type(exc).__name__}); refusing a gh command")
-            if GH_WORD.search(_squash(raw)) or _raw_mentions_gh(raw)
-            else {}
+            _deny(
+                f"internal error ({type(exc).__name__}); refusing a gh command",
+                harness,
+            )
+            if (
+                (harness == "agy" and isinstance(exc, json.JSONDecodeError))
+                or GH_WORD.search(_squash(raw))
+                or _raw_mentions_gh(raw)
+            )
+            else _allow(harness)
         )
     sys.stdout.write(json.dumps(out) + "\n")
     return 0

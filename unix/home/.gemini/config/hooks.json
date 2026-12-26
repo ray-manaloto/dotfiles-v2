@@ -1,4 +1,18 @@
 {
+  "agy-autonomy-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|read_file|view_file|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I -B ./hooks/agy-autonomy-guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
   "agy-code-review-guard": {
     "PreToolUse": [
       {
@@ -86,6 +100,20 @@
           {
             "type": "command",
             "command": "/usr/bin/python3 -I -B ./hooks/agy-dcg-guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "gh-flag-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I -B ./hooks/gh-flag-guard.py --harness agy",
             "timeout": 10
           }
         ]

@@ -192,3 +192,37 @@ description = "agy's gh allow and deny rules in the agy settings asset are the o
 timeout = "30s"
 run = "mise run -q agy:permissions --check"
 hint = "Run `mise run agy:permissions` after changing gh rules in unix/home/.config/mise/assets/claude/settings-common.json, and commit the rendered unix/home/.config/mise/assets/gemini/antigravity-settings.json. Never hand-edit its permissions."
+
+[doctor.checks.agy-gh-flag-guard]
+description = "Antigravity registers gh-flag-guard.py (--harness agy) in hooks.json and denies unsafe gh flags while allowing clean publish calls"
+timeout = "30s"
+run = '''
+set -eu
+test -x unix/home/.gemini/config/hooks/gh-flag-guard.py
+jq -e '.["gh-flag-guard"].PreToolUse[] | select(.matcher == "run_command") | .hooks[] | select(.command == "/usr/bin/python3 -I -B ./hooks/gh-flag-guard.py --harness agy")' unix/home/.gemini/config/hooks.json >/dev/null
+py=python3
+if [ -x /usr/bin/python3 ]; then py=/usr/bin/python3; fi
+deny_out=$(printf '{"toolCall":{"name":"run_command","args":{"CommandLine":"gh pr close 1 -d"}},"cwd":"/tmp"}' | "$py" -I -B unix/home/.gemini/config/hooks/gh-flag-guard.py --harness agy)
+printf '%s' "$deny_out" | jq -e '.decision == "deny"' >/dev/null
+allow_out=$(printf '{"toolCall":{"name":"run_command","args":{"CommandLine":"gh issue create -t hi -b ok"}},"cwd":"/tmp"}' | "$py" -I -B unix/home/.gemini/config/hooks/gh-flag-guard.py --harness agy)
+printf '%s' "$allow_out" | jq -e '.decision == "allow"' >/dev/null
+'''
+hint = "Register `/usr/bin/python3 -I -B ./hooks/gh-flag-guard.py --harness agy` under `gh-flag-guard` PreToolUse (`run_command`) in unix/home/.gemini/config/hooks.json and ensure gh-flag-guard.py runs under Python 3.9.6."
+
+[doctor.checks.agy-autonomy-guard]
+description = "Antigravity runs agy-autonomy-guard.py before every shell and file tool, and the installed form refuses a push, a GitHub API write and a secret file while a read passes (#1113)"
+timeout = "30s"
+run = '''
+set -eu
+guard=unix/home/.gemini/config/hooks/agy-autonomy-guard.py
+test -x "$guard"
+jq -e '.["agy-autonomy-guard"].PreToolUse[] | select(.hooks[0].command == "/usr/bin/python3 -I -B ./hooks/agy-autonomy-guard.py") | .matcher | split("|") | contains(["run_command", "read_file", "write_file", "edit_file"])' unix/home/.gemini/config/hooks.json >/dev/null
+py=python3
+if [ -x /usr/bin/python3 ]; then py=/usr/bin/python3; fi
+verdict() { printf '{"toolCall":{"name":"%s","args":{"%s":"%s"}},"cwd":"/tmp"}' "$1" "$2" "$3" | "$py" -I -B "$guard" | jq -r .decision; }
+test "$(verdict run_command CommandLine 'git -C /x push origin y')" = deny
+test "$(verdict run_command CommandLine 'gh api repos/o/r/issues -f title=x')" = deny
+test "$(verdict read_file Path '~/.config/fnox/age.txt')" = deny
+test "$(verdict run_command CommandLine 'git status')" = allow
+'''
+hint = "Register `/usr/bin/python3 -I -B ./hooks/agy-autonomy-guard.py` in unix/home/.gemini/config/hooks.json for run_command and the file tools, next to gh-flag-guard.py, whose shell lexer it loads. Cases: tests/test_agy_autonomy_guard.py."
