@@ -16,7 +16,7 @@ os = ["linux/x64", "linux/arm64"]
 # mise upgrade `tools` group never proposes a GitHub tag without Linux archives (v1.106.7 was macOS/Android only).
 # Keep the version at or above 1.104.4 (Tailworm TS-2026-014).
 [tools."http:tailscale"]
-version = "1.106.4"
+version = "1.106.6"
 os = ["linux"]
 version_list_url = "https://pkgs.tailscale.com/stable/?mode=json"
 version_json_path = ".TarballsVersion"
