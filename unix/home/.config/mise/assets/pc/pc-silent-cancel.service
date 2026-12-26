@@ -1,0 +1,11 @@
+[Unit]
+Description=Before a planned shutdown: stop the "pc is silent" timer and delete the waiting message
+Conflicts=pc-silent.timer pc-silent.service
+After=pc-silent.timer pc-silent.service
+
+# Run by hand. The enabled timer starts again at the next boot. A failure is shown, because the message then still comes.
+[Service]
+Type=oneshot
+SyslogIdentifier=pc-silent-cancel
+ExecStart=/usr/bin/curl -fsS -m 20 --retry 3 --retry-max-time 60 -o /dev/null -X DELETE \
+  --variable t@/etc/hw-watch/ntfy-topic --expand-url "https://ntfy.sh/{{t:trim}}/pc-silent"
