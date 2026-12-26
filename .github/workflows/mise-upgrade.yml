@@ -305,20 +305,18 @@ jobs:
           if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
             exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
           fi
-          gh pr list --state open --limit 100 --json number,headRefName,headRefOid,body,autoMergeRequest,author,isCrossRepository,isDraft,baseRefName \
+          gh pr list --state open --limit 100 --json number,headRefName,headRefOid,body,autoMergeRequest,author,isCrossRepository,isDraft,baseRefName,changedFiles \
             --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
                   | select(.author.login == env.APP_LOGIN)
-                  | [.number, .headRefName, (.autoMergeRequest != null), .headRefOid, (.isDraft or .baseRefName != "main"), (.body | @base64)] | @tsv' |
-          while IFS=$'\t' read -r number branch armed head draft body; do
-            # The changed paths of this exact head since it left main, a rename's old path included. GitHub lists at
-            # most 300 files, so a full list may be cut short and counts as unreadable.
-            if ! gh api "repos/${GITHUB_REPOSITORY}/compare/main...${head}" \
-              --jq 'if (.files | length) < 300 then .files[] | .filename, (.previous_filename // empty) else error("300 or more files") end' \
-              > "${RUNNER_TEMP}/pr.paths" </dev/null; then
+                  | [.number, .headRefName, (.autoMergeRequest != null), .headRefOid, (.isDraft or .baseRefName != "main"), (.changedFiles | tostring), (.body | @base64)] | @tsv' |
+          while IFS=$'\t' read -r number branch armed head draft count body; do
+            # Both decisions validate the full comparison against the selected head and PR file count.
+            if ! gh api "repos/${GITHUB_REPOSITORY}/compare/main...${head}" > "${RUNNER_TEMP}/pr.json" </dev/null; then
               verdict="hold: cannot read the list of changed files"
             # No diff (over GitHub's size limit, or an API error) means no uv.lock evidence: hold.
             elif gh pr diff "${number}" > "${RUNNER_TEMP}/pr.diff" </dev/null; then
-              verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge "${branch}" "${RUNNER_TEMP}/pr.diff" "${RUNNER_TEMP}/pr.paths")"
+              verdict="$(printf '%s' "${body}" | base64 -d | python3 -I -B tasks/py/mise_upgrade_policy.py automerge \
+                "${branch}" "${RUNNER_TEMP}/pr.diff" "${RUNNER_TEMP}/pr.json" "${head}" "${count}")"
             else
               verdict="hold: cannot read the pull request diff"
             fi
@@ -371,9 +369,8 @@ jobs:
             fi
           done
 
-      # The apt pull request is red until its mirror exists: `ref` is its head when the Dockerfile still names the mirror
-      # of another snapshot and the tip is mise's own commit, decided as above: the capture runs that commit's code, and
-      # its publish job may write packages. A later run tries again after a failed capture.
+      # The capture runs the selected commit's code. Check the entire PR from the trusted checkout before
+      # handing it a ref. The digest and the stricter line checks come after publication.
       - name: Does the apt pull request need its mirror
         id: apt
         if: ${{ always() && steps.app.outputs.token != '' }}
@@ -388,19 +385,43 @@ jobs:
           if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-}${ACTIONS_ID_TOKEN_REQUEST_URL-}" ]]; then
             exec env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL bash --noprofile --norc -eo pipefail "$0"
           fi
-          sha="$(gh pr list --state open --head mise/upgrade-apt --json headRefOid,author,isCrossRepository \
-            --jq '.[] | select(.isCrossRepository | not) | select(.author.login == env.APP_LOGIN) | .headRefOid')"
-          [[ -n "${sha}" ]] || exit 0
-          git fetch --quiet --no-tags --depth=1 origin "${sha}"
-          snapshot="$(git show "${sha}:unix/home/.config/mise/assets/container/apt-snapshot.conf" | sed -n 's/^APT::Snapshot "\(.*\)";$/\1/p')"
-          [[ "${snapshot}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]
-          message="$(git log -1 --format=%B "${sha}")"
-          if [[ "$(git cat-file commit "${sha}" | sed '/^$/q' | grep -c '^parent ')" == 1 ]] &&
-            grep -Fxq "Mise-Upgrade-Branch: mise/upgrade-apt" <<< "${message}" &&
-            grep -Fxq "Mise-Upgrade-Tree: $(git rev-parse "${sha}^{tree}")" <<< "${message}" &&
-            ! git grep -q "^ARG APT_MIRROR_IMAGE=.*:${snapshot}@sha256:" "${sha}" -- docker/ubuntu/Dockerfile; then
-            echo "ref=${sha}" >> "${GITHUB_OUTPUT}"
+          # A policy hold is normal. A failed read must also fail the job so the report sees it.
+          hold() { echo "hold: $1"; exit "${2:-0}"; }
+          apt_pr=(
+            gh pr list --state open --head mise/upgrade-apt --base main --app "${APP_LOGIN#app/}" --limit 2
+              --json 'number,headRefName,headRefOid,author,isCrossRepository,isDraft,baseRefName,changedFiles'
+              --jq 'select(type == "array" and length == 1) | .[0]
+                    | select(.isCrossRepository == false and .isDraft == false and .baseRefName == "main")
+                    | select(.author.login == env.APP_LOGIN and .headRefName == "mise/upgrade-apt")
+                    | select((.number | type) == "number" and (.changedFiles | type) == "number")
+                    | [.number, .headRefOid, .changedFiles] | @tsv'
+          )
+          pr="$("${apt_pr[@]}")" || hold "cannot read the apt pull request" 1
+          IFS=$'\t' read -r number sha count <<< "${pr}"
+          [[ "${number}" =~ ^[1-9][0-9]*$ && "${sha}" =~ ^[0-9a-f]{40}$ && "${count}" =~ ^[0-9]+$ ]] ||
+            hold "no single eligible apt pull request on main"
+          gh api "repos/${GITHUB_REPOSITORY}/compare/main...${sha}" > "${RUNNER_TEMP}/apt.json" ||
+            hold "cannot read the list of changed files" 1
+          verdict="$(python3 -I -B tasks/py/mise_upgrade_policy.py apt-capture "${RUNNER_TEMP}/apt.json" "${sha}" "${count}")" ||
+            hold "cannot check the changed files" 1
+          [[ "${verdict}" == capture ]] || { echo "${verdict}"; exit 0; }
+
+          git fetch --quiet --no-tags --depth=1 origin "${sha}" || hold "cannot fetch the apt head" 1
+          snapshot="$(git show "${sha}:unix/home/.config/mise/assets/container/apt-snapshot.conf" | sed -n 's/^APT::Snapshot "\(.*\)";$/\1/p')" ||
+            hold "cannot read the apt snapshot" 1
+          [[ "${snapshot}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || hold "invalid apt snapshot" 1
+          message="$(git log -1 --format=%B "${sha}")" || hold "cannot read the apt commit" 1
+          tree="$(git rev-parse "${sha}^{tree}")" || hold "cannot read the apt tree" 1
+          parents="$(git cat-file commit "${sha}" | sed '/^$/q' | grep -c '^parent ')" || hold "cannot verify the apt parent" 1
+          if [[ "${parents}" != 1 ]] || ! grep -Fxq "Mise-Upgrade-Branch: mise/upgrade-apt" <<< "${message}" ||
+            ! grep -Fxq "Mise-Upgrade-Tree: ${tree}" <<< "${message}"; then
+            hold "the branch tip is not mise's own commit"
           fi
+          mirror="$(git show "${sha}:docker/ubuntu/Dockerfile" | grep '^ARG APT_MIRROR_IMAGE=')" || hold "cannot read the apt mirror" 1
+          [[ "${mirror}" != *":${snapshot}@sha256:"* ]] || hold "the snapshot already has a mirror"
+          current="$("${apt_pr[@]}")" || hold "cannot recheck the apt pull request" 1
+          [[ "${pr}" == "${current}" ]] || hold "the apt pull request changed"
+          echo "ref=${sha}" >> "${GITHUB_OUTPUT}"
 
       # A snapshot freezes Ubuntu's security fixes, so an old one on main must never pass silently. The task only warns
       # while snapshot.ubuntu.com itself is down; it reads the indexes, so it runs only when the date is too old.
