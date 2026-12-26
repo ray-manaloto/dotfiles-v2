@@ -111,4 +111,4 @@ jq -er 'if (now - .last) >= 43200 then "FAIL: no allowance reading for 12 hours"
     | ["claude", "codex", "agy"] - $read | if . == [] then "OK: every AI read within 12 hours" else "WARN: no reading within 12 hours: \(join(", "))" end) end' "$state"
 '''
 timeout = "60s"
-hint = "Not listed: merge the pitchfork config, then restart the supervisor (`launchctl kickstart -k gui/$(id -u)/dev.mise.pitchfork-supervisor`). No reading: run `mise run env:quota`, then `pitchfork logs allowance-watch`. A waiting message: check `sync-notice-route`. Details: `mise run doctor:explain allowance-watch-job`."
+hint = "Not listed: merge the pitchfork config, then restart the supervisor (`launchctl kickstart -k gui/$(id -u)/dev.mise.pitchfork-supervisor`). No reading: run `mise run env:quota`, then `pitchfork logs allowance-watch`. A waiting message: check `sync-notice-route`. A jq error, or no text: allowance.json is damaged; save the messages in its `outbox`, then move it away. Details: `mise run doctor:explain allowance-watch-job`."

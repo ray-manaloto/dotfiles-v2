@@ -45,7 +45,12 @@ def read() -> dict[str, dict]:
         age, left = quota["age_seconds"], quota["percent_left"]
         if not quota["probe_ok"] or age is None or age > FRESH_SECONDS:
             continue
-        if left is None and quota["can_review"] != "no":
+        # A count of saved resets is news too; "unknown" is none.
+        if (
+            left is None
+            and quota["can_review"] != "no"
+            and not isinstance(quota["saved_resets"], int)
+        ):
             continue
         found[" ".join(filter(None, (row["harness"], quota["group"])))] = {
             "answer": quota["can_review"],
@@ -109,22 +114,28 @@ def describe(name: str, told: list[str], new: dict) -> str:
 
 
 def store(old: dict | None, new: dict, told: list[str]) -> dict:
-    """The next baseline: the lowest percentage since the last refill, so a slow rise cannot hide."""
-    old = old or {"out": False, "low": {}, "saved": 0, "warned": None}
+    """The next baseline: the lowest percentage since the last refill, so a slow rise cannot hide.
+
+    A change that was not told keeps its old baseline, so the next run finds it again."""
+    held = set(changes(old, new)) - set(told)
+    old = old or {"out": False, "low": {}, "saved": 0, "warned": None, "seen": 0}
     low = dict(old["low"])
-    for label, left in new["weekly"].items():
+    for label, left in ({} if SILENT in held else new["weekly"]).items():
         # Only the window that was refilled starts again.
         if label not in low or left < low[label] or left - low[label] >= RISE:
             low[label] = left
     warned = old["warned"]
     if "has a saved reset that expires soon" in told:
         warned = datetime.fromisoformat(new["expires"]).timestamp()
+    out = new["answer"] == "no" or (old["out"] and new["answer"] != "yes")
+    counted = isinstance(new["saved"], int) and "got a saved reset" not in held
+    numbers = new["left"] is not None or new["answer"] == "no"
     return {
-        "out": new["answer"] == "no" or (old["out"] and new["answer"] != "yes"),
+        "out": old["out"] if held & {"ran out", "is back"} else out,
         "low": low,
-        "saved": new["saved"] if isinstance(new["saved"], int) else old["saved"],
+        "saved": new["saved"] if counted else old["saved"],
         "warned": warned,
-        "seen": time.time(),
+        "seen": time.time() if numbers else old["seen"],
     }
 
 
@@ -146,6 +157,18 @@ def deliver(path: Path, state: dict, send, phone) -> None:
     lockstep_sync.write_json(path, state)
 
 
+def load(path: Path) -> dict[str, Any]:
+    """The stored state. Only a missing file is a first run: any other failure raises, so nothing replaces the file."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {}
+    state = {"ais": {}, "outbox": [], "last": time.time()} | data
+    if not isinstance(state["ais"], dict) or not isinstance(state["outbox"], list):
+        raise TypeError("not an allowance state")
+    return state
+
+
 def check(
     read=read, sleep=time.sleep, send=tell_owner.tell, phone=tell_owner.phone, dry_run=False,
 ) -> int:  # fmt: skip
@@ -157,44 +180,47 @@ def check(
         except BlockingIOError:
             sys.stdout.write("allowance-watch: another run is active\n")
             return 0
-        state: dict[str, Any] = {"ais": {}, "outbox": [], "last": time.time()} | (
-            lockstep_sync.read_json(path) or {}
-        )
+        try:
+            state = load(path)
+        except (OSError, ValueError, TypeError) as exc:
+            sys.stderr.write(f"allowance-watch: {path.name} is damaged or unreadable and was kept: {type(exc).__name__}\n")  # fmt: skip
+            return 1
         try:
             now = read()
         except (OSError, ValueError, LookupError, subprocess.SubprocessError) as exc:
             sys.stderr.write(f"allowance-watch: no reading: {type(exc).__name__}\n")
             now = {}
         ais, found = state["ais"], bool(now)
-        first = {name: changes(ais.get(name), new) for name, new in now.items()}
-        if any(first.values()):
+        told = {name: changes(ais.get(name), new) for name, new in now.items()}
+        if any(told.values()):
             sleep(CONFIRM_SECONDS)
             try:
                 again = read()
             except (OSError, ValueError, LookupError, subprocess.SubprocessError):
                 again = {}
-            # Without a second reading that agrees, this AI keeps its old baseline and is looked at again next time.
-            now = {
-                name: again[name]
-                for name in now
-                if name in again and changes(ais.get(name), again[name]) == first[name]
-            }
+            # Only a change that both readings show counts. An AI whose readings share none keeps its old baseline.
+            now = {}
+            for name in [n for n in told if n in again]:
+                second = changes(ais.get(name), again[name])
+                both = [change for change in second if change in told[name]]
+                if both or second == told[name]:
+                    now[name], told[name] = again[name], both
         if found:
             state["last"] = time.time()
         for name, new in now.items():
-            told = changes(ais.get(name), new)
-            sys.stdout.write(f"allowance-watch: {name}: {', '.join(told) or 'no change'}\n")  # fmt: skip
+            news = told[name]
+            sys.stdout.write(f"allowance-watch: {name}: {', '.join(news) or 'no change'}\n")  # fmt: skip
             if dry_run:
                 continue
-            if told:
+            if news:
                 event_source.emit(
-                    EVENT_TYPE, name, {"changes": told, "text": describe(name, told, new), **new},
+                    EVENT_TYPE, name, {"changes": news, "text": describe(name, news, new), **new},
                 )  # fmt: skip
-                if loud := [change for change in told if change != SILENT]:
+                if loud := [change for change in news if change != SILENT]:
                     state["outbox"].append(
                         {"text": describe(name, loud, new), "shown": False}
                     )
-            ais[name] = store(ais.get(name), new, told)
+            ais[name] = store(ais.get(name), new, news)
             # After each AI and before the send: a run that is cut off repeats one event at worst and loses no message.
             lockstep_sync.write_json(path, state)
         if not dry_run:

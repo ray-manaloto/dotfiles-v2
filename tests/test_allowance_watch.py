@@ -209,6 +209,52 @@ def test_read_skips_an_ai_without_numbers(monkeypatch):
     assert found["agy G"]["weekly"] == {"G · Weekly": 40}
 
 
+@pytest.mark.parametrize("damage", ["", "{", "[]", '{"outbox": 1}', "\udcff", None])
+def test_a_damaged_state_file_is_kept_and_the_run_fails(watch, damage):
+    watch(reading("yes", 50))
+    watch.outcome = "not sent: x"
+    watch(reading("no", 0), reading("no", 0))
+    path = aw.tell_owner.notices() / "allowance.json"
+    if damage is None:  # cannot be read at all
+        path.unlink()
+        path.mkdir()
+    else:
+        path.write_text(damage, errors="surrogateescape")
+        before = path.read_bytes()
+    assert watch(rc=1) == ([], [])  # no reading was asked for
+    assert path.is_dir() if damage is None else path.read_bytes() == before
+
+
+def test_a_change_only_the_second_reading_shows_holds_back_no_other(watch):
+    watch(reading("yes", 50, 0))
+    told, sent = watch(reading("no", 0, 0), reading("no", 0, 1))
+    assert told == ["ran out"] and len(sent) == 1
+    # The saved reset is still news, once two readings show it; so are a refill and "is back".
+    assert watch(reading("no", 0, 1), reading("yes", 90, 1))[0] == ["got a saved reset"]
+    assert watch(reading("yes", 90, 1), reading("yes", 90, 1))[0] == ["is back"]
+    watch(reading("yes", 20, 1))
+    assert watch(reading("yes", 20, 2), reading("yes", 90, 2))[0] == ["got a saved reset"]  # fmt: skip
+    assert watch(reading("yes", 90, 2), reading("yes", 90, 2))[0] == ["was refilled"]
+
+
+def test_a_saved_reset_counts_without_a_percentage(watch, monkeypatch):
+    quota = {
+        "probe_ok": True, "age_seconds": 0, "percent_left": None, "can_review": "unknown", "group": None, "saved_resets": 1,
+        "saved_reset_expires_at": None, "resets_at": None, "windows": [],
+    }  # fmt: skip
+    done = aw.subprocess.CompletedProcess(
+        [], 0, json.dumps({"readings": [{"harness": "codex", "quota": quota}]})
+    )
+    monkeypatch.setattr(aw.subprocess, "run", lambda *_a, **_kw: done)
+    watch(reading("yes", 50, 0))
+    path = aw.tell_owner.notices() / "allowance.json"
+    seen = json.loads(path.read_text())["ais"]["codex"]["seen"]
+    told, sent = watch(aw.read(), aw.read())
+    assert told == ["got a saved reset"] and sent == ["codex got a saved reset."]
+    # It is no reading of the allowance: the doctor row still notices that those are missing.
+    assert json.loads(path.read_text())["ais"]["codex"]["seen"] == seen
+
+
 def test_wait_ends_at_the_next_allowance_event(capsys):
     old = aw.event_source.emit(aw.EVENT_TYPE, "old", hooks=False)
     waiter = threading.Thread(target=aw.wait, args=(None, 0.01), daemon=True)
