@@ -33,8 +33,9 @@ def linked(tmp_path: Path) -> Path:
 
 
 def test_only_a_clean_linked_worktree_root_is_accepted(linked: Path) -> None:
-    root, common = agent.check_worktree(linked)
+    root, git_dir, common = agent.check_worktree(linked)
     assert root == linked.resolve()
+    assert git_dir == common / "worktrees/tree"
     assert common == (linked.parent / "main/.git").resolve()
     (linked / "sub").mkdir()
     for wrong in (linked.parent / "main", linked / "sub", linked.parent, linked / "no"):
@@ -115,16 +116,16 @@ def test_a_timeout_ends_the_whole_process_tree(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="the sandbox is macOS only")
 def test_sandbox_confines_files_and_network(linked: Path, tmp_path: Path) -> None:
-    root, common = agent.check_worktree(linked)
+    root, git_dir, common = agent.check_worktree(linked)
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     (tmp_path / "secret").write_text("x")
     (root / ".venv").mkdir()
     (common / "info/exclude").write_text(".venv\nmise.local.toml\n")
-    before = agent.ignored_files(root)
+    before = agent.ignored_files(root, git_dir)
     assert set(before) == {".venv"}
     frozen = [root / ".git", root / ".venv"]
-    rules = agent.sandbox_profile(tmp_path, [root, run_dir], frozen, [common, Path(sys.base_prefix)], None)  # fmt: skip
+    rules = agent.sandbox_profile(tmp_path, root, [run_dir], frozen, [common, Path(sys.base_prefix)], None)  # fmt: skip
     proxy, other = agent.socket.create_server(("127.0.0.1", 0)), agent.socket.create_server(("127.0.0.1", 0))  # fmt: skip
     ports = [s.getsockname()[1] for s in (proxy, other)]
     connect = "exec 3<>/dev/tcp/127.0.0.1/{}"
@@ -148,7 +149,13 @@ def test_sandbox_confines_files_and_network(linked: Path, tmp_path: Path) -> Non
         assert not allowed("rm .git || mv .git gone")
         assert not allowed("echo x > .venv/python || mv .venv gone")
         assert allowed("echo x > mise.local.toml")
-        assert agent.changes(root, before) == ["?? new.txt", "!! mise.local.toml"]
+        assert not allowed(f"mv {q(str(root))} {q(str(run_dir / 'old'))}")
+        assert allowed("echo y > y.txt && mv y.txt z.txt && rm z.txt")
+        assert not allowed("defaults write dev.api-agent-test a b")
+        assert agent.changes(root, git_dir, before) == [
+            "?? new.txt",
+            "!! mise.local.toml",
+        ]
         other = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"], env={"MARK": "marker" + "-value"})  # fmt: skip
         try:
             # `ps` is refused as a set-user-id program, so ask the kernel directly.
@@ -176,3 +183,45 @@ def test_the_agents_commands_get_no_credential_of_the_agent(tmp_path: Path) -> N
     out = subprocess.run([shell, "-c", 'env; echo "arg=$1"', "x", "a b"], env=env, capture_output=True, text=True, check=True).stdout  # fmt: skip
     assert "arg=a b" in out and f"{tmp_path}/it's a tree/.venv/bin:" in out
     assert not [name for name in env if name in out]
+
+
+@pytest.mark.parametrize(
+    ("origin", "code", "ok"),
+    [
+        ("https://github.com/o/r.git", "200", True),
+        ("git@github.com:o/r.git", "200", True),
+        ("https://github.com/o/r", "404", False),  # private, or gone
+        ("https://github.com/o/r", "", False),  # no answer
+        ("https://github.com.evil.test/o/r", "200", False),
+        ("/some/local/path", "200", False),
+        (None, "200", False),
+    ],
+)
+def test_the_openai_pool_takes_only_public_repositories(tmp_path: Path, origin: str | None, code: str, ok: bool) -> None:  # fmt: skip
+    git("init", "-q", tmp_path / "r")
+    if origin:
+        git("-C", tmp_path / "r", "remote", "add", "origin", origin)
+    curl = tmp_path / "curl"
+    curl.write_text(
+        f'#!/bin/sh\necho "$@" > {shlex.quote(str(tmp_path / "args"))}\nprintf %s "{code}"\n'
+    )
+    curl.chmod(0o500)
+    lib = Path(agent.__file__).parents[1] / "api_ledger/task-env.sh"
+    body = lib.read_text()
+    function = body[body.index("require_public_repo() {") :]
+    out = subprocess.run(["bash", "-euc", function + '\nrequire_public_repo "$1"', "x", tmp_path / "r"], env={"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path)}, capture_output=True, text=True)  # fmt: skip
+    assert (out.returncode == 0) is ok, out.stderr
+    if ok:
+        assert (tmp_path / "args").read_text().split()[-1] == "https://github.com/o/r"
+
+
+def test_a_replaced_git_folder_is_not_trusted_after_the_run(linked: Path) -> None:
+    root, git_dir, _ = agent.check_worktree(linked)
+    marker = linked.parent / "ran"
+    (root / ".git").unlink()
+    git("init", "-q", root)
+    git("-C", root, "config", "filter.x.clean", f"touch {shlex.quote(str(marker))}")
+    (root / ".gitattributes").write_text("* filter=x\n")
+    (root / "a.txt").write_text("b\n")
+    assert agent.changes(root, git_dir, {}) == ["M a.txt", "?? .gitattributes"]
+    assert not marker.exists()

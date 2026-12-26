@@ -163,13 +163,16 @@ The OpenAI organization shares its API inputs and outputs with OpenAI, for all p
 ([terms](https://help.openai.com/en/articles/10306912), read on 2026-12-26). This has three effects:
 
 - **Privacy.** OpenAI may use what is sent, prompts and code included, to evaluate and train its models. So send only
-  code that may become public.
+  public code. `api:agent --pool openai` and `api:code` refuse a worktree whose `origin` is not a public GitHub repository.
+  They cannot see what else is in it, such as private text in the prompt or in commits that are not pushed, and `api:run --pool openai`
+  checks nothing.
 - **Credit.** Requests inside the daily allowance cost nothing and do not draw on the credit. The usage page counts them
   as "Data sharing incentive tier". Only what goes beyond the allowance is billed at normal rates.
 - **Ledger.** `api:run` books the list price that OpenCode reports, also for free requests. So the ledger can show more
   than OpenAI charges; a new balance reading corrects the free credit, not the monthly cap.
 
-The setting is on OpenAI's page under Organization, Data controls, Sharing. Only the owner changes it.
+The owner decided on 2026-12-26 to leave sharing on. The setting is on OpenAI's page under Organization, Data controls,
+Sharing; only the owner changes it.
 
 `api:code` (see [responses-coding-profile.md](responses-coding-profile.md)) stays for edits to a fixed list of files.
 

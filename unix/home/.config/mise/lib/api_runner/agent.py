@@ -75,17 +75,19 @@ def invalid(message: str) -> RunnerError:
     return RunnerError(ApiRunnerErrorCode.ERR_INVALID_INPUT, message)
 
 
-def git(worktree: Path, *args: str) -> str:
+def git(worktree: Path, *args: str, git_dir: Path | None = None) -> str:
+    """`git_dir` pins the git folder, so that a `.git` in the worktree is not looked at."""
+    pin = [f"--git-dir={git_dir}", f"--work-tree={worktree}"] if git_dir else []
     proc = subprocess.run(
-        ["git", "-c", "core.fsmonitor=false", "-C", str(worktree), *args], capture_output=True, text=True, check=False
+        ["git", "-c", "core.fsmonitor=false", "-C", str(worktree), *pin, *args], capture_output=True, text=True, check=False
     )  # fmt: skip
     if proc.returncode != 0:
         raise invalid(f"git {args[0]} failed in the worktree")
     return proc.stdout.strip()
 
 
-def check_worktree(path: Path) -> tuple[Path, Path]:
-    """The root of a clean, linked worktree and its common git folder; anything else is refused."""
+def check_worktree(path: Path) -> tuple[Path, Path, Path]:
+    """The root of a clean, linked worktree, its git folder and the common git folder; anything else is refused."""
     if not path.is_dir():
         raise invalid("--worktree is not a directory")
     root = path.resolve()
@@ -99,33 +101,35 @@ def check_worktree(path: Path) -> tuple[Path, Path]:
         raise invalid("--worktree is a main checkout; use a linked worktree")
     if git(root, "status", "--porcelain"):
         raise invalid("the worktree has uncommitted changes; commit them first")
-    return root, common
+    return root, own, common
 
 
-def ignored_files(root: Path) -> dict[str, int]:
+def ignored_files(root: Path, git_dir: Path) -> dict[str, int]:
     """Git-ignored paths and their inodes; a folder that is ignored as a whole is one entry."""
-    listed = git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")  # fmt: skip
+    listed = git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", git_dir=git_dir)  # fmt: skip
     paths = (name.rstrip("/") for name in listed.split("\0") if name)
     return {name: (root / name).lstat().st_ino for name in paths}
 
 
-def changes(root: Path, ignored_before: Mapping[str, int]) -> list[str]:
+def changes(root: Path, git_dir: Path, ignored_before: Mapping[str, int]) -> list[str]:
     """What the caller has to review: `git status` lines, then ignored paths that are new (`!!`)."""
-    new = [f"!! {name}" for name, inode in ignored_files(root).items() if ignored_before.get(name) != inode]  # fmt: skip
-    return git(root, "status", "--porcelain", "--ignore-submodules=all").splitlines() + new  # fmt: skip
+    new = [f"!! {name}" for name, inode in ignored_files(root, git_dir).items() if ignored_before.get(name) != inode]  # fmt: skip
+    return git(root, "status", "--porcelain", "--ignore-submodules=all", git_dir=git_dir).splitlines() + new  # fmt: skip
 
 
 def sandbox_profile(
-    home: Path, write: Iterable[Path], frozen: Iterable[Path], read: Iterable[Path], port: int | None
+    home: Path, root: Path, write: Iterable[Path], frozen: Iterable[Path], read: Iterable[Path], port: int | None
 ) -> str:  # fmt: skip
     """Seatbelt rules; the last matching rule wins. `port` is the one local port the agent may serve and use."""
+    write = [root, *write]
 
     def paths(items: Iterable[Path]) -> str:
         return " ".join(f"(subpath {orjson.dumps(str(p)).decode()})" for p in items)
 
     writable = paths(write)
     closed = paths([home, *map(Path, ("/private/tmp", "/private/var/folders", "/Volumes"))])  # fmt: skip
-    services = ("SecurityServer", "securityd.xpc", "pasteboard.1", "coreservices.appleevents")  # fmt: skip
+    # Keychain, clipboard, other apps and the user's preferences.
+    services = ("SecurityServer", "securityd.xpc", "pasteboard.1", "coreservices.appleevents", "cfprefsd.daemon", "cfprefsd.agent")  # fmt: skip
     rules = [
         "(version 1)",
         "(allow default)",
@@ -134,7 +138,8 @@ def sandbox_profile(
         f"(allow file-read* {writable} {paths(read)})",
         "(deny file-write*)",
         f'(allow file-write* {writable} (subpath "/dev"))',
-        f"(deny file-write* {paths(frozen)})",
+        # Not the worktree folder itself either: the agent could put another folder in its place.
+        f"(deny file-write* (literal {orjson.dumps(str(root)).decode()}) {paths(frozen)})",
         # The environment of the user's other processes can hold tokens.
         '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
         "(deny process-info*)",
@@ -146,6 +151,7 @@ def sandbox_profile(
         # `open` would start a program outside the sandbox.
         "(deny lsopen)",
         "(deny appleevent-send)",
+        "(deny user-preference*)",
         "(deny network*)",
         '(allow network-outbound (remote ip (param "PROXY")))',
     ]
@@ -417,7 +423,7 @@ def agent(
     try:
         if pool not in DEFAULT_MODEL:
             raise invalid(f"no agent for pool {pool.value}")
-        root, common = check_worktree(worktree)
+        root, git_dir, common = check_worktree(worktree)
         prompt = prompt_file.read_text()
         if not prompt.strip():
             raise invalid("the prompt file is empty")
@@ -443,7 +449,7 @@ def agent(
             shell = run_dir / "bin/bash"
             shell.write_text(tool_shell(root, run_dir))
             shell.chmod(0o500)
-            before = ignored_files(root)
+            before = ignored_files(root, git_dir)
             tools = {Path(binary).parent, Path(binary).resolve().parent}
             box = run_dir.resolve()
             read = [
@@ -454,7 +460,7 @@ def agent(
             ]
             frozen = [root / name for name in (".git", *before)]
             rules = sandbox_profile(
-                Path.home(), [root, box / "home", box / "tmp"], frozen, read, port
+                Path.home(), root, [box / "home", box / "tmp"], frozen, read, port
             )
             env, inner = outer_env(os.environ, run_dir), private_env(run_dir)
             inner |= claude_env(run_dir) if claude else opencode_env(model, run_dir)
@@ -464,7 +470,7 @@ def agent(
                 if claude
                 else run_opencode([*wrap, *argv], env, root, prompt, max_budget_usd, timeout_sec, run_dir / "opencode-stderr.log")
             )  # fmt: skip
-            changed = changes(root, before)
+            changed = changes(root, git_dir, before)
     except (RunnerError, OSError, ValueError) as exc:
         text = str(exc.errors()[0]["msg"]) if isinstance(exc, ValidationError) else str(exc)  # fmt: skip
         entry = exc.entry if isinstance(exc, RunnerError) else ApiRunnerErrorEntry(code=ApiRunnerErrorCode.ERR_INVALID_INPUT, message=text[:300])  # fmt: skip

@@ -23,3 +23,18 @@ if [[ ! -x ${venv_py} ]]; then
 fi
 # usage-parity-ok: --state-dir tests point the CLI at a scratch ledger; tasks select it with XDG_STATE_HOME
 ledger_cli=("${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from api_ledger.cli import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}")
+
+# OpenAI may train on what this organization sends (docs/api-credits.md), so its pool takes public repositories only.
+# Asks github.com without a login: only a public repository answers 200. No answer, no origin or a redirect refuses.
+require_public_repo() {
+	local url slug code=""
+	url="$(git -C "$1" config --get remote.origin.url || true)"
+	if [[ ${url} =~ ^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
+		slug="${BASH_REMATCH[2]%.git}"
+		code="$(curl -q -s --max-time 20 -o /dev/null -w '%{http_code}' "https://github.com/${slug}" || true)"
+	fi
+	[[ ${code} == 200 ]] || {
+		echo "refused: --worktree is not from a public GitHub repository (or that could not be checked); the openai pool takes public code only" >&2
+		return 2
+	}
+}
