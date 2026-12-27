@@ -80,9 +80,13 @@ def check(
     code, origin = runner(
         ["git", "-C", wt["path"], "config", "--get", "remote.origin.url"]
     )
-    if code != 0 or not ss.GH_REPO.search(origin.strip()):
+    if code == 1 or (code == 0 and not origin.strip()):
+        return [f"{wt['path']} has no GitHub origin (remote.origin.url unset)"], {}
+    if code != 0:
+        return [f"cannot read remote.origin.url in {wt['path']}"], {}
+    if not ss.GH_REPO.search(origin.strip()):
         return [
-            f"{wt['path']} has no GitHub origin ({origin.strip() or 'remote.origin.url unset'})"
+            f"Set remote.origin.url in {wt['path']} to the repository's GitHub URL"
         ], {}
     prs = ss.open_prs(runner, origin)
     if prs is None:

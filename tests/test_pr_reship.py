@@ -236,6 +236,29 @@ def test_missing_base_ref_refuses(repo: dict) -> None:
     ]
 
 
+def test_reship_refusal_keeps_the_remote_private(repo: dict, tmp_path: Path) -> None:
+    marker = "made" + "-up-credential"
+    url = f"https://user:{marker}@example.invalid/o/r"
+    git(repo["main"], "remote", "set-url", "origin", url)
+    proc = _cli(repo, tmp_path, "--dry-run", trusted=str(REPO))
+    assert proc.returncode == 2
+    assert marker not in proc.stderr + proc.stdout
+    assert "example.invalid" not in proc.stderr + proc.stdout
+    assert "remote.origin.url" in proc.stderr
+
+
+def test_failed_origin_lookup_omits_git_output(repo: dict) -> None:
+    def runner(argv):
+        if argv[-1] == "remote.origin.url":
+            return 128, "private lookup output"
+        return runner_for(repo["prs"])(argv)
+
+    reasons, facts = pr_reship.check(str(repo["wt"]), repo["main"], runner=runner)
+    assert not facts and len(reasons) == 1
+    assert "cannot read remote.origin.url" in reasons[0]
+    assert "private lookup output" not in reasons[0]
+
+
 def test_missing_origin_is_named_not_blamed_on_github(repo: dict) -> None:
     git(repo["main"], "remote", "remove", "origin")
     assert check(repo) == [
