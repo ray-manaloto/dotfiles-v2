@@ -113,9 +113,10 @@ terminal to verify the continuation prompt and check for a plugin-hook failure.
 `--wait 45s` sets the turn/exit wait budget and the replacement verification budget
 (default 30 seconds each). Run the task again to retry pending sessions.
 
-For Herdr rolls, a profile that only selects a model or effort can be omitted on
-resume. Herdr skips a missing or invalid profile and leaves a session for manual
-resume if the profile also sets other options, such as a read-only sandbox.
+Herdr checks profiles in the foreground process's Codex home and passes that home
+to the replacement. It drops a profile that only selects a model or effort and
+keeps one that only sets other options, such as a read-only sandbox. Resume
+manually if the profile mixes both, is missing or invalid, or its home is unknown.
 
 ## Wiring
 

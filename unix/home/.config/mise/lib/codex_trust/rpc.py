@@ -313,6 +313,15 @@ class CodexAppServerClient:
         res = self._call_sequence([("hooks/list", {"cwds": [str(cwd)]})])[0]
         return res
 
+    def project_effort(self, cwd: Path) -> str | None:
+        """Return an effort set by a trusted project, which outranks user profiles."""
+        result = self._call_sequence([("config/read", {"cwd": str(cwd)})])[0]
+        key = "model_reasoning_effort"
+        effort = result["config"].get(key)
+        if effort is not None and result["origins"][key]["name"]["type"] == "project":
+            return effort
+        return None
+
     def config_batch_write(
         self,
         edits: Sequence[Mapping[str, Any]],

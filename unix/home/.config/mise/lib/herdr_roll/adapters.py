@@ -13,9 +13,9 @@ from typing import Any, ClassVar, Protocol
 from urllib.parse import quote
 
 import orjson
+import psutil
 
 from codex_trust.sessions import overrides_thread_model
-from codex_trust.trust import default_codex_home
 from herdr_roll.herdr import (
     is_bare_shell,
     open_file_paths,
@@ -534,12 +534,34 @@ class CodexAdapter(BaseAdapter):
         return next(iter(resolved)) if len(resolved) == 1 else None
 
     @staticmethod
-    def _keep_profile(name: str) -> bool:
+    def _session_home(pid: int | None) -> Path | None:
+        """Read the foreground process's home before the clean relaunch drops it."""
+        if not pid:
+            return None
+        try:
+            env = psutil.Process(pid).environ()
+        except (psutil.Error, OSError):
+            return None
+        if raw := env.get("CODEX_HOME"):
+            home = Path(raw)
+        elif raw := env.get("HOME"):
+            home = Path(raw) / ".codex"
+        else:
+            return None
+        return home if home.is_absolute() else None
+
+    @staticmethod
+    def _keep_profile(name: str, home: Path | None) -> bool:
         """Keep non-model settings without overriding the saved thread on resume."""
+        if home is None:
+            raise AdapterSkipError(
+                "skipped-unsupported",
+                "Cannot verify the foreground session's CODEX_HOME. Resume manually.",
+            )
         try:
             if not name or Path(name).name != name:
                 raise ValueError
-            profile = default_codex_home() / f"{name}.config.toml"
+            profile = home / f"{name}.config.toml"
             if not profile.is_file():
                 raise ValueError
             settings = tomllib.loads(profile.read_text(encoding="utf-8"))
@@ -560,7 +582,9 @@ class CodexAdapter(BaseAdapter):
             )
         return False
 
-    def codex_flags(self, raw_argv: Sequence[str], screen_text: str) -> list[str]:
+    def codex_flags(
+        self, raw_argv: Sequence[str], screen_text: str, *, home: Path | None = None
+    ) -> list[str]:
         """Keep launch options, letting Codex restore the thread's model and effort."""
         del screen_text
         unwrapped = unwrap_launchers(raw_argv)
@@ -604,7 +628,7 @@ class CodexAdapter(BaseAdapter):
                     continue
                 if overrides_thread_model(flag, val):
                     continue
-                if flag in {"-p", "--profile"} and not self._keep_profile(val):
+                if flag in {"-p", "--profile"} and not self._keep_profile(val, home):
                     continue
                 other.extend([flag, val])
                 continue
@@ -632,11 +656,12 @@ class CodexAdapter(BaseAdapter):
         screen_text: str,
     ) -> list[str]:
         del is_coordinator
-        flags = self.codex_flags(term.fg_argv or term.term_argv, screen_text)
+        home = self._session_home(term.fg_pid)
+        flags = self.codex_flags(term.fg_argv or term.term_argv, screen_text, home=home)
         cmd = ["codex", "--no-daemon", "resume", session_id, *flags]
         if prompt:
             cmd.append(prompt)
-        return cmd
+        return ["/usr/bin/env", f"CODEX_HOME={home}", *cmd] if home else cmd
 
     def verify_resumed(
         self,

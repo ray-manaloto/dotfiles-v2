@@ -2029,8 +2029,8 @@ def _load_doctor_checks():
     return repo_root, mod
 
 
-@pytest.mark.parametrize("batch", [False, True])
-def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
+@pytest.mark.parametrize("batch,project", [(False, False), (True, True), (False, True)])
+def test_codex_deep_launcher(tmp_path: Path, batch: bool, project: bool) -> None:
     import tomllib
 
     mise_dir = Path(__file__).resolve().parents[1] / "unix/home/.config/mise"
@@ -2048,6 +2048,17 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
         "import json, os, sys\n"
         "from pathlib import Path\n"
         "args = sys.argv[1:]\n"
+        "if args == ['app-server', '--stdio']:\n"
+        "    assert json.loads(input())['method'] == 'initialize'\n"
+        "    print(json.dumps(dict(id=1, result=dict(userAgent='codex/0.180.0'))), flush=True)\n"
+        "    assert json.loads(input())['method'] == 'initialized'\n"
+        "    req = json.loads(input())\n"
+        "    assert req['method'] == 'config/read' and req['params']['cwd'] == os.getcwd()\n"
+        f"    origin = {'project' if project else 'user'!r}\n"
+        "    cfg = dict(config=dict(model_reasoning_effort='high'), "
+        "origins=dict(model_reasoning_effort=dict(name=dict(type=origin))))\n"
+        "    print(json.dumps(dict(id=req['id'], result=cfg)))\n"
+        "    sys.exit(0)\n"
         "for installed in (Path(os.environ['CODEX_HOME']) / 'egm-deep').glob('*.toml'):\n"
         "    installed.write_text('# synced after launch')\n"
         "roles = {key: Path(json.loads(value)).read_text() for arg in args "
@@ -2066,10 +2077,14 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
             "usage_batch": str(batch).lower(),
         },
         cwd=tmp_path,
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
     )
+    if project and not batch:
+        assert run.returncode and "--batch" in run.stderr
+        return
+    run.check_returncode()
     args, roles = json.loads(run.stdout)
     expected = [
         "--no-daemon",
@@ -2095,7 +2110,7 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
             expected.extend(["-c", arg])
             assert roles[key] == (assets / value["config_file"]).read_text()
     if batch:
-        expected.append("exec")
+        expected.extend(["exec", "--effort", profile["model_reasoning_effort"]])
     assert args == [*expected, "--", "review"]
 
 

@@ -16,6 +16,7 @@ description = "Codex keeps the ten #971 plugin exclusions and declares top-level
 timeout = "30s"
 run = '''
 python3 -I -B - <<'PY'
+import hashlib
 import os
 import sys
 import tomllib
@@ -53,7 +54,11 @@ try:
                                   if k.endswith("@openai-curated-remote")}
     if not managed:
         sys.exit("Missing managed Codex settings")
-    if len(exclusions) != 10 or any(v.get("enabled") is not False for v in exclusions.values()):
+    # Pin the #971 selection without a second list. Hash the sorted IDs joined by LF.
+    selection = hashlib.sha256("\n".join(sorted(exclusions)).encode()).hexdigest()
+    if len(exclusions) != 10 or selection != "ec89a45ea730011332c0382698cab3871412eefeb569e669f7cd52e98a210b0b":
+        sys.exit("The common Codex merge must contain the ten remote plugin IDs from #971")
+    if any(v.get("enabled") is not False for v in exclusions.values()):
         sys.exit("The common Codex merge must disable the ten remote plugins from #971")
     if os.environ.get("CI") or os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo":
         sys.exit(0)
