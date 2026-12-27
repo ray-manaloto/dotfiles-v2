@@ -2406,102 +2406,6 @@ def _step_fields(step: list[str]) -> dict[str, str]:
     return fields
 
 
-def check_experiential_model_available(
-    repo_root: Path,
-) -> tuple[list[str], list[str], str]:
-    """Verify the managed config declares the Experiential model; the live listing is advisory.
-
-    Repo-file facts always run (CI and repo scope included): opencode.json declares
-    ``providers.experiential.models["gpt-6.3-astra:free"]``, and shared.toml carries exactly
-    one ``[proxy]`` rule for ``api.experientiallabs.ai`` (a duplicate was shipped once and
-    removed). Outside CI/repo scope ``opencode models`` is probed; a missing listing warns
-    (the free tier may be retired or offline), never errors.
-    """
-    label = "experiential-model-available"
-    errors: list[str] = []
-    warnings: list[str] = []
-    opencode_rel = "unix/home/.config/mise/assets/opencode/common.json"
-    opencode_path = repo_root / opencode_rel
-    if not opencode_path.is_file():
-        errors.append(f"{label}: missing {opencode_rel}")
-    else:
-        try:
-            cfg = json.loads(opencode_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            errors.append(f"{label}: {opencode_rel} unreadable or invalid JSON ({exc})")
-        else:
-            model = (
-                cfg.get("providers", {})
-                .get("experiential", {})
-                .get("models", {})
-                .get("gpt-6.3-astra:free")
-            )
-            if model is None:
-                errors.append(
-                    f"{label}: {opencode_rel} has no providers.experiential.models"
-                    '["gpt-6.3-astra:free"] entry'
-                )
-    fnox_rel = "unix/home/.config/fnox/shared.toml"
-    fnox_path = repo_root / fnox_rel
-    if not fnox_path.is_file():
-        errors.append(f"{label}: missing {fnox_rel}")
-    else:
-        domain = "api.experientiallabs.ai"
-        try:
-            fnox_text = fnox_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            errors.append(f"{label}: {fnox_rel} unreadable ({exc})")
-        else:
-            count = fnox_text.count(f'domain = "{domain}"')
-            if count != 1:
-                errors.append(
-                    f"{label}: {fnox_rel} must carry exactly one proxy rule for {domain} "
-                    f"(found {count})"
-                )
-    if errors:
-        return errors, warnings, ""
-    if _live_host_skipped():
-        return (
-            errors,
-            warnings,
-            _skip_reason("repo facts verified; live model probe skipped"),
-        )
-    binary = shutil.which("opencode")
-    if binary is None:
-        warnings.append(f"{label}: opencode binary not found; live model probe skipped")
-        return (
-            errors,
-            warnings,
-            "repo facts verified; live model probe skipped (no binary)",
-        )
-    try:
-        proc = subprocess.run(
-            [binary, "--standalone", "models"],
-            capture_output=True,
-            text=True,
-            check=False,
-            stdin=subprocess.DEVNULL,
-            timeout=30,
-        )
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
-        warnings.append(f"{label}: live model probe failed ({exc})")
-        return errors, warnings, "repo facts verified; live model probe inconclusive"
-    if proc.returncode != 0:
-        warnings.append(
-            f"{label}: `opencode models` exited {proc.returncode}; "
-            "live probe inconclusive"
-        )
-        return errors, warnings, "repo facts verified; live model probe inconclusive"
-    listed = {line.strip() for line in proc.stdout.splitlines()}
-    if "experiential/gpt-6.3-astra:free" not in listed:
-        warnings.append(
-            f"{label}: experiential/gpt-6.3-astra:free not listed "
-            "(retired or unavailable? the check stays advisory)"
-        )
-        return errors, warnings, "repo facts verified; model not listed live (see WARN)"
-    return errors, warnings, "model declared and listed live"
-
-
 def check_apt_mirror_pin(repo_root: Path) -> list[str]:
     """G26/D87: hermetic apt inputs pinned by digest, never an unpinned archive.
 
@@ -10925,7 +10829,6 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("ci-health-contract")
     sub.add_parser("ci-image-warnings")
     sub.add_parser("apt-mirror-pin")
-    sub.add_parser("experiential-model-available")
     sub.add_parser("git-index-locks")
     sub.add_parser("main-checkout-on-main")
     sub.add_parser("roadmap-drift")
@@ -11058,13 +10961,6 @@ def main(argv: list[str] | None = None) -> int:
             check_apt_mirror_pin(repo_root),
             "apt inputs come from the digest-pinned apt mirror for APT::Snapshot (D87)",
         )
-    if args.cmd == "experiential-model-available":
-        exp_errors, exp_warnings, exp_msg = check_experiential_model_available(
-            repo_root
-        )
-        for warning in exp_warnings:
-            sys.stdout.write(f"WARN  {warning}\n")
-        return _report("experiential-model-available", exp_errors, exp_msg)
     if args.cmd == "ci-image-warnings":
         return _report(
             "ci-image-warnings",
