@@ -176,6 +176,19 @@ if [[ -e /usr/local/bin/git-credential-manager || -e /usr/local/share/gcm-core ]
   exit 1
 fi
 # gcm-retire:end
+# Full bootstrap applies system files. Require the selected revision's helper
+# before retiring services or changing login files.
+co="${HOME}/dev/dotfiles-v2"
+export MISE_TRUSTED_CONFIG_PATHS="${co}:${HOME}/.config/mise"
+export MISE_LOCKED=1
+export MISE_YES=1
+helper=unix/home/.config/mise/assets/vm/sudoers.sh
+tracked="$(git -C "${co}" ls-tree --name-only HEAD -- "${helper}" </dev/null)"
+if [[ -z "${tracked}" || ! -f "${co}/${helper}" || -L "${co}/${helper}" ]]; then
+  echo "vm:up: the selected checkout must include the VM sudoers helper before applying system files" >&2
+  exit 1
+fi
+/bin/bash "${co}/${helper}" </dev/null
 if [[ -e /Library/LaunchDaemons/sh.brew.tailscale.plist ]]; then
   sudo /opt/homebrew/bin/brew services stop tailscale >/dev/null 2>&1 || true
   sudo launchctl bootout system/sh.brew.tailscale >/dev/null 2>&1 || true
@@ -198,11 +211,6 @@ if [[ -e "${HOME}/.config/mise" && ! -L "${HOME}/.config/mise" ]]; then
 fi
 touch "${HOME}/.zshenv" "${HOME}/.zprofile" "${HOME}/.zshrc" "${HOME}/.bash_profile" "${HOME}/.bashrc"
 export PATH="${HOME}/.local/share/mise/shims:${HOME}/.opencode/bin:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"
-co="${HOME}/dev/dotfiles-v2"
-export MISE_TRUSTED_CONFIG_PATHS="${co}:${HOME}/.config/mise"
-export MISE_LOCKED=1
-export MISE_YES=1
-/bin/bash "${co}/unix/home/.config/mise/assets/vm/sudoers.sh" </dev/null
 /usr/local/bin/mise -E macos,vm bootstrap \
   --from "${REPO_URL}" \
   --from-dir "${co}" \

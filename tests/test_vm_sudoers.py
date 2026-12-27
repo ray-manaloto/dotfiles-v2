@@ -212,23 +212,46 @@ def test_existing_lock_is_left_intact(tmp_path: Path) -> None:
     drop = _guest(tmp_path)
     lock = drop.with_suffix(".lock")
     lock.write_text("untouched")
-    assert _run(tmp_path).returncode != 0
+    result = _run(tmp_path)
+    assert result.returncode != 0 and "another install is running" in result.stderr
     assert not drop.exists() and lock.read_text() == "untouched"
+
+
+def test_interruption_during_staging_releases_lock_and_directory(
+    tmp_path: Path,
+) -> None:
+    drop = _guest(tmp_path)
+    # Deliver TERM as mktemp returns the newly allocated directory.
+    allocate = tmp_path / "allocate"
+    allocate.write_text(
+        '#!/bin/sh\nset -e\nmktemp "$@"\ntouch "$FIXTURE/allocated"\nkill -TERM "$PPID"\n'
+    )
+    allocate.chmod(0o755)
+    script = tmp_path / "assets/vm/sudoers.sh"
+    script.write_text(script.read_text().replace("mktemp -d", f'"{allocate}" -d'))
+    result = _run(tmp_path)
+    assert result.returncode != 0 and (tmp_path / "allocated").is_file()
+    assert not drop.exists() and not (tmp_path / "events").exists()
+    assert not list(drop.parent.glob(f"{drop.name}.*"))
 
 
 @pytest.mark.parametrize("name", ["admin-nopasswd", "dotfiles-v2-set-home"])
 @pytest.mark.parametrize("hardlink", [True, False])
-def test_does_not_follow_links(tmp_path: Path, name: str, hardlink: bool) -> None:
+@pytest.mark.parametrize("mode", [0o440, 0o640])
+def test_does_not_follow_links(
+    tmp_path: Path, name: str, hardlink: bool, mode: int
+) -> None:
     drop = _guest(tmp_path)
     link = drop.parent / name
     link.unlink(missing_ok=True)
     other = tmp_path / "other"
     other.write_text("untouched")
-    other.chmod(0o440)
+    other.chmod(mode)
     if hardlink:
         link.hardlink_to(other)
     else:
         link.symlink_to(other)
-    assert _run(tmp_path).returncode != 0
+    result = _run(tmp_path)
+    assert result.returncode != 0 and name in result.stderr
     assert link.samefile(other) and other.read_text() == "untouched"
-    assert other.stat().st_mode & 0o7777 == 0o440
+    assert other.stat().st_mode & 0o7777 == mode

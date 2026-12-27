@@ -71,8 +71,13 @@ check_policy() {
 	/usr/sbin/visudo -c >/dev/null 2>&1 || fail "visudo -c failed $1"
 }
 rollback=0
+work=
 cleanup() {
 	trap '' HUP INT TERM
+	if [[ -z $work ]]; then
+		rm -f "$lock"
+		return
+	fi
 	# The candidate disappears only when the atomic rename completed.
 	if ((rollback)) && [[ ! -e $work/new ]]; then
 		if [[ -f $work/previous ]]; then
@@ -87,10 +92,9 @@ cleanup() {
 	rm -f "$lock"
 }
 (set -C && : >"$lock") 2>/dev/null || fail "another install is running or needs recovery at $lock"
-trap 'rm -f "$lock"' EXIT
-work=$(mktemp -d "$drop.XXXXXXXX")
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+work=$(mktemp -d "$drop.XXXXXXXX")
 check_policy "before installation"
 printf '%s\n' "$2" >"$work/new"
 /usr/sbin/chown root:wheel "$work/new"

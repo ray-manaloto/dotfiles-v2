@@ -184,10 +184,13 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   a runner is live, because the doctors that run inside a sync would otherwise fail the sync that clears the lag). It warns when a target
   failed, when a target is held, or when a pending sync has no runner. `pr:land` prints the same lines before it triggers the next sync. It
   fails when the lock-step state directory exists but holds no successful all-target sync, and stays silent only where `sync:all` never ran (no state directory).
-- **Sudoers validation.** Inside the Tart guest, `vm:up` and `vm:sync` require noninteractive sudo. They correct
+- **Sudoers validation.** Inside the Tart guest, `vm:up` and `vm:sync` check sudoers before editing login profiles.
+  When a pinned revision predates the helper, `vm:sync` leaves system files alone. A missing tracked helper
+  stops the sync. Full `vm:up` requires a revision with the helper because it applies system files.
+  The helper requires noninteractive sudo and corrects
   [the image's 0640 mode](https://github.com/cirruslabs/macos-image-templates/issues/402) on `admin-nopasswd` to 0440
-  without rewriting it. They check the full policy with `visudo -c`, stage the declared HOME rule as root:wheel 0440
-  and check that file with `visudo -c -f` before renaming it to `/etc/sudoers.d/dotfiles-v2-set-home`. If the final
+  without rewriting it. It checks the full policy with `visudo -c`, stages the declared HOME rule as root:wheel 0440
+  and checks that file with `visudo -c -f` before renaming it to `/etc/sudoers.d/dotfiles-v2-set-home`. If the final
   policy check fails, the same privileged process restores the previous file or removes the new one, then checks again.
   Inspect `sudo -n visudo -c` in the guest on failure. If `/etc/sudoers.d/dotfiles-v2-set-home.lock` remains,
   check for an active writer and inspect the adjacent staging directory for a previous policy before recovery.

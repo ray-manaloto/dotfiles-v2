@@ -109,6 +109,22 @@ mise_floor_guard() {
 }
 mise_floor_guard /usr/local/bin/mise "${co}/unix/home/.config/mise/config.toml" vm:up
 # mise-floor-guard:end
+export MISE_TRUSTED_CONFIG_PATHS="${co}:${HOME}/.config/mise"
+export MISE_LOCKED=1
+export MISE_YES=1
+# Run before changing login files. A verified pin can predate this helper.
+# Only an absent tree entry skips it. A Git error or missing tracked file must fail.
+helper=unix/home/.config/mise/assets/vm/sudoers.sh
+tracked="$(git -C "${co}" ls-tree --name-only HEAD -- "${helper}" </dev/null)"
+if [[ -n "${tracked}" ]]; then
+  if [[ ! -f "${co}/${helper}" || -L "${co}/${helper}" ]]; then
+    echo "vm:sync: missing or unexpected tracked VM sudoers helper" >&2
+    exit 1
+  fi
+  /bin/bash "${co}/${helper}" </dev/null
+else
+  echo "vm:sync: selected revision has no sudoers helper, leaving system files alone" >&2
+fi
 if [[ -e "${HOME}/.config/mise" && ! -L "${HOME}/.config/mise" ]]; then
   rm -rf "${HOME}/.config/mise"
 fi
@@ -137,13 +153,9 @@ if [[ -e /usr/local/bin/git-credential-manager || -e /usr/local/share/gcm-core ]
   exit 1
 fi
 # gcm-retire:end
-export MISE_TRUSTED_CONFIG_PATHS="${HOME}/dev/dotfiles-v2:${HOME}/.config/mise"
-export MISE_LOCKED=1
-export MISE_YES=1
-/bin/bash "${co}/unix/home/.config/mise/assets/vm/sudoers.sh" </dev/null
 /usr/local/bin/mise -E macos,vm bootstrap \
   --from "${REPO_URL}" \
-  --from-dir "${HOME}/dev/dotfiles-v2" \
+  --from-dir "${co}" \
   --config-dir unix/home/.config/mise \
   --only dotfiles,tools,task \
   --force-dotfiles --yes
