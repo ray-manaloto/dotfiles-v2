@@ -953,6 +953,26 @@ def test_repeat_skips_only_if_no_work_is_pending(lk: Env, case: str) -> None:
         assert receipts[-1]["status"] == "ok" and receipts[-1]["sha"] == latest
 
 
+def _repeat_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, up_ran: bool):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    mod = _load_lockstep()
+    state = mod.state_dir()
+    sha = "a" * 40
+    target = {
+        "status": "ok",
+        "up_ran": up_ran,
+        "started_unix_ns": 10_250_000_000,
+        "finished_unix_ns": 12_750_000_000,
+    }
+    targets = dict.fromkeys(mod.TARGETS, target)
+    last = mod.make_receipt("run", sha, "main", "land", 10_100_000_000, targets, "slot")
+    last["finished_unix_ns"] = 12_800_000_000
+    for name in ("last.json", "last-success.json"):
+        mod.write_json(state / name, last)
+    path = state / "pending-recreate-mac.json"
+    return mod, path, sha
+
+
 @pytest.mark.parametrize(
     "updated,mtime,up_ran,covered",
     [
@@ -972,25 +992,31 @@ def test_repeat_requires_a_deferral_seen_by_the_container_target(
     up_ran: bool,
     covered: bool,
 ) -> None:
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    mod = _load_lockstep()
-    state = mod.state_dir()
-    sha = "a" * 40
-    target = {
-        "status": "ok",
-        "up_ran": up_ran,
-        "started_unix_ns": 10_250_000_000,
-        "finished_unix_ns": 12_750_000_000,
-    }
-    targets = dict.fromkeys(mod.TARGETS, target)
-    last = mod.make_receipt("run", sha, "main", "land", 10_100_000_000, targets, "slot")
-    last["finished_unix_ns"] = 12_800_000_000
-    for name in ("last.json", "last-success.json"):
-        mod.write_json(state / name, last)
-    path = state / "pending-recreate-mac.json"
+    mod, path, sha = _repeat_state(tmp_path, monkeypatch, up_ran)
     path.write_text(_deferral("mac", updated))
     os.utime(path, ns=(mtime, mtime))
     assert mod._covered_by_last_sync({"ref": "main", "sha": sha}, sha) is covered
+
+
+def test_repeat_refuses_a_marker_replaced_during_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod, path, sha = _repeat_state(tmp_path, monkeypatch, up_ran=True)
+    path.write_text(_deferral("mac", 10))
+    os.utime(path, ns=(10_500_000_000, 10_500_000_000))
+    # Another container:up replaces the marker after the receipt, still in second 12.
+    replacement = path.with_suffix(".tmp")
+    replacement.write_text(_deferral("mac", 12))
+    os.utime(replacement, ns=(12_900_000_000, 12_900_000_000))
+    read_json = mod.read_json
+
+    def replace_before_read(source: Path):
+        if source == path:
+            replacement.replace(path)
+        return read_json(source)
+
+    monkeypatch.setattr(mod, "read_json", replace_before_read)
+    assert not mod._covered_by_last_sync({"ref": "main", "sha": sha}, sha)
 
 
 @pytest.mark.parametrize("case", ["same", "newer", "held"])

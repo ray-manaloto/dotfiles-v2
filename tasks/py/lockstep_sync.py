@@ -391,29 +391,29 @@ def _deferrals_covered(state: Path, last: dict) -> bool:
     for name, key in PENDING_KEYS.items():
         path = state / f"pending-recreate-{key}.json"
         try:
-            info = path.lstat()
-            if not stat.S_ISREG(info.st_mode) or not (pending := read_json(path)):
+            if not stat.S_ISREG(path.lstat().st_mode) or not (data := read_json(path)):
                 return False
+            written = path.lstat().st_mtime_ns
             target = last["targets"][name]
             start = max(last["started_unix_ns"], target["started_unix_ns"])
             end = min(last["finished_unix_ns"], target["finished_unix_ns"])
-            since, updated = pending["since_unix"], pending["updated_unix"]
-            execs, ssh = pending["exec_sessions"], pending["ssh_logins"]
+            since, updated = data["since_unix"], data["updated_unix"]
+            execs, ssh = data["exec_sessions"], data["ssh_logins"]
         except FileNotFoundError:
             continue
-        except (OSError, KeyError, TypeError):
+        except (OSError, KeyError, TypeError, RecursionError):
             return False
-        # container:up preserves since_unix. File time catches rewrites in the same second.
+        # container:up preserves since_unix. Stat after reading to catch same-second rewrites.
         if (
             target.get("up_ran") is not True
-            or pending.get("key") != key
-            or not (isinstance(pending.get("image"), str) and pending["image"].strip())
+            or data.get("key") != key
+            or not (isinstance(data.get("image"), str) and data["image"].strip())
             or not all(type(n) is int for n in (start, end, since, updated, execs, ssh))
             or not 0 < since <= updated
             or min(execs, ssh) < 0
             or execs + ssh == 0
             or not start // 1_000_000_000 <= updated <= end // 1_000_000_000
-            or not start <= info.st_mtime_ns <= end
+            or not start <= written <= end
         ):
             return False
     return True
