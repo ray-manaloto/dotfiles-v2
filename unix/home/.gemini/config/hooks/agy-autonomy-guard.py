@@ -623,6 +623,9 @@ SHOWS_NAMES = set(
     ]
 )
 CLOSERS = {"}", "done", "esac", "fi"}
+GROUPS = {"{": "}", "if": "fi", "case": "esac"}
+GROUPS.update(dict.fromkeys(["for", "select", "until", "while"], "done"))
+LINKS = {"&&", "||", "|", "|&"}
 OPENERS = {"{", "!", "do", "elif", "else", "if", "then", "until", "while"}
 CONTROL = {"case", "for", "function", "if", "select", "until", "while"}
 # The options with which a reading program names a file that it writes.
@@ -1427,10 +1430,12 @@ class CommandCheck:
 
     def check(self, command: str, depth: int = 0, moves: bool = False) -> None:
         if depth == 0:
+            command = re.sub(r"(?:(?<=[\s=:<>(;|&])|^)~-(?![\w-])", "$OLDPWD", command)
+            command = re.sub(r"(?:(?<=[\s=:<>(;|&])|^)~\+(?![\w+])", "$PWD", command)
             self.command = command
             # Without one of these the folder before does not matter: `$OLDPWD`, `cd -`, `popd`.
             self.looks_back = bool(
-                re.search(r"OLDPWD|popd|(?<![\w/.-])-(?![\w-])", command)
+                re.search(r"OLDPWD|popd|pushd|(?<![\w/.-])-(?![\w-])", command)
             )
             self.whole = self.lx._squash(command)
         if depth > MAX_DEPTH:
@@ -1482,7 +1487,7 @@ class CommandCheck:
                 gaps[id(item)], gap = gap, ""
             elif set(item) <= set(";&|()\n"):
                 gap += item
-        shells: list[tuple[Any, ...]] = []
+        shells: list[tuple[Any, ...]] = []  # an empty one stands for an open `case`
         checked: set[int] = set()
         listed = printed = ""
         control = False
@@ -1492,15 +1497,16 @@ class CommandCheck:
             if argv and argv[0].text in CLOSERS:
                 fed += targets
         # The whole separator: `sep` is only the bracket of `| (`.
-        fronts = [gaps[id([*a, *t][0])].strip("()\n") for a, t, _ in commands]
-        apart = self._apart(commands, fronts)
+        between = [gaps[id([*a, *t][0])] for a, t, _ in commands]
+        fronts = [gap.strip("()\n") for gap in between]
+        apart = self._apart(commands, between, fronts)
         for n, (argv, targets, sep) in enumerate(commands):
             # In order: a substitution runs after the `cd` and the assignments in front of it.
             for w in [*argv, *targets]:
                 for c in gaps[id(w)]:
                     if c == "(":
                         shells.append(self._place())
-                    elif c == ")" and shells:  # a `cd` in a subshell ends with it
+                    elif c == ")" and shells and shells[-1]:  # ends a `cd` in it
                         self.here, self.before, self.others, self.pending = shells.pop()
                 checked.add(id(w))
                 for sub in w.subs:
@@ -1516,6 +1522,10 @@ class CommandCheck:
                 listed = listed or printed  # a group hands on what its commands print
             printed = listed or printed
             control = control or bool(argv and argv[0].text in CONTROL)
+            if "case" in self._leading(argv):
+                shells.append(())
+            elif argv and argv[0].text == "esac" and shells and not shells[-1]:
+                shells.pop()
             if fronts[n] not in ("&&", "|", "|&"):
                 self._may_be(self.pending)
                 self.pending = []
@@ -1529,24 +1539,47 @@ class CommandCheck:
                     self.check(sub, depth + 1)
 
     @staticmethod
-    def _apart(commands: list[Any], fronts: list[str]) -> set[int]:
+    def _leading(argv: list[Any]) -> list[str]:
+        """The keywords in front of the command, and its first word."""
+        count = 0
+        while count < len(argv) and argv[count].text in OPENERS:
+            count += 1
+        return [w.text for w in argv[: count + 1]]
+
+    @staticmethod
+    def _apart(commands: list[Any], gaps: list[str], fronts: list[str]) -> set[int]:
         """The commands whose `cd` may leave the shell where it was, although what follows them runs."""
         out: set[int] = set()
-        braces = start = 0
+        braces = 0
+        # The end word of each open group, and where the current list of commands in it began.
+        lists: list[tuple[str, int]] = [("", 0)]
         for n, (argv, _, _) in enumerate(commands):
-            front = fronts[n]
-            if front not in ("&&", "||", "|", "|&"):
-                if front == "&":  # the whole list in front of it ran in the background
+            front, words = fronts[n], [w.text for w in argv]
+            for op in re.findall(r"[()\n]|&&|\|[|&]?|;+|&", gaps[n]):
+                end, start = lists[-1]
+                if op == "(":
+                    lists.append((")", n))
+                elif op == ")" and end == ")":
+                    lists.pop()
+                elif op == "&":  # the whole list in front of it ran in the background
                     out.update(range(start, n))
-                start = n
-            braces += sum(w.text == "{" for w in argv)
-            negated = [w.text for w in argv[:1]] == ["!"]
-            if braces or negated or front in ("|", "|&", "||"):
+                    lists[-1] = end, n
+                elif op[0] == ";" or (op == "\n" and front not in LINKS):
+                    lists[-1] = end, n
+            for word in CommandCheck._leading(argv):
+                if word in GROUPS:
+                    lists.append((GROUPS[word], n))
+            if words[:1] == ["function"] and "{" in words:
+                lists.append(("}", n))
+            braces += words.count("{")
+            if braces or words[:1] == ["!"] or front in ("|", "|&", "||"):
                 out.add(n)
             if front in ("|", "|&"):
                 out.add(n - 1)
-            if braces and argv and argv[0].text == "}":
-                braces -= 1
+            if words and words[0] in CLOSERS and words[0] == lists[-1][0]:
+                lists.pop()
+            if words[:1] == ["}"]:
+                braces = max(braces - 1, 0)
         return out
 
     def _at(self) -> tuple[str, str]:
@@ -1595,12 +1628,19 @@ class CommandCheck:
             seen += self.dirs
         self.dirs = list(dict.fromkeys(seen))
         self.others, self.pending = places[:-1], pending
+        first = argv[0].text if argv else ""
+        if first == "popd" or (first == "pushd" and len(argv) == 1):
+            # Back to any folder of the command, or nowhere when the stack is empty.
+            self.others = ends[:-1]
+            self._may_be([*places, *[(folder, "") for folder in dirs]])
+            return
         if ends == places and not also:
             return
         self.others = []
         self._may_be([*also, *ends[:-1]])
         exist = all(os.path.isdir(here or "/nonexistent") for here, _ in ends)
-        if not (sure and exist and len(argv) < 3 and not targets):
+        redirected = any(t.text != "/dev/null" for t in targets)  # it can fail
+        if not (sure and exist and len(argv) < 3 and not redirected):
             self.pending = [*self.pending, *places]
 
     def _simple(
@@ -1718,13 +1758,14 @@ class CommandCheck:
     # -- pieces --
 
     def _names_stay(self, names: list[str], words: list[Any]) -> None:
-        """`find` in a folder with secret files: only when nothing on the command line could use the names."""
-        if not {"find", "fd", "fdfind"} & set(names):
-            return
+        """`find` in a folder with secret files, or `ls *.age`: only when nothing on the command line could use the names."""
+        finds = bool({"find", "fd", "fdfind"} & set(names))
         folders = [v for w in words[1:] for v in self._values(w) if v[:1] != "-"]
         for folder in folders:
             for path in _resolve(folder, [self.here] if self.here else []):
-                why = _exposes(path, False)
+                if not finds and not re.search(r"[*?\[]", path):
+                    continue
+                why = _exposes(path if finds else os.path.dirname(path), False)
                 if why and not self._only_shows(self.command):
                     raise Refuse(f"{folder!r} {why}, and the command can use the names")
 
@@ -2214,7 +2255,12 @@ class CommandCheck:
         for k in range(1, last):  # `env PATH=...`, the options of the wrappers
             acts.setdefault(k, NAMES if NAME_VALUE.match(texts[k]) else READS)
         chdirs = self._chdirs(names, words, at)
-        if "popd" in programs or (programs & {"cd", "pushd"} and "-" in texts[1:]):
+        swaps = "pushd" in programs and not plain
+        if (
+            swaps
+            or "popd" in programs
+            or (programs & {"cd", "pushd"} and "-" in texts[1:])
+        ):
             self.here, self.before = self.before, self.here
         elif programs & {"cd", "pushd"}:
             self._enter(words[plain[0]] if plain else None)
@@ -2296,7 +2342,7 @@ class CommandCheck:
             ):
                 return
             if "f" in old:
-                k = last + 2 + old.split("f")[0].count("b")
+                k = last + 2 + len(re.findall("[bCgHKLNTVX]", old.split("f")[0]))
                 if k < len(texts):
                     acts[k] = STORES
         if name == "git" and self._git_command(names) == "config":
@@ -2813,8 +2859,11 @@ class CommandCheck:
             text = rest[k]
             if text in MISE_VALUE_FLAGS:
                 k += 1
-            elif text in ("watch", "w"):
-                return rest[k:]
+            elif text in (
+                "watch",
+                "w",
+            ):  # every launcher task has a colon; `-w '**'` is no task
+                return [t for t in rest[k:] if ":" in t]
             elif text in ("t", "task", "tasks"):
                 info = True  # without `run` it only describes the task
             elif text in ("run", "r"):
@@ -2848,6 +2897,7 @@ class CommandCheck:
                     for w in words[k + 1 :]:  # `mise run $T` with a known value
                         if w.text in tasks and w.dynamic:
                             tasks += self._values(w)
+                    tasks = [part for t in tasks for part in _braces(t)]
                     managed = [
                         name
                         for name in sorted(LAUNCHER_TASKS)
@@ -2902,7 +2952,7 @@ class CommandCheck:
             elif name in shells:
                 self._shell(rest, targets, piped or "xargs" in names[:k], line, depth)
             elif name in (".", "source") and k in at:
-                self._script_input(rest, targets, piped, line, depth)
+                self._script_input(rest, targets, piped, line, depth, moves=True)
             elif name in self.lx.STRING_RUNNERS or name in ("parallel", "at", "batch"):
                 for w in rest:
                     if re.search(r"\s", w.text):
@@ -3001,11 +3051,17 @@ class CommandCheck:
         return name in ("at", "batch")
 
     def _script_input(
-        self, rest: list[Any], targets: list[Any], fed: bool, line: str, depth: int
+        self,
+        rest: list[Any],
+        targets: list[Any],
+        fed: bool,
+        line: str,
+        depth: int,
+        moves: bool = False,
     ) -> None:
         """A script from a here-document, a here-string, a pipe or `<(...)`."""
         for t in targets:
-            self.check(t.text, depth + 1)
+            self.check(t.text, depth + 1, moves=moves)
         fed = fed or any(w.subs and "/dev/fd/X" in w.text for w in [*rest, *targets])
         if fed and self.risky(line):
             raise Refuse(

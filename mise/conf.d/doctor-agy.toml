@@ -225,10 +225,9 @@ test "$(verdict grep_search SearchPath '~/.config/fnox')" = deny
 test "$(verdict write_to_file TargetFile '~/.gemini/config/hooks.json')" = deny
 test "$(verdict run_command CommandLine 'git status')" = allow
 "$py" -I -B -c '
-import re, runpy
+import runpy
 tasks = runpy.run_path("unix/home/.local/bin/dotfiles-sanctioned")["TASKS"]
-source = open("unix/home/.gemini/config/hooks/agy-autonomy-guard.py").read()
-listed = set(re.findall(r"\"(.+?)\"", source.split("\nLAUNCHER_TASKS = ")[1].split(")")[0]))
+listed = runpy.run_path("unix/home/.gemini/config/hooks/agy-autonomy-guard.py")["LAUNCHER_TASKS"]
 if tasks != listed:
     raise SystemExit("agy-autonomy-guard: LAUNCHER_TASKS differs from TASKS of dotfiles-sanctioned: %s" % sorted(tasks ^ listed))
 '
