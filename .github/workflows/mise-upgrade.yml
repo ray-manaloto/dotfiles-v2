@@ -394,13 +394,14 @@ jobs:
           # A policy hold is normal. A failed read must also fail the job so the report sees it.
           hold() { echo "hold: $1"; exit "${2:-0}"; }
           # --app switches gh to indexed search, which may not see a PR opened by this run yet.
-          # Use the live branch list and verify the App on the returned PR instead.
+          # --head also matches forks. Reject a full page before counting only same-repo PRs.
           apt_pr=(
-            gh pr list --state open --head mise/upgrade-apt --base main --limit 2
+            gh pr list --state open --head mise/upgrade-apt --base main --limit 100
               --json 'number,headRefName,headRefOid,author,isCrossRepository,isDraft,baseRefName,changedFiles'
-              --jq 'if type != "array" or length > 1 then error("ambiguous apt pull request list") else .[] end
-                    | select(.isCrossRepository == false and .isDraft == false and .baseRefName == "main")
-                    | select(.author.login == env.APP_LOGIN and .headRefName == "mise/upgrade-apt")
+              --jq 'if type != "array" or length >= 100 then error("incomplete apt pull request list") else . end
+                    | map(select(.isCrossRepository == false and .baseRefName == "main" and .headRefName == "mise/upgrade-apt"))
+                    | if length > 1 then error("ambiguous apt pull request list") else .[] end
+                    | select(.isDraft == false and .author.login == env.APP_LOGIN)
                     | select((.number | type) == "number" and (.changedFiles | type) == "number")
                     | [.number, .headRefOid, .changedFiles] | @tsv'
           )

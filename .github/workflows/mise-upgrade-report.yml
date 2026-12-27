@@ -86,7 +86,7 @@ jobs:
                     | ($mirror | map(.name) | sort) as $names
                     | if .conclusion == "cancelled" and .jobs == [] then "skip"
                       elif $gate != null and ($gate | complete | not) then "unknown"
-                      elif ($gate.conclusion | IN("failure", "timed_out", "cancelled")) then $gate | report
+                      elif $gate != null and ($gate.conclusion | IN("success", "skipped") | not) then $gate | report
                       elif ($upgrade | complete | not) or any($apt[]; complete | not) then "unknown"
                       elif ($digest | length) != 1 or
                           ($names != ["Publish the apt mirror"] and

@@ -558,12 +558,14 @@ gh() {
         "pr list")
             if [[ -n "$SEARCH_LAG" && "$*" == *" --app "* ]]; then
                 echo '[]' | jq -r "${!#}"
-            elif [[ -f "$RUNNER_TEMP/listed" ]]; then
-                jq -r "${!#}" "$RUNNER_TEMP/after"
-            else
-                touch "$RUNNER_TEMP/listed"
-                jq -r "${!#}" "$RUNNER_TEMP/before"
-            fi ;;
+                return
+            fi
+            local response=before
+            if [[ -f "$RUNNER_TEMP/listed" ]]; then response=after; fi
+            touch "$RUNNER_TEMP/listed"
+            # gh limits results before it runs the client's jq filter.
+            [[ "$*" =~ --limit[[:space:]]+([0-9]+) ]] || return 2
+            jq -r ".[:${BASH_REMATCH[1]}] | (${!#})" "$RUNNER_TEMP/$response" ;;
         "api repos/example/project/compare/main...$HEAD")
             cat "$RUNNER_TEMP/compare" ;;
         *) exit 2 ;;
@@ -666,12 +668,29 @@ def test_apt_capture_checks_the_whole_pr_before_emitting_a_ref(
         assert "hold:" in run.stdout + run.stderr
 
 
-@pytest.mark.parametrize("count", [0, 1, 2])
+@pytest.mark.parametrize(
+    ("forks", "count", "expected"),
+    [
+        (0, 0, "hold"),
+        (0, 1, "capture"),
+        (0, 2, "error"),
+        (1, 1, "capture"),
+        (2, 1, "capture"),
+        (2, 0, "hold"),
+        (98, 1, "capture"),
+        (99, 1, "error"),
+        (100, 1, "error"),
+    ],
+)
 def test_apt_capture_needs_a_unique_live_pr_even_before_search_indexes_it(
-    tmp_path, count
+    tmp_path, forks, count, expected
 ):
+    other_prs = [
+        dict(_APT_PR, number=10 + i, isCrossRepository=True, author={"login": "other"})
+        for i in range(forks)
+    ]
     for file in ("before", "after"):
-        (tmp_path / file).write_text(json.dumps([_APT_PR] * count))
+        (tmp_path / file).write_text(json.dumps(other_prs + [_APT_PR] * count))
     (tmp_path / "compare").write_text(
         json.dumps({"commits": [{"sha": _HEAD}], "files": [_SNAPSHOT]})
     )
@@ -685,8 +704,10 @@ def test_apt_capture_needs_a_unique_live_pr_even_before_search_indexes_it(
         HEAD=_HEAD,
         SEARCH_LAG="1",
     )
-    assert run.returncode == (1 if count > 1 else 0)
-    assert (tmp_path / "output").read_text() == (f"ref={_HEAD}\n" if count == 1 else "")
+    assert run.returncode == (1 if expected == "error" else 0), run.stderr
+    assert (tmp_path / "output").read_text() == (
+        f"ref={_HEAD}\n" if expected == "capture" else ""
+    )
 
 
 _REPORT = r"""
@@ -747,6 +768,9 @@ def _jobs(tmp_path, number, results):
         (_INTERRUPTED | {_ARM: "failure"}, _ARM),
         (_IDLE | {_UPGRADE: "skipped", "Cadence": "timed_out"}, "Cadence"),
         (_IDLE | {_UPGRADE: "skipped", "Cadence": "cancelled"}, "Cadence"),
+        (_IDLE | {_UPGRADE: "skipped", "Cadence": "action_required"}, "Cadence"),
+        (_IDLE | {_UPGRADE: "skipped", "Cadence": "skipped"}, "previous"),
+        (_IDLE | {"Cadence": "success"}, "closed"),
         (_IDLE | {_UPGRADE: "skipped"}, "previous"),
         (_IDLE | {_UPGRADE: "cancelled"}, "previous"),
         (_IDLE, "closed"),
