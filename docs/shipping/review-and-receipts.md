@@ -187,6 +187,17 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         The `verification-altitude-reviewer` agent (Stage 1, read-only) is the owner of this item: its findings
         must be addressed or explained, a deletion outside a staged reduction series is refused, and the Tier A
         set of the project's reduction plan is never dropped.
+      **Reuse (`reuse`, required).** One answer about new code and about mise. `{"result": "nothing-new"}` is the whole
+        answer when the change adds or grows no script, wrapper, shim or hook and uses mise and the jdx tools as before.
+        Otherwise `"result": "new-code"` with three short answers: `needed` (why it cannot go away, and why no doctor check,
+        hk step, hk builtin or existing tool can do it), `shared` (the library functions that exist already, and where the
+        shared part lives: shipkit, until its move the Python library) and `tools` (`documented`, or the link to the
+        documentation and the reason). The reviewer compares the answer with the diff. Nobody has to approve it.
+        A report without `reuse` is refused, except on a branch whose first commit is older than the item
+        (`STAGE1_REUSE_SINCE` in the guard): there `--record` only prints a warning, so no open pull request stops.
+        The pre-push step `script-reuse` (from hk-config) checks what can be counted against main: no new script of more
+        than 25 code lines without a library file, no second copy of a library function, no block of six or more lines
+        copied from another file. A good reason goes into a `Reuse-Justification: <reason>` commit trailer.
 
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
 --summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a

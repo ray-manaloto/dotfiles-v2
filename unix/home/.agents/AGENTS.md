@@ -123,7 +123,9 @@ hosts, Linux containers, and macOS VMs.
   predicted; read `mise run env:quota` live.
 - **Reuse before you build; declare services in mise:** Before writing a
   script, service, or scheduled job, use an existing tool, library, SDK, or CLI
-  that already does it. Declare background services and timers in mise
+  that already does it, and put what several scripts need into the library (shipkit; until its move, the Python library).
+  Use mise and the jdx tools the documented way, or give the link and the reason (D410-D412; Stage 1 item `reuse`).
+  Declare background services and timers in mise
   (`[bootstrap.services]`, `[bootstrap.linux.systemd.units]`,
   `[bootstrap.macos.launchd.agents]`) or pitchfork (`boot_start`, `cron`), never
   as hand-written units, plists, or crontabs (see dotfiles-v2
