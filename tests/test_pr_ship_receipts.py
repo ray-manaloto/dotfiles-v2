@@ -872,7 +872,12 @@ def test_focused_gates_run_the_fitting_tests_and_never_the_full_receipt(
     (tools / "hk").chmod(0o755)
     (tools / "uv").write_text(
         '#!/bin/sh\ntest -z "$DOTFILES_PYTEST_BASIS$DOTFILES_GATE_FULL" || exit 9\n'
-        'echo "$*" >> "$SUITE_LOG"\nexit "${UV_RC:-0}"\n'
+        'echo "$*" >> "$SUITE_LOG"\n'
+        'case " $* " in\n'
+        '  *" -m macos_host --collect-only "*) echo tests/test_two.py::test_mac ;;\n'
+        '  *" -m macos_host "*) for last; do :; done\n'
+        '    echo "<testsuite><testcase name=\'test_mac\'>$MAC_CASE</testcase></testsuite>" > "$last" ;;\n'
+        'esac\nexit "${UV_RC:-0}"\n'
     )
     fitting, other = "tests/test_one.py", "tests/test_two.py"
     for name in (*scope.GUEST, scope.CI_PROOF, fitting, other):
@@ -913,6 +918,27 @@ def test_focused_gates_run_the_fitting_tests_and_never_the_full_receipt(
     env["DOTFILES_PR_BASE"] = "wt/other"
     assert call("check") != 0
     env.pop("DOTFILES_PR_BASE")
+
+    # CI has no Mac: there a focused run also owes the Mac-only tests, and their failure leaves no receipt.
+    script = ROOT / "tasks/py/local_gate_receipt.py"
+    as_mac = (
+        "import runpy, sys; sys.platform = 'darwin'; "
+        f"sys.argv = [{str(script)!r}, 'run']; runpy.run_path(sys.argv[0], run_name='__main__')"
+    )
+    for case, ok in (("<failure/>", False), ("", True)):
+        for path in focused:
+            path.unlink(missing_ok=True)
+        mac = subprocess.run(
+            ["python3", "-I", "-B", "-c", as_mac],
+            cwd=repo.work,
+            env={**env, "MAC_CASE": case},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert (mac.returncode == 0) == ok, mac.stderr
+        assert focused[0].exists() == ok
+    assert "macos_host leg: 1 tests" in mac.stdout
 
     # A pass of the focused tests never answers for the whole suite.
     assert call("suite") == 0

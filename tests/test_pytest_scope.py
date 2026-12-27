@@ -17,6 +17,7 @@ class Repo:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.git("init", "-q", "-b", "wt/demo")
+        self.git("config", "color.ui", "always")
         files = dict.fromkeys(scope.GUEST, "")
         files |= {
             scope.CI_PROOF: "",

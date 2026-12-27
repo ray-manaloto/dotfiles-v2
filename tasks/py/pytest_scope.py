@@ -102,7 +102,8 @@ def select(root: Path, head: str, basis: str) -> list[str]:
     }
     if missing := sorted(GUEST - modules):
         raise FullRun(f"{', '.join(missing)} must always run here but does not exist")
-    grep = ["grep", "-z", "-l", "-F", "-w", "-f", "-", head, "--", "tests"]
+    flags = ["--no-color", "-z", "-l", "-F", "-w", "-f", "-"]
+    grep = ["grep", *flags, head, "--", "tests"]
     names = "\n".join(sorted(phrases(changed))) + "\n"
     # git grep exits 1 when nothing matches.
     hits = git(root, *grep, stdin=names, ok=(0, 1)).split("\0")

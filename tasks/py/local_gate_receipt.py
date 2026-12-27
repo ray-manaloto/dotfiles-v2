@@ -489,6 +489,9 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
         if focus:
             env[pytest_scope().BASIS_ENV] = focus.split()[1]
         with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
+            if focus:
+                # CI is Linux only, so a Mac still owes every test that names its platform.
+                run_macos_host_tests(env, repo_root, Path(tmp))
             junit = Path(tmp) / "hk.xml"
             subprocess.run(
                 ["hk", "check", "--all", "--junit-xml", str(junit)],

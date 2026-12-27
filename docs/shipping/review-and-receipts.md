@@ -224,7 +224,8 @@ run only the tests that fit the change (#1179). `tasks/py/pytest_scope.py` picks
   `test_agentsview_ops` (zsh and gio), `test_offload` (container branch) and `test_task_scripts_bash32` (this machine's bash).
 
 The gate prints the list. When no module names a changed file it says so and still runs the five; it never treats that
-as "all tests" or as a pass without tests. hk's other steps, the repo doctor and the `macos_host` leg run as before.
+as "all tests" or as a pass without tests. hk's other steps and the repo doctor run as before.
+A Mac also runs its `macos_host` tests, with `--local` and in the VM too, because GitHub tests only on Linux.
 
 The gate prints the reason and runs the **full suite** instead when GitHub does not cover the commit: the target branch
 or the commit has no `tasks/py/ci_test_proof.py` yet, the branch changes that file or `ci.yml`, CI can skip the tests of a
