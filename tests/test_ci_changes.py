@@ -656,9 +656,37 @@ def test_queue_reuse_requires_both_jobs_on_the_successful_commit(tmp_path):
         assert not verified(dict(run, jobs=[dict(lint, conclusion=result), bootstrap]))
 
 
-def test_required_lint_step_rejects_one_unsuccessful_shard(tmp_path):
+def test_checkout_binds_the_actual_commit_run_and_attempt(tmp_path):
+    git, _ = _init_repo(tmp_path)
+    git("commit", "-qm", "test", "--allow-empty")
+    head = git("rev-parse", "HEAD")
+    steps = yaml.safe_load(WORKFLOW)["jobs"]["pytest"]["steps"]
+    script = next(s["run"] for s in steps if s.get("id") == "tested")
+    output = tmp_path / "output"
+
+    def verify(expected):
+        return subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", script],
+            cwd=tmp_path,
+            env={
+                "PATH": os.environ["PATH"],
+                "EXPECTED_SHA": expected,
+                "GITHUB_RUN_ID": "42",
+                "GITHUB_RUN_ATTEMPT": "2",
+                "GITHUB_OUTPUT": str(output),
+            },
+            capture_output=True,
+        ).returncode
+
+    assert verify("a" * 40) != 0
+    assert not output.exists()
+    assert verify(head) == 0
+    assert output.read_text() == f"proof={head}-42-2\n"
+
+
+def test_required_lint_step_rejects_an_unsuccessful_matrix(tmp_path):
     script = _workflow_step_run("Require lint and every shard to succeed")
-    jobs = ["changes", "lint-and-gates", "pytest-1", "pytest-2", "pytest-3", "pytest-4"]
+    jobs = ["changes", "lint-and-gates", "pytest"]
     results = {name: {"result": "success"} for name in jobs}
 
     def run():
@@ -671,9 +699,9 @@ def test_required_lint_step_rejects_one_unsuccessful_shard(tmp_path):
 
     assert run() == 0
     for status in ("failure", "skipped", "cancelled"):
-        results["pytest-3"]["result"] = status
+        results["pytest"]["result"] = status
         assert run() != 0
-    del results["pytest-3"]
+    del results["pytest"]
     assert run() != 0
 
 

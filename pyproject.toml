@@ -21,7 +21,6 @@ dev = [
   { include-group = "lint" },
   { include-group = "test" },
 ]
-ci = ["pytest-split>=0.11.0"]
 lint = [
   "datamodel-code-generator[ruff]>=0.115.0",
   "ruff>=0.17.8",
