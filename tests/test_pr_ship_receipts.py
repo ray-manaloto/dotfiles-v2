@@ -911,7 +911,9 @@ def test_focused_gates_run_the_fitting_tests_and_never_the_full_receipt(
     assert not any(path.exists() for path in full)
 
     assert call("run") == 0 and call("check") == 0
-    assert len(count.read_text().splitlines()) == 1
+    # On a real Mac the Mac-only leg calls pytest too.
+    runs = [x for x in count.read_text().splitlines() if "-m macos_host" not in x]
+    assert len(runs) == 1
     task, main = "refs/heads/wt/demo", "refs/heads/main"
     assert call("push", f"{task} {head} {task} {'0' * 40}\n") == 0
     assert call("push", f"{task} {head} {main} {'0' * 40}\n") != 0
