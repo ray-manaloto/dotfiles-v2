@@ -1664,6 +1664,7 @@ def test_maintenance_daily_scheduled_applies_all_leaves(tmp_path: Path) -> None:
         "run host:lock-reap"
     ]
     assert "run gh:login-check" in lines
+    assert "run codex:remote-plugins-check --scheduled" in lines
     record = json.loads(
         (home / ".local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl")
         .read_text(encoding="utf-8")
@@ -1706,6 +1707,7 @@ def test_maintenance_daily_records_a_failed_leaf_and_runs_the_rest(
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run agentsview:maintenance --scheduled" in lines
     assert "run gh:login-check" in lines
+    assert "run codex:remote-plugins-check --scheduled" in lines
     record = json.loads(
         (home / ".local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl")
         .read_text(encoding="utf-8")
@@ -1741,4 +1743,82 @@ def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
     assert [line for line in lines if "host:lock-reap" in line] == [
         "run host:lock-reap --check"
     ]
+    assert "run codex:remote-plugins-check --dry-run" in lines
     assert not any("--apply" in line for line in lines), lines
+
+
+def test_codex_remote_plugins_check_runs_host_then_containers_sequentially(
+    tmp_path: Path,
+) -> None:
+    """Scheduled remote check runs on host first, then running dotfiles-v2/proj-* containers one by one."""
+    bin_stub = tmp_path / "bin"
+    bin_stub.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    order_log = tmp_path / "order.log"
+
+    _make_stub(bin_stub, "uname", "echo Darwin")
+    _make_stub(bin_stub, "sysctl", "echo 0")
+    _make_stub(
+        bin_stub,
+        "docker",
+        'if [ -n "${DOCKER_HOST:-}" ]; then echo "ambient DOCKER_HOST leaked" >&2; exit 9; fi\n'
+        'if [ "$1" = "--context" ] && [ "$2" = "desktop-linux" ]; then shift 2; fi\n'
+        'if [ "$1" = "ps" ]; then\n'
+        '  printf "proj-beta\\npc-hub-caddy\\ndotfiles-v2\\nproj-alpha\\n"\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = "exec" ]; then\n'
+        f'  printf "docker:%s\\n" "$*" >> "{order_log}"\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 0",
+    )
+    _make_stub(
+        bin_stub,
+        "python3",
+        f'printf "host:%s timeout=%s\\n" "$*" "${{DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S:-}}" >> "{order_log}"\n'
+        "exit 0",
+    )
+
+    base_env = {
+        "HOME": str(home),
+        "PATH": f"{bin_stub}:/usr/bin:/bin",
+        "DOCKER_HOST": "ssh://should-be-cleared",
+    }
+
+    dry = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "codex" / "remote-plugins-check")],
+        env={**base_env, "usage_dry_run": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dry.returncode == 0, dry.stdout + dry.stderr
+    assert "DRY-RUN: would run full remote Codex plugin check on mac" in dry.stdout
+    assert "container dotfiles-v2" in dry.stdout
+    assert "container proj-alpha" in dry.stdout
+    assert "pc-hub-caddy" not in dry.stdout
+    assert not order_log.exists()
+
+    live = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "codex" / "remote-plugins-check")],
+        env={**base_env, "usage_scheduled": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert live.returncode == 0, live.stdout + live.stderr
+    entries = order_log.read_text(encoding="utf-8").splitlines()
+    assert len(entries) == 4, entries
+    assert entries[0].startswith("host:") and "--force-remote" in entries[0]
+    assert "timeout=2400" in entries[0]
+    assert [e.split()[3] for e in entries[1:]] == [
+        "dotfiles-v2",
+        "proj-alpha",
+        "proj-beta",
+    ], entries
+    assert all(
+        "DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S=2400" in e and "--force-remote" in e
+        for e in entries[1:]
+    ), entries

@@ -3302,7 +3302,7 @@ def test_reviewer_plugins_headless_checks_plugin_drift_only(
         "repowise_repos",
         lambda *_args: pytest.fail("headless doctor probed Repowise repos"),
     )
-    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), {}))
+    monkeypatch.setattr(lib, "codex_state", lambda _exe, **_kw: (set(), set(), {}))
     errs, _ = doc_mod.check_reviewer_plugins(root)
     assert "reviewer-plugins: codex marketplace missing: planning-with-files" in errs
     assert (
@@ -3510,7 +3510,7 @@ def test_reviewer_plugin_gates_match_in_sync_and_check(
     if container:
         monkeypatch.setenv("container", container)
     monkeypatch.setattr(lib, "_bin", lambda name, _h: name if name == "codex" else None)
-    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), {}))
+    monkeypatch.setattr(lib, "codex_state", lambda _exe, **_kw: (set(), set(), {}))
     calls = []
     monkeypatch.setattr(
         lib, "_run", lambda argv, timeout=180: calls.append(argv) or (0, "")

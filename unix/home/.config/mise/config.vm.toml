@@ -3,6 +3,9 @@
 
 [env]
 HERMES_TUI_DIR = false
+# Stagger maintenance:daily across fleet hosts (pc=02:00, mac=04:00, vm=05:00) so scheduled remote Codex
+# catalog checks run one machine after the other (#1302).
+DOTFILES_MAINTENANCE_HOUR = "5"
 
 # Guest gh reads the rotating installation token on each call, including under mise exec.
 [wrappers.gh]

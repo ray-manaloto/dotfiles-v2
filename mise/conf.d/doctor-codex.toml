@@ -87,7 +87,7 @@ hint = "Restore [bootstrap.macos.launchd.agents.codex-catalog-warmer] in unix/ho
 
 # Warn-only like main-checkout-plan-pin.
 [doctor.checks.codex-catalog-cache]
-description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the Codex remote plugin catalog cache exists and is under 3.5h old (TTL 3h), so lock-step sync never pays the ~140 s refetch"
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): the Codex remote plugin catalog cache exists and is under 3.5h old (TTL 3h), avoiding a multi-minute ~360 MB refetch"
 run = "python3 -I -B tasks/py/doctor_checks.py codex-catalog-cache"
 timeout = "30s"
 hint = "Read ~/.local/state/dotfiles-v2/codex-catalog-warm/warm.log, apply the warmer with `mise run host:services` (Mac) or `mise run vm:up` (VM), or run `mise run codex:catalog-warm` once. Details: `mise run doctor:explain codex-catalog-cache`."
