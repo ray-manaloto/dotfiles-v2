@@ -474,6 +474,7 @@ MACOS_SKIP_REASONS = (
     "needs herdr-app",
     "exercise the installed Linux launcher",
     "slot-add integration uses the Linux host's stat and flock tools",
+    "Linux guest doctor",
 )
 
 
