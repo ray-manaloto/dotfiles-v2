@@ -1401,6 +1401,8 @@ class CommandCheck:
         # an `&&` chain, whose later commands run only when it worked.
         self.others: list[tuple[str, str]] = []  # (here, before)
         self.pending: list[tuple[str, str]] = []
+        self.stack: tuple[str, ...] = ()  # what `pushd` surely kept
+        self.visited: dict[str, None] = {}
         self.command = ""  # the complete command
         self.looks_back = True
         # dirs and here to restore after a command with its own folder (`git -C x`).
@@ -1430,7 +1432,9 @@ class CommandCheck:
 
     def check(self, command: str, depth: int = 0, moves: bool = False) -> None:
         if depth == 0:
-            command = re.sub(r"(?:(?<=[\s=:<>(;|&])|^)~-(?![\w-])", "$OLDPWD", command)
+            command = re.sub(
+                r"(?:(?<=[\s=:<>(;|&{,])|^)~-(?![\w-])", "$OLDPWD", command
+            )
             command = re.sub(r"(?:(?<=[\s=:<>(;|&])|^)~\+(?![\w+])", "$PWD", command)
             self.command = command
             # Without one of these the folder before does not matter: `$OLDPWD`, `cd -`, `popd`.
@@ -1444,11 +1448,15 @@ class CommandCheck:
         self._check_lines(command, depth)
         if moves:  # `eval` runs in the same shell
             self._may_be([*self.pending, place[:2]])
+            self.stack = ()
         elif depth:  # a `cd` in a nested command does not move the outer one
-            self.here, self.before, self.others, self.pending = place
+            self._return_to(place)
 
     def _place(self) -> tuple[Any, ...]:
-        return self.here, self.before, self.others, self.pending
+        return self.here, self.before, self.others, self.pending, self.stack
+
+    def _return_to(self, place: tuple[Any, ...]) -> None:
+        self.here, self.before, self.others, self.pending, self.stack = place
 
     def _check_lines(self, command: str, depth: int) -> None:
         try:
@@ -1507,7 +1515,7 @@ class CommandCheck:
                     if c == "(":
                         shells.append(self._place())
                     elif c == ")" and shells and shells[-1]:  # ends a `cd` in it
-                        self.here, self.before, self.others, self.pending = shells.pop()
+                        self._return_to(shells.pop())
                 checked.add(id(w))
                 for sub in w.subs:
                     self.check(sub, depth + 1)
@@ -1541,10 +1549,19 @@ class CommandCheck:
     @staticmethod
     def _leading(argv: list[Any]) -> list[str]:
         """The keywords in front of the command, and its first word."""
+        texts = [w.text for w in argv]
         count = 0
-        while count < len(argv) and argv[count].text in OPENERS:
+        while count < len(texts) and (
+            texts[count] in OPENERS
+            or texts[count] in ("time", "coproc")
+            or (texts[count] in ("-p", "--") and "time" in texts[:count])
+            or (
+                texts[count - 1 : count] == ["coproc"]
+                and {*texts[count + 1 : count + 2]} & {*GROUPS}
+            )
+        ):
             count += 1
-        return [w.text for w in argv[: count + 1]]
+        return texts[: count + 1]
 
     @staticmethod
     def _apart(commands: list[Any], gaps: list[str], fronts: list[str]) -> set[int]:
@@ -1628,12 +1645,30 @@ class CommandCheck:
             seen += self.dirs
         self.dirs = list(dict.fromkeys(seen))
         self.others, self.pending = places[:-1], pending
-        first = argv[0].text if argv else ""
-        if first == "popd" or (first == "pushd" and len(argv) == 1):
-            # Back to any folder of the command, or nowhere when the stack is empty.
-            self.others = ends[:-1]
-            self._may_be([*places, *[(folder, "") for folder in dirs]])
-            return
+        self.visited.update(dict.fromkeys(here for here, _ in [*places, *ends]))
+        texts = [w.text for w in argv]
+        prefixes = OPENERS | {"time", "-p", "--", "builtin", "command"}
+        name = next((t for t in texts if t not in prefixes), "")
+        if name in ("popd", "pushd"):
+            alone = sure and len(places) == 1 and texts[0] == name
+            enters = alone and len(texts) == 2 and texts[1][:1] not in ("+", "-")
+            if name == "popd" and alone and len(texts) == 1 and self.stack:
+                self.here, self.before = self.stack[-1], places[0][0]
+                self.stack = self.stack[:-1]
+                return
+            if (
+                name == "pushd"
+                and enters
+                and os.path.isdir(self.here or "/nonexistent")
+            ):
+                self.stack = (*self.stack, places[0][0])
+                return
+            self.stack = ()
+            if name == "popd" or len(texts) == 1 or texts[-1][:1] in ("+", "-"):
+                # Back to any folder of the command, or nowhere when the stack is empty.
+                self.others = ends[:-1]
+                self._may_be([*places, *[(folder, "") for folder in self.visited]])
+                return
         if ends == places and not also:
             return
         self.others = []
@@ -1760,12 +1795,26 @@ class CommandCheck:
     def _names_stay(self, names: list[str], words: list[Any]) -> None:
         """`find` in a folder with secret files, or `ls *.age`: only when nothing on the command line could use the names."""
         finds = bool({"find", "fd", "fdfind"} & set(names))
-        folders = [v for w in words[1:] for v in self._values(w) if v[:1] != "-"]
+        secrets = _secret_files(os.path.expanduser("~"))
+        folders = [
+            v
+            for w in words[1:]
+            if finds or w.globby
+            for v in self._values(w)
+            if v[:1] != "-"
+        ]
         for folder in folders:
             for path in _resolve(folder, [self.here] if self.here else []):
-                if not finds and not re.search(r"[*?\[]", path):
-                    continue
-                why = _exposes(path if finds else os.path.dirname(path), False)
+                if finds:
+                    why = _exposes(path, False)
+                else:
+                    level = path.count("/")
+                    shown = any(
+                        fnmatch.fnmatch(f, path)
+                        for f in secrets
+                        if "**" in path or f.count("/") == level
+                    )
+                    why = "matches a secret file" if shown else None
                 if why and not self._only_shows(self.command):
                     raise Refuse(f"{folder!r} {why}, and the command can use the names")
 
@@ -2859,11 +2908,9 @@ class CommandCheck:
             text = rest[k]
             if text in MISE_VALUE_FLAGS:
                 k += 1
-            elif text in (
-                "watch",
-                "w",
-            ):  # every launcher task has a colon; `-w '**'` is no task
-                return [t for t in rest[k:] if ":" in t]
+            elif text in ("watch", "w"):  # without values such as `-w '**'`
+                before = zip(rest[k:], rest[k + 1 :])
+                return [t for flag, t in before if flag[:1] != "-" or ":" in t]
             elif text in ("t", "task", "tasks"):
                 info = True  # without `run` it only describes the task
             elif text in ("run", "r"):

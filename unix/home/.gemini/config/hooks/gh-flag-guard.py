@@ -749,7 +749,7 @@ def shell_script(rest: list[Word]) -> tuple[bool, Word | None]:
             k += 2 if text in ("--rcfile", "--init-file") else 1
             continue
         if text[:1] in ("-", "+") and len(text) > 1:
-            named = text in ("-norc", "-rcfile")
+            named = text in ("-norc", "-rcfile", "-restricted")
             found = found or (text[0] == "-" and "c" in text and not named)
             k += 2 if text in ("-rcfile", "-init-file") else 1
             # `-oc pipefail`: each `o` takes the name of an option, but not in `-login` or in zsh's `-oerrexit`.
