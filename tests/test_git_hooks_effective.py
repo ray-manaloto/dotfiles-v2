@@ -42,14 +42,24 @@ git() {
 mise() { echo managed; }
 date() { echo "$TODAY"; }
 hk() {
-    case "$3" in
-        config) echo '{"skip_hooks":[]}' ;;
+    if [[ $PWD != "${EXPECTED_CHECKOUT:-$PWD}" ]]; then
+        echo 'hk shim started in the wrong checkout' >&2
+        return 1
+    fi
+    if [[ $1 == --cd ]]; then shift 2; fi
+    case "$1" in
+        config)
+            if [[ -n ${SETTINGS_ERROR:-} ]]; then
+                printf 'Error: Failed to load configuration\n\nCaused by:\n  %s\n  trace omitted\n' "$SETTINGS_ERROR" >&2
+                return 1
+            fi
+            echo '{"skip_hooks":[]}' ;;
         run)
-            case "$4:${PUSH:-}" in
+            case "$2:${PUSH:-}" in
                 pre-push:missing) echo "Hook 'pre-push' not found" >&2; return 1 ;;
                 pre-push:disabled) return 0 ;;
             esac
-            printf '{"hook":"%s","steps":%s}\n' "$4" "$STEPS" ;;
+            printf '{"hook":"%s","steps":%s}\n' "$2" "$STEPS" ;;
         *) return 1 ;;
     esac
 }
@@ -61,12 +71,12 @@ UNMATCHED = {"status": "skipped", "reasons": [{"kind": "filter_no_match"}]}
 
 
 def doctor(
-    tmp_path: Path, steps: list[dict], **env: str
+    tmp_path: Path, steps: list[dict], *checkouts: Path, **env: str
 ) -> subprocess.CompletedProcess[str]:
     (tmp_path / ".git").mkdir()
     (tmp_path / "hk.pkl").touch()
     return subprocess.run(
-        ["bash", "-c", TOOLS, str(SCRIPT)],
+        ["bash", "-c", TOOLS, str(SCRIPT), *checkouts],
         cwd=tmp_path,
         env={
             "PATH": os.environ["PATH"],
@@ -117,3 +127,22 @@ def test_linked_checkout_discovery(tmp_path: Path, env: dict[str, str]):
     assert result.returncode == 0, result
     assert "checked 2 checkout(s)" in result.stdout
     assert "0 warning(s)" in result.stdout
+
+
+def test_hk_shim_starts_in_the_checkout_it_checks(tmp_path: Path):
+    other = tmp_path / "other checkout"
+    other.mkdir()
+    (other / "hk.pkl").touch()
+    result = doctor(tmp_path, [ACTIVE], other, EXPECTED_CHECKOUT=str(other))
+    assert result.returncode == 0, result
+    assert "checked 1 checkout(s)" in result.stdout
+    assert "0 warning(s)" in result.stdout
+
+
+def test_settings_diagnostic_shows_one_cause_without_home_paths(tmp_path: Path):
+    error = f"Import not found: {tmp_path}/missing.pkl"
+    result = doctor(tmp_path, [ACTIVE], HOME=str(tmp_path), SETTINGS_ERROR=error)
+    assert result.returncode == 1, result
+    assert "cannot load hk settings: Import not found: ~/missing.pkl" in result.stderr
+    assert str(tmp_path) not in result.stderr
+    assert "trace omitted" not in result.stderr
