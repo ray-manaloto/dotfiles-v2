@@ -34,13 +34,11 @@ def pack(host, policy, dest):
             if name.endswith("-build"):
                 cmd.extend(("-v", f"{name}:/plans/{name}:ro"))
         cmd.append(image)
-    script = Path(__file__).with_name("pack.py").read_bytes()
+    src = Path(__file__).with_name("pack.py").read_bytes()
     cmd += ["-I", "-B", "-", host, policy.plans.model_dump_json()]
     args = core.age_command(policy)
     with Popen(args, stdin=PIPE, stdout=dest, stderr=DEVNULL) as age:
-        run(
-            cmd, input=script, stdout=age.stdin, stderr=DEVNULL, check=True, timeout=900
-        )
+        run(cmd, input=src, stdout=age.stdin, stderr=DEVNULL, check=True, timeout=900)
     if age.returncode:
         sys.exit("encryption failed")
 
@@ -169,9 +167,8 @@ def main(mode="run", incoming="", since="00000000", *verified):
             if host == "pc":
                 if mode != "exchange":
                     return
-                with tmp.open("xb") as dest:
+                with tmp.open("xb", buffering=0) as dest:
                     shutil.copyfileobj(sys.stdin.buffer, dest)
-                    dest.flush()
                     core._durable_sync(dest.fileno())
                 peer = publish(tmp, directory, "mac", incoming)
                 with own.open("rb") as src:

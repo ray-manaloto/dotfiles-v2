@@ -49,17 +49,14 @@ def restore(mode, archive, *selection):
                 raise ValueError
             if selection and not name.is_relative_to(selection[0]):
                 continue
-            stream = tar.extractfile(item)
-            if stream is None:
-                raise ValueError
-            contents = stream.read()
-            if mode == "list":
-                sys.stdout.write(json.dumps(item.name) + "\n")
             if selection:
-                out = Path(selection[1]) / name
-                out.parent.mkdir(parents=True, exist_ok=True)
-                with out.open("xb") as file:
-                    file.write(contents)
+                tar.extract(item, selection[1], filter="data")
+            elif mode == "list":
+                sys.stdout.write(json.dumps(item.name) + "\n")
+            else:
+                stream = tar.extractfile(item)
+                assert stream is not None  # Only regular files reach this branch.
+                stream.read()
             count += 1
     if not count:
         raise ValueError
