@@ -1843,7 +1843,8 @@ def test_timer_health_checks_next_elapse_after_prior_trigger(
 
     # 5. state = "absent" timer skipped, and missing secrets-write still preserves timer problems
     absent_toml = '\n[bootstrap.linux.systemd.units.retired-timer]\nstate = "absent"\nunit = "retired"\n'
-    assert "7 declared timers ran clean" in run_case(extra_toml=absent_toml)
+    baseline = run_case()
+    assert run_case(extra_toml=absent_toml) == baseline
     with pytest.raises(ValueError) as error:
         run_case(next_elapse={recurring: (behind, "0")}, drop_writer=True)
     message = str(error.value)
