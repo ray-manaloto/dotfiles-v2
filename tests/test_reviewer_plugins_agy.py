@@ -1198,7 +1198,7 @@ def test_unreachable_remote_read_is_not_repeated_in_same_sync_and_recovers(
 
 
 def test_force_remote_bypasses_local_record_and_detects_account_disabled_plugin(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, capsys
 ) -> None:
     lib = _lib()
     home = tmp_path / "home"
@@ -1211,8 +1211,10 @@ def test_force_remote_bypasses_local_record_and_detects_account_disabled_plugin(
     )
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     manifest = {"codex": {"plugins": ["p@local-mp", REMOTE_PID]}}
+    monkeypatch.setattr(lib.Path, "home", classmethod(lambda cls: home))
     monkeypatch.setattr(lib, "_platform", lambda _: {"os": "linux", "env": "container"})
     monkeypatch.setattr(lib, "_harness_bins", lambda m, h: {"codex": str(codex)})
+    monkeypatch.setattr(lib, "load_manifest", lambda: manifest)
     monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
 
     errs = lib.check(manifest, home, plugins_only=True, force_remote=True)
@@ -1221,3 +1223,23 @@ def test_force_remote_bypasses_local_record_and_detects_account_disabled_plugin(
         "plugin list -m openai-curated-remote --json" in ln
         for ln in log.read_text(encoding="utf-8").splitlines()
     )
+
+    # F2: --force-remote fails closed on UNREACHABLE (DEGRADED), while normal check stays advisory.
+    unreachable_codex, _ = _install_fake_codex(
+        tmp_path / "u",
+        'echo "Error: installed plugin inventory fetch exceeded its overall time limit" >&2\nexit 1\n',
+    )
+    monkeypatch.setattr(
+        lib, "_harness_bins", lambda m, h: {"codex": str(unreachable_codex)}
+    )
+    assert lib.main(["check", "--plugins-only", "--force-remote"]) == 1
+    assert "DEGRADED:" in capsys.readouterr().out
+
+    # F1: _bin("codex", home) finds ~/.local/bin/codex even under systemd's minimal PATH.
+    bare_home = tmp_path / "bare-home"
+    local_codex = bare_home / ".local" / "bin" / "codex"
+    local_codex.parent.mkdir(parents=True)
+    local_codex.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    local_codex.chmod(0o755)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    assert lib._bin("codex", bare_home) == str(local_codex)

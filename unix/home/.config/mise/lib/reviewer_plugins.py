@@ -407,8 +407,8 @@ def _parallel(jobs: list[Callable[[], object]]) -> list[object]:
 
 
 def _bin(name: str, home: Path) -> str | None:
-    if name == "claude":
-        local = home / ".local" / "bin" / "claude"
+    if name in ("claude", "codex", "agy"):
+        local = home / ".local" / "bin" / name
         if os.access(local, os.X_OK):
             return str(local)
     path = shutil.which(name)
@@ -1580,7 +1580,14 @@ def main(argv: list[str] | None = None) -> int:
         force_remote=args.force_remote,
     )
     _emit(errs, "reviewer-plugins: applicable checks passed")
-    return 1 if any(not is_advisory(e) for e in errs) else 0
+    return (
+        1
+        if any(
+            not is_advisory(e) or (args.force_remote and e.startswith(DEGRADED))
+            for e in errs
+        )
+        else 0
+    )
 
 
 def is_advisory(line: str) -> bool:

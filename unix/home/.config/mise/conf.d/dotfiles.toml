@@ -9,12 +9,6 @@ codex_astra_model = "{{ read_json(path='../data/models.json')['codex']['astra'][
 codex_astra_effort = "{{ read_json(path='../data/models.json')['codex']['astra']['effort'] }}"
 
 [env]
-# Preferred local hour (0-23) for `maintenance:daily` (host:prune, agentsview retention, and the
-# full remote Codex plugin check). The Mac/VM pitchfork cron and the pc systemd timer fire hourly;
-# the task runs when its last success is 20h+ old and before this hour's latest slot. Staggered
-# across hosts so scheduled remote catalog reads never overlap: pc=2 (config.pc.toml), mac=4 (here),
-# vm=5 (config.vm.toml).
-DOTFILES_MAINTENANCE_HOUR = "4"
 # Days a `pc:trash` entry stays in the Linux Trash before `host:prune --apply` removes it (owner, 2026-12-13:
 # "make configurable, default to 30 days"). The doctor check trash-retention fails at this plus 2 days.
 DOTFILES_TRASH_RETENTION_DAYS = "30"

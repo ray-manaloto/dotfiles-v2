@@ -144,9 +144,9 @@ remote Codex plugins with `--force-remote` (40-minute per-target limit for the ~
 each running `dotfiles-v2`/`proj-*` container strictly one after the other, so account-side disablement or removal still
 surfaces even though routine syncs read local install records (#1302). The Mac/VM pitchfork cron and the pc systemd timer both fire **hourly**; the runner
 (`lib/maintenance_daily.py`) takes a lock and runs only when due: the last successful applying run is
-at least 20h old and older than the latest `DOTFILES_MAINTENANCE_HOUR` slot (`conf.d/dotfiles.toml` `[env]`,
-default `4` = 04:00 local; staggered as `2` on pc, `4` on Mac, `5` on the VM so fleet hosts do not run remote catalog <!-- env-policy: ok staggered maintenance hours serialize fleet catalog downloads over one line -->
-reads concurrently). A Mac asleep at 04:00 therefore catches up on wake and drifts back to
+at least 20h old and older than the latest `DOTFILES_MAINTENANCE_HOUR` slot (`tasks/maintenance/daily`,
+staggered by default as `2` on pc, `4` on Mac, `5` on the VM so fleet hosts do not run remote catalog <!-- env-policy: ok staggered maintenance hours serialize fleet catalog downloads over one line -->
+reads concurrently; `DOTFILES_MAINTENANCE_HOUR` overrides). A Mac asleep at 04:00 therefore catches up on wake and drifts back to
 04:00 the next day, a failed run retries 6h later, and pc's duplicate trigger is a no-op. Every leaf
 runs even when an earlier one fails. The deadline for exit and output from descendants is 30 minutes,
 two hours for `agentsview:maintenance`, or three hours for `codex:remote-plugins-check`. After TERM the group has up to five seconds for cleanup,

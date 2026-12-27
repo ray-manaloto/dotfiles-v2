@@ -1754,7 +1754,9 @@ def test_codex_remote_plugins_check_runs_host_then_containers_sequentially(
     bin_stub = tmp_path / "bin"
     bin_stub.mkdir()
     home = tmp_path / "home"
-    home.mkdir()
+    (home / ".local/bin").mkdir(parents=True)
+    # Place codex ONLY in ~/.local/bin (like pc's systemd unit without ~/.local/bin on PATH).
+    _make_stub(home / ".local/bin", "codex", "exit 0")
     order_log = tmp_path / "order.log"
 
     _make_stub(bin_stub, "uname", "echo Darwin")
@@ -1765,7 +1767,8 @@ def test_codex_remote_plugins_check_runs_host_then_containers_sequentially(
         'if [ -n "${DOCKER_HOST:-}" ]; then echo "ambient DOCKER_HOST leaked" >&2; exit 9; fi\n'
         'if [ "$1" = "--context" ] && [ "$2" = "desktop-linux" ]; then shift 2; fi\n'
         'if [ "$1" = "ps" ]; then\n'
-        '  printf "proj-beta\\npc-hub-caddy\\ndotfiles-v2\\nproj-alpha\\n"\n'
+        '  printf "proj-beta\\npc-hub-caddy\\ndotfiles-v2\\nproj-alpha\\n'
+        'proj-gamma-candidate-abc123\\nproj-delta-failed-123456789abc\\n"\n'
         "  exit 0\n"
         "fi\n"
         'if [ "$1" = "exec" ]; then\n'
@@ -1799,6 +1802,7 @@ def test_codex_remote_plugins_check_runs_host_then_containers_sequentially(
     assert "container dotfiles-v2" in dry.stdout
     assert "container proj-alpha" in dry.stdout
     assert "pc-hub-caddy" not in dry.stdout
+    assert "candidate" not in dry.stdout and "failed" not in dry.stdout
     assert not order_log.exists()
 
     live = subprocess.run(
@@ -1822,3 +1826,53 @@ def test_codex_remote_plugins_check_runs_host_then_containers_sequentially(
         "DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S=2400" in e and "--force-remote" in e
         for e in entries[1:]
     ), entries
+
+    # F4: docker inspect daemon error mid-exec must fail closed, never SKIP.
+    _make_stub(
+        bin_stub,
+        "docker",
+        'if [ "$1" = "--context" ] && [ "$2" = "desktop-linux" ]; then shift 2; fi\n'
+        'if [ "$1" = "ps" ]; then echo dotfiles-v2; exit 0; fi\n'
+        'if [ "$1" = "exec" ]; then exit 1; fi\n'
+        'if [ "$1" = "inspect" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi\n',
+    )
+    daemon_err = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "codex" / "remote-plugins-check")],
+        env={**base_env, "usage_scheduled": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert daemon_err.returncode == 1
+    assert "docker inspect failed" in daemon_err.stderr
+
+    # F6: non-fleet macOS VM (sysctl 1 without vm-env.sh) skips --scheduled.
+    _make_stub(bin_stub, "sysctl", "echo 1")
+    non_fleet = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "codex" / "remote-plugins-check")],
+        env={**base_env, "usage_scheduled": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert non_fleet.returncode == 0
+    assert "not a fleet host: macos-other" in non_fleet.stdout
+
+
+def test_maintenance_daily_staggers_default_hour_on_vm_without_mise_env(
+    tmp_path: Path,
+) -> None:
+    """F3: VM pitchfork runs without MISE_ENV=vm, so maintenance:daily itself must pick hour 5 on vm."""
+    bin_stub, home, _ = _daily_env(tmp_path)
+    args_log = tmp_path / "py_args.log"
+    _make_stub(bin_stub, "sysctl", "echo 1")
+    (home / ".config/dotfiles-v2").mkdir(parents=True)
+    (home / ".config/dotfiles-v2/vm-env.sh").write_text("", encoding="utf-8")
+    _make_stub(
+        bin_stub,
+        "python3",
+        f'printf "%s\\n" "$*" >> "{args_log}"\nexit 0',
+    )
+    proc = _run_daily(bin_stub, home, {})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "--preferred-hour 5" in args_log.read_text(encoding="utf-8")

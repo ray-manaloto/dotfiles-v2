@@ -11,20 +11,24 @@ dry_run="${usage_dry_run:-false}"
 scheduled="${usage_scheduled:-false}"
 timeout_s="${usage_timeout:-${DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S:-2400}}"
 
+# Systemd units (pc's dev.mise.maintenance-daily) run with a minimal PATH without ~/.local/bin,
+# where native Codex is installed; prepend it so codex is always found on scheduled runs.
+case ":${PATH}:" in
+*":${HOME}/.local/bin:"*) ;;
+*) PATH="${HOME}/.local/bin:${PATH}" ;;
+esac
+export PATH
+
 if [[ ! ${timeout_s} =~ ^[1-9][0-9]*$ ]] || ((${#timeout_s} > 5 || 10#${timeout_s} > 86400)); then
 	echo "codex:remote-plugins-check: invalid timeout '${timeout_s}' (want 1..86400)" >&2
 	exit 2
 fi
 
 # Identify whether this machine is a Docker-capable fleet host (pc or Mac host), VM, or container.
-# Same identity rule as maintenance:daily and host:reclaim.
+# Matches maintenance:daily's fleet_target() and host:reclaim.
 host_role() {
 	case "$(uname -s)" in
 	Darwin)
-		if [[ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]]; then
-			echo vm
-			return 0
-		fi
 		local vmm
 		if ! vmm="$(sysctl -n kern.hv_vmm_present 2>/dev/null)"; then
 			echo "codex:remote-plugins-check: kern.hv_vmm_present probe failed; refusing to guess host identity" >&2
@@ -32,7 +36,13 @@ host_role() {
 		fi
 		case "${vmm}" in
 		0) echo mac ;;
-		1) echo vm ;;
+		1)
+			if [[ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]]; then
+				echo vm
+			else
+				echo macos-other
+			fi
+			;;
 		*)
 			echo "codex:remote-plugins-check: unexpected kern.hv_vmm_present='${vmm}'" >&2
 			return 1
@@ -64,6 +74,11 @@ failed=0
 run_host_check() {
 	if [[ ${dry_run} == "true" ]]; then
 		echo "DRY-RUN: would run full remote Codex plugin check on ${role} (timeout ${timeout_s}s)"
+		return 0
+	fi
+	if ! command -v codex >/dev/null 2>&1; then
+		echo "FAIL: codex:remote-plugins-check [${role}]: codex CLI not found on PATH (${HOME}/.local/bin checked)" >&2
+		failed=1
 		return 0
 	fi
 	echo "=== codex:remote-plugins-check [${role}] (timeout ${timeout_s}s) ==="
@@ -107,7 +122,7 @@ run_container_checks() {
 	local -a containers=()
 	local cname
 	while IFS= read -r cname; do
-		if [[ ${cname} == "dotfiles-v2" || ${cname} == proj-* ]]; then
+		if [[ ${cname} == "dotfiles-v2" || (${cname} == proj-* && ${cname} != *-candidate-* && ${cname} != *-failed-*) ]]; then
 			containers+=("${cname}")
 		fi
 	done < <(printf '%s\n' "${list_out}" | LC_ALL=C sort)
@@ -128,10 +143,15 @@ run_container_checks() {
 		run_local_docker exec -e "DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S=${timeout_s}" "${cname}" \
 			python3 -I -B /home/dev/.config/mise/lib/reviewer_plugins.py check --plugins-only --force-remote </dev/null || rc=$?
 		if ((rc != 0)); then
-			local still_running
-			still_running="$(run_local_docker inspect --format '{{.State.Running}}' "${cname}" </dev/null 2>/dev/null || echo false)"
-			if [[ ${still_running} != "true" ]]; then
+			local inspect_out inspect_rc=0
+			inspect_out="$(run_local_docker inspect --format '{{.State.Running}}' "${cname}" </dev/null 2>&1)" || inspect_rc=$?
+			if ((inspect_rc == 0)) && [[ ${inspect_out} == "false" ]]; then
 				echo "SKIP: codex:remote-plugins-check [container:${cname}] stopped before check finished"
+			elif ((inspect_rc != 0)) && [[ ${inspect_out} == *"No such container"* || ${inspect_out} == *"No such object"* ]]; then
+				echo "SKIP: codex:remote-plugins-check [container:${cname}] removed before check finished"
+			elif ((inspect_rc != 0)); then
+				echo "FAIL: codex:remote-plugins-check [container:${cname}] (rc=${rc}; docker inspect failed rc=${inspect_rc}: ${inspect_out})" >&2
+				failed=1
 			else
 				echo "FAIL: codex:remote-plugins-check [container:${cname}] (rc=${rc})" >&2
 				failed=1
