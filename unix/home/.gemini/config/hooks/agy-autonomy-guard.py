@@ -2037,7 +2037,7 @@ class CommandCheck:
                 if t[:1] != "-"
                 and before not in ("-B", "-D", "-F", "-d", "-i", "-p", "-r")
             ]
-            if named or any(re.match(r"-d|--d(?:directory|ry-run)", f) for f in flags):
+            if named or any(re.match(r"-d|--directory|--dry-run", f) for f in flags):
                 return
             why = _contains_edit_root(self.here, True)
         elif name in ("bsdtar", "tar") or (

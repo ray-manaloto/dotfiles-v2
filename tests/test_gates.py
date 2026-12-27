@@ -1211,7 +1211,7 @@ def test_worktree_rm_common_dir_and_dcg_hardening(
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
-        # 1. agy-dcg-guard handles empty stdin, Antigravity toolCall, ask/exit-2, and allow cleanly
+        # 1. agy-dcg-guard denies empty stdin and handles Antigravity toolCall, ask/exit-2, and allow cleanly
         empty_p = subprocess.run(
             ["/usr/bin/python3", "-I", "-B", str(agy_dcg)],
             input="   \n",
@@ -1220,7 +1220,7 @@ def test_worktree_rm_common_dir_and_dcg_hardening(
             text=True,
             check=True,
         )
-        assert json.loads(empty_p.stdout) == {"decision": "allow"}
+        assert json.loads(empty_p.stdout)["decision"] == "deny"
 
         stub_dcg = tmp_path / "dcg"
         stub_dcg.write_text(
