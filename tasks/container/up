@@ -854,7 +854,7 @@ remote_checkout() {
 run_rollback() {
 	((${#rollback_cmd[@]})) || return 0
 	"${rollback_cmd[@]}" && return 0
-	echo "container:up: ${name} left stopped. Check git -C ~/dev/containers/${name} status on ${pending_key} and restore ${rollback_cmd[3]} before starting it." >&2
+	echo "container:up: ${name} left stopped. Run git status in the host checkout mounted at /workspace on ${pending_key} and restore ${rollback_cmd[3]} before starting it." >&2
 	return 1
 }
 
