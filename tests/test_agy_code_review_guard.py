@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from stage1_research import ALTITUDE as ALTITUDE_
@@ -948,16 +949,19 @@ def test_record_preserves_unreadable_store(repo: Path, monkeypatch, data) -> Non
     if data is None:
         guard._record_receipt(repo, "HEAD^", "other worktree")
         data = path.read_bytes()
-
-        def denied(*args, **kwargs):
-            raise PermissionError
-
-        monkeypatch.setattr(Path, "read_text", denied)
+        monkeypatch.setattr(Path, "read_text", Mock(side_effect=PermissionError))
     else:
         path.write_bytes(data)
     with pytest.raises(RuntimeError, match="receipt store"):
         guard._record_receipt(repo, "HEAD", "new")
     assert path.read_bytes() == data
+
+
+def test_unavailable_receipt_lock(tmp_path: Path) -> None:
+    guard = _load_guard()
+    (tmp_path / f".{guard.RECEIPT_FILENAME}.lock").mkdir()
+    with pytest.raises(RuntimeError, match="receipt store"):
+        guard._load_receipts(tmp_path)
 
 
 def test_stage1_schema_copy_in_hook_matches_the_schema_file() -> None:
@@ -1895,6 +1899,8 @@ def test_stage2_requires_checked_out_commit(prepush_repo: Path, when: str) -> No
         "true",
         "make check || true",
         "test -f absent || echo false",
+        "test -f absent || echo false && echo done",
+        "test -f absent || true || false",
         "test -f absent || echo exit 1",
         'test -f absent || exit "0"',
         "test -f absent || exit 256",
@@ -1957,6 +1963,8 @@ def test_stage2_opaque_command_needs_a_red_run_that_fails(repo: Path) -> None:
         "echo start && hk check --all",
         "pytest -q && echo ok",
         "pytest -q || exit 1",
+        "pytest -q || exit 1 && echo done",
+        "(cd sub && pytest -q || exit 1)",
     ],
 )
 def test_stage2_classifies_real_checks_after_an_echo_as_verifiers(

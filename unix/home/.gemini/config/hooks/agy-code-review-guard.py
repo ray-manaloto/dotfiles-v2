@@ -570,19 +570,19 @@ def _receipt_lock(
 def _load_receipts(
     common_dir: Path, *, locked: bool = True
 ) -> dict[str, dict[str, Any]]:
-    if locked:
-        with _receipt_lock(common_dir, shared=True):
-            return _load_receipts(common_dir, locked=False)
     path = _receipt_path(common_dir)
-    error = f"Cannot read receipt store {path.name}. Restore read access or a valid backup before retrying."
+    error = f"Cannot read receipt store {path.name}. Restore read access and a writable lock or restore a valid backup."
     try:
+        if locked:
+            with _receipt_lock(common_dir, shared=True):
+                return _load_receipts(common_dir, locked=False)
         raw = json.loads(
             path.read_text(encoding="utf-8"),
             object_pairs_hook=_strict_json_object,
             parse_constant=_reject_json_constant,
         )
     except FileNotFoundError as exc:
-        if path.is_symlink():
+        if locked or path.is_symlink():
             raise RuntimeError(error) from exc
         return {}
     except (OSError, ValueError, RecursionError) as exc:
@@ -1823,10 +1823,10 @@ def _stage2_command_class(repo_root: Path, command: str) -> tuple[str, str]:
             "its last statement (`true`, `:`, `exit 0`, `echo`) always succeeds, so the check's status is lost; "
             "end with the check itself or `exit $rc`"
         )
-    for m in re.finditer(r"\|\|", last_stmt):
+    for rhs in last_stmt.split("||")[1:]:
         fallback = re.fullmatch(
             r"false|(?:exit|return)(?:[ \t]+(?:\$\?|([1-9][0-9]{0,2})))?",
-            last_stmt[m.end() :].strip(),
+            rhs.partition("&&")[0].rstrip(" \t)").lstrip(),
         )
         if not fallback or (fallback[1] and int(fallback[1]) > 255):
             return "reject", (
