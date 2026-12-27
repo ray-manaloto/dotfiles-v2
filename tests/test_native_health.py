@@ -204,6 +204,13 @@ DOCUMENT = {
     "info": {"a": 1},
 }
 CLAUDE = {"success": True, "manifest": {"errors": [], "warnings": []}, "contents": []}
+CLAUDE_SKILLS_CLEAN = {
+    "success": True,
+    "manifest": None,
+    "contents": [],
+    "strict": True,
+    "target": "skills",
+}
 SKILL = {"file": "/s/demo/SKILL.md", "errors": [], "warnings": [{"path": "name"}]}
 AGY = {"name": "p", "findings": [{"severity": "note", "file": "f"}]}
 UNKNOWN = ["unrecognised-output"]
@@ -228,17 +235,94 @@ UNKNOWN = ["unrecognised-output"]
         ("codex_doctor", codex(overall="error"), ["overallStatus"]),
         ("codex_doctor", codex() | {"checks": {}}, ["checks"]),
         ("claude_validate", CLAUDE, []),
+        ("claude_skills", CLAUDE, []),
+        ("claude_skills", CLAUDE_SKILLS_CLEAN, []),
+        ("claude_validate", CLAUDE_SKILLS_CLEAN, UNKNOWN),
+        ("claude_validate", {"success": True}, UNKNOWN),
+        ("claude_skills", {"success": True}, UNKNOWN),
+        ("claude_validate", {"success": True, "manifest": {"errors": []}}, UNKNOWN),
+        ("claude_skills", {"success": True, "manifest": None}, UNKNOWN),
+        ("claude_validate", {"success": True, "contents": []}, UNKNOWN),
+        ("claude_skills", {"success": True, "contents": []}, UNKNOWN),
+        ("claude_validate", CLAUDE | {"contents": {}}, UNKNOWN),
+        ("claude_skills", CLAUDE_SKILLS_CLEAN | {"contents": "none"}, UNKNOWN),
+        ("claude_validate", CLAUDE | {"manifest": "bad"}, UNKNOWN),
+        ("claude_skills", CLAUDE_SKILLS_CLEAN | {"manifest": []}, UNKNOWN),
+        ("claude_validate", CLAUDE | {"manifest": {}}, UNKNOWN),
+        ("claude_validate", CLAUDE | {"contents": ["bad"]}, UNKNOWN),
+        ("claude_skills", CLAUDE_SKILLS_CLEAN | {"contents": [1]}, UNKNOWN),
+        ("claude_skills", CLAUDE_SKILLS_CLEAN | {"contents": [{}]}, UNKNOWN),
+        ("claude_validate", CLAUDE | {"contents": [SKILL | {"errors": "x"}]}, UNKNOWN),
+        (
+            "claude_skills",
+            CLAUDE_SKILLS_CLEAN | {"contents": [SKILL | {"errors": "x"}]},
+            UNKNOWN,
+        ),
+        ("claude_validate", CLAUDE | {"manifest": {"errors": ["bad"]}}, UNKNOWN),
+        (
+            "claude_skills",
+            CLAUDE_SKILLS_CLEAN | {"contents": [SKILL | {"warnings": ["bad"]}]},
+            UNKNOWN,
+        ),
+        ("claude_validate", [], UNKNOWN),
+        ("claude_skills", [], UNKNOWN),
         ("claude_validate", CLAUDE | {"success": False}, ["unexplained-failure"]),
+        (
+            "claude_validate",
+            CLAUDE
+            | {
+                "success": False,
+                "manifest": {
+                    "errors": [],
+                    "warnings": [{"path": "metadata.description", "message": "warn"}],
+                },
+            },
+            [],
+        ),
         ("claude_validate", CLAUDE | {"manifest": {"errors": "x"}}, UNKNOWN),
         (
             "claude_validate",
             CLAUDE | {"directory": {"findings": [{"severity": "fatal"}]}},
             UNKNOWN,
         ),
+        ("claude_validate", CLAUDE | {"directory": "bad"}, UNKNOWN),
+        ("claude_validate", CLAUDE | {"directory": {"findings": "bad"}}, UNKNOWN),
+        (
+            "claude_validate",
+            CLAUDE
+            | {
+                "directory": {
+                    "findings": [
+                        {
+                            "code": "dir-block",
+                            "blocking": True,
+                            "severity": "warning",
+                        }
+                    ]
+                }
+            },
+            ["dir-block=error"],
+        ),
+        (
+            "claude_validate",
+            CLAUDE
+            | {
+                "manifest": {
+                    "errors": [
+                        {
+                            "path": "plugins[0].name",
+                            "message": "Plugin name claude-x is reserved (raw secret /tmp/p)",
+                        }
+                    ],
+                    "warnings": [],
+                }
+            },
+            ["plugins[0].name=reserved-name"],
+        ),
         ("claude_validate", CLAUDE | {"contents": [SKILL]}, []),
         (
             "claude_skills",
-            CLAUDE | {"contents": [SKILL]},
+            CLAUDE_SKILLS_CLEAN | {"contents": [SKILL]},
             ["demo/SKILL.md: name=warning"],
         ),
         (
