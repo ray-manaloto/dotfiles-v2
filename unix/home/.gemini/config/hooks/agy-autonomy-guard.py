@@ -5,16 +5,22 @@ Under toolPermission "always-proceed" nothing asks, and agy has no counterpart o
 This hook refuses what Claude denies, asks about or leaves to that check. It decides on parsed shell words
 (the lexer of gh-flag-guard.py, loaded from the same directory), never on text patterns over the raw line:
 
-* git: push, send-pack, http-push, subtree/lfs push and aliases, behind any global option or wrapper;
+* git: push, send-pack, http-push, subtree/lfs push and aliases, behind global options, wrappers and
+  substitutions, and in code or scripts that are written out in the command;
 * gh: only the commands on Claude's allow list (GH_ALLOWED), `gh api` reads and literal GraphQL queries,
-  never GH_HOST. The file flags of the publishing verbs belong to gh-flag-guard.py --harness agy;
-* fnox and doppler commands that print secrets, and the commands that Claude asks about;
-* read_file, write_file and edit_file on the paths that Claude's Read and Edit rules deny, and the same
-  paths as words of a shell command.
+  never GH_HOST, no computed program name that could be gh, and no command output in published text. The file
+  flags of the publishing verbs belong to gh-flag-guard.py --harness agy;
+* fnox: only the subcommands that print no secret (FNOX_ALLOWED); doppler run and secrets; the commands that
+  Claude asks about;
+* the paths that Claude's Read and Edit rules deny, in the arguments of every tool and as words of a shell
+  command, plus searches and copies of the folders that hold them.
 
-It cannot see inside a script file or a decoder piped into a shell. agy runs the tool when a hook crashes or
-times out, so every internal error is answered with a deny and the time budget is far below the hook timeout.
-Stdlib only; Python 3.9 syntax.
+It is a guard against an agent's ordinary mistakes, not a sandbox. It does not see: a script file, a decoder
+piped into a shell, input for a running program (manage_task), text that code assembles at run time, a push
+configured through GIT_EDITOR, core.editor or another git setting, a recursive search without a path, and
+file names that a pipe supplies.
+agy runs the tool when a hook crashes or times out, so every internal error is answered with a deny and the
+time budget is far below the hook timeout. Stdlib only; Python 3.9 syntax.
 """
 
 from __future__ import annotations
@@ -29,10 +35,11 @@ import signal
 import sys
 from collections.abc import Iterable
 from typing import Any
+from urllib.parse import unquote
 
 TIME_BUDGET = 4  # seconds; the hook timeout in hooks.json is 10
 MAX_DEPTH = 6
-# File tools (current and retired names) and whether they write.
+# File tools (current and retired names) and whether they write. They must name a path that can be checked.
 FILE_TOOLS = {
     "read_file": False,
     "view_file": False,
@@ -42,7 +49,11 @@ FILE_TOOLS = {
     "replace_file_content": True,
     "multi_replace_file_content": True,
 }
-PATH_KEYS = {"Path", "AbsolutePath", "TargetFile", "path", "file_path"}
+# Tools that print matches from every file below a folder.
+SEARCH_TOOLS = {"grep_search", "code_search"}
+WRITING_TOOL = re.compile(r"write|edit|replace|delete|move|create", re.I)
+# Path, AbsolutePath, TargetFile, SearchPath, SearchDirectory, file_path, ... of any tool.
+PATH_KEY = re.compile(r"(?:path|file|dir|directory|folder|uri|url)s?$", re.I)
 
 ANY = frozenset({"*"})
 # Claude's gh allow list (settings-common.json), plus the reads `run watch` and `repo read-file`.
@@ -111,6 +122,56 @@ GH_ALLOWED: dict[str, frozenset[str]] = {
     "help": ANY,
     "version": ANY,
 }
+# Every gh command: after an unknown program, `gh` counts as a command only when one of these follows.
+GH_COMMANDS = set(GH_ALLOWED) | set(
+    [
+        "accessibility",
+        "actions-lock",
+        "agent-task",
+        "api",
+        "codespace",
+        "completion",
+        "copilot",
+        "event",
+        "licenses",
+        "preview",
+        "secret",
+        "skill",
+        "stack",
+    ]
+)
+# After a computed program name these words mean gh, even when the line does not mention it.
+GH_NOUNS = set(
+    [
+        "api",
+        "auth",
+        "discussion",
+        "gist",
+        "issue",
+        "pr",
+        "release",
+        "repo",
+        "secret",
+        "variable",
+        "workflow",
+    ]
+)
+# gh commands that publish no text of their own.
+GH_SILENT_NOUNS = set(
+    [
+        "attestation",
+        "browse",
+        "cache",
+        "co",
+        "help",
+        "ruleset",
+        "run",
+        "search",
+        "status",
+        "version",
+        "workflow",
+    ]
+)
 API_VALUE_SHORT = {
     "X": "--method",
     "H": "--header",
@@ -206,6 +267,56 @@ MISE_DATA = set(
     ]
 )
 RUNNER_FLAGS = {"--cmd", "--command", "--exec", "--run", "-x", "-c"}
+# Programs that run the command in their arguments, and the flags of theirs that take a value.
+WRAPPERS = set(
+    [
+        "builtin",
+        "caffeinate",
+        "chronic",
+        "command",
+        "doas",
+        "env",
+        "exec",
+        "ionice",
+        "nice",
+        "noglob",
+        "nohup",
+        "parallel",
+        "setsid",
+        "stdbuf",
+        "strace",
+        "sudo",
+        "time",
+        "timeout",
+        "unbuffer",
+        "xargs",
+    ]
+)
+WRAPPER_VALUE_FLAGS = set(
+    [
+        "-C",
+        "-I",
+        "-L",
+        "-P",
+        "-S",
+        "-a",
+        "-c",
+        "-d",
+        "-e",
+        "-g",
+        "-k",
+        "-n",
+        "-o",
+        "-s",
+        "-u",
+    ]
+) | {
+    "--chdir",
+    "--group",
+    "--signal",
+    "--unset",
+    "--user",
+}
 DECLARERS = {"export", "declare", "typeset", "readonly", "local", "env"}
 WRITERS = set(
     [
@@ -221,13 +332,80 @@ WRITERS = set(
         "dd",
         "touch",
         "rsync",
-        "sed",
-        "perl",
         "unlink",
         "shred",
     ]
 )
-FNOX_SECRET = set(["get", "exec", "export", "edit", "tui", "mcp", "push", "env"])
+IN_PLACE = re.compile(r"-[a-zA-Z]*i|--in-place")
+# Of these only the last path is written.
+COPIERS = {"cp", "install", "rsync", "scp"}
+# What may name a folder with secret files: it shows names, not contents.
+FOLDER_READS = set(
+    ["[", "[[", "cd", "du", "file", "ls", "mkdir", "pushd", "stat", "test", "tree"]
+)
+# These read everything below a folder: always, or with a recursive flag.
+RECURSIVE = {"7z", "ag", "rg", "rsync", "scp", "tar", "zip"}
+RECURSIVE_WITH_FLAG = {"cp", "egrep", "fgrep", "grep"}
+RECURSIVE_FLAG = re.compile(
+    r"-[a-zA-Z]*[rRa]|--(?:recursive|archive|dereference-recursive)$"
+)
+SEARCHERS = {"ag", "egrep", "fgrep", "grep", "rg"}
+CHDIR_FLAGS = {"-C", "--chdir", "--directory"}
+# fnox subcommands that print no secret value; None: any arguments, else the allowed next words.
+FNOX_ALLOWED: dict[str, frozenset[str] | None] = {
+    "audit": None,
+    "c": None,
+    "check": None,
+    "completion": None,
+    "config-files": None,
+    "daemon": None,
+    "doctor": None,
+    "dr": None,
+    "help": None,
+    "lease": frozenset(["help", "list"]),
+    "list": None,
+    "ls": None,
+    "profiles": None,
+    "provider": frozenset(["", "help", "list", "ls", "t", "test"]),
+    "proxy": frozenset(["help", "rules", "run"]),
+    "scan": None,
+    "secrets": None,
+    "v": None,
+    "version": None,
+}
+FNOX_REFUSED = set(
+    [
+        "activate",
+        "deactivate",
+        "delete",
+        "edit",
+        "env",
+        "ex",
+        "exec",
+        "export",
+        "files",
+        "forward",
+        "get",
+        "git-credential",
+        "hook-env",
+        "im",
+        "import",
+        "init",
+        "mcp",
+        "plugin",
+        "push",
+        "reencrypt",
+        "remove",
+        "rename",
+        "set",
+        "sync",
+        "tui",
+        "x",
+    ]
+)
+FNOX_VALUE_FLAGS = set(
+    ["-c", "--config", "-P", "--profile", "--if-missing", "--write-profile"]
+)
 CLAUDE_PLUGIN_CHANGES = set(
     [
         "install",
@@ -240,12 +418,30 @@ CLAUDE_PLUGIN_CHANGES = set(
         "marketplace",
     ]
 )
-INTERPRETER = re.compile(r"^(?:python[\d.]*|perl|ruby|node|osascript|php|lua)$")
-CODE_FLAGS = {"-c", "-e", "-E", "--eval", "-r", "-p", "--print"}
-RUNS_CODE = re.compile(r"subprocess|system|popen|exec|spawn|check_call|`", re.I)
+INTERPRETER = re.compile(
+    r"^(?:python[\d.]*|pypy[\d.]*|perl|ruby|node|bun|deno|osascript|php|lua|[gmn]?awk)$"
+)
+RUNS_CODE = re.compile(
+    r"subprocess|system|popen|exec|spawn|check_call|`|\|\s*\"|\"\s*\|", re.I
+)
+SECRET_PATH_TEXT = re.compile(
+    r"\.config/(?:fnox/[^'\"\s]*age\b|agentsview/server-token)", re.I
+)
+SECRET_STORE_TEXT = re.compile(
+    r"\bfnox\b.*\b(?:get|exec|export|ex|x|env|edit|tui|mcp|push|activate)\b"
+    r"|\bdoppler\b.*\b(?:run|secrets)\b",
+    re.S,
+)
 GIT_PUSH_TEXT = re.compile(r"\bgit\b.*\b(?:push|send-pack|http-push|alias)\b", re.S)
 SEPARATOR_PREFIX = re.compile(r"(?:[;|()\n]|&&|&(?!>))+")
 NAME_VALUE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$", re.S)
+# Flags of the publishing gh commands whose value is public text, and variables that must never be in it.
+TEXT_FLAG = re.compile(
+    r"--(?:body|title|notes|description|comment|subject|readme)(?:=|$)|-[bcdnt]"
+)
+SECRET_NAME = re.compile(r"token|secret|passw|credential|api_?key|private_?key", re.I)
+VARIABLE = re.compile(r"\$\{?[!#]?(\w+)")
+BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
 NO_PUSH = "agents ship with `dotfiles-sanctioned pr:ship`, never git push"
 
 
@@ -309,26 +505,73 @@ def _protected(path: str, writes: bool) -> str | None:
     return None
 
 
+def _exposes(path: str, below: bool) -> str | None:
+    """Why reading this folder shows a secret file, or None. below: the reader descends into subfolders."""
+    home = os.path.expanduser("~")
+    forms = _forms(path)
+    for rel in (".config/fnox", ".config/agentsview"):
+        for base in _forms(os.path.join(home, rel)):
+            if any(
+                f == base or (_under(f, base) and os.path.isdir(path)) for f in forms
+            ):
+                return "is a folder with secret files"
+            if below and any(_under(base, f) for f in forms):
+                return "contains folders with secret files; name a narrower folder"
+    return None
+
+
+def _resolve(raw: str, bases: list[str]) -> list[str]:
+    """The absolute paths that the text can mean; empty when it is relative and no base folder is known."""
+    texts = [raw]
+    if raw.startswith("file://"):
+        texts = [raw[len("file://") :], unquote(raw[len("file://") :])]
+    out = []
+    for text in map(os.path.expanduser, texts):
+        out += [text] if os.path.isabs(text) else [os.path.join(b, text) for b in bases]
+    return out
+
+
 def _check_path(raw: str, bases: list[str], writes: bool) -> None:
-    text = raw[len("file://") :] if raw.startswith("file://") else raw
-    text = os.path.expanduser(text)
-    paths = [text] if os.path.isabs(text) else [os.path.join(b, text) for b in bases]
+    paths = _resolve(raw, bases)
+    if not paths:  # still recognise the name of a protected file
+        name = os.path.basename(raw).casefold()
+        if name.endswith(".age") or name in ("age.txt", "server-token"):
+            raise Refuse(f"{raw!r} is relative and the working directory is unknown")
     for path in paths:
         why = _protected(path, writes)
         if why:
             raise Refuse(f"{raw!r} {why}")
 
 
-def _paths_in(args: Any) -> Iterable[str]:
-    if isinstance(args, dict):
+def _paths_in(args: Any, named: bool = False) -> Iterable[str]:
+    """The strings under path-like keys, at any depth."""
+    if isinstance(args, str):
+        if named and args and ("://" not in args or args.startswith("file://")):
+            yield args
+    elif isinstance(args, dict):
         for key, value in args.items():
-            if key in PATH_KEYS and isinstance(value, str) and value:
-                yield value
-            elif isinstance(value, (dict, list)):
-                yield from _paths_in(value)
+            yield from _paths_in(value, bool(PATH_KEY.search(str(key))))
     elif isinstance(args, list):
         for value in args:
-            yield from _paths_in(value)
+            yield from _paths_in(value, named)
+
+
+def _braces(text: str) -> list[str]:
+    """The words that a brace expansion makes of the text, at most a few hundred."""
+    out, todo = [], [text]
+    while todo:
+        if len(out) + len(todo) > 256:
+            raise Refuse("a brace expansion is too large to check")
+        item = todo.pop()
+        m = BRACES.search(item)
+        if m:
+            todo += [
+                item[: m.start()] + part + item[m.end() :]
+                for part in m.group(1).split(",")
+            ]
+        else:
+            out.append(item)
+    return out
 
 
 # --- shell commands --------------------------------------------------------------------------------------
@@ -337,14 +580,30 @@ def _paths_in(args: Any) -> Iterable[str]:
 class CommandCheck:
     def __init__(self, lexer: Any, cwd: str) -> None:
         self.lx = lexer
-        self.cwd = cwd
+        # Every folder the command may be in: the working directory and the target of each `cd`.
+        self.dirs = [cwd] if cwd else []
+        home = os.path.expanduser("~")
+        self.vars = {
+            "HOME": home,
+            "PWD": ".",
+            "XDG_CONFIG_HOME": os.path.join(home, ".config"),
+        }
+        self.computed: set[str] = set()  # variables that hold command output
+        self.whole = ""  # the complete command without quotes
+        # Words read by `<`, `<<` and `<<<`; every other redirect writes. Nested commands add to it.
+        self.reads: list[Any] = []
 
     def risky(self, text: str) -> bool:
+        plain = self.lx._squash(text)
         return bool(
-            GIT_PUSH_TEXT.search(self.lx._squash(text)) or self.lx._mentions_gh(text)
+            GIT_PUSH_TEXT.search(plain)
+            or SECRET_STORE_TEXT.search(plain)
+            or self.lx._mentions_gh(text)
         )
 
     def check(self, command: str, depth: int = 0) -> None:
+        if depth == 0:
+            self.whole = self.lx._squash(command)
         if depth > MAX_DEPTH:
             raise Refuse("the command nests too deeply to check")
         try:
@@ -375,6 +634,11 @@ class CommandCheck:
             if not isinstance(item, str):
                 for sub in item.subs:
                     self.check(sub, depth + 1)
+        self.reads += [
+            item
+            for op, item in zip(items, items[1:])
+            if isinstance(op, str) and op in ("<", "<<", "<<<")
+        ]
         for argv, targets, sep in self.lx._simple_commands(items):
             self._simple(argv, targets, sep in ("|", "|&"), command, depth)
 
@@ -383,11 +647,11 @@ class CommandCheck:
     ) -> None:
         words = list(argv)
         for t in targets:
-            self._word_path(t, True)
+            self._word_path(t, not any(t is r for r in self.reads))
         while words:
             assign = NAME_VALUE.match(words[0].text)
             if assign:
-                self._assignment(assign.group(1), assign.group(2))
+                self._assignment(assign.group(1), assign.group(2), words[0])
             elif words[0].text not in KEYWORDS:
                 break
             words = words[1:]
@@ -395,17 +659,16 @@ class CommandCheck:
             return
         names = [os.path.basename(w.text.lstrip("=")) for w in words]
         first = names[0]
-        for w in words[1:]:
-            self._word_path(w, first in WRITERS)
+        at = self._positions(names, words)
+        self._word_paths(names, words, at)
         if first == "find":
             for k, n in enumerate(names):
                 if n in ("-exec", "-execdir", "-ok", "-okdir"):
                     self._simple(words[k + 1 :], [], False, line, depth)
             return
-        if words[0].dynamic and (
-            any(n in GIT_PUSHES for n in names[1:]) or GIT_PUSH_TEXT.search(line)
-        ):
-            raise Refuse("a computed command could run git push")
+        for k in sorted(at):
+            if words[k].dynamic:
+                self._computed(k, names, words, line)
         if first == "alias":
             for w in words[1:]:
                 if self.risky(w.text):
@@ -425,7 +688,7 @@ class CommandCheck:
         ):
             return
         self._asked(names, words)
-        self._runners(names, words, targets, piped, line, depth)
+        self._runners(names, words, targets, piped, line, depth, at)
         for idx, name in enumerate(names):
             if words[idx].dynamic:
                 continue
@@ -437,11 +700,14 @@ class CommandCheck:
                 if self._git(rest, via_xargs, depth):
                     continue
             elif name == "gh":
+                if idx not in at and not self._names_command(rest, GH_COMMANDS):
+                    continue  # an argument that happens to be called gh
                 if any(w.text.startswith("GH_HOST=") for w in words[:idx]):
                     raise Refuse("GH_HOST sends gh to another host")
                 self._gh(rest, via_xargs)
             elif name == "fnox":
-                self._fnox(rest)
+                if idx in at or self._names_command(rest, FNOX_REFUSED | {"list"}):
+                    self._fnox(rest)
             elif name == "doppler":
                 if any(w.text in ("run", "secrets") for w in rest):
                     raise Refuse("agents never read Doppler values")
@@ -452,25 +718,165 @@ class CommandCheck:
 
     # -- pieces --
 
-    def _word_path(self, word: Any, writes: bool) -> None:
-        text = word.text
-        if text.startswith("-") and "=" in text:
-            text = text.partition("=")[2]
-        text = re.sub(r"^\$(?:HOME\b|\{HOME\})", "~", text.lstrip("@"))
-        if not text or len(text) > 4096 or "\n" in text or "\0" in text:
-            return
-        candidates = [text]
-        if word.globby:
-            home = os.path.expanduser("~")
-            full = os.path.normpath(
-                os.path.join(self.cwd or "/", os.path.expanduser(text))
-            )
-            if full.startswith(tuple(home + d for d in ("/.config/", "/.local/"))):
-                candidates.extend(glob.glob(full))
-        for c in candidates:
-            _check_path(c, [self.cwd] if self.cwd else [], writes)
+    @staticmethod
+    def _positions(names: list[str], words: list[Any]) -> set[int]:
+        """Where the command word is: the first word, or the word that a known wrapper runs."""
+        at: set[int] = set()
+        k = 0
+        while k < len(names):
+            if names[k] == "mise" and names[k + 1 : k + 2] in (["exec"], ["x"]):
+                if "--" not in names[k:]:
+                    return at
+                k = names.index("--", k) + 1
+                continue
+            at.add(k)
+            if names[k] not in WRAPPERS or words[k].dynamic:
+                return at
+            k += 1
+            while k < len(names):
+                text = words[k].text
+                if text in WRAPPER_VALUE_FLAGS:
+                    at.add(k + 1)  # the value, or the command when the flag has none
+                    k += 2
+                elif (
+                    text.startswith("-")
+                    or NAME_VALUE.match(text)
+                    or re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", text)
+                ):
+                    k += 1
+                else:
+                    break
+        return {i for i in at if i < len(names)}
 
-    def _assignment(self, name: str, value: str) -> None:
+    @staticmethod
+    def _names_command(rest: list[Any], commands: set[str]) -> bool:
+        """Does the first word after the options name one of these commands?"""
+        texts = [w.text for w in rest]
+        while texts and texts[0].startswith("-"):
+            takes_value = texts[0] in ("-R", "--repo") or texts[0] in FNOX_VALUE_FLAGS
+            texts = texts[2:] if takes_value else texts[1:]
+        return bool(texts) and texts[0] in commands
+
+    def _computed(self, k: int, names: list[str], words: list[Any], line: str) -> None:
+        """A command word that the shell computes, such as `$GH` or `$(which gh)`."""
+        if any(n in GIT_PUSHES for n in names[k + 1 :]) or GIT_PUSH_TEXT.search(line):
+            raise Refuse("a computed command could run git push")
+        text = self._outside(words[k])
+        text = re.sub(r"\$\{[^}]*\}|\$[A-Za-z_0-9@*#?$!-]*|[{}\[\],*?]", "", text)
+        letters = set(os.path.basename(text.lstrip("=")))
+        for tool in ("gh", "fnox", "doppler"):
+            if letters <= set(tool) and (
+                re.search(rf"(?<![\w.-]){tool}(?![\w./-])", self.whole)
+                or (tool == "gh" and self._names_command(words[k + 1 :], GH_NOUNS))
+            ):
+                raise Refuse(
+                    f"the computed command {words[k].text!r} could be {tool}; write the program name literally"
+                )
+
+    @staticmethod
+    def _outside(word: Any) -> str:
+        """The word's text without its command substitutions."""
+        text = word.text
+        for body in word.subs:
+            text = text.replace(f"$({body})", "").replace(f"`{body}`", "")
+        return text
+
+    def _expand(self, text: str) -> str:
+        """The text with HOME and the variables that this command line assigned."""
+        return re.sub(
+            r"\$(?:\{(\w+)\}|(\w+))",
+            lambda m: self.vars.get(m.group(1) or m.group(2), m.group(0)),
+            text,
+        )
+
+    def _secret_variable(self, text: str) -> bool:
+        """Does the text use a variable that holds command output or, by its name, a secret?"""
+        return any(
+            name in self.computed or SECRET_NAME.search(name)
+            for name in VARIABLE.findall(text)
+        )
+
+    def _enter(self, text: str) -> None:
+        new = [d for d in _resolve(self._expand(text), self.dirs)]
+        self.dirs += [
+            d for d in dict.fromkeys(map(os.path.normpath, new)) if d not in self.dirs
+        ]
+        if len(self.dirs) > 128:
+            raise Refuse("the command changes the folder too often to check")
+
+    def _word_paths(self, names: list[str], words: list[Any], at: set[int]) -> None:
+        """Check every word as a path that the command reads or writes."""
+        acts = {names[k] for k in at}
+        plain = [
+            k
+            for k, w in enumerate(words)
+            if k > max(at, default=0) and not w.text.startswith("-")
+        ]
+        flags = [w.text for w in words if w.text.startswith("-")]
+        in_place = any(IN_PLACE.match(f) for f in flags)
+        writes = bool(acts & WRITERS) or (bool(acts & {"sed", "perl"}) and in_place)
+        below = bool(acts & RECURSIVE) or (
+            bool(acts & RECURSIVE_WITH_FLAG)
+            and any(RECURSIVE_FLAG.match(f) for f in flags)
+        )
+        target = -1
+        if acts & COPIERS and plain and not any(f[:2] == "-t" for f in flags):
+            target = plain[-1]
+        pattern = -1
+        if acts & SEARCHERS and plain and not any(f[:2] == "-e" for f in flags):
+            pattern = plain[0]
+        if names[0] == "find" and any(n.startswith(("-exec", "-ok")) for n in names):
+            below = True  # it hands every file below the folder to a command
+        if acts & {"cd", "pushd"}:
+            self._enter(words[plain[0]].text if plain else "~")
+        chdirs = {k + 1 for k, w in enumerate(words) if w.text in CHDIR_FLAGS}
+        for k in chdirs:
+            if k < len(words):
+                self._enter(words[k].text)
+        for k, w in enumerate(words):
+            if k in at and k != 0 and names[k] in WRAPPERS:
+                continue
+            if k == 0:
+                continue
+            word_writes = writes and target in (-1, k)
+            for text in self._word_path(w, word_writes):
+                if k in chdirs or k in (target, pattern) or acts & FOLDER_READS:
+                    continue
+                for path in _resolve(text, self.dirs):
+                    why = _exposes(path, below)
+                    if why:
+                        raise Refuse(f"{text!r} {why}")
+
+    def _word_path(self, word: Any, writes: bool) -> list[str]:
+        """Refuse a protected path; return the texts of the word that can be paths."""
+        text = self._expand(word.text)
+        if not text or len(text) > 4096 or "\n" in text or "\0" in text:
+            return []
+        candidates = [] if text.startswith("-") else [text.lstrip("@")]
+        name, eq, value = text.partition("=")
+        if eq:  # --file=x, if=x, form=@x
+            candidates.append(value.lstrip("@<"))
+        attached = re.match(r"-[a-zA-Z]+([/~].*)", text)
+        if attached:
+            candidates.append(attached.group(1))
+        if word.globby:
+            candidates = [b for c in candidates for b in _braces(c)]
+            home = os.path.expanduser("~")
+            roots = tuple(home + d for d in ("/.config/", "/.local/"))
+            for c in list(candidates):
+                for full in map(os.path.normpath, _resolve(c, self.dirs or ["/"])):
+                    if full.startswith(roots):
+                        candidates.extend(glob.glob(full))
+        for c in candidates:
+            # dd names its output `of=`; the other words of a writer count as written.
+            _check_path(c, self.dirs, writes and not (eq and name == "if"))
+        return [c for c in candidates if c]
+
+    def _assignment(self, name: str, value: str, word: Any) -> None:
+        if word.subs or (word.dynamic and self._secret_variable(value)):
+            self.computed.add(name)
+        if len(value) <= 4096:
+            self.vars[name] = os.path.expanduser(self._expand(value))
         if name == "GH_HOST":
             raise Refuse("GH_HOST sends gh to another host")
         if name.startswith("GIT_CONFIG_") and (
@@ -484,7 +890,7 @@ class CommandCheck:
         for w in words[1:]:
             m = NAME_VALUE.match(w.text)
             if m:
-                self._assignment(m.group(1), m.group(2))
+                self._assignment(m.group(1), m.group(2), w)
 
     def _asked(self, names: list[str], words: list[Any]) -> None:
         """Commands that Claude asks about. Nobody answers here, so they are refused."""
@@ -518,6 +924,7 @@ class CommandCheck:
         piped: bool,
         line: str,
         depth: int,
+        at: set[int],
     ) -> None:
         """Command strings handed to a shell, an interpreter or another program."""
         if names[0] in ("git", "gh"):
@@ -535,6 +942,8 @@ class CommandCheck:
                 self.check(" ".join(w.text for w in rest), depth + 1)
             elif name in shells:
                 self._shell(rest, targets, piped or "xargs" in names[:k], line, depth)
+            elif name in (".", "source") and k in at:
+                self._script_input(rest, targets, piped, line, depth)
             elif name in self.lx.STRING_RUNNERS or name == "parallel":
                 for w in rest:
                     if re.search(r"\s", w.text):
@@ -542,14 +951,17 @@ class CommandCheck:
             elif name in ("herdr-app", "hc"):
                 self._herdr(name, rest, depth)
             elif INTERPRETER.match(name):
-                code = [t.text for t in targets]
-                code += [
-                    w.text
-                    for i, w in enumerate(rest)
-                    if i and rest[i - 1].text in CODE_FLAGS
-                ]
+                code = [w.text for w in [*targets, *rest]]
+                if piped and all(w.text.startswith("-") for w in rest):
+                    code.append(line)  # the program comes from the pipe
                 if any(RUNS_CODE.search(c) and self.risky(c) for c in code):
-                    raise Refuse(f"`{name}` code that runs git or gh cannot be checked")
+                    raise Refuse(
+                        f"`{name}` code that runs git, gh or fnox cannot be checked"
+                    )
+                if any(
+                    re.search(r"[\s(]", c) and SECRET_PATH_TEXT.search(c) for c in code
+                ):
+                    raise Refuse(f"`{name}` code names a secret file")
         if any(n in shells or n in ("claude", "codex", "agy") for n in names):
             return
         for i, w in enumerate(words[1:], 1):
@@ -585,10 +997,19 @@ class CommandCheck:
                         )
                     self.check(script.text, depth + 1)
                 return
+        self._script_input(rest, targets, fed, line, depth)
+
+    def _script_input(
+        self, rest: list[Any], targets: list[Any], fed: bool, line: str, depth: int
+    ) -> None:
+        """A script from a here-document, a here-string, a pipe or `<(...)`."""
         for t in targets:
             self.check(t.text, depth + 1)
+        fed = fed or any(w.subs and "/dev/fd/X" in w.text for w in [*rest, *targets])
         if fed and self.risky(line):
-            raise Refuse("a shell reading its script from a pipe could run git or gh")
+            raise Refuse(
+                "a shell reading its script from a pipe or `<(...)` could run git, gh or fnox"
+            )
 
     def _herdr(self, name: str, rest: list[Any], depth: int) -> None:
         for w in rest:
@@ -604,13 +1025,28 @@ class CommandCheck:
                 self.check(" ".join(shlex.quote(str(a)) for a in argv), depth + 1)
 
     def _fnox(self, rest: list[Any]) -> None:
-        texts = [w.text for w in rest]
+        i = 0
+        while i < len(rest) and rest[i].text.startswith("-"):
+            if rest[i].text == "--":
+                return  # `mise exec fnox -- ...`: this word named a tool
+            i += 2 if rest[i].text in FNOX_VALUE_FLAGS else 1
+        if i >= len(rest):
+            return  # --help, --version
+        name, texts = rest[i].text, [w.text for w in rest[i + 1 :]]
         if "--" in texts:
             texts = texts[: texts.index("--")]
-        if "proxy" in texts:
-            return
-        if FNOX_SECRET & set(texts) or any(t.startswith("--values") for t in texts):
-            raise Refuse("agents never print or export fnox secrets")
+        if rest[i].dynamic or name not in FNOX_ALLOWED:
+            raise Refuse(
+                f"`fnox {name}` can print or change secrets; use `fnox proxy run -- <command>`"
+            )
+        allowed = FNOX_ALLOWED[name]
+        action = next((t for t in texts if not t.startswith("-")), "")
+        if allowed is not None and action not in allowed:
+            raise Refuse(f"`fnox {name} {action}` can create or change credentials")
+        if name in ("list", "ls", "secrets") and any(
+            t.startswith("--v") or re.match(r"-[a-zA-Z]*V", t) for t in texts
+        ):
+            raise Refuse("agents never print fnox secrets")
 
     def _git(self, rest: list[Any], via_xargs: bool, depth: int) -> bool:
         """Refuse a push. True when later words of the command are commands themselves."""
@@ -657,6 +1093,7 @@ class CommandCheck:
     def _gh(self, rest: list[Any], via_xargs: bool) -> None:
         if rest and rest[0].text in ("--", "git", "gh"):
             return  # a tool name in front of the real command, which is checked on its own
+        self._gh_published(rest, via_xargs)
         found: list[Any] = []
         i = 0
         while i < len(rest) and len(found) < 2:
@@ -710,6 +1147,54 @@ class CommandCheck:
                     or re.match(r"-[^-h]*t", w.text)
                 ):
                     raise Refuse("`gh auth status` must not print the token")
+
+    def _gh_published(self, rest: list[Any], via_xargs: bool) -> None:
+        """Command output in a title, body or comment would publish any file or the environment."""
+        plain: list[str] = []
+        i = 0
+        while i < len(rest) and len(plain) < 2:
+            if rest[i].text in ("-R", "--repo"):
+                i += 1
+            elif not rest[i].text.startswith("-"):
+                plain.append(rest[i].text)
+            i += 1
+        noun, verb = [*plain, "", ""][:2]
+        if (
+            noun not in GH_COMMANDS - GH_SILENT_NOUNS - {"api"}
+            or verb in self.lx.READ_ONLY_VERBS
+        ):
+            return
+        if via_xargs:
+            raise Refuse(f"xargs supplies text for `gh {noun} {verb}`")
+        for before, w in zip([None, *rest], rest):
+            in_text = TEXT_FLAG.match(w.text) or (
+                before is not None and TEXT_FLAG.fullmatch(before.text)
+            )
+            if in_text and w.dynamic and self._secret_variable(self._outside(w)):
+                raise Refuse(
+                    f"`gh {noun} {verb}` would publish a variable with command output or a secret; write the text to "
+                    "a file, read it, and use --body-file"
+                )
+            if not all(self._literal_heredoc(body) for body in w.subs):
+                raise Refuse(
+                    f"`gh {noun} {verb}` would publish the output of a command; write the text to a file, read it, "
+                    "and use --body-file"
+                )
+
+    def _literal_heredoc(self, body: str) -> bool:
+        """Is the substitution only `cat <<'EOF' ... EOF`, whose text stands in the command itself?"""
+        items = self._items(body)
+        while items and items[-1] == "\n":
+            items.pop()
+        # The lexer reports the operator and the delimiter, then the body as a second `<<`.
+        if len(items) != 5 or [items[1], items[3]] != ["<<", "<<"]:
+            return False
+        program, delimiter, text = items[0], items[2], items[4]
+        if any(isinstance(x, str) for x in (program, delimiter, text)):
+            return False
+        return program.text == "cat" and (
+            delimiter.quoted or not re.search(r"[$`]", text.text)
+        )
 
     def _gh_api(self, args: list[Any], via_xargs: bool) -> None:
         if via_xargs:
@@ -844,18 +1329,26 @@ def decide(payload: Any) -> None:
     tool = call.get("name")
     raw_cwd = payload.get("cwd")
     cwd = raw_cwd if isinstance(raw_cwd, str) else ""
-    if tool in FILE_TOOLS:
+    if not isinstance(tool, str):
+        raise Refuse("the hook payload names no tool")
+    if tool != "run_command":
         roots = payload.get("workspacePaths")
         bases = [cwd] if cwd else []
         if isinstance(roots, list):
-            bases += [r for r in roots if isinstance(r, str)]
+            bases += [r for r in roots if isinstance(r, str) and r]
         paths = list(_paths_in(args))
-        if not paths:
+        if not paths and (tool in FILE_TOOLS or tool in SEARCH_TOOLS):
             raise Refuse(f"{tool} names no path that can be checked")
         for p in paths:
-            _check_path(p, bases, FILE_TOOLS[tool])
-        return
-    if tool != "run_command":
+            resolved = _resolve(p, bases)
+            if tool in FILE_TOOLS and not resolved:
+                raise Refuse(f"{p!r} is relative and the working directory is unknown")
+            _check_path(p, bases, FILE_TOOLS.get(tool, bool(WRITING_TOOL.search(tool))))
+            if tool in SEARCH_TOOLS:
+                for path in resolved:
+                    why = _exposes(path, True)
+                    if why:
+                        raise Refuse(f"{p!r} {why}")
         return
     command = args.get("CommandLine") if isinstance(args, dict) else None
     if not isinstance(command, str):
@@ -863,7 +1356,8 @@ def decide(payload: Any) -> None:
     # These repair a broken installation (a missing lexer), so they need no lexer.
     if re.fullmatch(r"mise (?:install|doctor|dot apply)", command.strip()):
         return
-    CommandCheck(_load_lexer(), cwd).check(command)
+    lexer = _load_lexer()
+    CommandCheck(lexer, lexer.agy_cwd(payload)).check(command)
 
 
 def _out_of_time(signum: int, frame: object) -> None:

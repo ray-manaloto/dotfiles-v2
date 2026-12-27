@@ -430,6 +430,23 @@ def test_agy_harness_mode_contract_and_fail_closed(env: dict, tmp_path: Path) ->
         ]
         == "deny"
     )
+    # A call can name its own working directory: files resolve there, and only the workspace is publishable.
+    work = Path(env["WORK"])
+    (work / "sub").mkdir()
+    (work / "sub/only-here.md").write_text("ok\n")
+    for own, cmd, decision in (
+        (str(work / "sub"), "gh issue comment 1 -F only-here.md", "allow"),
+        ("sub", "gh issue comment 1 -F only-here.md", "allow"),
+        ("", "gh issue comment 1 -F only-here.md", "deny"),
+        ("sub", "gh issue comment 1 -F body.md", "deny"),
+        ("sub", f"gh issue comment 1 -F {work / 'body.md'}", "allow"),
+        ("/etc", "gh issue comment 1 -F hostname", "deny"),
+        ("/etc", "gh pr view 1", "allow"),
+        (7, "gh pr view 1", "deny"),
+    ):
+        call = json.loads(agy_call(cmd, env["WORK"]))
+        call["toolCall"]["args"]["Cwd"] = own
+        assert run_agy(json.dumps(call))["decision"] == decision, (own, cmd)
     # Empty, whitespace, malformed JSON, or non-object payload fails closed on agy.
     assert run_agy("")["decision"] == "deny"
     assert run_agy("   \n")["decision"] == "deny"

@@ -109,6 +109,10 @@ MAX_GH_COMMAND = 16384
 TIME_BUDGET = 4
 
 
+# Folders besides the working directory whose files may be published (agy: the workspace when a call names a Cwd).
+EXTRA_ROOTS: list[str] = []
+
+
 class OutOfTime(BaseException):
     """The time budget ran out (a BaseException so no handler for ordinary errors swallows it)."""
 
@@ -480,7 +484,7 @@ def _allowed_roots(cwd: str) -> list[str]:
     if os.environ.get("TMPDIR"):
         roots.add(os.path.realpath(os.environ["TMPDIR"]))
     home = os.path.realpath(os.path.expanduser("~"))
-    for candidate in (cwd, os.environ.get("DOTFILES_SCRATCH_ROOT", "")):
+    for candidate in (cwd, os.environ.get("DOTFILES_SCRATCH_ROOT", ""), *EXTRA_ROOTS):
         if candidate and os.path.isabs(candidate):
             real = os.path.realpath(candidate)
             if real != "/" and not _inside(
@@ -918,6 +922,38 @@ def _extract_command(payload: dict) -> str | None:
     return None
 
 
+def agy_cwd(payload: dict) -> str:
+    """The folder an agy command runs in: the call's own `Cwd`, else the workspace (empty when none)."""
+    raw = payload.get("cwd")
+    base = raw if isinstance(raw, str) else ""
+    call = payload.get("toolCall")
+    args = call.get("args") if isinstance(call, dict) else None
+    own = args.get("Cwd") if isinstance(args, dict) else None
+    if own is None or own == "":
+        return base
+    if not isinstance(own, str):
+        raise Refuse("the command's working directory is not text")
+    own = os.path.expanduser(
+        own[len("file://") :] if own.startswith("file://") else own
+    )
+    if os.path.isabs(own):
+        return os.path.normpath(own)
+    return os.path.normpath(os.path.join(base, own)) if base else ""
+
+
+def _agy_publish_cwd(payload: dict) -> str:
+    """agy_cwd when it lies in the workspace or a scratch folder, else unknown, so that the agent cannot make
+    any folder publishable by running the command there."""
+    raw = payload.get("cwd")
+    workspace = raw if isinstance(raw, str) else ""
+    cwd = agy_cwd(payload)
+    EXTRA_ROOTS[:] = [workspace] if workspace and cwd != workspace else []
+    if cwd == workspace:
+        return cwd
+    real = os.path.realpath(cwd) if cwd else ""
+    return cwd if any(_inside(real, r) for r in _allowed_roots("")) else ""
+
+
 def _allow(harness: str = "claude") -> dict:
     if harness == "agy":
         return {"decision": "allow"}
@@ -945,7 +981,10 @@ def decide(payload: dict, harness: str = "claude") -> dict:
     # For agy, `cwd` is the agent workspace (empty when none); never fall back to the hook process's
     # cwd (~/.gemini/config), which would wrongly allow publishing files from the config directory.
     if harness == "agy":
-        cwd = raw_cwd if isinstance(raw_cwd, str) else ""
+        try:
+            cwd = _agy_publish_cwd(payload)
+        except Refuse as exc:
+            return _deny(str(exc), harness)
     else:
         cwd = raw_cwd if isinstance(raw_cwd, str) else os.getcwd()
     if len(command) > MAX_GH_COMMAND and _mentions_gh(command):
