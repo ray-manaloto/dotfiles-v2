@@ -101,6 +101,7 @@ MAX_OUTPUT_TAIL = 800
 MIN_PROOF_LEN = 15
 MIN_EVIDENCE_LEN = 20
 ZERO_SHA_RE = re.compile(r"^0+$")
+OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 PREPUSH_REVIEW_ENV = "DOTFILES_PREPUSH_REVIEW"  # exported by pr:ship only after it ran tasks/py/prepush_review.py
 SHIP_PUSH_ENV = "DOTFILES_PR_SHIP"
 OWNER_PUSH_ENV = "DOTFILES_OWNER_PUSH"
@@ -569,28 +570,32 @@ def _receipt_lock(
 def _load_receipts(
     common_dir: Path, *, locked: bool = True
 ) -> dict[str, dict[str, Any]]:
+    if locked:
+        with _receipt_lock(common_dir, shared=True):
+            return _load_receipts(common_dir, locked=False)
     path = _receipt_path(common_dir)
-    if not path.is_file():
-        return {}
+    error = f"Cannot read receipt store {path.name}. Restore read access or a valid backup before retrying."
     try:
-        if locked:
-            with _receipt_lock(common_dir, shared=True):
-                raw = json.loads(path.read_text(encoding="utf-8"))
-        else:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        raw = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=_strict_json_object,
+            parse_constant=_reject_json_constant,
+        )
+    except FileNotFoundError as exc:
+        if path.is_symlink():
+            raise RuntimeError(error) from exc
         return {}
-    if not isinstance(raw, dict):
-        return {}
-    receipts = raw.get("receipts")
+    except (OSError, ValueError, RecursionError) as exc:
+        raise RuntimeError(error) from exc
+    receipts = raw.get("receipts") if isinstance(raw, dict) else None
     if not isinstance(receipts, dict):
-        return {}
+        raise RuntimeError(error)
     out: dict[str, dict[str, Any]] = {}
     for k, v in receipts.items():
-        if isinstance(k, str) and isinstance(v, dict):
+        if k and isinstance(v, dict):
             commit_sha = v.get("commit_sha")
             tree_sha = v.get("tree_sha")
-            if isinstance(commit_sha, str) and isinstance(tree_sha, str):
+            if k == commit_sha and isinstance(tree_sha, str) and tree_sha:
                 entry: dict[str, Any] = {
                     "commit_sha": commit_sha,
                     "tree_sha": tree_sha,
@@ -600,13 +605,12 @@ def _load_receipts(
                 rec_ns = v.get("recorded_at_unix_ns")
                 if isinstance(rec_ns, int) and not isinstance(rec_ns, bool):
                     entry["recorded_at_unix_ns"] = rec_ns
-                for key in ("verification", "merged_verification"):
-                    if isinstance(v.get(key), dict):
-                        entry[key] = v[key]
-                review_report = v.get("review_report")
-                if isinstance(review_report, dict):
-                    entry["review_report"] = review_report
-                out[k] = entry
+                for key in ("verification", "merged_verification", "review_report"):
+                    if key in v and not isinstance(v[key], dict):
+                        raise RuntimeError(error)
+                out[k] = {**v, **entry}
+    if len(out) != len(receipts):
+        raise RuntimeError(error)
     return out
 
 
@@ -1571,16 +1575,23 @@ def _validate_review_report(
     if not path.is_file():
         msg = f"--review-report {rel} does not exist"
         raise RuntimeError(msg)
-    if path.stat().st_size > STAGE1_MAX_REPORT_BYTES:
+    try:
+        with path.open("rb") as source:
+            raw = source.read(STAGE1_MAX_REPORT_BYTES + 1)
+    except OSError as exc:
+        raise RuntimeError(
+            f"Restore read access to --review-report {rel} and retry --record."
+        ) from exc
+    if len(raw) > STAGE1_MAX_REPORT_BYTES:
         msg = f"--review-report {rel} is larger than {STAGE1_MAX_REPORT_BYTES} bytes"
         raise RuntimeError(msg)
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text = raw.decode("utf-8", errors="replace")
     sibling = rel.with_name(f"{rel.stem}.json{rel.suffix or '.md'}")
     block = _extract_findings_block(str(rel), text, commit_sha, str(sibling))
     metadata = _check_findings_block(str(rel), block, commit_sha, repo_root.resolve())
     return {
         "path": str(rel),
-        "sha256": _sha256_file(path),
+        "sha256": hashlib.sha256(raw).hexdigest(),
         "plan_id": plan_id,
         **metadata,
     }
@@ -1781,6 +1792,12 @@ def _stage2_mask(command: str) -> str:
             out.append("__")
             i += 1
         elif ch in "'\"":
+            # Keep literal exit codes and the previous command's status distinguishable.
+            status = re.match(r"""("\$\?"|"[0-9]+"|'[0-9]+')""", command[i:])
+            if status:
+                out.append(status[0][1:-1])
+                i += len(status[0])
+                continue
             quote = ch
             out.append(ch)
         elif ch == "#" and (i == 0 or command[i - 1] in " \t\n;"):
@@ -1807,14 +1824,13 @@ def _stage2_command_class(repo_root: Path, command: str) -> tuple[str, str]:
             "end with the check itself or `exit $rc`"
         )
     for m in re.finditer(r"\|\|", last_stmt):
-        rhs = last_stmt[m.end() :]
-        if not re.search(
-            r"\bexit\s+(?:[1-9]\d*|\$|\"_)|\bexit\s*(?:$|;|\})|\breturn\s+[1-9]|\bfalse\b",
-            rhs,
-        ):
+        fallback = re.fullmatch(
+            r"false|(?:exit|return)(?:[ \t]+(?:\$\?|([1-9][0-9]{0,2})))?",
+            last_stmt[m.end() :].strip(),
+        )
+        if not fallback or (fallback[1] and int(fallback[1]) > 255):
             return "reject", (
-                "a `||` fallback that does not fail (`|| true`, `|| echo ...`) hides the check's status; "
-                "use `|| exit 1` or drop it"
+                "the `||` fallback may hide the check's status. Use `|| exit 1` or drop it"
             )
     if re.search(r"(?<![&])&\s*(?:;|$|wait\b)", last_stmt):
         return "reject", "a backgrounded command's status is not the check's"
@@ -1888,6 +1904,13 @@ def _verify_receipt(
         raise RuntimeError(msg)
     commit_sha, tree_sha = target
 
+    def require_head() -> None:
+        if _resolve_target_commit(repo_root, "HEAD") != target:
+            raise RuntimeError(
+                f"HEAD changed or differs from {commit_sha[:12]}. Run --verify in the worktree at that commit."
+            )
+
+    require_head()
     # A proven merge inherits the review, never a run on a different tree.
     reviewed = _review_source(repo_root, common_dir, commit_sha)
     review = (
@@ -1961,6 +1984,7 @@ def _verify_receipt(
 
     red_result: dict[str, Any] | None = None
     if clean_red:
+        require_head()
         try:
             red = subprocess.run(
                 ["bash", "-c", clean_red],
@@ -1989,6 +2013,7 @@ def _verify_receipt(
 
     cmd_results: list[dict[str, Any]] = []
     for cmd in clean_runs:
+        require_head()
         try:
             proc = subprocess.run(
                 ["bash", "-c", cmd],
@@ -2029,11 +2054,8 @@ def _verify_receipt(
         msg = f"Verification modified tracked files in {repo_root}; working tree must stay clean after --run."
         raise RuntimeError(msg)
 
-    if reviewed != commit_sha and _resolve_target_commit(repo_root, "HEAD") != target:
-        raise RuntimeError(
-            "HEAD moved while verifying the merged tree; run --verify again."
-        )
     with _receipt_lock(common_dir):
+        require_head()
         receipts = _load_receipts(common_dir, locked=False)
         cur_entry = receipts.get(reviewed)
         if (
@@ -2578,7 +2600,9 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
     """
     resolved = _resolve_repo_dirs(repo)
     if resolved is None:
-        return 0, []
+        return 1, [
+            "review-receipts: cannot resolve repository. Run git rev-parse --show-toplevel --git-common-dir in the checkout."
+        ]
     repo_root, common_dir = resolved
     owner = os.environ.get(OWNER_PUSH_ENV) == "1"
     via_ship = os.environ.get(SHIP_PUSH_ENV) == "1"
@@ -2590,10 +2614,18 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
     )
     rc = 0
     lines: list[str] = []
-    for raw in stdin_text.splitlines():
-        fields = raw.split()
-        if len(fields) != 4:
-            continue
+    # Git uses LF and SP. Unicode whitespace is part of the ref name.
+    records = stdin_text.removesuffix("\n").split("\n") if stdin_text else []
+    for raw in records:
+        fields = raw.split(" ")
+        if (
+            len(fields) != 4
+            or not all(fields)
+            or not all(OID_RE.fullmatch(oid) for oid in fields[1::2])
+        ):
+            return 1, [
+                "review-receipts: malformed pre-push input. Pass Git's four space-separated fields per line."
+            ]
         local_ref, local_sha, remote_ref, remote_sha = fields
         if via_stack and (
             local_ref != remote_ref
