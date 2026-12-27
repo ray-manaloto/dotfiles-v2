@@ -21,7 +21,11 @@ on:
 permissions: {}
 
 concurrency:
-  group: ai-pr-${{ github.event_name }}-${{ inputs.mode || github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.head_branch || inputs.pr_number }}
+  group: >-
+    ai-pr-${{ github.event_name }}-${{ inputs.mode || github.event_name }}-${{
+    (github.event_name == 'issue_comment' && !startsWith(github.event.comment.body, '/ai-fix'))
+    && github.run_id || github.event.pull_request.number || github.event.issue.number ||
+    github.event.workflow_run.head_branch || inputs.pr_number }}
   cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
 
 jobs:
@@ -35,9 +39,9 @@ jobs:
     permissions:
       contents: read
       pull-requests: write # upsert sticky advisory review comment
-      actions: read # read monthly spend artifacts
+      actions: read # validate monthly spend artifacts and active runs
     uses: $/.github/workflows/ai-pr-agent.yml
-    with: {mode: review, pr_number: '${{ inputs.pr_number }}', engine_ref: main}
+    with: {mode: review, pr_number: '${{ inputs.pr_number }}'}
     secrets: {OPENAI_REVIEW_API_KEY: '${{ secrets.OPENAI_REVIEW_API_KEY }}'}
 
   fix:
@@ -49,7 +53,10 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.head_branch != github.event.repository.default_branch) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
-      startsWith(github.event.comment.body, '/ai-fix')) ||
+      github.event.issue.state == 'open' && startsWith(github.event.comment.body, '/ai-fix') &&
+      (github.event.comment.author_association == 'OWNER' ||
+      github.event.comment.user.login == 'ray-manaloto-agents[bot]' ||
+      github.event.comment.user.login == 'ray-manaloto-mise-upgrade[bot]')) ||
       (github.event_name == 'workflow_dispatch' && inputs.mode == 'fix')) }}
     permissions:
       contents: read
@@ -60,7 +67,6 @@ jobs:
       mode: fix
       pr_number: ${{ inputs.pr_number }}
       finding_id: ${{ inputs.finding_id }}
-      engine_ref: main
-      required_checks: Lint and gates|Pytest shard 1|Pytest shard 2|Pytest shard 3|Pytest shard 4|Lint, Gates, and Tests|Bootstrap Convergence|Image Build
+      required_checks: Changes|Lint and gates|Pytest shard 1|Pytest shard 2|Pytest shard 3|Pytest shard 4|Bootstrap Convergence|Image Build (linux/amd64)|Image Build (linux/arm64)|Compose Config
       autofix_app_client_id: ${{ vars.AUTOFIX_APP_CLIENT_ID }}
     secrets: {OPENAI_FIX_API_KEY: '${{ secrets.OPENAI_FIX_API_KEY }}', AUTOFIX_APP_PRIVATE_KEY: '${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}'}

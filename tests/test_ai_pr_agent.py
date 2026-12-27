@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import urllib.error
 import urllib.request
@@ -60,13 +61,19 @@ def test_cost_budget_and_monthly_spend() -> None:
     arts = [
         {"id": 1, "expired": False, "workflow_run": {"id": 10}},
         {"id": 2, "expired": False, "workflow_run": {"id": 99}},
-        {"id": 3, "expired": True, "workflow_run": {"id": 11}},
+        {"id": 3, "expired": False, "workflow_run": {"id": 12}},
+        {"id": 4, "expired": True, "workflow_run": {"id": 10}},
     ]
-    assert agent.monthly_spend([], {10}, 2, 0.50, 25.0, lambda _: 9.0) == pytest.approx(
-        1.0
-    )
+    meta = {
+        10: (77, "2026-12-10T00:00:00Z"),
+        99: (88, "2026-12-10T00:00:00Z"),
+        12: (77, "2026-11-30T23:59:59Z"),
+    }
     assert agent.monthly_spend(
-        arts, {10, 11}, 1, 0.50, 25.0, lambda aid: 0.125
+        [], 77, "2026-12", 2, 0.50, 25.0, meta.__getitem__, lambda _: 9.0
+    ) == pytest.approx(1.0)
+    assert agent.monthly_spend(
+        arts, 77, "2026-12", 1, 0.50, 25.0, meta.__getitem__, lambda aid: 0.125
     ) == pytest.approx(0.625)
 
 
@@ -91,8 +98,7 @@ def test_quota_and_missing_usage_fallback(
             "k", "gpt-6.2-sol", 0.5, tmp_path, "i", "p", "r", agent.REVIEW_SCHEMA, 512
         )
         assert parsed is None and cost == 0.0 and msg and "exhausted" in msg
-        lines = out_file.read_text(encoding="utf-8").splitlines()
-        assert lines[-1] == "called=false"
+        assert out_file.read_text(encoding="utf-8").splitlines()[-1] == "called=false"
     elif status == 500:
         monkeypatch.setattr(
             agent,
@@ -123,6 +129,7 @@ def test_quota_and_missing_usage_fallback(
     ("path", "for_fix", "blocked"),
     [
         (".github/workflows/ci.yml", False, True),
+        (".GitHub/workflows/ci.yml", True, True),
         ("../x.py", False, True),
         ("hk.pkl", True, True),
         ("secrets.env", False, True),
@@ -184,41 +191,71 @@ def test_changed_lines_filter_and_comment() -> None:
     )
 
 
-def test_build_patch_no_newline_and_verify_allowlist(tmp_path: Path) -> None:
-    (tmp_path / "app.py").write_text("x = 1\ny = 2", encoding="utf-8")
+def test_patch_hunk_counts_literal_pathspecs_and_load_guard(tmp_path: Path) -> None:
+    # Bracketed path + no-newline file must work cleanly with literal pathspecs & staged diff verification.
+    sub = tmp_path / "app" / "[id]"
+    sub.mkdir(parents=True)
+    target = sub / "page.py"
+    target.write_text("x = 1\ny = 2", encoding="utf-8")
+    rel = "app/[id]/page.py"
     patch, digest = agent.build_patch(
-        [{"path": "app.py", "old": "y = 2", "new": "y = 3"}],
-        {"app.py": "x = 1\ny = 2"},
+        [{"path": rel, "old": "y = 2", "new": "y = 3"}], {rel: "x = 1\ny = 2"}
     )
     assert len(digest) == 64 and agent.NO_NEWLINE in patch
-    assert agent.verify_patch(patch, tmp_path) == ["app.py"]
-    pfile = tmp_path / ".tmp.patch"
-    pfile.write_text(patch, encoding="utf-8")
+    assert agent.verify_patch(patch, tmp_path) == [rel]
     subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
-    subprocess.run(["git", "-C", str(tmp_path), "add", "app.py"], check=True)
-    agent._git(tmp_path, "apply", "--index", "--check", str(pfile))
-    pfile.unlink()
-    with pytest.raises(ValueError, match="strings"):
-        agent.build_patch(
-            [{"path": "app.py", "old": "y = 2", "new": None}], {"app.py": "y = 2"}
-        )
-    with pytest.raises(ValueError, match="unexpected minus"):
+    subprocess.run(
+        ["git", "--literal-pathspecs", "-C", str(tmp_path), "add", "--", rel],
+        check=True,
+    )
+    agent._git(
+        tmp_path,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "-m",
+        "init",
+    )
+    agent._check_index_modes(tmp_path, [rel])
+    pdir = tmp_path / "_patch"
+    pdir.mkdir()
+    (pdir / "fix.patch").write_text(patch, encoding="utf-8")
+    (pdir / "meta.json").write_text(json.dumps({"sha256": digest}), encoding="utf-8")
+    # Empty expected_sha256 MUST fail closed when caller requires verification.
+    with pytest.raises(ValueError, match="digest"):
+        agent._load_patch(pdir, expected_sha256="")
+    assert agent._load_patch(pdir, expected_sha256=digest)[0]["sha256"] == digest
+    agent._git(tmp_path, "apply", "--index", str(pdir / "fix.patch"))
+    agent._verify_staged_diff(tmp_path, [rel])
+    # Smuggled traditional unified-diff headers inside BODY must be rejected by hunk count tracking.
+    smuggled = (
+        f"diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+        "--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1 +1 @@\n-a\n+b\n"
+    )
+    with pytest.raises(ValueError, match="unexpected line"):
+        agent.verify_patch(smuggled)
+    # Non-LF line separator (CRLF / lone CR) must be rejected.
+    with pytest.raises(ValueError, match="non-LF"):
         agent.verify_patch(
-            "diff --git a/app.py b/app.py\n--- a/hk.pkl\n+++ b/hk.pkl\n@@ -1 +1 @@\n-a\n+b\n"
+            f"diff --git a/{rel} b/{rel}\r\n--- a/{rel}\n+++ b/{rel}\n@@ -1 +1 @@\n-a\n+b\n"
         )
+    # Quoted headers, new file mode, and symlinks must be rejected.
     with pytest.raises(ValueError, match="forbidden diff"):
         agent.verify_patch(
             'diff --git "a/hk.pkl" "b/hk.pkl"\n--- a/hk.pkl\n+++ b/hk.pkl\n@@ -1 +1 @@\n-a\n+b\n'
         )
     with pytest.raises(ValueError, match="unexpected minus"):
         agent.verify_patch(
-            "diff --git a/app.py b/app.py\nnew file mode 100644\n--- /dev/null\n+++ b/app.py\n@@ -0,0 +1 @@\n+a\n"
+            f"diff --git a/{rel} b/{rel}\nnew file mode 100644\n--- /dev/null\n+++ b/{rel}\n@@ -0,0 +1 @@\n+a\n"
         )
-    link_dir = tmp_path / "sub"
-    link_dir.symlink_to(tmp_path)
+    link_dir = tmp_path / "sym"
+    link_dir.symlink_to(sub)
     with pytest.raises(ValueError, match="symlink"):
         agent.verify_patch(
-            "diff --git a/sub/app.py b/sub/app.py\n--- a/sub/app.py\n+++ b/sub/app.py\n@@ -1 +1 @@\n-x\n+y\n",
+            "diff --git a/sym/page.py b/sym/page.py\n--- a/sym/page.py\n+++ b/sym/page.py\n@@ -1 +1 @@\n-x\n+y\n",
             tmp_path,
         )
 
@@ -242,7 +279,6 @@ def test_redirect_gh_all_and_auto_merge_fail_closed(
         agent._SafeRedirect(False).redirect_request(
             req, None, 302, "Found", {}, "https://evil.example/x"
         )
-    # gh_all fails closed on GitHub 1,000-item API cap truncation and degraded 200 payloads.
     monkeypatch.setattr(
         agent,
         "gh",
@@ -253,7 +289,6 @@ def test_redirect_gh_all_and_auto_merge_fail_closed(
     monkeypatch.setattr(agent, "gh", lambda *a, **kw: (200, {"workflow_runs": None}))
     with pytest.raises(RuntimeError, match="malformed"):
         agent.gh_all("/x", "t", "workflow_runs")
-    # Auto-merge disable fails closed when node_id missing or GraphQL data is null.
     assert not agent._disable_auto_merge("o/r", {"auto_merge": {}}, "t")
     monkeypatch.setattr(
         agent,
@@ -282,8 +317,8 @@ def test_attempts_checks_public_and_actor_eligibility(
         {"expired": True, "workflow_run": {"id": 1}},
     ]
     assert agent.count_attempts(arts, 77, lambda rid: 77 if rid in (1, 2) else 88) == 2
-    assert "Lint, Gates, and Tests" in agent.parse_checks(
-        "Lint and gates|Lint, Gates, and Tests|Image Build"
+    assert "Image Build (linux/amd64)" in agent.parse_checks(
+        "Lint and gates|Image Build (linux/amd64)|Compose Config"
     )
     assert (
         not agent.is_safe_branch("-bad")
@@ -337,7 +372,6 @@ def test_attempts_checks_public_and_actor_eligibility(
         is None
     )
     cur = _pr(ref="wt/ok", private=False)
-    # Admin PR triggered by write-only collaborator is rejected.
     assert (
         agent.eligible_pr(
             "ray-manaloto/dotfiles-v2",

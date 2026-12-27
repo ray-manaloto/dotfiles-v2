@@ -143,4 +143,4 @@ Source: owner's pick in Claude Duet, 2026-12-07, for how much the apt-mirror pin
 
 > aren't we supposed to be using the openai api credits to setup github actions code review and pr fixer agents?
 
-Source: owner message of 2026-12-26 (recorded in the gha-review-fixer brief; amends the "without a replacement on GitHub" clause of D259; issues #26, #864, #1004, #1040, #1458).
+Source: owner message of 2026-12-26 (recorded in the gha-review-fixer brief; amends D10 and the "without a replacement on GitHub" clause of D259; public-repos-only and implementation guardrails are from the lead brief/notes while OpenAI org data-sharing decision is pending; issues #26, #864, #1004, #1040, #1458).

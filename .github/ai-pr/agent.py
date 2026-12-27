@@ -28,6 +28,7 @@ GH_API = "https://api.github.com"
 REVIEW_MARK = "<!-- ai-pr-review:v1 -->"
 FIX_MARK = "<!-- ai-pr-fix:v1 -->"
 NO_NEWLINE = "\\ No newline at end of file"
+BAD_LINE_SEP_RE = re.compile(r"[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 BLOCKED = frozenset(
     (
         "hk.pkl",
@@ -54,7 +55,7 @@ SECRET_RE = re.compile(
     r'["\']?[A-Za-z0-9_+./=-]{12,}',
     re.IGNORECASE,
 )
-HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 DIFF_RE = re.compile(r'^diff --git a/([^\t\n"]+) b/([^\t\n"]+)$')
 CMD_RE = re.compile(r"^/ai-fix(?:\s+(F\d+))?\s*$", re.IGNORECASE)
 SAFE_REF_RE = re.compile(r"^[A-Za-z0-9._/+-]+$")
@@ -64,6 +65,8 @@ QUOTA_HINTS = (
     "exceeded your current quota",
 )
 RACE_HINTS = ("stale info", "non-fast-forward", "fetch first", "cannot lock ref")
+BUSY_STATUSES = ("queued", "in_progress", "waiting", "pending", "requested")
+NET_ERRS = (RuntimeError, urllib.error.URLError, TimeoutError, OSError)
 STRIP_ENV = frozenset(
     (
         "GITHUB_OUTPUT",
@@ -152,6 +155,29 @@ def _int_tok(val: Any) -> int | None:
     return val
 
 
+def _str_field(obj: dict[str, Any], key: str, default: str = "") -> str:
+    val = obj.get(key)
+    return val if isinstance(val, str) else default
+
+
+def _split_lf(text: str) -> list[str]:
+    if BAD_LINE_SEP_RE.search(text):
+        raise ValueError("unsupported non-LF line separator")
+    lines = text.split("\n")
+    return lines[:-1] if lines and lines[-1] == "" else lines
+
+
+def _split_lf_keepends(text: str) -> list[str]:
+    if BAD_LINE_SEP_RE.search(text):
+        raise ValueError("unsupported non-LF line separator")
+    if not text:
+        return []
+    parts = text.split("\n")
+    if parts[-1] == "":
+        return [p + "\n" for p in parts[:-1]]
+    return [p + "\n" for p in parts[:-1]] + [parts[-1]]
+
+
 def estimate_cost_usd(usage: dict[str, Any]) -> float | None:
     if not isinstance(usage, dict):
         return None
@@ -197,12 +223,9 @@ def parse_checks(spec: str) -> set[str]:
 def is_protected_path(path: str, *, for_fix: bool = False) -> bool:
     if not path or not path.isascii() or path.startswith("/") or "\\" in path:
         return True
-    parts = path.split("/")
-    if any(
-        p in ("", ".", "..") or p.startswith(".git") or p == ".github" for p in parts
-    ):
+    low = [p.lower() for p in path.split("/")]
+    if any(p in ("", ".", "..") or p.startswith(".git") or p == ".github" for p in low):
         return True
-    low = [p.lower() for p in parts]
     if low[-1] in BLOCKED or low[-1].startswith(".env") or low[-1].endswith(BAD_EXTS):
         return True
     target = path.lower() if for_fix else low[-1]
@@ -221,7 +244,7 @@ def changed_lines(patch: str) -> set[int]:
         if raw.startswith("diff --git "):
             cur = 0
         elif m := HUNK_RE.match(raw):
-            cur = int(m.group(1))
+            cur = int(m.group(3))
         elif cur and raw.startswith("+"):
             lines.add(cur)
             cur += 1
@@ -295,12 +318,20 @@ def _check_target_path(root: Path, rel: str) -> None:
             raise ValueError(f"symlink in target path: {rel!r}")
     if not cur.is_file():
         raise ValueError(f"missing target file: {rel!r}")
-    resolved = cur.resolve()
-    base = root.resolve()
+    resolved, base = cur.resolve(), root.resolve()
     if not resolved.is_relative_to(base):
         raise ValueError(f"target escapes root: {rel!r}")
     if is_protected_path(resolved.relative_to(base).as_posix(), for_fix=True):
         raise ValueError(f"resolved target protected: {rel!r}")
+
+
+def _parse_hunk_counts(line: str) -> tuple[int, int] | None:
+    m = HUNK_RE.match(line)
+    if not m:
+        return None
+    old_c = int(m.group(2)) if m.group(2) is not None else 1
+    new_c = int(m.group(4)) if m.group(4) is not None else 1
+    return (old_c, new_c) if old_c + new_c > 0 else None
 
 
 def verify_patch(patch: str, root: Path | None = None) -> list[str]:
@@ -311,13 +342,16 @@ def verify_patch(patch: str, root: Path | None = None) -> list[str]:
         or SECRET_RE.search(patch)
     ):
         raise ValueError("empty, oversized, or sensitive patch")
+    lines = _split_lf(patch)
     paths: list[str] = []
     seen: set[str] = set()
-    state, cur_path, hunk_lines = "START", "", 0
-    for line in patch.splitlines():
+    state, cur_path = "START", ""
+    old_rem = new_rem = 0
+    prev_body = ""
+    for line in lines:
         if state == "START" or (state == "BODY" and line.startswith("diff --git ")):
-            if state == "BODY" and hunk_lines == 0:
-                raise ValueError("empty hunk in patch")
+            if state == "BODY" and (old_rem != 0 or new_rem != 0):
+                raise ValueError("hunk line count mismatch before next file")
             m = DIFF_RE.match(line)
             if not m or m.group(1) != m.group(2):
                 raise ValueError(f"forbidden diff header: {line!r}")
@@ -328,7 +362,7 @@ def verify_patch(patch: str, root: Path | None = None) -> list[str]:
                 _check_target_path(root, p)
             seen.add(p)
             paths.append(p)
-            cur_path, state, hunk_lines = p, "MINUS", 0
+            cur_path, state, prev_body = p, "MINUS", ""
         elif state == "MINUS":
             if line != f"--- a/{cur_path}":
                 raise ValueError(f"unexpected minus header: {line!r}")
@@ -338,26 +372,48 @@ def verify_patch(patch: str, root: Path | None = None) -> list[str]:
                 raise ValueError(f"unexpected plus header: {line!r}")
             state = "HUNK"
         elif state == "HUNK":
-            if not HUNK_RE.match(line):
+            counts = _parse_hunk_counts(line)
+            if counts is None:
                 raise ValueError(f"expected hunk header: {line!r}")
-            state, hunk_lines = "BODY", 0
-        elif HUNK_RE.match(line):
-            if hunk_lines == 0:
-                raise ValueError("empty hunk in patch")
-            hunk_lines = 0
-        elif line == NO_NEWLINE or line.startswith((" ", "+", "-")):
-            hunk_lines += 1
+            old_rem, new_rem = counts
+            state, prev_body = "BODY", ""
+        elif line == NO_NEWLINE:
+            if prev_body not in (" ", "+", "-"):
+                raise ValueError("unexpected no-newline marker")
+            prev_body = "\\"
+        elif old_rem == 0 and new_rem == 0:
+            counts = _parse_hunk_counts(line)
+            if counts is None:
+                raise ValueError(f"unexpected line after complete hunk: {line!r}")
+            old_rem, new_rem = counts
+            prev_body = ""
+        elif line.startswith(" "):
+            if old_rem <= 0 or new_rem <= 0:
+                raise ValueError("hunk context count exceeded")
+            old_rem -= 1
+            new_rem -= 1
+            prev_body = " "
+        elif line.startswith("-"):
+            if old_rem <= 0:
+                raise ValueError("hunk old line count exceeded")
+            old_rem -= 1
+            prev_body = "-"
+        elif line.startswith("+"):
+            if new_rem <= 0:
+                raise ValueError("hunk new line count exceeded")
+            new_rem -= 1
+            prev_body = "+"
         else:
             raise ValueError(f"forbidden patch line: {line!r}")
-    if state != "BODY" or hunk_lines == 0 or not paths:
+    if state != "BODY" or old_rem != 0 or new_rem != 0 or not paths:
         raise ValueError("incomplete or empty patch")
     return paths
 
 
 def _emit_unified(old_text: str, new_text: str, path: str) -> str:
     raw = difflib.unified_diff(
-        old_text.splitlines(keepends=True),
-        new_text.splitlines(keepends=True),
+        _split_lf_keepends(old_text),
+        _split_lf_keepends(new_text),
         f"a/{path}",
         f"b/{path}",
     )
@@ -566,27 +622,32 @@ def eligible_pr(
     return pr if author_ok and actor_ok else None
 
 
-def _month_workflow_runs(
-    repo: str, run_id: int, tok: str, month: str
-) -> tuple[int, set[int], int]:
-    st, r = gh(f"/repos/{repo}/actions/runs/{run_id}", tok)
-    wf_id = r.get("workflow_id") if st == 200 and isinstance(r, dict) else None
-    if not isinstance(wf_id, int):
-        raise RuntimeError(f"cannot read run {run_id}")
-    runs = gh_all(
-        f"/repos/{repo}/actions/workflows/{wf_id}/runs?created=%3E%3D{month}-01",
-        tok,
-        "workflow_runs",
-    )
-    m_ids = {
-        int(x["id"])
-        for x in runs
-        if isinstance(x.get("id"), int)
-        and str(x.get("created_at", "")).startswith(month)
-    }
-    busy = ("queued", "in_progress", "waiting", "pending", "requested")
-    active = sum(1 for x in runs if x.get("id") != run_id and x.get("status") in busy)
-    return wf_id, m_ids, active
+def _run_meta(
+    repo: str, rid: int, tok: str, cache: dict[int, tuple[int, str]]
+) -> tuple[int, str]:
+    if rid not in cache:
+        st, r = gh(f"/repos/{repo}/actions/runs/{rid}", tok)
+        wf_id = r.get("workflow_id") if st == 200 and isinstance(r, dict) else None
+        created = _str_field(r, "created_at") if isinstance(r, dict) else ""
+        if not isinstance(wf_id, int) or not created:
+            raise RuntimeError(f"cannot verify workflow run {rid}")
+        cache[rid] = (wf_id, created)
+    return cache[rid]
+
+
+def _active_workflow_runs(repo: str, wf_id: int, run_id: int, tok: str) -> int:
+    active_ids: set[int] = set()
+    for status in BUSY_STATUSES:
+        runs = gh_all(
+            f"/repos/{repo}/actions/workflows/{wf_id}/runs?status={status}",
+            tok,
+            "workflow_runs",
+        )
+        for x in runs:
+            rid = x.get("id")
+            if isinstance(rid, int) and rid != run_id:
+                active_ids.add(rid)
+    return len(active_ids)
 
 
 def _zip_usd(repo: str, aid: int, tok: str, fallback: float) -> float:
@@ -603,17 +664,24 @@ def _zip_usd(repo: str, aid: int, tok: str, fallback: float) -> float:
 
 def monthly_spend(
     arts: list[dict[str, Any]],
-    m_runs: set[int],
+    wf_id: int,
+    month: str,
     active: int,
     per_run: float,
     monthly: float,
+    get_run_meta: Any,
     fetch_usd: Any,
 ) -> float:
-    valid = [
-        a
-        for a in arts
-        if not a.get("expired") and (a.get("workflow_run") or {}).get("id") in m_runs
-    ]
+    valid = []
+    for a in arts:
+        if a.get("expired"):
+            continue
+        rid = (a.get("workflow_run") or {}).get("id")
+        if not isinstance(rid, int):
+            continue
+        r_wf, r_created = get_run_meta(rid)
+        if r_wf == wf_id and r_created.startswith(month):
+            valid.append(a)
     if not valid:
         return max(0, active) * per_run
     if len(valid) > 250:
@@ -632,31 +700,28 @@ def count_attempts(arts: list[dict[str, Any]], workflow_id: int, run_wf_id: Any)
     return total
 
 
-def _run_workflow_id(repo: str, rid: int, tok: str) -> int:
-    st, r = gh(f"/repos/{repo}/actions/runs/{rid}", tok)
-    if (
-        st != 200
-        or not isinstance(r, dict)
-        or not isinstance(r.get("workflow_id"), int)
-    ):
-        raise RuntimeError(f"cannot verify artifact run {rid}")
-    return int(r["workflow_id"])
-
-
 def _check_budget(
-    repo: str, run_id: int, tok: str, monthly: float, per_run: float
+    repo: str,
+    run_id: int,
+    tok: str,
+    monthly: float,
+    per_run: float,
+    cache: dict[int, tuple[int, str]],
 ) -> tuple[int, float]:
     month = datetime.datetime.now(datetime.UTC).strftime("%Y-%m")
-    wf_id, m_r, active = _month_workflow_runs(repo, run_id, tok, month)
+    wf_id, _ = _run_meta(repo, run_id, tok, cache)
+    active = _active_workflow_runs(repo, wf_id, run_id, tok)
     arts = gh_all(
         f"/repos/{repo}/actions/artifacts?name=ai-pr-spend-{month}", tok, "artifacts"
     )
     spent = monthly_spend(
         arts,
-        m_r,
+        wf_id,
+        month,
         active,
         per_run,
         monthly,
+        lambda rid: _run_meta(repo, rid, tok, cache),
         lambda aid: _zip_usd(repo, aid, tok, per_run),
     )
     return wf_id, spent + per_run
@@ -697,7 +762,7 @@ def _billed_call(
     hdrs = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     try:
         st, d = _req(OPENAI_URL, hdrs, "POST", body, 90, allow_redirect=False)
-    except (urllib.error.URLError, TimeoutError, OSError, RuntimeError):
+    except NET_ERRS:
         return None, per_run, "OpenAI request failed; skipped quietly."
     if is_quota_error(st, str(d)):
         _out({"called": "false"})
@@ -754,9 +819,10 @@ def _upsert(
         raise RuntimeError(f"comment upsert failed (HTTP {st})")
 
 
-def _git(work: Path, *args: str, env: dict[str, str] | None = None) -> str:
+def _git_raw(work: Path, *args: str, env: dict[str, str] | None = None) -> str:
     cmd = [
         "git",
+        "--literal-pathspecs",
         "-C",
         str(work),
         "-c",
@@ -771,22 +837,42 @@ def _git(work: Path, *args: str, env: dict[str, str] | None = None) -> str:
     ]
     return subprocess.run(
         cmd, env=env, check=True, capture_output=True, text=True, timeout=60
-    ).stdout.strip()
+    ).stdout
 
 
-def _str_field(obj: dict[str, Any], key: str, default: str = "") -> str:
-    val = obj.get(key)
-    return val if isinstance(val, str) else default
+def _git(work: Path, *args: str, env: dict[str, str] | None = None) -> str:
+    return _git_raw(work, *args, env=env).strip()
 
 
 def _check_index_modes(
     work: Path, paths: list[str], env: dict[str, str] | None = None
 ) -> None:
     for p in paths:
-        line = _git(work, "ls-files", "-s", "--", p, env=env)
-        mode = line.split(" ", 1)[0] if line else ""
-        if mode not in ("100644", "100755"):
+        raw = _git_raw(work, "ls-files", "-s", "-z", "--", p, env=env)
+        entries = [entry for entry in raw.split("\0") if entry]
+        if len(entries) != 1 or "\t" not in entries[0]:
+            raise ValueError(f"missing or ambiguous index entry for {p!r}")
+        head, path_out = entries[0].split("\t", 1)
+        mode = head.split(" ", 1)[0]
+        if path_out != p or mode not in ("100644", "100755"):
             raise ValueError(f"unsupported git index mode {mode!r} for {p!r}")
+
+
+def _verify_staged_diff(
+    work: Path, touched: list[str], env: dict[str, str] | None = None
+) -> None:
+    raw = _git_raw(work, "diff", "--cached", "--name-status", "-z", env=env)
+    tokens = [t for t in raw.split("\0") if t]
+    if len(tokens) % 2 != 0:
+        raise ValueError("unexpected staged diff format")
+    staged: set[str] = set()
+    for i in range(0, len(tokens), 2):
+        status, path_out = tokens[i], tokens[i + 1]
+        if status != "M" or is_protected_path(path_out, for_fix=True):
+            raise ValueError(f"forbidden staged change {status!r} on {path_out!r}")
+        staged.add(path_out)
+    if staged != set(touched):
+        raise ValueError("staged diff paths do not match verified patch paths")
 
 
 def _review() -> int:
@@ -802,23 +888,25 @@ def _review() -> int:
     skip_kv = {"called": "false", "has_comment": "false"}
     if not key or not pr_num or monthly is None or per_run is None:
         return _out(skip_kv, "AI review skipped: missing key or invalid inputs.")
-    pr = eligible_pr(
-        repo,
-        pr_num,
-        tok,
-        allow_draft=False,
-        bots=bots,
-        actor=e.get("ACTOR", ""),
-        req_actor=True,
-    )
-    if not pr:
-        return _out(skip_kv, "AI review skipped: PR or actor not eligible.")
     try:
-        _, proj = _check_budget(repo, int(e["GITHUB_RUN_ID"]), tok, monthly, per_run)
+        pr = eligible_pr(
+            repo,
+            pr_num,
+            tok,
+            allow_draft=False,
+            bots=bots,
+            actor=e.get("ACTOR", ""),
+            req_actor=True,
+        )
+        if not pr:
+            return _out(skip_kv, "AI review skipped: PR or actor not eligible.")
+        _, proj = _check_budget(
+            repo, int(e["GITHUB_RUN_ID"]), tok, monthly, per_run, {}
+        )
         if proj > monthly:
             return _out(skip_kv, f"AI review skipped: cap ${monthly:.2f} reached.")
         files = gh_all(f"/repos/{repo}/pulls/{pr_num}/files", tok)
-    except RuntimeError as exc:
+    except NET_ERRS as exc:
         return _out(skip_kv, f"AI review skipped (API): {exc}")
     patches, plines, used = [], {}, 0
     for f in files:
@@ -837,7 +925,7 @@ def _review() -> int:
         return _out(skip_kv, "AI review skipped: no eligible patches.")
     try:
         st, rmd = gh(f"/repos/{repo}/contents/REVIEW.md?ref={pr['base']['sha']}", tok)
-    except (RuntimeError, urllib.error.URLError, TimeoutError, OSError):
+    except NET_ERRS:
         st, rmd = 0, {}
     raw_rules = (
         _str_field(rmd, "content") if st == 200 and isinstance(rmd, dict) else ""
@@ -878,22 +966,25 @@ def _review() -> int:
 
 def _comment() -> int:
     e = os.environ
-    d = json.loads((Path(e["OUT_DIR"]) / "review.json").read_text(encoding="utf-8"))
-    st, pr = gh(f"/repos/{e['GITHUB_REPOSITORY']}/pulls/{d['pr']}", e["GH_TOKEN"])
-    if (
-        st == 200
-        and isinstance(pr, dict)
-        and pr.get("state") == "open"
-        and (pr.get("head") or {}).get("sha") == d["head"]
-    ):
-        _upsert(
-            e["GITHUB_REPOSITORY"],
-            int(d["pr"]),
-            e["GH_TOKEN"],
-            REVIEW_MARK,
-            d["body"],
-            {"github-actions[bot]"},
-        )
+    try:
+        d = json.loads((Path(e["OUT_DIR"]) / "review.json").read_text(encoding="utf-8"))
+        st, pr = gh(f"/repos/{e['GITHUB_REPOSITORY']}/pulls/{d['pr']}", e["GH_TOKEN"])
+        if (
+            st == 200
+            and isinstance(pr, dict)
+            and pr.get("state") == "open"
+            and (pr.get("head") or {}).get("sha") == d["head"]
+        ):
+            _upsert(
+                e["GITHUB_REPOSITORY"],
+                int(d["pr"]),
+                e["GH_TOKEN"],
+                REVIEW_MARK,
+                d["body"],
+                {"github-actions[bot]"},
+            )
+    except NET_ERRS as exc:
+        return _out({}, f"AI review comment skipped (API): {exc}")
     return 0
 
 
@@ -969,26 +1060,35 @@ def _fix_gate() -> int:
     out.mkdir(parents=True, exist_ok=True)
     if monthly is None or per_run is None:
         return _out({"proceed": "false"}, "AI fix skipped: invalid budget config.")
-    tgt = _resolve_target(repo, tok, e)
-    if not tgt:
-        return _out({"proceed": "false"}, "AI fix skipped: invalid trigger or PR.")
-    pr_num, actor, req_actor, fid, wf_id = tgt
-    pr = eligible_pr(
-        repo, pr_num, tok, allow_draft=True, bots=bots, actor=actor, req_actor=req_actor
-    )
-    if not pr:
-        return _out({"proceed": "false"}, "AI fix skipped: PR or actor not eligible.")
+    cache: dict[int, tuple[int, str]] = {}
     try:
-        wf_id_self, proj = _check_budget(repo, run_id, tok, monthly, per_run)
+        tgt = _resolve_target(repo, tok, e)
+        if not tgt:
+            return _out({"proceed": "false"}, "AI fix skipped: invalid trigger or PR.")
+        pr_num, actor, req_actor, fid, wf_id = tgt
+        pr = eligible_pr(
+            repo,
+            pr_num,
+            tok,
+            allow_draft=True,
+            bots=bots,
+            actor=actor,
+            req_actor=req_actor,
+        )
+        if not pr:
+            return _out(
+                {"proceed": "false"}, "AI fix skipped: PR or actor not eligible."
+            )
+        wf_id_self, proj = _check_budget(repo, run_id, tok, monthly, per_run, cache)
         att_arts = gh_all(
             f"/repos/{repo}/actions/artifacts?name=ai-pr-fix-attempt-{pr_num}",
             tok,
             "artifacts",
         )
         tries = count_attempts(
-            att_arts, wf_id_self, lambda rid: _run_workflow_id(repo, rid, tok)
+            att_arts, wf_id_self, lambda rid: _run_meta(repo, rid, tok, cache)[0]
         )
-    except RuntimeError as exc:
+    except NET_ERRS as exc:
         return _out({"proceed": "false"}, f"AI fix skipped (ledger): {exc}")
     if tries >= 2 or proj > monthly:
         return _out(
@@ -1014,10 +1114,12 @@ def _fix_gate() -> int:
                 f"{GH_API}/repos/{repo}/actions/jobs/{failed[0]['id']}/logs",
                 _gh_hdrs(tok),
             )
-            tail = log[-12_000:] if st == 200 else "Log unavailable."
-            reason = f"Failed check `{failed[0]['name']}`:\n" + SECRET_RE.sub(
-                "[REDACTED]", tail
+            tail = (
+                SECRET_RE.sub("[REDACTED]", log)[-12_000:]
+                if st == 200
+                else "Log unavailable."
             )
+            reason = f"Failed check `{failed[0]['name']}`:\n{tail}"
         else:
             cmts = reversed(gh_all(f"/repos/{repo}/issues/{pr_num}/comments", tok))
             want = f"{REVIEW_MARK}\n<!-- head:{head_sha} -->\n"
@@ -1039,7 +1141,8 @@ def _fix_gate() -> int:
                 return _out(
                     {"proceed": "false"}, "AI fix skipped: no matching review finding."
                 )
-            reason = f"Confirmed review findings (filter={fid or 'all'}):\n{SECRET_RE.sub('[REDACTED]', rev[:12_000])}"
+            clean_rev = SECRET_RE.sub("[REDACTED]", rev)[:12_000]
+            reason = f"Confirmed review findings (filter={fid or 'all'}):\n{clean_rev}"
         blobs, used = {}, 0
         for f in gh_all(f"/repos/{repo}/pulls/{pr_num}/files", tok):
             p = _str_field(f, "filename")
@@ -1060,7 +1163,7 @@ def _fix_gate() -> int:
                 txt = base64.b64decode(raw_c).decode("utf-8", errors="replace")
                 if not SECRET_RE.search(txt) and used + len(txt.encode()) <= 48_000:
                     blobs[p], used = txt, used + len(txt.encode())
-    except (RuntimeError, urllib.error.URLError, TimeoutError, OSError) as exc:
+    except NET_ERRS as exc:
         return _out({"proceed": "false"}, f"AI fix skipped (API): {exc}")
     if not blobs:
         return _out({"proceed": "false"}, "AI fix skipped: no allowlisted files.")
@@ -1128,12 +1231,15 @@ def _fix_propose() -> int:
 
 
 def _load_patch(
-    pdir: Path, root: Path | None = None, expected_sha256: str = ""
+    pdir: Path, root: Path | None = None, expected_sha256: str | None = None
 ) -> tuple[dict[str, Any], str, list[str]]:
     meta = json.loads((pdir / "meta.json").read_text(encoding="utf-8"))
     patch = (pdir / "fix.patch").read_text(encoding="utf-8")
     actual = hashlib.sha256(patch.encode()).hexdigest()
-    if actual != meta.get("sha256") or (expected_sha256 and actual != expected_sha256):
+    if actual != meta.get("sha256") or (
+        expected_sha256 is not None
+        and (not expected_sha256 or actual != expected_sha256)
+    ):
         raise ValueError("patch digest mismatch")
     return meta, patch, verify_patch(patch, root)
 
@@ -1159,7 +1265,8 @@ def _fix_verify() -> int:
             patch_copy = Path(tf.name)
         try:
             _git(pr_dir, "apply", "--index", "--check", str(patch_copy))
-            _git(pr_dir, "apply", str(patch_copy))
+            _git(pr_dir, "apply", "--index", str(patch_copy))
+            _verify_staged_diff(pr_dir, touched)
         finally:
             patch_copy.unlink(missing_ok=True)
         for p in touched:
@@ -1213,8 +1320,11 @@ def _disable_auto_merge(repo: str, pr: dict[str, Any], tok: str) -> bool:
 def _fix_publish() -> int:
     e = os.environ
     repo, tok, pdir = e["GITHUB_REPOSITORY"], e["APP_TOKEN"], Path(e["PATCH_DIR"])
-    meta, patch, _ = _load_patch(pdir, expected_sha256=e.get("VERIFIED_SHA256", ""))
-    st, pr = gh(f"/repos/{repo}/pulls/{meta['pr']}", tok)
+    try:
+        meta, patch, _ = _load_patch(pdir, expected_sha256=e.get("VERIFIED_SHA256", ""))
+        st, pr = gh(f"/repos/{repo}/pulls/{meta['pr']}", tok)
+    except (ValueError, *NET_ERRS) as exc:
+        return _out({}, f"AI fix publish skipped: {exc}")
     h, b = (
         (pr.get("head") or {}, pr.get("base") or {})
         if st == 200 and isinstance(pr, dict) and pr.get("state") == "open"
@@ -1233,78 +1343,84 @@ def _fix_publish() -> int:
         return _out(
             {}, "AI fix publish skipped: PR moved, private, or targets default branch."
         )
-    with tempfile.TemporaryDirectory() as td:
-        work, ask = Path(td) / "repo", Path(td) / "askpass.sh"
-        ask.write_text(
-            '#!/bin/sh\ncase "$1" in *Username*) printf "%s" x-access-token;; *) printf "%s" "$APP_TOKEN";; esac\n',
-            encoding="utf-8",
-        )
-        ask.chmod(stat.S_IRWXU)
-        ge = {**os.environ, "GIT_ASKPASS": str(ask), "GIT_TERMINAL_PROMPT": "0"}
-        work.mkdir()
-        for step in (
-            ("init", "-q"),
-            ("remote", "add", "origin", f"https://github.com/{repo}.git"),
-            ("fetch", "--depth=1", "origin", meta["head"]),
-            ("checkout", "-q", "--detach", meta["head"]),
-        ):
-            _git(work, *step, env=ge)
-        touched = verify_patch(patch, work)
-        _check_index_modes(work, touched, env=ge)
-        _git(work, "apply", "--index", str(pdir / "fix.patch"), env=ge)
-        msg = f"fix(ai): {meta['summary']}" + (
-            f"\n\nMise-Upgrade-Fixup: {ref}" if ref.startswith("mise/upgrade-") else ""
-        )
-        _git(
-            work,
-            "-c",
-            "user.name=ray-manaloto-autofix[bot]",
-            "-c",
-            "user.email=361704477+ray-manaloto-autofix[bot]@users.noreply.github.com",
-            "commit",
-            "-q",
-            "-m",
-            msg,
-            env=ge,
-        )
-        sha = _git(work, "rev-parse", "HEAD", env=ge)
-        if (
-            ref.startswith("mise/upgrade-")
-            and pr.get("auto_merge")
-            and not _disable_auto_merge(repo, pr, tok)
-        ):
-            return _out(
-                {},
-                "AI fix publish skipped: could not disable auto-merge on mise/upgrade PR.",
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            work, ask = Path(td) / "repo", Path(td) / "askpass.sh"
+            ask.write_text(
+                '#!/bin/sh\ncase "$1" in *Username*) printf "%s" x-access-token;; *) printf "%s" "$APP_TOKEN";; esac\n',
+                encoding="utf-8",
             )
-        try:
+            ask.chmod(stat.S_IRWXU)
+            ge = {**os.environ, "GIT_ASKPASS": str(ask), "GIT_TERMINAL_PROMPT": "0"}
+            work.mkdir()
+            for step in (
+                ("init", "-q"),
+                ("remote", "add", "origin", f"https://github.com/{repo}.git"),
+                ("fetch", "--depth=1", "origin", meta["head"]),
+                ("checkout", "-q", "--detach", meta["head"]),
+            ):
+                _git(work, *step, env=ge)
+            touched = verify_patch(patch, work)
+            _check_index_modes(work, touched, env=ge)
+            _git(work, "apply", "--index", str(pdir / "fix.patch"), env=ge)
+            _verify_staged_diff(work, touched, env=ge)
+            msg = f"fix(ai): {meta['summary']}" + (
+                f"\n\nMise-Upgrade-Fixup: {ref}"
+                if ref.startswith("mise/upgrade-")
+                else ""
+            )
             _git(
                 work,
-                "push",
-                f"--force-with-lease=refs/heads/{ref}:{meta['head']}",
-                "origin",
-                f"HEAD:refs/heads/{ref}",
+                "-c",
+                "user.name=ray-manaloto-autofix[bot]",
+                "-c",
+                "user.email=361704477+ray-manaloto-autofix[bot]@users.noreply.github.com",
+                "commit",
+                "-q",
+                "-m",
+                msg,
                 env=ge,
             )
-        except subprocess.CalledProcessError as exc:
-            err = SECRET_RE.sub("[REDACTED]", (exc.stderr or "").strip())
-            if any(h_s in err.lower() for h_s in RACE_HINTS):
+            sha = _git(work, "rev-parse", "HEAD", env=ge)
+            if pr.get("auto_merge") and not _disable_auto_merge(repo, pr, tok):
                 return _out(
-                    {},
-                    "AI fix publish skipped: PR branch moved or deleted before push.",
+                    {}, "AI fix publish skipped: could not disable PR auto-merge."
                 )
-            return _out(
-                {}, f"AI fix publish failed (exit {exc.returncode}): {err[:300]}"
-            )
-    body = f"{FIX_MARK}\nAttempt {meta['attempt']}/2 pushed `{sha[:10]}` on `{ref}` (`${meta['cost_usd']:.4f}`): {meta['summary']}\n"
-    _upsert(
-        repo,
-        int(meta["pr"]),
-        tok,
-        FIX_MARK,
-        body,
-        {"ray-manaloto-autofix[bot]", "github-actions[bot]"},
-    )
+            try:
+                _git(
+                    work,
+                    "push",
+                    f"--force-with-lease=refs/heads/{ref}:{meta['head']}",
+                    "origin",
+                    f"HEAD:refs/heads/{ref}",
+                    env=ge,
+                )
+            except subprocess.CalledProcessError as exc:
+                err = SECRET_RE.sub("[REDACTED]", (exc.stderr or "").strip())
+                if any(h_s in err.lower() for h_s in RACE_HINTS):
+                    return _out(
+                        {},
+                        "AI fix publish skipped: PR branch moved or deleted before push.",
+                    )
+                return _out(
+                    {}, f"AI fix publish failed (exit {exc.returncode}): {err[:300]}"
+                )
+        body = f"{FIX_MARK}\nAttempt {meta['attempt']}/2 pushed `{sha[:10]}` on `{ref}` (`${meta['cost_usd']:.4f}`): {meta['summary']}\n"
+        _upsert(
+            repo,
+            int(meta["pr"]),
+            tok,
+            FIX_MARK,
+            body,
+            {"ray-manaloto-autofix[bot]", "github-actions[bot]"},
+        )
+    except (
+        ValueError,
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+        *NET_ERRS,
+    ) as exc:
+        return _out({}, f"AI fix publish skipped: {exc}")
     return _out(
         {"commit_sha": sha}, f"AI fix published `{sha[:10]}` ({meta['attempt']}/2)."
     )
