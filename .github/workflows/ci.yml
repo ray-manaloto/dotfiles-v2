@@ -59,6 +59,7 @@ jobs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       image: ${{ steps.classify.outputs.image }}
       queue_verified: ${{ steps.queue.outputs.verified }}
+      tested_sha: ${{ steps.commit.outputs.sha }}
       deadline_lower_bound: ${{ steps.deadline-clock.outputs.deadline_lower_bound }}
     steps:
       - name: Checkout repository
@@ -66,6 +67,19 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # Test a submitted PR head before it can enter the queue. GitHub takes this workflow from the merge ref, so a
+      # head from before the ci:pytest task cannot run it: test GitHub's merge commit until that branch has main.
+      - name: Choose the commit to test
+        id: commit
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git cat-file -e "${HEAD_SHA}^{commit}"
+          sha="${HEAD_SHA}"
+          [[ -n "$(git ls-tree "${sha}" -- tasks/py/ci_test_proof.py)" ]] || sha="${GITHUB_SHA}"
+          echo "Testing ${sha} (submitted ${HEAD_SHA})"
+          echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
 
       - name: Classify changed paths
         id: classify
@@ -167,13 +181,13 @@ jobs:
             printf '%s\n' 'The dispatched commit differs from expected_sha.' >&2
             exit 1
           fi
-      # Test a submitted PR head before it can enter the queue. On merge_group
+      # The commit that Changes chose: the submitted PR head. On merge_group
       # the event SHA is the combined commit and must be tested independently.
       - &ci-checkout
         name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: &tested-ref ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: &tested-ref ${{ needs.changes.outputs.tested_sha || github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0 # doctor dev-root-literals compares with the merge base of origin/main
           persist-credentials: false
 

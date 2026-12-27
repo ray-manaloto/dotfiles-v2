@@ -684,6 +684,40 @@ def test_checkout_binds_the_actual_commit_run_and_attempt(tmp_path):
     assert output.read_text() == f"proof={head}-42-2\n"
 
 
+def test_a_head_without_the_ci_proof_is_tested_as_the_merge_commit(tmp_path):
+    git, _ = _init_repo(tmp_path)
+    git("commit", "-qm", "before the proof", "--allow-empty")
+    old = git("rev-parse", "HEAD")
+    proof = tmp_path / "tasks/py/ci_test_proof.py"
+    proof.parent.mkdir(parents=True, exist_ok=True)
+    proof.write_text("")
+    git("add", "tasks/py/ci_test_proof.py")
+    git("commit", "-qm", "with the proof")
+    new = git("rev-parse", "HEAD")
+    script = _workflow_step_run("Choose the commit to test")
+
+    def choose(head):
+        output = tmp_path / "output"
+        output.unlink(missing_ok=True)
+        done = subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", script],
+            cwd=tmp_path,
+            env={
+                "PATH": os.environ["PATH"],
+                "HEAD_SHA": head,
+                "GITHUB_SHA": "b" * 40,
+                "GITHUB_OUTPUT": str(output),
+            },
+            capture_output=True,
+        )
+        return done.returncode, output.read_text() if output.exists() else ""
+
+    assert choose(new) == (0, f"sha={new}\n")
+    assert choose(old) == (0, f"sha={'b' * 40}\n")
+    rc, chosen = choose("a" * 40)  # an unreadable head never becomes a pass
+    assert rc != 0 and not chosen
+
+
 def test_required_lint_step_rejects_an_unsuccessful_matrix(tmp_path):
     script = _workflow_step_run("Require lint and every shard to succeed")
     jobs = ["changes", "lint-and-gates", "pytest"]
