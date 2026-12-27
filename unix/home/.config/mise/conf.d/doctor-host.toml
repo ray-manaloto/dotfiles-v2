@@ -26,6 +26,12 @@ run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "doc
 hint = "Run `mise run disk:check` for the details. Preview what can go with `mise run host:reclaim`, then add --apply; start the watch with `mise run host:services --apply-files` (docs/disk-watch.md)."
 timeout = "60s"
 
+[doctor.checks.backups-offsite]
+description = "Warn when a verified plan copy is missing, over 48 hours old or Drive sign-in has expired"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" != repo ] && [ -z "${CI:-}" ]; then MISE_AUTO_INSTALL=0 mise -C ~ run -q backup:plans check; fi'
+hint = "Run mise run backup:plans and check the pc connection and Mac Drive sign-in. See docs/offload.md."
+timeout = "150s"
+
 [doctor.checks.trash-retention]
 description = "The Linux Trash holds no unfinished prune or entry older than DOTFILES_TRASH_RETENTION_DAYS + 2 days"
 os = "linux"

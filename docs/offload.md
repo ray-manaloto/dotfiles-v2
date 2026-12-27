@@ -111,8 +111,8 @@ unverified personal OAuth apps). Do not use a Service Account (0 GB personal Dri
 
 ### Part B — Store Secrets in Doppler and Mint Token
 
-Run from the Mac host after the PR lands (replicates to `pc` via Doppler config `pc` / `dev_personal`
-references):
+Use the Mac only. Store all three values in Doppler `dotfiles/dev_personal` only (D372).
+The Mac uploads the plan backups. Keep the Google credentials off pc.
 
 1. Copy the Client ID to clipboard and store it: `pbpaste | mise run secret:set RCLONE_GDRIVE_CLIENT_ID`
 
@@ -128,8 +128,9 @@ references):
 
    Then: `pbpaste | mise run secret:set RCLONE_GDRIVE_TOKEN`
 
-4. Verify on Mac and `pc`:
-   `mise run offload:quota --json && ssh -o BatchMode=yes pc 'mise run offload:quota --json'`
+4. Verify on the Mac with `mise run offload:quota --refresh`. While the app is in
+   [Testing](https://developers.google.com/identity/protocols/oauth2#expiration), renew after seven days
+   by repeating step 3 with `mise run secret:set RCLONE_GDRIVE_TOKEN --replace`.
 
 ## Restore
 
@@ -145,9 +146,27 @@ fnox --non-interactive -c ~/.config/fnox/config.toml -P gdrive --no-defaults exe
 '
 ```
 
-Decrypt `.age` archives on the Mac using the Keychain `AGE_PRIVATE_KEY` (or via stdin from your
-backed-up Doppler `AGE_PRIVATE_KEY`):
+### Plan archives (D368, D369, D372)
+
+`mise run backup:plans` prepares pc at 06:00. The Mac exchanges both archives over SSH at 06:37.
+Both retry hourly through 23:59. The Mac copies to `Offload/mac/plans/` immediately and keeps every Drive copy.
+Daily offload includes the original manual archive. Each host keeps the newest, 14 daily and six monthly
+copies per origin in `~/backups/mac-plan-files`. Only older task files with a matching Drive receipt rotate.
+If sign-in expires, local and peer copies continue. `mise run backup:plans check` reports sign-in failures
+on the Mac and missing or stale (over 48 hours) copies on both hosts.
+
+Owner only, with Python 3.15, age and age-keygen. On the Mac, set `archive` to the local encrypted file.
+Check decodes Keychain hex, verifies the recipient and reads every file, printing only the count and result.
 
 ```sh
-security find-generic-password -s dotfiles-fnox -a AGE_PRIVATE_KEY -w | age -d -i - -o "./<name>.tar.zst" "./<name>.tar.zst.age"
+python3 -I ~/.config/mise/lib/offload/restore.py check "$archive"
+python3 -I ~/.config/mise/lib/offload/restore.py list "$archive"
+python3 -I ~/.config/mise/lib/offload/restore.py restore "$archive" "$member" ./new-directory
+```
+
+Use an exact relative file or folder for `member` and a new destination. Without the Mac, on trusted Linux outside pc,
+enter Doppler's `AGE_PRIVATE_KEY` line at the hidden prompt. Any mode accepts a key, key file, hex or base64 via stdin.
+
+```sh
+systemd-ask-password 'Recovery key' | python3 -I ~/.config/mise/lib/offload/restore.py check "$archive"
 ```

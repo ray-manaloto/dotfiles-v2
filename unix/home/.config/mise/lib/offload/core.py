@@ -137,6 +137,8 @@ def default_offload_runner(argv: Sequence[str], timeout: float) -> tuple[int, st
         return 124, "", f"timed out after {timeout:.0f}s: {shlex.join(argv)}"
     except OSError as exc:
         return 1, "", str(exc)
+    if proc.returncode and argv[0] == "rclone" and "invalid_grant" in proc.stderr:
+        return proc.returncode, "", "Google Drive sign-in expired or revoked"
     return proc.returncode, proc.stdout or "", proc.stderr or ""
 
 
@@ -382,6 +384,10 @@ def acquire_run_lock(lock_path: Path) -> Generator[None]:
             fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
+
+
+def age_command(policy: OffloadPolicy) -> list[str]:
+    return ["age", "-r", policy.age_recipient]
 
 
 def sha256_file(path: Path) -> str:
@@ -915,9 +921,7 @@ def _process_candidate_apply(
                 stage_path = Path(raw_stage)
                 arc, _, aerr = runner(
                     [
-                        "age",
-                        "-r",
-                        policy.age_recipient,
+                        *age_command(policy),
                         "-o",
                         str(stage_path),
                         str(cand.source_path),

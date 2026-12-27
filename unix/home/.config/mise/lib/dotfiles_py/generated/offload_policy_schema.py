@@ -5,6 +5,28 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
+from .shared_defs import Summary
+
+type MacItem = Summary
+
+
+type PcItem = Summary
+
+
+class PlanBackup(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    mac: Annotated[list[MacItem], Field(min_length=1)]
+    pc: Annotated[list[PcItem], Field(min_length=1)]
+    include: Annotated[StrictStr, Field(min_length=1)]
+    exclude: Annotated[StrictStr, Field(min_length=1)]
+    max_bytes: Annotated[StrictInt, Field(ge=1, le=5000000)]
+    days: Annotated[StrictInt, Field(ge=1)]
+    months: Annotated[StrictInt, Field(ge=1)]
+
 
 class OffloadHost(StrEnum):
     """
@@ -121,6 +143,7 @@ class OffloadPolicy(BaseModel):
         populate_by_name=True,
         frozen=True,
     )
+    plans: PlanBackup | None = None
     field_schema: Annotated[StrictStr, Field(alias="$schema", min_length=1)]
     age_recipient: Annotated[StrictStr, Field(min_length=1)]
     """

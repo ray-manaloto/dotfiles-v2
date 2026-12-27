@@ -3,6 +3,22 @@
   "age_recipient": "age16djrq9gc4kgdaxve0lua75q97qed6g858ec4s830hpry6nx8qalqns0x8d",
   "remote_name": "gdrive",
   "remote_root": "Offload",
+  "plans": {
+    "mac": [
+      "$DOTFILES_WORKTREE_ROOT/*/*/.planning",
+      "$DOTFILES_REPOS_ROOT/ray-manaloto/*/.planning",
+      "$DOTFILES_SCRATCH_ROOT/phase0-finish",
+      "$DOTFILES_SCRATCH_ROOT/session-sweep",
+      "$DOTFILES_SCRATCH_ROOT/work-lead",
+      ".claude/projects/*-ray-manaloto-dotfiles-v2/memory"
+    ],
+    "pc": ["*/worktrees/*/*/.planning", "*/research"],
+    "include": "[.](md|tsv|txt|jsonl?|ya?ml|toml)\\Z",
+    "exclude": "credential|auth|token|secret|password|sign[-_]?in|login|cookie|session[-_]?log|transcript|service[-_]?account|(private|access)[-_]?key|keyfile|[.]env|[.]noindex$|^(age[.]txt|[.](git|ssh|aws|config|venv|claude|codex|gemini)|sessions?|chats?|__pycache__|node_modules|downloads?|tools|vendor|out|src|apm-1-0-1|ci-1464|six|six-scratch-4d)$",
+    "max_bytes": 5000000,
+    "days": 14,
+    "months": 6
+  },
   "limits": {
     "max_transfer": "700G",
     "tps_limit": 10,
@@ -12,6 +28,24 @@
     "quota_fail_percent": 92
   },
   "rules": [
+    {
+      "id": "plans",
+      "host": "mac",
+      "source_dir": "backups/mac-plan-files",
+      "include_globs": ["mac-*.tar.zst.age", "pc-*.tar.zst.age"],
+      "min_age_days": 0,
+      "remote_prefix": "mac/plans",
+      "mode": "copy"
+    },
+    {
+      "id": "first-plans",
+      "host": "mac",
+      "source_dir": "dev/tmp/work-lead/backup/out",
+      "include_globs": ["mac-plan-files-*.tar.zst.age"],
+      "min_age_days": 0,
+      "remote_prefix": "mac/plans",
+      "mode": "copy"
+    },
     {
       "id": "mac-backups",
       "host": "mac",

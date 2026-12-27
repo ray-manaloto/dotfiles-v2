@@ -1,0 +1,714 @@
+"""Exercise the archive and recovery code against isolated trees and disposable identities."""
+
+import base64
+import errno
+import io
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from datetime import date, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from offload import core, pack, plans, restore
+
+
+@pytest.fixture
+def policy(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    for name in (
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "CLAUDE_CONFIG_DIR",
+    ):
+        monkeypatch.setenv(name, str(home if name == "HOME" else home / name))
+    for name, sub in {
+        "DEV": "",
+        "REPOS": "github",
+        "WORKTREE": "worktrees.noindex",
+        "SCRATCH": "tmp",
+    }.items():
+        monkeypatch.setenv(f"DOTFILES_{name}_ROOT", str(home / "dev" / sub))
+    monkeypatch.setenv("MISE_AUTO_INSTALL", "0")
+    monkeypatch.setenv("MISE_NOT_FOUND_AUTO_INSTALL", "0")
+    return core.load_policy()
+
+
+def write(path, data=b"note"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def contents(data):
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        files = {}
+        for m in archive:
+            stream = archive.extractfile(m)
+            assert stream is not None
+            files[m.name] = stream.read()
+        return files
+
+
+def packed(policy, base, host):
+    stream = io.BytesIO()
+    pack.pack(base, policy.plans.model_dump(), host, stream)
+    return stream.getvalue()
+
+
+def test_mac_selection(policy, tmp_path):
+    home = Path.home()
+    folders = [
+        "dev/worktrees.noindex/repo/a b/.planning",
+        "dev/github/ray-manaloto/project/.planning",
+        ".claude/projects/-local-ray-manaloto-dotfiles-v2/memory",
+        "dev/tmp/phase0-finish",
+        "dev/tmp/session-sweep",
+        "dev/tmp/work-lead",
+    ]
+    expected = {f"{d}/some file\nname.md": b"plan" for d in folders}
+    for name, data in expected.items():
+        write(home / name, data)
+    note_dir = home / folders[-1]
+    for name in (
+        ".env",
+        ".env.json",
+        "OAuth.json",
+        "login.json",
+        "age.txt",
+        "service_account.json",
+        "private-key.yaml",
+        "KEY-token.md",
+        "more-credentials.txt",
+        "secret.json",
+        "cookie.yaml",
+        "passwords.txt",
+        "src/build.json",
+        "out/report.txt",
+        "agent.noindex/text.md",
+        "node_modules/info.json",
+        "x/.git/git.json",
+        "x/readme.md",
+        "repo/.git",
+        "repo/docs/notes.md",
+        "tool.exe",
+        "transcript.jsonl",
+        "sessions/uuid.jsonl",
+        "chat/agent.json",
+        "downloads/setup.md",
+        "a.py",
+        "document.zip",
+        ".ssh/notes.md",
+    ):
+        write(note_dir / name)
+    write(note_dir / "size.txt", b"0" * 5_000_001)
+    write(home / "dev/worktrees.noindex/repo/a b/source.md")
+    write(home / "dev/worktrees.noindex/skip.noindex/topic/.planning/private.md")
+    write(home / "dev/worktrees.noindex/repo/tool.noindex/.planning/skip.md")
+    write(home / ".claude/projects/-local-ray-manaloto-dotfiles-v2/other.jsonl")
+    outside = write(tmp_path / "outside" / "lost.md")
+    (note_dir / "link.md").symlink_to(outside)
+    (note_dir / "linked").symlink_to(outside.parent, target_is_directory=True)
+    (note_dir / "hard.md").hardlink_to(outside)
+    os.mkfifo(note_dir / "fifo.txt")
+    parent = home / "dev/worktrees.noindex/repo"
+    write(tmp_path / "other" / ".planning" / "outside.md")
+    (parent / "foreign").symlink_to(tmp_path / "other", target_is_directory=True)
+    assert contents(packed(policy, home, "mac")) == expected
+
+
+def test_pc_paths_are_distinct_and_narrow(policy, tmp_path):
+    expected = {}
+    for vol in ("dotfiles-v2-build", "another-build"):
+        for folder in ("worktrees/workspace/topic/.planning", "research/work-lead"):
+            name = f"{vol}/{folder}/decisions.md"
+            write(tmp_path / name, vol.encode())
+            expected[name] = vol.encode()
+        write(tmp_path / vol / "worktrees/workspace/topic/README.md")
+        write(tmp_path / vol / "research/work-lead/credentials.json")
+    assert contents(packed(policy, tmp_path, "pc")) == expected
+
+
+def test_empty_or_unreadable_input_fails(policy, tmp_path):
+    with pytest.raises(SystemExit, match="no plan files"):
+        packed(policy, tmp_path, "pc")
+
+
+def test_does_not_read_an_archive_with_wrong_key(policy, tmp_path, monkeypatch):
+    expected = disposable()[1]
+    other = disposable()[0]
+    script = recovery_cli(tmp_path, expected)
+    monkeypatch.setattr(restore, "__file__", str(script))
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(other)))
+    calls = []
+    original = restore.read
+
+    def record(*args, **kwargs):
+        calls.append(args[0])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(restore, "read", record)
+    with pytest.raises(ValueError):
+        restore.restore("check", str(tmp_path / "never-opened.age"))
+    assert calls == ["age-keygen"]
+
+
+def test_owner_tty_decodes_hex_without_key_arguments(
+    policy, tmp_path, monkeypatch, capsys
+):
+    keyfile, recipient = disposable()
+    script = recovery_cli(tmp_path, recipient)
+    write(Path.home() / "dev/tmp/work-lead/owner.md")
+    archive = encrypt(
+        tmp_path / "notes.age", recipient, packed(policy, Path.home(), "mac")
+    )
+    original = restore.read
+    commands = []
+
+    def fake_security(*args, **kwargs):
+        commands.append(args[0])
+        if args[0] == "/usr/bin/security":
+            return keyfile.hex().encode() + b"\n"
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(restore, "__file__", str(script))
+    monkeypatch.setattr(restore, "read", fake_security)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    restore.restore("check", archive)
+    assert commands == ["/usr/bin/security", "age-keygen", "age"]
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("1 files OK\n", "")
+    monkeypatch.setenv("SSH_CONNECTION", "remote")
+    with pytest.raises(ValueError):
+        restore.restore("check", archive)
+    assert len(commands) == 3
+
+
+def test_edit_during_read_invalidates_archive(policy, monkeypatch):
+    note = write(Path.home() / "dev/tmp/work-lead/status.md", b"x" * 25000)
+    original = tarfile.TarFile.addfile
+
+    def race(archive, info, fileobj=None):
+        original(archive, info, fileobj)
+        old = note.stat()
+        note.write_bytes(b"y" * old.st_size)
+        os.utime(note, ns=(old.st_atime_ns, old.st_mtime_ns))
+
+    monkeypatch.setattr(tarfile.TarFile, "addfile", race)
+    with pytest.raises(SystemExit, match="changed"):
+        packed(policy, Path.home(), "mac")
+
+
+def disposable(*flags):
+    keyfile = subprocess.run(
+        ["age-keygen", *flags], capture_output=True, check=True
+    ).stdout
+    pub = subprocess.run(
+        ["age-keygen", "-y"], input=keyfile, capture_output=True, check=True
+    ).stdout.strip()
+    return keyfile, pub.decode()
+
+
+def recovery_cli(tmp_path, recipient):
+    root = tmp_path / "recovery"
+    script = root / "lib/offload/restore.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(restore.__file__, script)
+    write(
+        root / "assets/offload-policy.json",
+        json.dumps({"age_recipient": recipient}).encode(),
+    )
+    return script
+
+
+def recover(script, raw, *args):
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", script, *args],
+        input=raw,
+        capture_output=True,
+        timeout=15,
+    )
+    output = result.stdout + result.stderr
+    if (raw and raw in output) or b"AGE-" + b"SECRET-KEY-" in output:
+        pytest.fail("identity appeared in recovery output")
+    return result
+
+
+def encrypt(path, recipient, data):
+    subprocess.run(
+        ["age", "-r", recipient, "-o", path],
+        input=data,
+        check=True,
+        capture_output=True,
+    )
+    return path
+
+
+@pytest.mark.parametrize("flags", [(), ("-pq=false",)], ids=["default", "classic"])
+def test_owner_check_stdin_and_selective_recovery(policy, tmp_path, flags):
+    kf, recipient = disposable(*flags)
+    script = recovery_cli(tmp_path, recipient)
+    home = Path.home()
+    first = Path("dev/tmp/work-lead/space here/line\nbreak.md")
+    second = first.parent / "file.txt"
+    sibling = Path("dev/tmp/work-lead/space here2/other.md")
+    for name in (first, second, sibling):
+        write(home / name, str(name).encode())
+    archive = encrypt(
+        tmp_path / "notes with spaces.age", recipient, packed(policy, home, "mac")
+    )
+    key = kf.splitlines()[-1]
+    for raw in [
+        key,
+        kf,
+        kf.hex().encode() + b"\n",
+        base64.b64encode(kf),
+        b'"' + key + b'"',
+    ]:
+        check = recover(script, raw, "check", archive)
+        assert (check.returncode, check.stdout, check.stderr) == (
+            0,
+            b"3 files OK\n",
+            b"",
+        )
+    listed = recover(script, kf, "list", archive)
+    assert listed.returncode == 0
+    assert {json.loads(line) for line in listed.stdout.splitlines()[:-1]} == {
+        str(first),
+        str(second),
+        str(sibling),
+    }
+    for selection, expected in [(first, {first}), (first.parent, {first, second})]:
+        output = tmp_path / f"restored-{len(expected)}"
+        r = recover(script, kf, "restore", archive, selection, output)
+        assert r.returncode == 0
+        assert {
+            f.relative_to(output): f.read_bytes()
+            for f in output.rglob("*")
+            if f.is_file()
+        } == {n: str(n).encode() for n in expected}
+        assert (
+            recover(script, kf, "restore", archive, selection, output).returncode != 0
+        )
+    other, _ = disposable()
+    for bad in (b"", b"invalid", recipient.encode(), other):
+        assert recover(script, bad, "check", archive).returncode != 0
+    data = archive.read_bytes()
+    archive.write_bytes(data[:-1])
+    target = tmp_path / "cut"
+    assert recover(script, kf, "restore", archive, first, target).returncode != 0
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("kind", [tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.REGTYPE])
+def test_recovery_rejects_links_and_parent_traversal(policy, tmp_path, kind):
+    kf, recipient = disposable()
+    script = recovery_cli(tmp_path, recipient)
+    stream = io.BytesIO()
+    with tarfile.open(mode="w:zst", fileobj=stream) as tar:
+        m = tarfile.TarInfo("../escaped" if kind == tarfile.REGTYPE else "entry")
+        m.type = kind
+        if kind != tarfile.REGTYPE:
+            m.linkname = "../escaped"
+        tar.addfile(m)
+    archive = encrypt(tmp_path / "unsafe.age", recipient, stream.getvalue())
+    result = recover(script, kf, "restore", archive, ".", tmp_path / "new")
+    assert result.returncode != 0
+    assert not (tmp_path / "escaped").exists()
+
+
+@pytest.fixture
+def local(policy, monkeypatch):
+    key, recipient = disposable()
+    custom = policy.model_copy(update={"age_recipient": recipient})
+    monkeypatch.setattr(core, "load_policy", lambda: custom)
+    monkeypatch.setattr(plans, "exchange", lambda own, *args: own)
+    monkeypatch.setattr(plans, "drive", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        core, "detect_offload_host", lambda runner: core.OffloadHost.MAC
+    )
+    write(Path.home() / "dev/tmp/work-lead/plans.md", b"local note")
+    return Path.home() / "backups/mac-plan-files", key
+
+
+def test_make_once_abstain_on_overlap_or_foreign_replacement(local):
+    root, key = local
+    with (
+        core.acquire_run_lock(core.state_dir() / "plans.lock"),
+        pytest.raises(core.RunLockBusyError),
+    ):
+        plans.main()
+    assert not root.exists()
+    plans.main()
+    (first,) = root.glob("mac-*.age")
+    mirror = root / ".owned" / first.name
+    assert plans.owned(mirror)
+    assert core.sha256_file(first) == plans.digest(mirror)
+    result = subprocess.run(
+        ["age", "-d", "-i", "-", first], input=key, capture_output=True, check=True
+    )
+    assert contents(result.stdout) == {"dev/tmp/work-lead/plans.md": b"local note"}
+    plans.main()
+    assert list(root.glob("mac-*.age")) == [first]
+    first.unlink()
+    first.symlink_to(mirror)
+    assert not plans.owned(mirror)
+    first.unlink()
+    first.write_bytes(b"foreign")
+    assert not plans.owned(mirror)
+    plans.main()
+    assert first.read_bytes() == b"foreign"
+    assert len(list(root.glob("mac-*.age"))) == 2
+
+
+def test_pack_pc_reads_only_build_volumes(local, monkeypatch, tmp_path):
+    root, key = local
+    source = tmp_path / "mounts"
+    names = ["dotfiles-v2-build", "project-build"]
+    paths = {f"{v}/research/decisions.md": v.encode() for v in names}
+    for name, value in paths.items():
+        write(source / name, value)
+    runner = subprocess.run
+    monkeypatch.setattr(core, "detect_offload_host", lambda runner: core.OffloadHost.PC)
+
+    def lookup(cmd, **kwargs):
+        assert "docker" in cmd and "--context" in cmd
+        if "ls" in cmd:
+            assert cmd[-1] == "label=io.dotfiles-v2.project"
+            return "project-build\nproject-claude\nproject-other\n"
+        if "volume" in cmd:
+            assert cmd[-1] == names[0]
+            return names[0]
+        assert cmd[-1] == "dotfiles-v2"
+        return "image"
+
+    def container(cmd, **kwargs):
+        if "docker" not in cmd:
+            return runner(cmd, **kwargs)
+        cmd = cmd[cmd.index("run") + 1 :]
+        assert {
+            "--pull=never",
+            "--network=none",
+            "--read-only",
+            "container=docker",
+        } <= set(cmd)
+        assert "-i" in cmd and cmd[cmd.index("-u") + 1] == "1000"
+        assert [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-v"] == [
+            f"{v}:/plans/{v}:ro" for v in names
+        ]
+        assert cmd[-6:-1] == ["image", "-I", "-B", "-", "pc"]
+        assert kwargs["input"]
+        pack.pack(source, json.loads(cmd[-1]), "pc", kwargs["stdout"])
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(plans, "check_output", lookup)
+    monkeypatch.setattr(plans, "run", container)
+    plans.main()
+    (first,) = root.glob("pc-*.age")
+    decrypted = runner(
+        ["age", "-d", "-i", "-", first], input=key, capture_output=True, check=True
+    )
+    assert contents(decrypted.stdout) == paths
+
+
+@pytest.mark.parametrize("host", list(core.OffloadHost))
+@pytest.mark.parametrize("failure", ["full", "interrupted"])
+def test_no_publish_after_storage_failure(local, monkeypatch, host, failure):
+    root, _ = local
+    previous = write(root / "older.age", b"keep me")
+    monkeypatch.setattr(core, "detect_offload_host", lambda runner: host)
+
+    def transfer(side, policy, dest):
+        assert host == side
+        dest.write(b"partial")
+        if failure == "interrupted":
+            raise ConnectionResetError
+
+    def full(fd):
+        raise OSError(errno.ENOSPC, "full")
+
+    monkeypatch.setattr(plans, "pack", transfer)
+    monkeypatch.setattr(core, "_durable_sync", full)
+    with pytest.raises(OSError) as exc:
+        plans.main()
+    if failure == "full":
+        assert exc.value.errno == errno.ENOSPC
+    assert previous.read_bytes() == b"keep me"
+    assert [p for p in root.rglob("*") if p.is_file()] == [previous]
+
+
+def test_checksum_failure_and_symlink_destination(local, tmp_path):
+    root, _ = local
+    tmp = write(tmp_path / "cut.age", b"cut")
+    directory = root / ".owned"
+    with pytest.raises(SystemExit, match="checksum"):
+        plans.publish(tmp, directory, "pc", "0" * 64)
+    assert not root.exists()
+    root.parent.mkdir()
+    root.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(SystemExit, match="unsafe"):
+        plans.main()
+    assert not (tmp_path / ".owned").exists()
+
+
+def test_external_dev_root(policy, tmp_path, monkeypatch):
+    alternate = tmp_path / "dev root"
+    monkeypatch.setenv("DOTFILES_DEV_ROOT", str(alternate))
+    monkeypatch.setenv("DOTFILES_WORKTREE_ROOT", str(alternate / "worktrees.noindex"))
+    relative = "worktrees.noindex/repo/topic/.planning/findings.md"
+    write(alternate / relative)
+    assert contents(packed(policy, Path.home(), "mac")) == {f"dev/{relative}": b"note"}
+
+
+def archive(home, origin, day, data=b"fixture"):
+    root = home / "backups/mac-plan-files"
+    temp = write(root / ".owned" / "tmp", data + str(day).encode())
+    name = f"{origin}-{day:%Y%m%d}-{core.sha256_file(temp)}.tar.zst.age"
+    link = temp.rename(temp.with_name(name))
+    (root / name).hardlink_to(link)
+    return link
+
+
+@pytest.mark.parametrize("host", list(core.OffloadHost))
+def test_doctor_known_bad_and_recovery(policy, monkeypatch, host):
+    home = Path.home()
+    monkeypatch.setattr(core, "detect_offload_host", lambda runner: host)
+    queries = []
+
+    def quota(cmd, timeout):
+        queries.append(cmd)
+        assert "offload:quota" in cmd and "--refresh" in cmd
+        return 0, "{}", ""
+
+    monkeypatch.setattr(core, "default_offload_runner", quota)
+    with pytest.raises(SystemExit, match="no verified mac"):
+        plans.main("check")
+    archive(home, "mac", date.today())
+    with pytest.raises(SystemExit, match="no verified pc"):
+        plans.main("check")
+    peer = archive(home, "pc", date.today())
+    stale = time.time() - 172801
+    os.utime(peer, (stale, stale))
+    with pytest.raises(SystemExit, match="stale pc"):
+        plans.main("check")
+    os.utime(peer)
+    plans.main("check")
+    peer.write_bytes(b"truncated")
+    with pytest.raises(SystemExit, match="no verified pc"):
+        plans.main("check")
+    assert bool(queries) == (host == "mac")
+
+
+def test_rotation_requires_verified_unchanged_task_file(policy):
+    home, today = Path.home(), date.today()
+    copies = [archive(home, "mac", today - timedelta(days=i)) for i in range(250)]
+    receipts = {plans.digest(p) for p in copies}
+    changed, replaced, unsigned = copies[-3:]
+    changed.write_bytes(b"changed after upload")
+    public = replaced.parent.parent / replaced.name
+    public.unlink()
+    public.write_bytes(b"foreign")
+    receipts.remove(plans.digest(unsigned))
+    plans.rotate(copies, policy.plans, receipts)
+    assert all(p.exists() for p in copies[:14])
+    assert all(p.exists() for p in copies[-3:])
+    assert public.read_bytes() == b"foreign"
+    monthly = [p for p in copies[14:-3] if p.exists()]
+    assert len({p.name[4:10] for p in monthly}) == len(monthly) == 6
+    assert all(plans.owned(p) for p in monthly)
+    assert not (copies[-4].parent.parent / copies[-4].name).exists()
+    old = archive(home, "pc", today - timedelta(days=366))
+    plans.rotate([old], policy.plans, {plans.digest(old)})
+    assert plans.owned(old)
+
+
+def test_receipts_require_matching_remote_and_checksum(policy):
+    files = [
+        archive(Path.home(), "pc", date.today() - timedelta(days=i)) for i in range(4)
+    ]
+    rule = next(r for r in policy.rules if r.id == "plans")
+    evidence = core.state_dir() / "uploads.jsonl"
+    assert not plans.receipts(policy, rule, {"pc": files})
+    with evidence.open("w") as ledger:
+        for i, p in enumerate(files):
+            prefix = "other" if i == 1 else "mac/plans"
+            record = {
+                "remote_path": f"gdrive:Offload/{prefix}/{p.name}",
+                "plaintext_sha256": plans.digest(p),
+                "remote_sha256": "0" * 64 if i == 2 else plans.digest(p),
+            }
+            ledger.write(json.dumps(record) + "\n")
+    files[-1].write_bytes(b"changed")
+    assert plans.receipts(policy, rule, {"pc": files}) == (plans.digest(files[0]),)
+
+
+def test_expired_sign_in_sanitized_before_rclone_stderr_is_shortened(
+    policy, monkeypatch
+):
+    message = "dummy" * 50 + "invalid_grant"
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess([], 1, "", message),
+    )
+    code, output, error = core.default_offload_runner(["rclone", "about"], 2)
+    assert code and not output and "expired" in error and "dummy" not in error
+
+
+@pytest.mark.parametrize(
+    "failure", ["none", "down", "cut", "expired", "full", "torn", "catchup"]
+)
+def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, failure):
+    mac, pc = Path.home(), tmp_path / "pc"
+    key, recipient = disposable()
+    policy = policy.model_copy(update={"age_recipient": recipient})
+    monkeypatch.setattr(core, "load_policy", lambda: policy)
+    monkeypatch.setattr(
+        core,
+        "detect_offload_host",
+        lambda runner: (
+            core.OffloadHost.MAC if Path.home() == mac else core.OffloadHost.PC
+        ),
+    )
+    relative = "backups/mac-plan-files"
+    write(mac / "dev/tmp/work-lead/mac.md", b"Mac plans")
+    source = tmp_path / "mount"
+    write(source / "main-build/research/pc.md", b"pc notes")
+    pc_data = encrypt(
+        tmp_path / "original.age", recipient, packed(policy, source, "pc")
+    ).read_bytes()
+    pack_origin = plans.pack
+    visits = []
+
+    def prepare(side, rules, dest):
+        if side == "pc":
+            dest.write(pc_data)
+        else:
+            pack_origin(side, rules, dest)
+
+    def drive(cmd, timeout):
+        assert Path.home() == mac
+        if "offload:quota" in cmd:
+            assert "--refresh" in cmd
+        else:
+            assert "offload:run" in cmd and "--apply" in cmd and "--rule" in cmd
+            visits.append("Drive")
+        if failure == "expired":
+            return 1, "invalid_grant", "private diagnostic"
+        with (core.state_dir() / "uploads.jsonl").open("a") as log:
+            for p in (mac / relative).glob("*.age"):
+                sha = core.sha256_file(p)
+                entry = {
+                    "plaintext_sha256": sha,
+                    "remote_sha256": sha,
+                    "remote_path": f"gdrive:Offload/mac/plans/{p.name}",
+                }
+                log.write(json.dumps(entry) + "\n")
+        return 0, "{}", ""
+
+    def transport(cmd, **options):
+        if cmd[0] != "ssh":
+            assert cmd[0] == sys.executable
+            return subprocess.run(cmd, **options)
+        assert cmd[-2] == "pc" and "BatchMode=yes" in cmd
+        visits.append("ssh")
+        if failure == "down":
+            raise subprocess.CalledProcessError(255, cmd)
+        args = shlex.split(cmd[-1])
+        assert args[:4] == ["/usr/local/bin/mise", "run", "-qr", "backup:plans"]
+        send = options["stdin"].read()
+        reply = io.BytesIO()
+        with monkeypatch.context() as guest:
+            guest.setenv("HOME", str(pc))
+            guest.setenv("XDG_STATE_HOME", str(pc / "state"))
+            guest.setattr(
+                sys,
+                "stdin",
+                SimpleNamespace(
+                    buffer=io.BytesIO(send[:-1] if failure == "cut" else send)
+                ),
+            )
+            guest.setattr(sys, "stdout", SimpleNamespace(buffer=reply))
+            if failure == "full":
+                original = shutil.copyfileobj
+
+                def full(src, dst):
+                    original(src, dst)
+                    raise OSError(errno.ENOSPC, "full")
+
+                guest.setattr(shutil, "copyfileobj", full)
+            plans.main(*args[4:])
+        data = reply.getvalue()
+        options["stdout"].write(data[:-1] if failure == "torn" else data)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(plans, "run", transport)
+    monkeypatch.setattr(plans, "pack", prepare)
+    monkeypatch.setattr(core, "default_offload_runner", drive)
+    if failure == "catchup":
+        today = date.today()
+        old_pc = archive(pc, "pc", today - timedelta(days=3))
+        old_mac = archive(mac, "mac", today - timedelta(days=2))
+        for _ in range(4):
+            plans.main("scheduled")
+        assert visits == ["ssh", "Drive"] * 3
+        assert (mac / relative / old_pc.name).read_bytes() == old_pc.read_bytes()
+        assert (pc / relative / old_mac.name).read_bytes() == old_mac.read_bytes()
+        for host in [mac, pc]:
+            for side in ["mac", "pc"]:
+                assert (
+                    len(list((host / relative).glob(f"{side}-{today:%Y%m%d}-*.age")))
+                    == 1
+                )
+        return
+    if failure == "none":
+        plans.main("scheduled")
+        plans.main("scheduled")
+    elif failure == "expired":
+        for mode in ("scheduled", "check"):
+            with pytest.raises(SystemExit, match="Drive sign-in expired") as exc:
+                plans.main(mode)
+            assert "private" not in str(exc.value)
+    else:
+        error = {
+            "down": subprocess.CalledProcessError,
+            "full": OSError,
+            "cut": SystemExit,
+            "torn": SystemExit,
+        }[failure]
+        with pytest.raises(error):
+            plans.main("scheduled")
+    assert visits == ["ssh", "Drive"]
+    assert len(list((mac / relative).glob("mac-*.age"))) == 1
+    if failure in {"none", "expired"}:
+        for origin in ["mac", "pc"]:
+            (left,) = (mac / relative).glob(f"{origin}-*.age")
+            (right,) = (pc / relative).glob(f"{origin}-*.age")
+            assert left.read_bytes() == right.read_bytes()
+            raw = subprocess.run(
+                ["age", "-d", "-i", "-", right],
+                input=key,
+                capture_output=True,
+                check=True,
+            )
+            assert list(contents(raw.stdout).values()) == [
+                b"Mac plans" if origin == "mac" else b"pc notes"
+            ]
+    else:
+        assert not list((mac / relative).glob("pc-*.age"))
+        if failure != "torn":
+            assert not list((pc / relative).glob("mac-*.age"))
