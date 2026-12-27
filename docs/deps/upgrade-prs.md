@@ -1,6 +1,6 @@
 # Dependency updates: `mise upgrade --pr`
 
-Every dependency this repository pins is updated by `mise upgrade --pr` (mise 2026.12.18 or newer). The
+Every dependency this repository pins is updated by `mise upgrade --pr` (mise 2026.12.19 or newer). The
 `[upgrade_prs]` groups in the root `mise.toml` say what each pull request updates. The
 `.github/workflows/mise-upgrade.yml` workflow runs the groups and opens or updates one pull request per group,
 on branch `mise/upgrade-<group>`. `tasks/py/mise_upgrade_policy.py` decides when each group runs and whether its
@@ -166,7 +166,7 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
 ## First run
 
 1. Dry run: in a clean clone of the commit (not a working tree with changes), inside a pc container with mise
-   2026.12.18, run the groups as the workflow does, with no push, no pull request and no token:
+   2026.12.19, run the groups as the workflow does, with no push, no pull request and no token:
 
    ```sh
    MISE_CONFIG_DIR=<empty dir> MISE_ENV=pc,container MISE_NO_HOOKS=1 MISE_EXPERIMENTAL=1 \
