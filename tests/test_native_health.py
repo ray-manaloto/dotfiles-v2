@@ -258,6 +258,11 @@ UNKNOWN = ["unrecognised-output"]
             CLAUDE_SKILLS_CLEAN | {"contents": [SKILL | {"errors": "x"}]},
             UNKNOWN,
         ),
+        (
+            "claude_skills",
+            CLAUDE_SKILLS_CLEAN | {"contents": [SKILL | {"file": 123, "warnings": []}]},
+            UNKNOWN,
+        ),
         ("claude_validate", CLAUDE | {"manifest": {"errors": ["bad"]}}, UNKNOWN),
         (
             "claude_skills",

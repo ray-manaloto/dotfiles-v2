@@ -20,6 +20,7 @@ def skill_file: (if (.file | type) == "string" then .file else "?" end) | split(
 # Findings sit in .manifest, in .contents[] (one entry per skill) and in .directory.findings.
 def claude_result_object:
   (type == "object")
+  and (if has("file") and .file != null then (.file | type) == "string" else true end)
   and ((.errors | type) == "array")
   and ([.errors[] | type == "object"] | all)
   and (if has("warnings") and .warnings != null then
