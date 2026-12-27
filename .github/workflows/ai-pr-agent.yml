@@ -48,7 +48,7 @@ jobs:
       - id: run
         env: {ENGINE_SHA: '${{ job.workflow_sha }}', GH_TOKEN: '${{ github.token }}', OPENAI_API_KEY: '${{ secrets.OPENAI_REVIEW_API_KEY }}', PR_NUMBER: '${{ inputs.pr_number || github.event.pull_request.number }}', ACTOR: '${{ github.actor }}', MODEL: '${{ inputs.model }}', MONTHLY_BUDGET_USD: '${{ inputs.monthly_budget_usd }}', PER_RUN_BUDGET_USD: '${{ inputs.per_run_budget_usd }}', ALLOWED_BOTS: '${{ inputs.allowed_bots }}', OUT_DIR: '${{ runner.temp }}/ai-pr-review'}
         run: |
-          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false checkout -q --detach FETCH_HEAD; }; then
+          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= checkout -q --detach FETCH_HEAD; }; then
             printf 'AI review skipped: could not fetch pinned engine.\n' >> "${GITHUB_STEP_SUMMARY}"
             exit 0
           fi
@@ -73,7 +73,7 @@ jobs:
         with: {name: 'ai-pr-review-${{ github.run_id }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/ai-pr-review'}
       - env: {ENGINE_SHA: '${{ job.workflow_sha }}', GH_TOKEN: '${{ github.token }}', OUT_DIR: '${{ runner.temp }}/ai-pr-review'}
         run: |
-          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false checkout -q --detach FETCH_HEAD; }; then
+          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= checkout -q --detach FETCH_HEAD; }; then
             printf 'AI review comment skipped: could not fetch pinned engine.\n' >> "${GITHUB_STEP_SUMMARY}"
             exit 0
           fi
@@ -96,7 +96,7 @@ jobs:
       - id: gate
         env: {ENGINE_SHA: '${{ job.workflow_sha }}', GH_TOKEN: '${{ github.token }}', PR_NUMBER: '${{ inputs.pr_number || github.event.issue.number }}', WORKFLOW_RUN_ID: '${{ github.event.workflow_run.id }}', COMMENT_ID: '${{ github.event.comment.id }}', FINDING_ID: '${{ inputs.finding_id }}', MONTHLY_BUDGET_USD: '${{ inputs.monthly_budget_usd }}', PER_RUN_BUDGET_USD: '${{ inputs.per_run_budget_usd }}', ALLOWED_BOTS: '${{ inputs.allowed_bots }}', REQUIRED_CHECKS: '${{ inputs.required_checks }}', FIX_ALLOW_PREFIXES: '${{ inputs.fix_allow_prefixes }}', VERIFY_COMMAND: '${{ inputs.verify_command }}', ACTOR: '${{ github.actor }}', OUT_DIR: '${{ runner.temp }}/ai-pr-gate'}
         run: |
-          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false checkout -q --detach FETCH_HEAD; }; then
+          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= checkout -q --detach FETCH_HEAD; }; then
             printf 'AI fix skipped: could not fetch pinned engine.\n' >> "${GITHUB_STEP_SUMMARY}"
             exit 0
           fi
@@ -123,7 +123,7 @@ jobs:
       - id: run
         env: {ENGINE_SHA: '${{ job.workflow_sha }}', OPENAI_API_KEY: '${{ secrets.OPENAI_FIX_API_KEY }}', MODEL: '${{ inputs.model }}', PER_RUN_BUDGET_USD: '${{ inputs.per_run_budget_usd }}', FIX_ALLOW_PREFIXES: '${{ inputs.fix_allow_prefixes }}', CTX_DIR: '${{ runner.temp }}/ai-pr-ctx', OUT_DIR: '${{ runner.temp }}/ai-pr-patch'}
         run: |
-          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false checkout -q --detach FETCH_HEAD; }; then
+          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= checkout -q --detach FETCH_HEAD; }; then
             printf 'AI fix skipped: could not fetch pinned engine.\n' >> "${GITHUB_STEP_SUMMARY}"
             exit 0
           fi
@@ -152,7 +152,7 @@ jobs:
       - id: verify
         env: {ENGINE_SHA: '${{ job.workflow_sha }}', PR_DIR: '${{ github.workspace }}/pr', PATCH_DIR: '${{ runner.temp }}/ai-pr-patch', FIX_ALLOW_PREFIXES: '${{ inputs.fix_allow_prefixes }}', VERIFY_COMMAND: '${{ inputs.verify_command }}'}
         run: |
-          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false checkout -q --detach FETCH_HEAD; }; then
+          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= checkout -q --detach FETCH_HEAD; }; then
             printf 'AI fix verify skipped: could not fetch pinned engine.\n' >> "${GITHUB_STEP_SUMMARY}"
             exit 0
           fi
@@ -187,7 +187,7 @@ jobs:
       - if: ${{ steps.check.outputs.has_app == 'true' && steps.app.outcome == 'success' && steps.app.outputs.token != '' }}
         env: {ENGINE_SHA: '${{ job.workflow_sha }}', APP_TOKEN: '${{ steps.app.outputs.token }}', PATCH_DIR: '${{ runner.temp }}/ai-pr-patch', FIX_ALLOW_PREFIXES: '${{ inputs.fix_allow_prefixes }}', VERIFIED_SHA256: '${{ needs.fix-verify.outputs.sha256 }}'}
         run: |
-          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false checkout -q --detach FETCH_HEAD; }; then
+          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= checkout -q --detach FETCH_HEAD; }; then
             printf 'AI fix publish skipped: could not fetch pinned engine.\n' >> "${GITHUB_STEP_SUMMARY}"
             exit 0
           fi

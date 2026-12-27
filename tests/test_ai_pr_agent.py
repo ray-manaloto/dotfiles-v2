@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import subprocess
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -183,11 +185,16 @@ def test_missing_usage_and_per_run_skip_before_call(
         ("tasks/py/secret_helper.py", False),
     ],
 )
-def test_allowlist_fix_paths_pem_and_summary(path: str, allowed: bool) -> None:
+def test_allowlist_fix_paths_pem_and_summary(
+    path: str, allowed: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert agent.is_allowed_fix_path(path, ALLOW) is allowed
     assert not agent.is_allowed_fix_path("tasks/py/foo.py", ())
     assert not agent.is_protected_path("AGENTS.md", for_fix=False)
     assert agent.is_protected_path("AGENTS.md", for_fix=True)
+    # parse_fix_prefixes must never mangle traversal, absolute, or .github prefixes.
+    assert agent.parse_fix_prefixes("../tests/|/tasks/py/|.github/workflows/") == ()
+    assert agent.parse_fix_prefixes("./tests/|tasks/py") == ("tests/", "tasks/py/")
     pem = (
         "-----BEGIN "
         + "PRIVATE KEY-----\nMIIE_FAKE_BODY\n-----END "
@@ -195,13 +202,28 @@ def test_allowlist_fix_paths_pem_and_summary(path: str, allowed: bool) -> None:
     )
     assert agent.PEM_KEY_RE.search(pem)
     assert "MIIE_FAKE_BODY" not in agent.SECRET_RE.sub("[REDACTED]", pem)
-    assert (
-        agent.sanitize_summary("fix bug\n[skip ci] ping @someone\nTrailer: x")
-        == "fix bug ping user Trailer: x"
+    res = agent.sanitize_summary(
+        "fix bug\n[skip  ci] [skip\u00a0ci] [skip[skip ci]ci] ping @@someone\nTrailer: x"
     )
+    assert res == "fix bug ping user Trailer: x"
+    res2 = agent.sanitize_summary("fix [sk[skip ci]ip ci] @@org/team")
+    assert "[skip ci]" not in res2.lower() and "@" not in res2
     tok = "sk-" + "proj-" + "AbCdEf1234567890"
     with pytest.raises(ValueError, match="secret"):
         agent.sanitize_summary(f"leak {tok}")
+    # _zip_usd fails closed on non-dict JSON or missing/null month, returns 0.0 only on other valid month.
+    for raw, exp in (
+        ("[]", 0.5),
+        ('{"usd": 0.1}', 0.5),
+        ('{"month": null, "usd": 0.1}', 0.5),
+        ('{"month": "2026-11", "usd": 0.1}', 0.0),
+    ):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("spend.json", raw)
+        raw_zip = buf.getvalue()
+        monkeypatch.setattr(agent, "gh", lambda *a, _b=raw_zip, **kw: (200, _b))
+        assert agent._zip_usd("o/r", 1, "t", "2026-12", 0.5) == pytest.approx(exp)
 
 
 def test_annotate_filter_skipped_and_extract_finding() -> None:
@@ -395,6 +417,19 @@ def test_attempts_public_upgrade_exclusion_and_actor_eligibility(
         is cur
     )
     cur = _pr(ref="wt/ok", private=True)
+    assert (
+        agent.eligible_pr(
+            "ray-manaloto/dotfiles-v2",
+            1,
+            "t",
+            allow_draft=False,
+            bots=set(),
+            actor="dev",
+        )
+        is None
+    )
+    cur = _pr(ref="wt/ok", private=False)
+    cur["base"]["repo"]["visibility"] = "internal"
     assert (
         agent.eligible_pr(
             "ray-manaloto/dotfiles-v2",

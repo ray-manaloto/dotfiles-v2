@@ -70,9 +70,10 @@ SECRET_RE = re.compile(
     re.IGNORECASE,
 )
 SKIP_CI_RE = re.compile(
-    r"\[(?:skip ci|ci skip|actions skip|skip actions|no ci)\]", re.IGNORECASE
+    r"\[\s*(?:skip\s+ci|ci\s+skip|actions\s+skip|skip\s+actions|no\s+ci)\s*\]",
+    re.IGNORECASE,
 )
-MENTION_RE = re.compile(r"@[A-Za-z0-9_/-]+")
+MENTION_RE = re.compile(r"@+[A-Za-z0-9_/-]+")
 CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 DIFF_RE = re.compile(r'^diff --git a/([^\t\n"]+) b/([^\t\n"]+)$')
@@ -282,7 +283,7 @@ def is_protected_path(path: str, *, for_fix: bool = False) -> bool:
 def parse_fix_prefixes(spec: str) -> tuple[str, ...]:
     out: list[str] = []
     for raw in parse_list(spec):
-        norm = raw.strip().lstrip("./").rstrip("/")
+        norm = raw.strip().removeprefix("./").rstrip("/")
         if not norm or is_protected_path(f"{norm}/ok.py", for_fix=True):
             continue
         out.append(f"{norm}/")
@@ -302,10 +303,16 @@ def is_allowed_fix_path(path: str, allow_prefixes: tuple[str, ...]) -> bool:
 def sanitize_summary(raw: str) -> str:
     if PEM_KEY_RE.search(raw) or SECRET_RE.search(raw):
         raise ValueError("summary contains secret-shaped text")
-    clean = CTRL_RE.sub(" ", raw)
-    clean = SKIP_CI_RE.sub("", clean)
-    clean = MENTION_RE.sub("user", clean)
-    clean = " ".join(clean.split())[:100].strip()
+    clean = " ".join(CTRL_RE.sub(" ", raw).split())
+    clean = MENTION_RE.sub("user", clean).replace("@", "")
+    while True:
+        nxt = " ".join(SKIP_CI_RE.sub(" ", clean).split())
+        if nxt == clean:
+            break
+        clean = nxt
+    clean = clean[:100].strip()
+    if SKIP_CI_RE.search(clean) or PEM_KEY_RE.search(clean) or SECRET_RE.search(clean):
+        raise ValueError("summary failed sanitization")
     return clean or "Automated PR fix"
 
 
@@ -763,7 +770,12 @@ def eligible_pr(
     hr, br = h.get("repo") or {}, b.get("repo") or {}
     ref = str(h.get("ref") or "")
     # Public repos ONLY while OpenAI org API data sharing is enabled (fail-closed).
-    if br.get("private") is not False or hr.get("private") is not False:
+    if (
+        br.get("private") is not False
+        or hr.get("private") is not False
+        or br.get("visibility") not in (None, "public")
+        or hr.get("visibility") not in (None, "public")
+    ):
         return None
     if (
         hr.get("full_name") != repo
@@ -812,7 +824,12 @@ def _zip_usd(repo: str, aid: int, tok: str, month: str, fallback: float) -> floa
     try:
         with zipfile.ZipFile(io.BytesIO(buf)) as zf:
             payload = json.loads(zf.read("spend.json"))
-            if payload.get("month") != month:
+            if not isinstance(payload, dict):
+                return fallback
+            m = payload.get("month")
+            if not isinstance(m, str) or not m:
+                return fallback
+            if m != month:
                 return 0.0
             val = float(payload["usd"])
             return val if math.isfinite(val) and val >= 0 else fallback
@@ -1331,11 +1348,7 @@ def _fix_gate() -> int:
                 ),
                 "",
             )
-            if (
-                not rev
-                or "No high/medium findings" in rev
-                or "No verified high/medium" in rev
-            ):
+            if not rev or not any(ln.startswith("- **F") for ln in rev.splitlines()):
                 return _out(
                     {"proceed": "false"}, "AI fix skipped: no matching review finding."
                 )
@@ -1552,6 +1565,8 @@ def _valid_publish_pr(
     bad = (
         br.get("private") is not False
         or hr.get("private") is not False
+        or br.get("visibility") not in (None, "public")
+        or hr.get("visibility") not in (None, "public")
         or h.get("sha") != head_sha
         or hr.get("full_name") != repo
         or not is_safe_branch(ref)
@@ -1648,17 +1663,30 @@ def _fix_publish() -> int:
                     {}, f"AI fix publish failed (exit {exc.returncode}): {err[:300]}"
                 )
             # Post-push check: disarm auto-merge if enabled during the push window.
-            st3, pr3 = gh(f"/repos/{repo}/pulls/{meta['pr']}", tok)
-            if st3 == 200 and isinstance(pr3, dict) and pr3.get("auto_merge"):
-                _disable_auto_merge(repo, pr3, tok)
-        body = f"{FIX_MARK}\nAttempt {meta['attempt']}/2 pushed `{sha[:10]}` on `{ref}` (`${meta['cost_usd']:.4f}`): {summary}\n"
-        _upsert(
-            repo,
-            int(meta["pr"]),
-            tok,
-            FIX_MARK,
-            body,
-            {"ray-manaloto-autofix[bot]", "github-actions[bot]"},
+            warn = ""
+            try:
+                st3, pr3 = gh(f"/repos/{repo}/pulls/{meta['pr']}", tok)
+                if st3 != 200 or not isinstance(pr3, dict):
+                    warn = f" Warning: post-push PR check failed (HTTP {st3}); verify auto-merge is off."
+                elif pr3.get("auto_merge") and not _disable_auto_merge(repo, pr3, tok):
+                    warn = " Warning: auto-merge was re-enabled during push and could not be disabled."
+            except NET_ERRS as exc:
+                warn = f" Warning: post-push auto-merge check failed ({exc}); verify auto-merge is off."
+        body = f"{FIX_MARK}\nAttempt {meta['attempt']}/2 pushed `{sha[:10]}` on `{ref}` (`${meta['cost_usd']:.4f}`): {summary}{warn}\n"
+        try:
+            _upsert(
+                repo,
+                int(meta["pr"]),
+                tok,
+                FIX_MARK,
+                body,
+                {"ray-manaloto-autofix[bot]", "github-actions[bot]"},
+            )
+        except NET_ERRS as exc:
+            warn += f" Warning: status comment upsert failed ({exc})."
+        return _out(
+            {"commit_sha": sha},
+            f"AI fix published `{sha[:10]}` ({meta['attempt']}/2).{warn}",
         )
     except (
         ValueError,
@@ -1667,9 +1695,6 @@ def _fix_publish() -> int:
         *NET_ERRS,
     ) as exc:
         return _out({}, f"AI fix publish skipped: {exc}")
-    return _out(
-        {"commit_sha": sha}, f"AI fix published `{sha[:10]}` ({meta['attempt']}/2)."
-    )
 
 
 def main(argv: list[str] | None = None) -> int:
