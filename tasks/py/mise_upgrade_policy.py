@@ -27,7 +27,7 @@ BRANCH_PREFIX = "mise/upgrade-"
 ROOT = Path(__file__).resolve().parents[2]
 
 # Runs on every scheduled run: hourly, or every MISE_UPGRADE_EVERY_HOURS hours (the workflow's gate job).
-# A group's pull request arms only when it is not in NO_AUTOMERGE and changes nothing outside VERSION_FILES.
+# A group's pull request arms only when it is not in NO_AUTOMERGE and changes nothing but VERSION_FILES and CI pins.
 SCHEDULED = [
     "tools",
     "ollama",
@@ -66,9 +66,9 @@ NO_AUTOMERGE = {
 
 # D198 (owner, 2026-12-21): permissions and harness settings, guards and hooks, secrets, PR workflow and CI files,
 # and the machine sync wait for a person's yes. So a pull request may merge itself only when every changed path is one
-# of these version pins and lockfiles; any other path, a new one included, holds it. `*` also matches `/`. Left out
-# on purpose: Dockerfiles (they build the CI runner and the guest that runs the gates) and apm.yml (its catalog tag
-# brings plugins with hooks and MCP servers).
+# of these version pins and lockfiles, or a CI file in which only pins moved (CI_PIN_LINES); any other path, a new one
+# included, holds it. `*` also matches `/`. Left out on purpose: apm.yml (its catalog tag brings plugins with hooks and
+# MCP servers).
 VERSION_FILES = [
     "unix/home/.config/mise/config.toml",
     "unix/home/.config/mise/config.*.toml",
@@ -80,7 +80,32 @@ VERSION_FILES = [
     "uv.lock",
 ]
 
-# The one exception to VERSION_FILES (owner, D287): an `apt` pull request also changes the snapshot date and the
+# D411 (owner, 2026-12-27) narrows D198 for exactly one case: in these files, a line may change when only its version,
+# commit or digest moves. A pattern is a whole line, and everything outside its groups (the action, image or tool, the
+# indent, the build stage) must stay as it was. `min_version` is a floor, not a pin, so it is left out on purpose.
+_V = r"(?P<version>v?\d+(?:\.\d+)+)"
+_COMMIT_PIN = r"(?P<pin>[0-9a-f]{40})"
+_DIGEST_PIN = r"(?P<pin>[0-9a-f]{64})"
+_IMAGE_PIN_LINES = [
+    rf"FROM [\w./-]+:{_V}@sha256:{_DIGEST_PIN}(?: AS [\w-]+)?",
+    rf"ARG \w+_VERSION={_V}(?:@sha256:{_DIGEST_PIN})?",
+]
+CI_PIN_LINES = {
+    ".github/workflows/*.yml": [
+        rf" +(?:- )?uses: [\w.-]+/[\w./-]+@{_COMMIT_PIN} # {_V}",
+        rf" +version: {_V}",
+    ],
+    ".github/workflows/actions.lock": [
+        rf" +(?:- )?'[\w.-]+/[\w./-]+@{_COMMIT_PIN}':?",
+        rf" +ref: '{_V}'",
+        rf" +commit: 'sha1-{_COMMIT_PIN}'",
+    ],
+    "docker/ubuntu/Dockerfile": _IMAGE_PIN_LINES,
+    "docker/apt-mirror/Dockerfile": _IMAGE_PIN_LINES,
+    "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile": _IMAGE_PIN_LINES,
+}
+
+# The other exception to VERSION_FILES (owner, D287): an `apt` pull request also changes the snapshot date and the
 # Dockerfile, and merges itself when every changed line is an Ubuntu pin, that date or the mirror digest.
 APT_DOCKERFILE = "docker/ubuntu/Dockerfile"
 APT_SNAPSHOT = "unix/home/.config/mise/assets/container/apt-snapshot.conf"
@@ -255,6 +280,64 @@ def needs_yes(paths):
     ]
 
 
+def _split_pins(path, line):
+    """(the line with its pins cut out, its version or None) for a pin line of a CI file, else None."""
+    for glob, patterns in CI_PIN_LINES.items():
+        if not fnmatch.fnmatchcase(path, glob):
+            continue
+        for pattern in patterns:
+            if match := re.fullmatch(pattern, line, re.ASCII):
+                rest = line
+                spans = [
+                    match.span(name) for name, text in match.groupdict().items() if text
+                ]
+                for start, end in sorted(spans, reverse=True):
+                    rest = f"{rest[:start]}\0{rest[end:]}"
+                return rest, match.groupdict().get("version")
+    return None
+
+
+def ci_pin_moves(path, diff):
+    """The (from, to) versions of a CI file in which only pins moved (D411), or None when it changes anything else.
+
+    Split at "\\n" only: `splitlines` would also cut at other characters and take what follows them for context.
+    """
+    header = f"a/{path} b/{path}\n"
+    sections = [
+        part[len(header) :].split("\n")
+        for part in re.split(r"^diff --git ", diff, flags=re.MULTILINE)
+        if part.startswith(header)
+    ]
+    if len(sections) != 1:
+        return None
+    moves, removed, added, in_hunk = [], [], [], False
+    for line in [*sections[0], "@@ end"]:
+        if in_hunk and line.startswith("-"):
+            removed.append(line[1:])
+        elif in_hunk and line.startswith("+"):
+            added.append(line[1:])
+        elif line.startswith("@@") or (in_hunk and line[:1] in ("", " ")):
+            # The end of a run of changed lines: each removed line needs its own new line, in the same order.
+            if len(removed) != len(added):
+                return None
+            for before, after in zip(removed, added, strict=True):
+                old, new = _split_pins(path, before), _split_pins(path, after)
+                if old is None or new is None or old[0] != new[0]:
+                    return None
+                moves.append((old[1], new[1]))
+            removed, added, in_hunk = [], [], True
+        elif not re.fullmatch(
+            r"index [0-9a-f]+\.\.[0-9a-f]+ 100644|--- a/.+|\+\+\+ b/.+", line
+        ):
+            return None  # a new, deleted, renamed or binary file, or another file mode
+    return moves or None
+
+
+def _pin_major(old, new):
+    """Whether the major version moves. A release named after its year (mise 2026.12 -> 2027.1) has none."""
+    return _major(old) != _major(new) and min(_major(old), _major(new)) < 2000
+
+
 def risky(paths):
     """The changed paths in one of the five D198 groups (RISKY_FILES)."""
     return [p for p in paths if any(fnmatch.fnmatchcase(p, x) for x in RISKY_FILES)]
@@ -341,10 +424,20 @@ def automerge(branch, body, diff, paths):
         return "hold: the list of changed files is empty"
     if group == "apt":
         return apt_verdict(diff, paths)
-    held = needs_yes(paths)
+    moves = {path: ci_pin_moves(path, diff) for path in needs_yes(paths)}
+    held = [path for path, moved in moves.items() if moved is None]
     if held:
         more = f" and {len(held) - 3} more" if len(held) > 3 else ""
         return f"hold: needs a person's yes (D198): {', '.join(held[:3])}{more}"
+    # The description lists no versions of the mise group, so the lines themselves say whether a major moves.
+    majors = {
+        f"{path} {old} -> {new}"
+        for path, moved in moves.items()
+        for old, new in moved
+        if old and _pin_major(old, new)
+    }
+    if majors:
+        return f"hold: major update {', '.join(sorted(majors)[:3])}"
     majors = tool_majors(body)
     if majors:
         return "hold: major tool update " + ", ".join(
@@ -441,7 +534,8 @@ def main(argv):
             if capture:
                 print(apt_path_hold(paths, capture=True) or "capture")
                 return 0
-            with open(argv[2], encoding="utf-8") as handle:
+            # newline="": keep a carriage return in a changed line, so that the line is no pin line.
+            with open(argv[2], encoding="utf-8", newline="") as handle:
                 diff = handle.read()
             print(automerge(argv[1], body, diff, paths))
             return 0
