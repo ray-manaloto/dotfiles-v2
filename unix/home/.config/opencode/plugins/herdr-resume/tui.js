@@ -9,23 +9,25 @@ export default {
   setup({ data, ui }) {
     if (!process.env.HC_TERMINAL_ID) return;
     let last;
+    let pending = false;
     const timer = setInterval(() => {
-      const route = ui.router.current();
-      if (route.type !== "session" || route.sessionID === last) return;
-      const session = data.session.get(route.sessionID);
+      if (pending) return;
+      const { type, sessionID } = ui.router.current();
+      if (type !== "session" || sessionID === last) return;
+      const session = data.session.get(sessionID);
       if (!session || session.parentID) return;
-      last = route.sessionID;
+      // Serialize writes. The next tick reads the latest selection, even after an error.
+      pending = true;
       const hook = execFile(
         `${homedir()}/.local/bin/herdr-resume`,
         ["opencode"],
         { timeout: 5000 },
         (err) => {
-          if (err) last = undefined;
+          pending = false;
+          last = err ? undefined : sessionID;
         },
       );
-      hook.stdin
-        ?.on("error", () => {})
-        .end(JSON.stringify({ session_id: last, cwd: process.cwd() }));
+      hook.stdin?.on("error", () => {}).end(JSON.stringify({ session_id: sessionID }));
     }, 750);
     return () => clearInterval(timer);
   },

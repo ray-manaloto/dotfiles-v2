@@ -27,43 +27,54 @@ RESUME = {
 NAMES = {"claude-code": "claude", "antigravity": "agy"}
 VALUE = {
     "claude": "--name -n --permission-mode --model --effort --agent --add-dir",
-    "codex": "-m --model -p --profile -s --sandbox -a --ask-for-approval --add-dir",
+    "codex": "-m --model -p --profile -s --sandbox -a --ask-for-approval --add-dir -c --config",
     "agy": "--model --effort --mode --agent --project --add-dir",
     "opencode": "--server",
 }
-SWITCHES = (
-    "--standalone --no-server --no-alt-screen --search --auto --chrome --no-chrome"
-)
+SWITCHES = {
+    "claude": "--chrome --no-chrome",
+    "codex": "--no-alt-screen --search",
+    "agy": "--no-server --auto",
+    "opencode": "--standalone",
+}
+# Picker IDs and opening prompts are positional. Never consume the next flag.
+OMIT = {
+    "claude": "--resume -r --session-id --continue --fork-session",
+    "codex": "--no-daemon --last",
+    "agy": "--conversation -i",
+    "opencode": "--session -s --continue",
+}
 
 
 def options(tool, args):
-    # Start options only. Never save the opening prompt or arbitrary config.
+    # Validate the entire launch before reporting. An unknown option can restrict access.
     if tool == "codex":
         yield "--no-daemon"
     rest = deque(args)
     while rest:
         arg = rest.popleft()
         flag, sep, inline = arg.partition("=")
-        if arg in SWITCHES.split():
+        if not arg.startswith("-") or flag in OMIT[tool].split():
+            continue
+        if arg in SWITCHES[tool].split():
             yield arg
         elif tool == "claude" and flag == "--remote-control":
             yield arg
             if not sep and rest and not rest[0].startswith("-"):
                 yield rest.popleft()
         elif flag in VALUE[tool].split():
-            value = inline if sep else rest.popleft()
+            value = inline if sep else rest.popleft() if rest else ""
+            if not value or value.startswith("-"):
+                raise ValueError("missing launch option value")
             if flag == "--server" and value != "http://127.0.0.1:49375":
                 raise ValueError("not the supervised OpenCode server")
+            if flag in ("-c", "--config") and not re.fullmatch(
+                r"""model_reasoning_effort=["']?[\w-]+["']?""", value
+            ):
+                raise ValueError("unsupported config override")
             yield from (flag, value)
-        elif tool == "codex" and flag in ("-c", "--config"):
-            value = inline if sep else rest.popleft()
-            if re.fullmatch(r"""model_reasoning_effort=["']?[\w-]+["']?""", value):
-                yield from (flag, value)
-        elif arg in (RESUME[tool], "-r", "--session-id", "-s"):
-            if rest:
-                rest.popleft()
-        elif arg not in ("--no-daemon", "--continue", "--fork-session"):
-            break
+        else:
+            raise ValueError("unsupported launch option")
 
 
 def launch(args):
@@ -96,22 +107,33 @@ def report(pid, tty, args, token, cwd=None):
         body += ":cwd=" + encode(cwd)
     mac = hashlib.sha256(f"{body}:{token}".encode()).hexdigest()
     with open(tty, "ab", buffering=0) as device:
-        if device.isatty():
-            device.write(f"\033]7577;{body}:mac={mac}\033\\".encode())
+        if not device.isatty():
+            raise ValueError("no terminal")
+        device.write(f"\033]7577;{body}:mac={mac}\033\\".encode())
 
 
-def owner_tty(owner):
-    # Hook stdin is a pipe. Only write to our own foreground ancestor's PTY.
-    pid = os.getppid()
+def owner_tty(owner, root):
+    # Only hook and login shells may sit between us, the client and the tab root.
+    pid, device = os.getppid(), None
     while pid > 1:
-        parent, tty = capture("ps", "-o", "ppid=,tty=", "-p", str(pid)).split()
+        parent, tty, name = capture(
+            "ps", "-o", "ppid=,tty=,comm=", "-p", str(pid)
+        ).split(None, 2)
         if pid == owner and re.fullmatch(r"(tty\w+|pts/\d+)", tty):
-            return "/dev/" + tty
+            device = "/dev/" + tty
+        elif Path(name).name not in ("sh", "bash", "dash", "zsh"):
+            break
+        if pid == root:
+            if device:
+                return device
+            break
         pid = int(parent)
     raise ValueError("not the owning terminal")
 
 
 def hook(tool, event):
+    if "CODEX_HOOK_PROBE" in os.environ:
+        return
     sid = event.get("session_id") or event.get("conversationId")
     if not sid or event.get("agent_id") or event.get("invocationNum", 0):
         return
@@ -126,10 +148,17 @@ def hook(tool, event):
     program, *args = fg["argv"]
     if Path(program).name != tool:
         return
-    tty = owner_tty(fg["pid"])
+    # A direct client may rewrite its process title. Trust its original launch.
+    if Path(row["argv"][0]).name == tool:
+        if fg["pid"] != row["pid"]:
+            return
+        args = row["argv"][1:]
+    tty = owner_tty(fg["pid"], row["pid"])
     # Codex and OpenCode remove the inherited token. Use only this terminal's record.
     argv = ["exec", tool, *options(tool, args), RESUME[tool], sid]
-    report(fg["pid"], tty, argv, row["resume"]["token"], event.get("cwd"))
+    project = os.environ.get("CLAUDE_PROJECT_DIR") if tool == "claude" else None
+    report(fg["pid"], tty, argv, row["resume"]["token"], project or row["cwd"])
+    return True
 
 
 def rearm(*args):
@@ -220,7 +249,10 @@ def attach(container, tab, tool, deadline=None):
             rc = sp.call(
                 docker(container, "hc", "attach", tab, tty=True), stderr=sp.DEVNULL
             )
-            deadline += time.monotonic() - started
+            now = time.monotonic()
+            # Only a sustained viewer followed by detach or signal earns a fresh budget.
+            if now - started >= 10 and rc in (0, 130, 137, 143):
+                deadline = now + RECOVERY_SECONDS
             # A closed, missing, finished or cancelled tab ends the wrapper.
             # Docker can fail while inspect still reports a running container.
             if rc in (0, 3, 11, 130) and running(container, deadline):
@@ -253,6 +285,8 @@ def covered(row, tool):
 def check(target=None, expected=None):
     live = json.loads(capture(HC, "ls", "--json"))["terminals"]
     rows = registry() if live else {}
+    stamp = STATE / "herdr-resume-installed"
+    installed = stamp.stat().st_mtime_ns // 1_000_000 if stamp.exists() else 0
     missing = False
     for item in live:
         address = item["address"]
@@ -272,8 +306,11 @@ def check(target=None, expected=None):
         if target == address:
             return int(tool != expected or not covered(row, tool))
         if not target and tool in RESUME and not covered(row, tool):
-            sys.stderr.write(f"{address} {tool} has no kept resume command\n")
-            missing = True
+            started = row.get("program_started_ms") or row.get("created_ms", 0)
+            legacy = 0 < started < installed
+            prefix = "NOTE (before installation): " if legacy else ""
+            sys.stderr.write(f"{prefix}{address} {tool} has no kept resume command\n")
+            missing |= not legacy
     return int(missing or bool(target))
 
 
@@ -292,8 +329,9 @@ if __name__ == "__main__":
             sys.exit(attach(*args))
         if mode not in RESUME:
             sys.exit("Usage: herdr-resume docker CONTAINER CWD TOOL [ARGS...] | check")
-        if os.environ.get("HC_TERMINAL_ID"):
-            hook(mode, json.load(sys.stdin))
+        sent = os.environ.get("HC_TERMINAL_ID") and hook(mode, json.load(sys.stdin))
+        if mode == "opencode" and not sent:
+            raise ValueError("no report")
     except (
         OSError,
         ValueError,
@@ -302,7 +340,7 @@ if __name__ == "__main__":
         RuntimeError,
         sp.SubprocessError,
     ):
-        if mode not in RESUME:
+        if mode not in RESUME or mode == "opencode":
             sys.exit("Herdr: cannot inspect or resume this session")
     if mode == "agy":
         sys.stdout.write("{}\n")

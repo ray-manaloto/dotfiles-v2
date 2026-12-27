@@ -308,13 +308,17 @@ Never start a second copy of a running conversation.
 
 Run `mise run doctor:explain herdr-agent-resume` on each target. It names local tab addresses and tools
 without a usable stored command, including an unprotected guest behind an attachment. Check both ends
-of a project tab. Never paste the terminal registry into a report. It holds private signing data.
+of a project tab. The first successful `bootstrap:herdr-core` version check marks rollout on that target.
+An uncovered tab started earlier gets a `NOTE` until its handoff. Later starts and unknown start times
+fail the check. An attachment always requires a protected guest. Never paste the terminal registry
+into a report. It holds private signing data.
 A saved conversation is required. Herdr suppresses repeated recovery if a restored terminal is lost
 again within ten seconds.
 
 The [MIT source](https://github.com/mikhailsal/herdr-agent-resume/tree/24e4f61164304ac7c3f08c4e80615a64810a2269)
 and the adapted files are identified in `unix/home/.gemini/config/hooks/LICENSE.herdr-resume`.
-The hook keeps recognized launch options and omits the opening prompt and arbitrary config overrides.
+The hook keeps the launch directory and supported options and omits the opening prompt. If any option
+or config override cannot be replayed safely, it skips registration. Keep such tabs for manual handoff.
 For the supervised OpenCode server, recovery uses the global `opencode:paid --session <id>` task.
 It fails if that server is unavailable. The hook never saves arbitrary server URLs or credentials.
 Remove each integration when the client reports an equivalent OSC 7577 command on both start and resume.
