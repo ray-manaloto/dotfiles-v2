@@ -111,6 +111,7 @@ hosts, Linux containers, and macOS VMs.
 - **Non-interactive runs and watchdogs:** Pass explicit non-interactive flags
   (`MISE_YES=1`, `--yes` / `-y`) to long-running commands. Start a long build, sync or
   upgrade once with your harness's background option, give it a deadline, and act on its completion notice.
+  Every machine has `timeout`, macOS too: call it directly, never `gtimeout` or a fallback (check `timeout-command`).
 - **Background processes are leased:** Long-lived background commands (tunnels,
   servers, watchers) run under `mise run lease -- start --name <name> --deadline
   <duration> --cmd "<command>"`, never a bare `&`, `ssh -N` or `ssh -f` (dcg

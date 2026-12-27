@@ -1,5 +1,12 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 
+# Every machine has it, macOS too (/usr/bin/timeout, #1614): call `timeout` directly, never gtimeout or a fallback.
+[doctor.checks.timeout-command]
+description = "`timeout` is on PATH and accepts -k"
+run = 'timeout -k 1 5 true || { echo "timeout-command: timeout is missing or refuses -k" >&2; exit 1; }'
+hint = "It is /usr/bin/timeout on macOS and Linux: put /usr/bin back on PATH, or remove the other `timeout` that comes before it."
+timeout = "10s"
+
 [doctor.checks.rsync-mkpath]
 description = "The rsync on PATH accepts --mkpath (3.2.3 or newer); macOS /usr/bin/rsync is openrsync 2.6.9 and copies nothing with it"
 os = "macos"
