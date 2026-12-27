@@ -9,17 +9,22 @@ data and cache dirs (read-mostly installs, no re-download) and trusts the repo c
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import inspect
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import types
+from collections.abc import Callable, Mapping
 from functools import cache
 from pathlib import Path
+from typing import TextIO
 
 import pytest
 from filelock import FileLock
@@ -154,6 +159,302 @@ _REAL_SHIPKIT = next(
 )
 
 
+_SHM_DIR = Path("/dev/shm")
+# Measured on pc (issue #1588): one full ~8,000-test run peaks at ~491 MiB and ~192K inodes in /dev/shm.
+# With up to 12 concurrent Linux gate lanes, worst-case simultaneous /dev/shm use is ~6 GiB (~9.5% of pc's
+# 62.7 GiB RAM, where 8 GiB swap is full). gate:slot holds new lanes below 15% MemAvailable (9.4 GiB on pc).
+# Requiring >= 25% MemAvailable (~15.7 GiB on pc) leaves ~6.3 GiB of RAM headroom above gate:slot's 15% floor
+# to absorb a full 12-lane wave without hitting reclaim/OOM, while the 4 GiB absolute floor protects small
+# hosts and cgroups. Requiring >= 4 GiB (~8x one run's peak) and >= 250K free inodes in /dev/shm rejects
+# stock 64 MiB container /dev/shm mounts and leaves headroom for already-running suites to finish.
+_SHM_MIN_FREE_BYTES = 4 * (1 << 30)
+_SHM_MIN_FREE_INODES = 250_000
+_SHM_MIN_MEM_AVAILABLE_BYTES = 4 * (1 << 30)
+_SHM_MIN_MEM_AVAILABLE_PERCENT = 25.0
+_ST_RDONLY = getattr(os, "ST_RDONLY", 1)
+_ST_NOEXEC = getattr(os, "ST_NOEXEC", 8)
+
+
+def _unescape_mountinfo(field: str) -> str:
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
+def _mount_entry_for(target: str, mountinfo_path: Path) -> tuple[str, set[str]] | None:
+    """Return (fstype, mount_and_super_opts) for the topmost mount covering `target`, or None."""
+    try:
+        lines = mountinfo_path.read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines()
+    except OSError:
+        return None
+    best: tuple[tuple[int, int], str, set[str]] | None = None
+    for idx, line in enumerate(lines):
+        parts = line.split()
+        try:
+            sep = parts.index("-")
+        except ValueError:
+            continue
+        if sep < 6 or sep + 3 >= len(parts):
+            continue
+        mount_point = _unescape_mountinfo(parts[4])
+        mp_norm = "/" if mount_point == "/" else mount_point.rstrip("/")
+        if not (
+            target == mp_norm
+            or (mp_norm == "/" and target.startswith("/"))
+            or target.startswith(mp_norm + "/")
+        ):
+            continue
+        # Deepest mount point wins; later line wins for stacked mounts at the same path.
+        rank = (len(mp_norm), idx)
+        if best is None or rank > best[0]:
+            fstype = _unescape_mountinfo(parts[sep + 1])
+            opts = set(parts[5].split(",")) | set(parts[sep + 3].split(","))
+            best = (rank, fstype, opts)
+    return None if best is None else (best[1], best[2])
+
+
+def _cgroup_available_memory(level: Path) -> tuple[int, float] | None:
+    """Return (available_bytes, available_percent) for one cgroup v2 level with finite memory.max."""
+    try:
+        limit_raw = (level / "memory.max").read_text(encoding="utf-8").strip()
+        current_raw = (level / "memory.current").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not (limit_raw.isdigit() and current_raw.isdigit()):
+        return None
+    limit = int(limit_raw)
+    if limit <= 0:
+        return None
+    try:
+        stat_text = (level / "memory.stat").read_text(encoding="utf-8")
+    except OSError:
+        stat_text = ""
+    match = re.search(r"^inactive_file (\d+)$", stat_text, re.M)
+    used = max(0, int(current_raw) - (int(match.group(1)) if match else 0))
+    avail = max(0, limit - used)
+    return avail, 100.0 * avail / limit
+
+
+def _linux_available_memory(
+    *,
+    meminfo_path: Path = Path("/proc/meminfo"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+    self_cgroup_path: Path = Path("/proc/self/cgroup"),
+) -> tuple[int, float] | None:
+    """Return (available_bytes, available_percent) as the minimum of host and finite cgroup v2 bounds."""
+    try:
+        text = meminfo_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    fields = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+) kB$", text, re.M))
+    if "MemTotal" not in fields or "MemAvailable" not in fields:
+        return None
+    total_bytes = int(fields["MemTotal"]) * 1024
+    avail_bytes = int(fields["MemAvailable"]) * 1024
+    if total_bytes <= 0:
+        return None
+    min_bytes = avail_bytes
+    min_pct = min(100.0, 100.0 * avail_bytes / total_bytes)
+    try:
+        own = self_cgroup_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        own = ""
+    match = re.search(r"^0::(/\S*)$", own, re.M)
+    if match:
+        rel = os.path.normpath(match.group(1)).lstrip("/")
+        level = cgroup_root / rel if rel not in ("", ".") else cgroup_root
+    else:
+        level = cgroup_root
+    while True:
+        cg = _cgroup_available_memory(level)
+        if cg is not None:
+            min_bytes = min(min_bytes, cg[0])
+            min_pct = min(min_pct, cg[1])
+        if level == cgroup_root or cgroup_root not in level.parents:
+            break
+        level = level.parent
+    return min_bytes, min_pct
+
+
+def _select_gate_temp_parent(
+    *,
+    platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+    shm_dir: Path = _SHM_DIR,
+    mountinfo_path: Path = Path("/proc/self/mountinfo"),
+    meminfo_path: Path = Path("/proc/meminfo"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+    self_cgroup_path: Path = Path("/proc/self/cgroup"),
+    statvfs_fn: Callable[[Path], os.statvfs_result] = os.statvfs,
+    access_fn: Callable[[Path, int], bool] = os.access,
+    min_shm_free_bytes: int = _SHM_MIN_FREE_BYTES,
+    min_shm_free_inodes: int = _SHM_MIN_FREE_INODES,
+    min_mem_bytes: int = _SHM_MIN_MEM_AVAILABLE_BYTES,
+    min_mem_percent: float = _SHM_MIN_MEM_AVAILABLE_PERCENT,
+) -> tuple[Path | None, str | None]:
+    """Choose `/dev/shm` for gated Linux pytest runs when safe, else `(None, reason_or_None)`.
+
+    Returns `(None, None)` silently when `/dev/shm` is intentionally not considered (non-Linux, CI,
+    or an explicit `TMPDIR`), and `(None, "<reason>")` when Linux fallback should emit one notice.
+    """
+    plat = sys.platform if platform is None else platform
+    environ = os.environ if env is None else env
+    if plat != "linux":
+        return None, None
+    if environ.get("CI"):
+        return None, None
+    if environ.get("TMPDIR"):
+        return None, None
+    try:
+        is_dir = shm_dir.is_dir()
+        target = os.path.realpath(shm_dir)
+    except OSError as exc:
+        return None, f"cannot inspect {shm_dir}: {exc}"
+    if not is_dir:
+        return None, f"{shm_dir} is not a directory"
+    mount = _mount_entry_for(target, mountinfo_path)
+    if mount is None:
+        return None, f"cannot determine mount for {shm_dir}"
+    fstype, mount_opts = mount
+    if fstype != "tmpfs":
+        return None, f"{shm_dir} is {fstype}, not tmpfs"
+    try:
+        st = statvfs_fn(shm_dir)
+    except OSError as exc:
+        return None, f"cannot stat {shm_dir}: {exc}"
+    if "ro" in mount_opts or (st.f_flag & _ST_RDONLY):
+        return None, f"{shm_dir} is mounted read-only"
+    if not access_fn(shm_dir, os.R_OK | os.W_OK | os.X_OK):
+        return None, f"{shm_dir} is not writable"
+    if "noexec" in mount_opts or (st.f_flag & _ST_NOEXEC):
+        return None, f"{shm_dir} is mounted noexec"
+    shm_free = st.f_bavail * (st.f_frsize or st.f_bsize)
+    if shm_free < min_shm_free_bytes:
+        return (
+            None,
+            f"{shm_dir} has {shm_free // (1 << 20)} MiB free "
+            f"(< {min_shm_free_bytes // (1 << 20)} MiB required)",
+        )
+    if st.f_files > 0 and st.f_favail < min_shm_free_inodes:
+        return (
+            None,
+            f"{shm_dir} has {st.f_favail} free inodes "
+            f"(< {min_shm_free_inodes} required)",
+        )
+    mem = _linux_available_memory(
+        meminfo_path=meminfo_path,
+        cgroup_root=cgroup_root,
+        self_cgroup_path=self_cgroup_path,
+    )
+    if mem is None:
+        return None, "cannot read available memory"
+    avail_bytes, avail_pct = mem
+    if avail_bytes < min_mem_bytes or avail_pct < min_mem_percent:
+        return (
+            None,
+            f"available memory {avail_bytes // (1 << 20)} MiB ({avail_pct:.1f}%) "
+            f"below limit ({min_mem_bytes // (1 << 20)} MiB and {min_mem_percent:.0f}%)",
+        )
+    return shm_dir, None
+
+
+def _chmod_tree_writable(root: Path) -> None:
+    """Restore owner rwx strictly inside `root` without following symlinks so rmtree succeeds."""
+    if root.is_symlink():
+        return
+    with contextlib.suppress(OSError):
+        os.chmod(root, 0o700)
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dp = Path(dirpath)
+        for name in dirnames:
+            p = dp / name
+            if not p.is_symlink():
+                with contextlib.suppress(OSError):
+                    os.chmod(p, 0o700)
+        for name in filenames:
+            p = dp / name
+            if not p.is_symlink():
+                with contextlib.suppress(OSError):
+                    os.chmod(p, 0o700)
+
+
+def _remove_gate_dir(root: Path, owner_pid: int) -> None:
+    """Remove only this run's own `gate-*` folder, tolerating read-only fixture dirs and forks."""
+    if os.getpid() != owner_pid or root.is_symlink() or not root.exists():
+        return
+    try:
+        shutil.rmtree(root)
+        return
+    except FileNotFoundError:
+        return
+    except OSError:
+        pass
+    _chmod_tree_writable(root)
+    try:
+        shutil.rmtree(root)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        sys.stderr.write(f"pytest gate temp: failed to remove {root}: {exc}\n")
+
+
+def _create_gate_scratch(
+    *,
+    platform: str | None = None,
+    env: Mapping[str, str] | None = None,
+    shm_dir: Path = _SHM_DIR,
+    stderr: TextIO | None = None,
+    mountinfo_path: Path = Path("/proc/self/mountinfo"),
+    meminfo_path: Path = Path("/proc/meminfo"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+    self_cgroup_path: Path = Path("/proc/self/cgroup"),
+    statvfs_fn: Callable[[Path], os.statvfs_result] = os.statvfs,
+    access_fn: Callable[[Path, int], bool] = os.access,
+    min_shm_free_bytes: int = _SHM_MIN_FREE_BYTES,
+    min_shm_free_inodes: int = _SHM_MIN_FREE_INODES,
+    min_mem_bytes: int = _SHM_MIN_MEM_AVAILABLE_BYTES,
+    min_mem_percent: float = _SHM_MIN_MEM_AVAILABLE_PERCENT,
+) -> tuple[Path, Callable[[], None]]:
+    err = sys.stderr if stderr is None else stderr
+    parent, reason = _select_gate_temp_parent(
+        platform=platform,
+        env=env,
+        shm_dir=shm_dir,
+        mountinfo_path=mountinfo_path,
+        meminfo_path=meminfo_path,
+        cgroup_root=cgroup_root,
+        self_cgroup_path=self_cgroup_path,
+        statvfs_fn=statvfs_fn,
+        access_fn=access_fn,
+        min_shm_free_bytes=min_shm_free_bytes,
+        min_shm_free_inodes=min_shm_free_inodes,
+        min_mem_bytes=min_mem_bytes,
+        min_mem_percent=min_mem_percent,
+    )
+    root: Path | None = None
+    if parent is not None:
+        try:
+            root = Path(tempfile.mkdtemp(prefix="gate-", dir=parent))
+        except OSError as exc:
+            reason = f"cannot create temp dir in {parent}: {exc}"
+            parent = None
+    if root is None:
+        if reason is not None:
+            clean_reason = " ".join(reason.splitlines())
+            err.write(
+                f"pytest gate temp: falling back to default temp dir ({clean_reason})\n"
+            )
+        root = Path(tempfile.mkdtemp(prefix="gate-"))
+    owner_pid = os.getpid()
+
+    def _cleanup() -> None:
+        atexit.unregister(_cleanup)
+        _remove_gate_dir(root, owner_pid)
+
+    atexit.register(_cleanup)
+    return root, _cleanup
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
     # Concurrent gates can both clean the same pytest-of-*/garbage-* tree
@@ -162,11 +463,12 @@ def pytest_configure(config: pytest.Config) -> None:
     if (
         os.environ.get("DOTFILES_GATE_HELD")
         and config.option.basetemp is None
+        and not hasattr(config, "workerinput")
         and not os.environ.get("PYTEST_DEBUG_TEMPROOT")
     ):
-        scratch = tempfile.TemporaryDirectory(prefix="gate-")
-        config.add_cleanup(scratch.cleanup)
-        config.option.basetemp = str(Path(scratch.name) / "pytest")
+        scratch_root, cleanup = _create_gate_scratch()
+        config.add_cleanup(cleanup)
+        config.option.basetemp = str(scratch_root / "pytest")
     # Every test gets a new HOME, so hk would fetch hk.pkl's hk-config pin again for each one (#1379).
     # xdist workers inherit the controller's directory.
     if not hasattr(config, "workerinput"):
