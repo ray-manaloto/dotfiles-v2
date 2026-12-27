@@ -895,7 +895,22 @@ def test_repeat_trigger_for_same_sha_retries_only_after_failure(
     assert all(r["sha"] == sha and r["status"] == status for r in receipts)
 
 
-@pytest.mark.parametrize("case", ["plain", "force", "recreate", "stale", "offline"])
+def _deferral(key: str, updated: int | str) -> str:
+    return json.dumps(
+        {
+            "key": key,
+            "since_unix": 1,
+            "updated_unix": updated,
+            "exec_sessions": 1,
+            "ssh_logins": 0,
+            "image": "dev",
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["plain", "force", "recreate", "deferred", "stale", "offline"]
+)
 def test_repeat_skips_only_if_no_work_is_pending(lk: Env, case: str) -> None:
     first = latest = git(lk.root, "rev-parse", "origin/main")
     state = lk.state / "dotfiles-v2/lockstep"
@@ -908,6 +923,11 @@ def test_repeat_skips_only_if_no_work_is_pending(lk: Env, case: str) -> None:
             assert lk.run("trigger", "--sha", "").returncode == 0
         elif case == "recreate":
             (state / "pending-recreate-mac.json").write_text('{"key":"mac"}')
+        elif case == "deferred":
+            _wait_for(lk.fake / "started-ctr-pc")
+            (state / "pending-recreate-pc.json").write_text(
+                _deferral("pc", int(time.time()))
+            )
         elif case in {"stale", "offline"}:
             origin = lk.tmp / "origin"
             if case == "stale":
@@ -924,11 +944,79 @@ def test_repeat_skips_only_if_no_work_is_pending(lk: Env, case: str) -> None:
         json.loads(p.read_text()) for p in sorted((state / "receipts").glob("*.json"))
     ]
     assert receipts[0]["status"] == "ok"
-    assert len(receipts) == (1 if case == "plain" else 2)
+    assert len(receipts) == (1 if case in {"plain", "deferred"} else 2)
+    if case == "deferred":
+        assert (state / "pending-recreate-pc.json").exists()
     if case == "offline":
         assert receipts[-1]["status"] == "skipped"  # Normal CI gate could not fetch.
     else:
         assert receipts[-1]["status"] == "ok" and receipts[-1]["sha"] == latest
+
+
+def _repeat_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, up_ran: bool):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    mod = _load_lockstep()
+    state = mod.state_dir()
+    sha = "a" * 40
+    target = {
+        "status": "ok",
+        "up_ran": up_ran,
+        "started_unix_ns": 10_250_000_000,
+        "finished_unix_ns": 12_750_000_000,
+    }
+    targets = dict.fromkeys(mod.TARGETS, target)
+    last = mod.make_receipt("run", sha, "main", "land", 10_100_000_000, targets, "slot")
+    last["finished_unix_ns"] = 12_800_000_000
+    for name in ("last.json", "last-success.json"):
+        mod.write_json(state / name, last)
+    path = state / "pending-recreate-mac.json"
+    return mod, path, sha
+
+
+@pytest.mark.parametrize(
+    "updated,mtime,up_ran,covered",
+    [
+        (10, 10_500_000_000, True, True),  # date +%s truncates the first second
+        (10, 10_500_000_000, False, False),  # no container:up for this guest
+        (9, 10_500_000_000, True, False),  # stale update, even if the file was touched
+        (13, 13_000_000_000, True, False),  # same since_unix, newer update
+        (12, 12_900_000_000, True, False),  # rewritten after finish in the same second
+        ("10", 10_500_000_000, True, False),  # malformed marker
+    ],
+)
+def test_repeat_requires_a_deferral_seen_by_the_container_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    updated: int | str,
+    mtime: int,
+    up_ran: bool,
+    covered: bool,
+) -> None:
+    mod, path, sha = _repeat_state(tmp_path, monkeypatch, up_ran)
+    path.write_text(_deferral("mac", updated))
+    os.utime(path, ns=(mtime, mtime))
+    assert mod._covered_by_last_sync({"ref": "main", "sha": sha}, sha) is covered
+
+
+def test_repeat_refuses_a_marker_replaced_during_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod, path, sha = _repeat_state(tmp_path, monkeypatch, up_ran=True)
+    path.write_text(_deferral("mac", 10))
+    os.utime(path, ns=(10_500_000_000, 10_500_000_000))
+    # Another container:up replaces the marker after the receipt, still in second 12.
+    replacement = path.with_suffix(".tmp")
+    replacement.write_text(_deferral("mac", 12))
+    os.utime(replacement, ns=(12_900_000_000, 12_900_000_000))
+    read_json = mod.read_json
+
+    def replace_before_read(source: Path):
+        if source == path:
+            replacement.replace(path)
+        return read_json(source)
+
+    monkeypatch.setattr(mod, "read_json", replace_before_read)
+    assert not mod._covered_by_last_sync({"ref": "main", "sha": sha}, sha)
 
 
 @pytest.mark.parametrize("case", ["same", "newer", "held"])

@@ -59,6 +59,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -384,6 +385,38 @@ def pending_recreates() -> dict[str, dict[str, Any]]:
         if isinstance(data, dict):
             found[path.stem.removeprefix("pending-recreate-")] = data
     return found
+
+
+def _deferrals_covered(state: Path, last: dict) -> bool:
+    for name, key in PENDING_KEYS.items():
+        path = state / f"pending-recreate-{key}.json"
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode) or not (data := read_json(path)):
+                return False
+            written = path.lstat().st_mtime_ns
+            target = last["targets"][name]
+            start = max(last["started_unix_ns"], target["started_unix_ns"])
+            end = min(last["finished_unix_ns"], target["finished_unix_ns"])
+            since, updated = data["since_unix"], data["updated_unix"]
+            execs, ssh = data["exec_sessions"], data["ssh_logins"]
+        except FileNotFoundError:
+            continue
+        except (OSError, KeyError, TypeError, RecursionError):
+            return False
+        # container:up preserves since_unix. Stat after reading to catch same-second rewrites.
+        if (
+            target.get("up_ran") is not True
+            or data.get("key") != key
+            or not (isinstance(data.get("image"), str) and data["image"].strip())
+            or not all(type(n) is int for n in (start, end, since, updated, execs, ssh))
+            or not 0 < since <= updated
+            or min(execs, ssh) < 0
+            or execs + ssh == 0
+            or not start // 1_000_000_000 <= updated <= end // 1_000_000_000
+            or not start <= written <= end
+        ):
+            return False
+    return True
 
 
 def format_age(seconds: float) -> str:
@@ -3160,12 +3193,6 @@ def _covered_by_last_sync(marker: dict, tip: str) -> bool:
     ):
         return False
     state = state_dir()
-    # Even a malformed deferral marker leaves the fixed guest's swap unconfirmed.
-    if any(
-        (state / f"pending-recreate-{key}.json").exists()
-        for key in PENDING_KEYS.values()
-    ):
-        return False
     last = read_json(state / "last.json") or {}
     # publish_receipt copies the whole receipt to last-success for all fixed targets.
     # Holds count there, and naming all five targets still skips project discovery.
@@ -3178,6 +3205,7 @@ def _covered_by_last_sync(marker: dict, tip: str) -> bool:
         and last.get("held", []) == []
         and last.get("explicit_targets", False) is False
         and last == read_json(state / "last-success.json")
+        and _deferrals_covered(state, last)
     )
 
 
