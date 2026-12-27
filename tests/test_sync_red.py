@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -118,6 +119,109 @@ def _running_state(tmp_path, last):
     state = seed(tmp_path, last)
     (state / "runner.json").write_text(json.dumps({"pid": 1, "sha": "c" * 40}))
     return state
+
+
+def _during_health() -> dict:
+    sha = "a" * 40
+    targets = {**BASE_OK, "vm": "held", "proj-alpha": "ok"}
+    row = receipt(f"1-{sha[:12]}", "ok", 2, **targets)
+    row.update(started_unix_ns=1, held=["vm"])
+    for target in row["targets"].values():
+        if target["status"] == "ok":
+            target.update(rc=0, rollout={"status": "ok", "rc": 0, "failed_steps": []})
+    return {
+        "pid": os.getpid(),
+        "sha": sha,
+        "run_id": row["run_id"],
+        "targets": list(targets),
+        "rollout": row,
+    }
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ok",
+        "missing",
+        "project",
+        "absent-verdict",
+        "failed-step",
+        "failed-code",
+        "corrupt-history",
+        "red",
+        "old",
+        "targeted",
+        "other-run",
+        "other-ref",
+        "discovery-error",
+        "unverified",
+        "switched",
+    ],
+)
+def test_active_rollout_must_prove_this_run_and_the_live_main(
+    tmp_path, monkeypatch, case
+):
+    state = seed(tmp_path, receipt("prior", "ok", 0, **BASE_OK))
+    meta = _during_health()
+    row = meta["rollout"]
+    if case == "missing":
+        del row["targets"]["pc"]
+    elif case == "project":
+        del row["targets"]["proj-alpha"]
+    elif case == "absent-verdict":
+        del row["targets"]["proj-alpha"]["rollout"]
+    elif case == "failed-step":
+        row["targets"]["pc"]["rollout"]["failed_steps"] = ["pc:sync"]
+    elif case == "failed-code":
+        row["targets"]["pc"]["rollout"]["rc"] = 1
+    elif case == "corrupt-history":
+        (state / "last.json").write_text("{")
+    elif case == "red":
+        row["status"] = "failed"
+        row["targets"]["pc"].update(status="failed", rollout={"status": "failed"})
+    elif case == "old":
+        monkeypatch.setattr(sr.sync_watch, "remote_sha", lambda *_: "a" * 39 + "b")
+    elif case == "targeted":
+        row["explicit_targets"] = True
+    elif case == "other-run":
+        meta["run_id"] = "different"
+    elif case == "other-ref":
+        row["ref"] = "other"
+    elif case == "discovery-error":
+        row["error"] = "could not list guests"
+    elif case == "unverified":
+        row["synced_sha"] = "c" * 40
+    elif case == "switched":
+
+        def new_runner(*_):
+            (state / "runner.json").write_text(json.dumps({"sha": row["sha"]}))
+            return row["sha"]
+
+        monkeypatch.setattr(sr.sync_watch, "remote_sha", new_runner)
+    (state / "runner.json").write_text(json.dumps(meta))
+    allowed, detail = sr.gate("", "", state, True)
+    assert allowed is (case == "ok"), detail
+    if allowed:
+        assert row["run_id"] in detail and "held: vm" in detail
+    if case == "red":
+        assert row["run_id"] in detail and "pc" in detail
+
+
+def test_only_the_doctor_can_warn_on_a_missing_live_verdict(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(sr.lockstep_sync, "guest_signal", lambda: "")
+    monkeypatch.setattr(sr.lockstep_sync, "pc_without_history", lambda: False)
+    monkeypatch.setattr(sr.lockstep_sync, "runner_active", lambda: True)
+    assert sr.main([]) == 1
+    assert sr.main(["--doctor"]) == 0
+    meta = _during_health()
+    sr.lockstep_sync.write_json(sr.lockstep_sync.runner_meta_path(), meta)
+    assert sr.main([]) == 0
+    meta["rollout"]["explicit_targets"] = True
+    sr.lockstep_sync.write_json(sr.lockstep_sync.runner_meta_path(), meta)
+    assert sr.main([]) == 1
 
 
 def test_a_running_sync_refuses_without_the_override_whatever_the_last_receipt_says(

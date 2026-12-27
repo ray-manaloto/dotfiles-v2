@@ -19,7 +19,7 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
             that `doctor` and the next land show. Knobs: `DOTFILES_LOCKSTEP_REQUIRE_CI=0` (bypass),
             `DOTFILES_LOCKSTEP_CI_POLL` (30 s), `DOTFILES_LOCKSTEP_CI_TIMEOUT` (6 h).
 * `hold`    Set, clear or show the pause switch that holds `pc:sync` (everything else still proceeds).
-* `status`  Print the last receipt and the last fully successful one.
+* `status`  Show the active rollout and health stages, the last receipt and the last fully successful one.
 * `doctor`  Check: FAILS when the last all-target sync is too many merges or hours behind origin/main (not while a runner is live); WARNS on a failed target, a held target or a pending sync.
 
 Targets (each runs: optional `*:up`, the sync steps, then its own `env:doctor --target <t>`; the union of the
@@ -42,7 +42,7 @@ one recorded at the target's last successful sync, and after any sync step that 
 guest-mise floor guard or a development container with a stale runtime policy), once, followed by one retry.
 
 State (`$XDG_STATE_HOME/dotfiles-v2/lockstep`, default `~/.local/state/dotfiles-v2/lockstep`): `receipts/<run>.json`,
-`last.json`, `last-success.json`, `targets.json`, `dirty`, `hold`, `runner.lock`, `runs/<run>/<target>.log`.
+`last.json`, `last-success.json`, `targets.json`, `dirty`, `hold`, `runner.lock`, `runner.json`, `runs/<run>/<target>.log`.
 Receipts follow `schemas/lockstep_receipt.schema.json`.
 """
 
@@ -757,13 +757,62 @@ def target_plan(
 STEP_STOP_GRACE_S = 30
 
 
-def run_step(argv: list[str], log, cwd: Path, stdout=None) -> int:
-    """Run one step in its own process group; a timeout or SIGTERM stops the whole group.
+def _wait_step(
+    argv: list[str], cwd: Path, stdout, stderr, timeout: float, *, grace: float
+) -> int:
+    """Own a step's process group from spawn through cleanup, including a stop during Popen."""
+    proc = None
+    cancelled = False
 
-    The group gets SIGTERM first and SIGKILL only after STEP_STOP_GRACE_S, so a step can run its own cleanup (the
-    pitchfork refresh starts the daemons it stopped again from its EXIT trap). Output goes to the leaf log; with
-    `stdout`, standard output goes there instead (a JSON report).
-    """
+    def cancel(*_: object) -> None:
+        # Do not mask SIGTERM across Popen (the doctor would inherit the blocked signal).
+        nonlocal cancelled
+        cancelled = True
+        if proc is not None:
+            sys.exit(143)
+
+    old = signal.signal(signal.SIGTERM, cancel)
+    try:
+        proc = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
+            start_new_session=True,
+        )
+        if cancelled:
+            sys.exit(143)
+        return proc.wait(timeout=timeout)
+    except BaseException:
+        if proc is None:
+            if cancelled:
+                sys.exit(143)
+            raise
+        try:
+            if grace:
+                # Give the whole group time for EXIT traps even when the leader exits first.
+                # A cancellation must finish before the parent kills this leaf.
+                if cancelled:
+                    grace = min(grace, max(0.0, _stop_timeout_s() - 1.0))
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGTERM)
+                deadline = time.monotonic() + grace
+                while time.monotonic() < deadline and _pgid_alive(proc.pid):
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        proc.wait(timeout=0.1)
+        finally:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=5)
+        raise
+    finally:
+        signal.signal(signal.SIGTERM, old)
+
+
+def run_step(argv: list[str], log, cwd: Path, stdout=None) -> int:
+    """Stream to the leaf log, optionally redirecting standard output to a JSON report."""
     log.write(f"$ {shlex.join(argv)}\n")
     log.flush()
     try:
@@ -777,47 +826,20 @@ def run_step(argv: list[str], log, cwd: Path, stdout=None) -> int:
     except ValueError:
         step_timeout = float(STEP_TIMEOUT_S)
     try:
-        proc = subprocess.Popen(
+        return _wait_step(
             argv,
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=stdout or log,
-            stderr=log if stdout else subprocess.STDOUT,
-            start_new_session=True,
+            cwd,
+            stdout or log,
+            log if stdout else subprocess.STDOUT,
+            step_timeout,
+            grace=STEP_STOP_GRACE_S,
         )
     except OSError as exc:
         log.write(f"sync:all: cannot start step: {exc}\n")
         return 127
-
-    def kill(grace: float = float(STEP_STOP_GRACE_S)) -> None:
-        # Wait for the whole group, not only its leader: a step's cleanup (the refresh's EXIT trap) can outlive the
-        # `mise` process that started it.
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGTERM)
-        deadline = time.monotonic() + grace
-        while time.monotonic() < deadline and _pgid_alive(proc.pid):
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=0.1)
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
-
-    def cancel(*_: object) -> None:
-        # A cancel ends the grace before the parent's stop deadline (_stop_timeout_s, 10 s by default, so 9 s here),
-        # so this target always SIGKILLs its step itself: a target killed mid-grace would leave the step running in its
-        # own session. The pitchfork refresh restarts its stopped daemons well within that.
-        kill(min(float(STEP_STOP_GRACE_S), max(0.0, _stop_timeout_s() - 1.0)))
-        sys.exit(143)
-
-    old = signal.signal(signal.SIGTERM, cancel)
-    try:
-        return proc.wait(timeout=step_timeout)
     except subprocess.TimeoutExpired:
-        kill()
-        proc.wait()
         log.write("sync:all: step timed out and was killed\n")
         return 124
-    finally:
-        signal.signal(signal.SIGTERM, old)
 
 
 def run_mirrors(argv: list[str], log, root: Path, rollout: dict) -> int:
@@ -965,52 +987,23 @@ def rerun_check(
     log.flush()
     with tempfile.TemporaryFile() as buf:
         try:
-            proc = subprocess.Popen(
-                argv,
-                cwd=cwd,
-                stdin=subprocess.DEVNULL,
-                stdout=buf,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+            rc = _wait_step(argv, cwd, buf, subprocess.STDOUT, timeout, grace=0)
+        except subprocess.TimeoutExpired:
+            rc = None
         except OSError as exc:
             log.write(f"rerun| cannot start: {exc}\n")
             return 127
-
-        def _stopped(signum, _frame):
-            raise SystemExit(128 + signum)
-
-        # A stopped leaf takes the re-run's group down too.
-        old = signal.signal(signal.SIGTERM, _stopped)
-        timed_out = False
-        try:
-            proc.wait(timeout=timeout)
-        except BaseException as exc:  # a timeout, or the leaf being stopped
-            # The leader may have exited already: macOS then answers killpg with EPERM (run_step suppresses it too).
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=5)
-            if not isinstance(exc, subprocess.TimeoutExpired):
-                raise
-            timed_out = True
-        finally:
-            signal.signal(signal.SIGTERM, old)
         buf.seek(0)
         # Undecodable check output never blocks the result.
         lines = buf.read().decode("utf-8", errors="replace").splitlines()
     for line in lines:  # on a timeout: what it printed before it hung
         log.write(f"rerun| {line}\n")
-    if timed_out:
+    if rc is None:
         log.write(f"rerun| timed out after {timeout:.0f}s\n")
         return 124
-    note = (
-        " (passed on the re-run: flaky, for example under load)"
-        if proc.returncode == 0
-        else ""
-    )
-    log.write(f"rerun| exit {proc.returncode}{note}\n")
-    return proc.returncode
+    note = " (passed on the re-run: flaky, for example under load)" if rc == 0 else ""
+    log.write(f"rerun| exit {rc}{note}\n")
+    return rc
 
 
 def image_inputs(recipe: str, dockerfile: str) -> list[str] | None:
@@ -1452,13 +1445,33 @@ def cmd_target(args: argparse.Namespace) -> int:
         if rc == 0 and plan.get("verify"):
             rc = step("rollout-verify", plan["verify"])
         # rc is the failing step's (the loop stops there); a recovered EX_NEEDS_UP attempt is not a failure.
-        rollout_steps = [steps[-1]["name"]] if rc and steps else []
+        result = {
+            "status": "ok" if rc == 0 else "failed",
+            "rc": rc,
+            "rollout": {
+                "status": "ok" if rc == 0 else "failed",
+                "rc": rc,
+                "failed_steps": [steps[-1]["name"]] if rc and steps else [],
+                **rollout_details,
+            },
+            "started": ns_stamp(started),
+            "started_unix_ns": started,
+            "finished": ns_stamp(),
+            "finished_unix_ns": time.time_ns(),
+            "up_ran": up_ran,
+            "pin": args.pin,
+            "steps": steps,
+            "log": str(log_path),
+        }
+        path = run_dir / f"{args.name}.json"
         first_health_step = len(steps)
         # Health verdict (shown, never blocks): doctors, staging prune and image housekeeping.
         health_failed: list[str] = []
         failed_checks: list[str] = []
         health_ran = rc == 0
         if health_ran:
+            # Atomic snapshot for the dispatcher. Only the final replacement has a health verdict.
+            write_json(path, result)
 
             def doctor(label: str, argv: list[str], slot: bool) -> None:
                 report = run_dir / f"{args.name}.doctor.json"
@@ -1567,37 +1580,16 @@ def cmd_target(args: argparse.Namespace) -> int:
             health_failed.append("image housekeeping")
 
     health_rcs = [s["rc"] for s in steps[first_health_step:] if s["rc"]]
-    result = {
-        "status": "ok" if rc == 0 else "failed",
-        "rc": rc,
-        "rollout": {
-            "status": "ok" if rc == 0 else "failed",
-            "rc": rc,
-            "failed_steps": rollout_steps,
-            **rollout_details,
-        },
-        "health": {
-            "status": (
-                "not-run" if not health_ran else "failed" if health_failed else "ok"
-            ),
-            "rc": (
-                None
-                if not health_ran
-                else (health_rcs[0] if health_rcs else cleanup_rc or 0)
-            ),
-            "failed_steps": health_failed,
-            "failed_checks": failed_checks,
-        },
-        "started": ns_stamp(started),
-        "started_unix_ns": started,
-        "finished": ns_stamp(),
-        "finished_unix_ns": time.time_ns(),
-        "up_ran": up_ran,
-        "pin": args.pin,
-        "steps": steps,
-        "log": str(log_path),
+    result["health"] = {
+        "status": "not-run" if not health_ran else "failed" if health_failed else "ok",
+        "rc": None
+        if not health_ran
+        else (health_rcs[0] if health_rcs else cleanup_rc or 0),
+        "failed_steps": health_failed,
+        "failed_checks": failed_checks,
     }
-    write_json(run_dir / f"{args.name}.json", result)
+    result.update(finished=ns_stamp(), finished_unix_ns=time.time_ns())
+    write_json(path, result)
     return 0 if rc == 0 else 1  # the leaf's exit is its rollout verdict
 
 
@@ -1768,16 +1760,55 @@ def runner_meta_path() -> Path:
     return state_dir() / "runner.json"
 
 
-def _write_runner_meta(sha: str, started: int, trigger: str) -> None:
-    write_json(
-        runner_meta_path(),
-        {
-            "pid": os.getpid(),
-            "sha": sha or "unknown",
-            "started": ns_stamp(started),
-            "trigger": trigger,
-        },
-    )
+def _write_runner_meta(
+    sha: str,
+    started: int,
+    trigger: str,
+    *,
+    rollout: dict | None = None,
+    targets: list[str] | None = None,
+) -> None:
+    meta = {
+        "pid": os.getpid(),
+        "sha": sha or "unknown",
+        "started": ns_stamp(started),
+        "trigger": trigger,
+    }
+    if rollout is not None:
+        meta.update(run_id=f"{started}-{sha[:12]}", targets=targets, rollout=rollout)
+    write_json(runner_meta_path(), meta)
+
+
+def runner_rollout(state: Path) -> dict | None:
+    """Read only while runner.lock is held. A dead runner's metadata is never a receipt."""
+    meta = read_json(state / "runner.json") or {}
+    row = meta.get("rollout")
+    expected = meta.get("targets")
+    if not isinstance(row, dict) or not isinstance(expected, list):
+        return None
+    pid = meta.get("pid")
+    targets = row.get("targets")
+    if (
+        type(pid) is not int
+        or pid <= 0
+        or not isinstance(row.get("sha"), str)
+        or row["sha"] != meta.get("sha")
+        or type(row.get("started_unix_ns")) is not int
+        or row.get("run_id") != f"{row['started_unix_ns']}-{row['sha'][:12]}"
+        or row["run_id"] != meta.get("run_id")
+        or not isinstance(row.get("status"), str)
+        or not isinstance(targets, dict)
+        or not all(isinstance(t, str) and known_target(t) for t in expected)
+        or set(expected) != targets.keys()
+        or not all(isinstance(r, dict) for r in targets.values())
+    ):
+        return None
+    # A detached parent still owns the lock briefly after a killed dispatcher exits.
+    try:
+        os.kill(pid, 0)
+    except (OSError, OverflowError):
+        return None
+    return row
 
 
 def _format_runner_holder() -> str:
@@ -2564,13 +2595,31 @@ def _cmd_run_locked(
             sys.exit(143)
         return proc
 
-    def collect(name: str, proc: subprocess.Popen) -> dict:
-        _, err = proc.communicate()
+    stopped: set[int] = set()
+
+    def collect(name: str, proc: subprocess.Popen, rollout: dict | None = None) -> dict:
+        """First collect the atomic rollout, then drain health once every leaf has reported."""
+        path = run_dir / f"{name}.json"
+        while True:
+            if rollout is None and (snapshot := read_json(path)) is not None:
+                return snapshot
+            try:
+                _, err = proc.communicate(timeout=0.5)
+                break
+            except subprocess.TimeoutExpired:
+                # A sibling could still be deploying until every rollout reports.
+                if (
+                    rollout is not None
+                    and (marker := read_json(dirty_path()))
+                    and not _covers_trigger(marker, sha, rollout)
+                ):
+                    stopped.update(p.pid for p in undrained if p.poll() is None)
+                    _stop_leaf_groups(undrained)
         if _pgid_alive(proc.pid):
             _stop_leaf_groups([proc])
         if proc in undrained:
             undrained.remove(proc)
-        res = read_json(run_dir / f"{name}.json")
+        res = read_json(path)
         if res is None:  # fail closed: a leaf that left no result failed
             res = {
                 "status": "failed",
@@ -2582,7 +2631,39 @@ def _cmd_run_locked(
                 "log": str(run_dir / f"{name}.log"),
                 "error": (err or "leaf produced no result")[-500:],
             }
+        elif "health" not in res:
+            # The leaf exited between its two atomic writes. Keep the verified rollout.
+            reason = (
+                "stopped for a pending sync"
+                if proc.pid in stopped
+                else "health process exited without a verdict"
+            )
+            res["health"] = {
+                "status": "failed",
+                "rc": proc.returncode or EX_LEAF_LOST,
+                "failed_steps": [reason],
+                "failed_checks": [],
+            }
+            res.update(finished=ns_stamp(), finished_unix_ns=time.time_ns())
+            write_json(path, res)
         return res
+
+    def run_receipt() -> dict:
+        receipt = make_receipt(
+            run_id,
+            sha,
+            ref,
+            args.trigger,
+            started,
+            {name: results[name] for name in wanted},
+            args.gate,
+            error="; ".join(e for e in (discovery_error, ci_error) if e),
+            ci_gate=ci_gate,
+            synced_sha=synced_sha,
+        )
+        if explicit:  # no project discovery, even with all fixed targets
+            receipt["explicit_targets"] = True
+        return receipt
 
     try:
         for name in wanted:
@@ -2612,6 +2693,21 @@ def _cmd_run_locked(
             procs[name] = spawn(name, args.sha)
         for name, proc in procs.items():
             results[name] = collect(name, proc)
+        # Check the Mac checkout and the queue's push jobs at the rollout verdict, before a merge
+        # can use it. A later land during health cannot change what this run verified.
+        head_tip = git(root, "rev-parse", "HEAD") if args.sha else None
+        synced_sha = head_tip if head_tip and head_tip != sha else ""
+        ci_gate, ci_error = args.ci_gate, ""
+        if args.sha and "merge_group" in ci_gate:
+            blocking, warnings = push_run_report(root, sha, ref)
+            if blocking:
+                ci_error = f"main push CI failed after the merge_group run passed: {'; '.join(blocking)}"
+            ci_gate = " ".join([ci_gate, *warnings])
+        rollout = run_receipt()
+        _write_runner_meta(sha, started, args.trigger, rollout=rollout, targets=wanted)
+        for name, proc in procs.items():
+            if proc in undrained:
+                results[name] = collect(name, proc, rollout)
         # A target that failed ONLY because origin/<ref> moved while it synced (the doctor's drift row) is
         # retried once at the re-resolved tip; any other failure is real and is never retried.
         failed = [n for n, r in results.items() if drift_only(r)]
@@ -2650,9 +2746,14 @@ def _cmd_run_locked(
                     old_log.replace(old_log.with_suffix(".first.log"))
                     (run_dir / f"{n}.json").unlink(missing_ok=True)
                 retry = {n: spawn(n, tip, retry=True) for n in failed}
-                procs.update(retry)
+                # Wait for all retry rollouts before any queued work can stop their doctors.
+                retried = {n: collect(n, p) for n, p in retry.items()}
                 for name, proc in retry.items():
-                    res = collect(name, proc)
+                    res = (
+                        collect(name, proc, rollout)
+                        if proc in undrained
+                        else retried[name]
+                    )
                     if res.get("status") != "ok":
                         # Drift is health-only: a retry that fails rollout never replaces a rollout that
                         # passed at the verified sha. Keep the first attempt and name the failed retry.
@@ -2668,47 +2769,18 @@ def _cmd_run_locked(
                     results[name] = res
     finally:
         _stop_leaf_groups(undrained)
-    ordered = {name: results[name] for name in wanted if name in results}
-    # The leaves are pinned to the verified sha (`--sha`), so the targets run it even when `origin/<ref>` moved on.
-    # Defensive check: the mac target syncs from the main checkout, which can differ from the verified sha. Remote
-    # HEADs are not probed. A moved origin tip only re-dirties the marker, so the runner CI-gates and syncs it next.
-    synced_sha = ""
+    # Re-dirty a moved origin even when the drift retry succeeded. Only the next full run proves it.
     if args.sha:
         origin_tip = git(root, "rev-parse", f"origin/{ref}")
-        head_tip = git(root, "rev-parse", "HEAD")
-        if head_tip and head_tip != sha:
-            synced_sha = head_tip  # receipt-only note: a HEAD that differs never converges by re-syncing
         if origin_tip and origin_tip != sha:
             _mark_dirty("unverified", root, ref)
-    ci_gate, ci_error = args.ci_gate, ""
-    if args.sha and "merge_group" in ci_gate:
-        # The push run was not awaited: read it once more at the verdict. A shared job still going then is named in
-        # a WARNING and not waited for (the merge_group run passed the same job on the same sha); an unreadable
-        # push run is a WARNING that says so, never a clean receipt.
-        blocking, warnings = push_run_report(root, sha, ref)
-        if blocking:
-            ci_error = f"main push CI failed after the merge_group run passed: {'; '.join(blocking)}"
-        ci_gate = " ".join([ci_gate, *warnings])
-    receipt = make_receipt(
-        run_id,
-        sha,
-        ref,
-        args.trigger,
-        started,
-        ordered,
-        args.gate,
-        error="; ".join(e for e in (discovery_error, ci_error) if e),
-        ci_gate=ci_gate,
-        synced_sha=synced_sha,
-    )
-    if explicit:
-        receipt["explicit_targets"] = (
-            True  # discovery of project guests did not run (sync_red clears a discovery error only by a default run)
-        )
+    receipt = run_receipt()
+    _write_runner_meta(sha, started, args.trigger, rollout=receipt, targets=wanted)
     publish_receipt(receipt)
     print_summary(receipt, run_dir)
     # Publish the completed sync before advisory receipt refreshes so SIGTERM during a long smoke cannot lose it.
-    refresh_ready_receipts(root, ordered)
+    if not stopped:
+        refresh_ready_receipts(root, receipt["targets"])
     return 1 if receipt["status"] == "failed" else 0
 
 
@@ -3202,8 +3274,8 @@ def recover_claim() -> None:
         claimed_path().unlink()
 
 
-def _covered_by_last_sync(marker: dict, tip: str) -> bool:
-    """Only a repeat land at the same main tip can reuse a completed rollout."""
+def _covers_trigger(marker: dict, tip: str, last: dict) -> bool:
+    """A repeat already covered by this rollout need not interrupt health."""
     if (
         _forced(marker)
         or marker.get("ref") != "main"
@@ -3211,8 +3283,6 @@ def _covered_by_last_sync(marker: dict, tip: str) -> bool:
         or not sync_watch.SHA_RE.fullmatch(tip)
     ):
         return False
-    state = state_dir()
-    last = read_json(state / "last.json") or {}
     require_ci = marker.get("require_ci") != "0"
     # A deliberate hold counts for last-success, but a repeat must catch up held targets.
     return (
@@ -3222,8 +3292,15 @@ def _covered_by_last_sync(marker: dict, tip: str) -> bool:
         and isinstance(last.get("run_id"), str)
         and bool(last["run_id"])
         and last.get("held", []) == []
-        and last == read_json(state / "last-success.json")
-        and _deferrals_covered(state, last)
+        and _deferrals_covered(state_dir(), last)
+    )
+
+
+def _covered_by_last_sync(marker: dict, tip: str) -> bool:
+    state = state_dir()
+    last = read_json(state / "last.json") or {}
+    return _covers_trigger(marker, tip, last) and last == read_json(
+        state / "last-success.json"
     )
 
 
@@ -3522,10 +3599,26 @@ def held_crash_loop_lines(held: dict[str, str]) -> list[str]:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    def warnings(row: dict) -> None:
+        for warning in str(row.get("ci_gate", "")).split("WARNING: ")[1:]:
+            sys.stdout.write(f"  WARNING: {warning.strip()}\n")
+
     state = state_dir(False)
     try:
         if runner_active():
             sys.stdout.write(f"RUNNING: {_format_runner_holder()}\n")
+            if live := runner_rollout(state):
+                pending = any(
+                    r.get("status") == "ok" and "health" not in r
+                    for r in live["targets"].values()
+                )
+                health = "still running" if pending else "done"
+                sys.stdout.write(
+                    f"  rollout done, health {health} (rollout={live['status']} run={live['run_id']})\n"
+                )
+                warnings(live)
+            else:
+                sys.stdout.write("  waiting for rollout verdicts\n")
     except RunnerStateUnknown as exc:
         sys.stdout.write(f"RUNNER UNKNOWN: {runner_unknown_line(exc)}\n")
     for name in ("last", "last-success"):
@@ -3543,8 +3636,7 @@ def cmd_status(args: argparse.Namespace) -> int:
             )
         if data.get("held"):
             sys.stdout.write(f"  held: {', '.join(data['held'])}\n")
-        for w in str(data.get("ci_gate", "")).split("WARNING: ")[1:]:
-            sys.stdout.write(f"  WARNING: {w.strip()}\n")
+        warnings(data)
     warn_last(Path(args.root), sys.stdout)
     if not guest_signal():
         for line in held_crash_loop_lines(held_targets()[0]):

@@ -55,6 +55,13 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
 
     The target's `status` and `rc` are the rollout verdict. The receipt status, `last-success`, `sync:red` and the leaf's exit code read only rollout.
 
+    Each target writes its rollout to `<target>.json` before starting health. After every target reports, the
+    dispatcher checks the Mac checkout and any required push CI result. It writes the rollout receipt, run ID,
+    SHA and expected target list together in `runner.json`. At this point `sync:all --status` shows
+    `rollout done, health still running`. The live receipt is valid only while the runner holds `runner.lock`.
+    Each target replaces its file with both verdicts when health ends. Only then does the dispatcher publish
+    the completed receipt and update `last.json` and, for a full success, `last-success.json`.
+
     On the Mac, `claude-mirrors` runs the main checkout's `claude_mirrors.py apply` immediately after dotfiles.
     The log and `targets.mac.rollout.claude_mirrors` record its `add` and `remove` lists, relative to `~/.claude`.
     A shared skill that depends on a proposed removal stops this step before any links change. Personal directories
@@ -71,6 +78,11 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   - At most two guest `mise doctor project` runs go at once (flock slots in the run directory), so a sync does not
     load `pc` with every guest doctor together; their sync steps stay concurrent. A doctor that waits 30 minutes
     for a slot is a health failure (`no guest doctor slot`), never an endless wait.
+
+    When a new land or forced sync is pending, the runner waits for all rollout verdicts, stops unfinished
+    health checks and reaps their processes before starting the next run. The old receipt keeps each rollout
+    verdict and records `stopped for a pending sync` under the affected target's failed health steps. This keeps
+    one rollout at a time and the same two-doctor limit. A repeat already covered by the rollout leaves health running.
 
   - The doctors run with `--json`. After the slot is released, each failed check (up to 8, 180 s in all per target)
     is re-run once through `doctor:explain`, and its full output is appended to the leaf log as `rerun|` lines
@@ -115,7 +127,7 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   results when it classified the diff and verified that both jobs passed in that successful queue run. If the
   lookup fails or either result is missing, CI runs both checks. Main still exports the image cache when needed.
   The push run is read once at that moment and again when the sync writes its
-  verdict (`push_run_report`). It blocks the sync when a job other than an export leg ended in anything but `success`,
+  rollout verdict (`push_run_report`), before health finishes. It blocks the sync when a job other than an export leg ended in anything but `success`,
   `skipped` or `neutral` (`failure`, `timed_out`, `cancelled`, `startup_failure` and any unknown conclusion), or when the
   run ended without success and no such job can be named (unreadable jobs included). The export legs are the jobs named
   exactly `Image Build (linux/amd64)` and `Image Build (linux/arm64)`: the jobs API gives display names only, and on a
@@ -183,7 +195,10 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   Use `--targets` to select other targets and `--reason` to record why. Other targets still sync. An otherwise successful
   run is `ok`, so `last-success` advances and the age/behind warnings stop. The receipt lists `held` and the runner
   reports `HELD`. A run where every target is held is `partial`.
-- **Merge proof (#939, #963).** `mise run sync:red` checks the latest full sync of `main` against the live remote head.
+- **Merge proof (#939, #963, #1589).** `mise run sync:red` and `pr:finish` check the rollout against the live remote head.
+  During a run they require that run's own rollout receipt, including every discovered project guest. An older
+  success cannot stand in for a missing verdict. Health can still be running. Once the runner releases its lock,
+  only the completed receipts count, even if an abrupt exit left `runner.json` on disk.
   Only `ok` with every fixed target and every discovered project guest `ok` or explicitly `held` passes; it reads each
   target's rollout verdict only, so a red health verdict never blocks a merge. The verdict lists holds.
   When the same commit has failed twice, `tasks/py/tell_owner.py` sends one message to the owner's phone through pc's
@@ -194,6 +209,7 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   always costs a full sync. A successful `--targets` run skips project discovery and cannot clear a failure, even if it lists all five fixed targets.
   A newer `partial` or `synced-unverified` run blocks even with explicit targets. Run `mise run sync:all` from the up-to-date main checkout.
   The `sync-red` doctor check skips guests and hosts without local sync history. It warns while a runner is live.
+  The standalone `sync:red` command exits nonzero until it can prove the rollout.
   After main advances, the post-land doctor can flag stale proof before the next sync starts.
   See [the merge gate](pr-finish.md#pr-finish) for the override and revert path.
 - **Doctor:** the `lockstep-sync` check FAILS when the last all-target sync is more than
@@ -220,5 +236,5 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
 
 ## Known limits (follow-up)
 
-A manual `sync:all` pins nothing and takes neither the runner lock nor a gate slot; its `rollout-verify` still checks
-each target against the sha the run resolved.
+A manual `sync:all` takes the same runner lock and skips the gate slot. It pins no SHA. Its `rollout-verify` checks
+each target against the SHA the run resolved.
