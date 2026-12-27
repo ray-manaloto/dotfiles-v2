@@ -64,11 +64,19 @@ SECRET_RE = re.compile(
     r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
     r"|\b(?:sk-(?:proj-|svcacct-)?|sk-ant-|gh[pousr]_|github_pat_"
     r"|A[KS]IA|xox[baprs]-|npm_|AIza)[A-Za-z0-9_-]{12,}\b"
+    r"|\btskey-[A-Za-z0-9_-]{4,}\b"
+    r"|\bdp\.st\.[A-Za-z0-9_.-]{4,}\b"
+    r"|\bBearer\s+(?!\$|\{|<)[A-Za-z0-9._~+/=-]{20,}"
     r"|://[^/\s:@]{1,64}:[^/\s@]{8,}@"
     r'|\b(?:password|client_secret|api_key|access_token)["\']?\s*[:=]\s*'
     r'["\']?[A-Za-z0-9_+./=-]{12,}',
     re.IGNORECASE,
 )
+# Per-million-token USD rates keyed by exact allowlisted model name:
+# (in_std, cached_std, out_std, in_long, cached_long, out_long) at 272k threshold.
+MODEL_PRICES: dict[str, tuple[float, float, float, float, float, float]] = {
+    "gpt-6.2-sol": (2.0, 0.10, 10.0, 4.0, 0.20, 15.0),
+}
 SKIP_CI_RE = re.compile(
     r"\[\s*(?:skip\s+ci|ci\s+skip|actions\s+skip|skip\s+actions|no\s+ci)\s*\]",
     re.IGNORECASE,
@@ -204,8 +212,11 @@ def _split_lf_keepends(text: str) -> list[str]:
     return [p + "\n" for p in parts[:-1]] + [parts[-1]]
 
 
-def estimate_cost_usd(usage: dict[str, Any]) -> float | None:
-    if not isinstance(usage, dict):
+def estimate_cost_usd(
+    usage: dict[str, Any], model: str = "gpt-6.2-sol"
+) -> float | None:
+    prices = MODEL_PRICES.get(model)
+    if prices is None or not isinstance(usage, dict):
         return None
     inp = _int_tok(usage.get("input_tokens"))
     out = _int_tok(usage.get("output_tokens"))
@@ -218,17 +229,20 @@ def estimate_cost_usd(usage: dict[str, Any]) -> float | None:
         if c is None:
             return None
         cached = min(inp, c)
-    ri, rc, ro = (4.0, 0.20, 15.0) if inp > 272_000 else (2.0, 0.10, 10.0)
+    ri, rc, ro = prices[3:] if inp > 272_000 else prices[:3]
     return ((inp - cached) * ri + cached * rc + out * ro) / 1_000_000.0
 
 
-def fit_output_tokens(per_run: float, instr: str, payload: str, cap: int) -> int | None:
-    """Compute max_output_tokens so conservative worst-case input+output stays <= per_run."""
-    if not math.isfinite(per_run) or per_run <= 0:
+def fit_output_tokens(
+    per_run: float, instr: str, payload: str, cap: int, model: str = "gpt-6.2-sol"
+) -> int | None:
+    """Compute max_output_tokens so worst-case 1-token/byte input+output stays <= per_run."""
+    prices = MODEL_PRICES.get(model)
+    if prices is None or not math.isfinite(per_run) or per_run <= 0:
         return None
-    # Conservative upper bound: ~3 UTF-8 bytes/token plus JSON schema overhead.
-    est_in = (len(instr.encode()) + len(payload.encode()) + 2000) // 3
-    ri, ro = (4.0, 15.0) if est_in > 272_000 else (2.0, 10.0)
+    # Worst-case bound: 1 token per UTF-8 byte plus JSON schema overhead.
+    est_in = len(instr.encode()) + len(payload.encode()) + 2000
+    ri, _, ro = prices[3:] if est_in > 272_000 else prices[:3]
     rem_usd = per_run - (est_in * ri / 1_000_000.0)
     max_out = int(rem_usd * 1_000_000.0 / ro)
     return min(cap, max_out) if max_out >= 256 else None
@@ -388,22 +402,14 @@ def filter_findings(
         tr, co, ti = tr.strip(), co.strip(), ti.strip()
         fh = f.get("fix_hint")
         file_lines = plines.get(fp, set())
-        matched_ln = (
-            ln
-            if ln in file_lines
-            else next(
-                (cand for d in (1, -1, 2, -2) if (cand := ln + d) in file_lines),
-                0,
-            )
-        )
-        ok = f.get("severity") in ("high", "medium") and matched_ln > 0
+        ok = f.get("severity") in ("high", "medium") and ln in file_lines
         if ok and len(tr) >= 10 and len(co) >= 10 and ti:
             kept.append(
                 {
                     "id": f"F{len(kept) + 1}",
                     "severity": f["severity"],
                     "file": fp,
-                    "line": matched_ln,
+                    "line": ln,
                     "title": ti,
                     "trigger": tr,
                     "consequence": co,
@@ -784,11 +790,26 @@ def eligible_pr(
         or (for_fix and ref.startswith("mise/upgrade-"))
     ):
         return None
+    owner_obj = br.get("owner") or {}
+    owner_login = _str_field(owner_obj, "login").lower()
+    is_user_repo = _str_field(owner_obj, "type") != "Organization"
+
+    def _auth_ok(login: str) -> bool:
+        if not login:
+            return False
+        if login in bots:
+            return True
+        if is_user_repo:
+            return (
+                bool(owner_login)
+                and login.lower() == owner_login
+                and _admin_ok(repo, login, tok)
+            )
+        return _admin_ok(repo, login, tok)
+
     author = (pr.get("user") or {}).get("login", "")
-    author_ok = bool(author) and (author in bots or _admin_ok(repo, author, tok))
-    actor_ok = not req_actor or (
-        bool(actor) and (actor in bots or _admin_ok(repo, actor, tok))
-    )
+    author_ok = _auth_ok(author)
+    actor_ok = not req_actor or _auth_ok(actor)
     return pr if author_ok and actor_ok else None
 
 
@@ -847,16 +868,13 @@ def monthly_spend(
     get_run_wf: Any,
     fetch_usd: Any,
 ) -> float:
-    """Sum charges for the billing month using artifact created_at + trusted workflow_id."""
+    """Sum charges for the billing month using trusted workflow_id + spend.json['month']."""
     valid = []
     for a in arts:
         if a.get("expired"):
             continue
         rid = (a.get("workflow_run") or {}).get("id")
         if not isinstance(rid, int) or get_run_wf(rid) != wf_id:
-            continue
-        art_created = _str_field(a, "created_at")
-        if art_created and not art_created.startswith(month):
             continue
         valid.append(a)
     if not valid:
@@ -915,13 +933,13 @@ def _billed_call(
     schema: dict[str, Any],
     cap: int,
 ) -> tuple[dict[str, Any] | None, float, str | None]:
-    max_out = fit_output_tokens(per_run, instr, payload, cap)
+    max_out = fit_output_tokens(per_run, instr, payload, cap, model)
     if max_out is None:
         _out({"called": "false"})
         return (
             None,
             0.0,
-            f"Skipped before OpenAI call: input+output exceeds per-run cap (${per_run:.2f}).",
+            f"Skipped before OpenAI call: unknown model {model!r} or input+output exceeds per-run cap (${per_run:.2f}).",
         )
     month = datetime.datetime.now(datetime.UTC).strftime("%Y-%m")
     (out / "spend.json").write_text(
@@ -954,7 +972,7 @@ def _billed_call(
         return None, 0.0, f"OpenAI free credit exhausted (HTTP {st}); skipped quietly."
     if st != 200 or not isinstance(d, dict):
         return None, per_run, f"OpenAI Responses unavailable (HTTP {st}); skipped."
-    est = estimate_cost_usd(d.get("usage") or {})
+    est = estimate_cost_usd(d.get("usage") or {}, model)
     cost = est if est is not None else per_run
     if est is not None:
         (out / "spend.json").write_text(
@@ -1639,10 +1657,13 @@ def _fix_publish() -> int:
                     {}, "AI fix publish skipped: PR changed immediately before push."
                 )
             pr2 = checked2[0]
-            if pr2.get("auto_merge") and not _disable_auto_merge(repo, pr2, tok):
-                return _out(
-                    {}, "AI fix publish skipped: could not disable PR auto-merge."
-                )
+            disarmed = False
+            if pr2.get("auto_merge"):
+                if not _disable_auto_merge(repo, pr2, tok):
+                    return _out(
+                        {}, "AI fix publish skipped: could not disable PR auto-merge."
+                    )
+                disarmed = True
             try:
                 _git(
                     work,
@@ -1654,13 +1675,19 @@ def _fix_publish() -> int:
                 )
             except subprocess.CalledProcessError as exc:
                 err = SECRET_RE.sub("[REDACTED]", (exc.stderr or "").strip())
+                note = (
+                    " Note: PR auto-merge was disabled before push failed."
+                    if disarmed
+                    else ""
+                )
                 if any(h_s in err.lower() for h_s in RACE_HINTS):
                     return _out(
                         {},
-                        "AI fix publish skipped: PR branch moved or deleted before push.",
+                        f"AI fix publish skipped: PR branch moved or deleted before push.{note}",
                     )
                 return _out(
-                    {}, f"AI fix publish failed (exit {exc.returncode}): {err[:300]}"
+                    {},
+                    f"AI fix publish failed (exit {exc.returncode}): {err[:300]}{note}",
                 )
             # Post-push check: disarm auto-merge if enabled during the push window.
             warn = ""

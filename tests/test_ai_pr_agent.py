@@ -41,7 +41,11 @@ def _pr(
         "base": {
             "ref": "main",
             "sha": "b" * 40,
-            "repo": {"private": private, "default_branch": "main"},
+            "repo": {
+                "private": private,
+                "default_branch": "main",
+                "owner": {"login": "dev", "type": "User"},
+            },
         },
     }
 
@@ -60,16 +64,20 @@ def test_cost_per_run_fit_and_billing_month_spend() -> None:
     assert agent.estimate_cost_usd({"input_tokens": True, "output_tokens": 1}) is None
     assert agent._pos_float("nan", 1.0) is None
     assert agent._pos_float("0", 1.0) is None
-    # Per-run cap enforces input+output BEFORE calling OpenAI.
-    assert agent.fit_output_tokens(0.01, "i", "x" * 18_000, 4096) is None
+    # Per-run cap enforces worst-case 1-token/byte input+output AND allowlisted model BEFORE calling OpenAI.
+    assert agent.fit_output_tokens(0.01, "i", "x" * 6_000, 4096) is None
+    assert (
+        agent.fit_output_tokens(0.50, "i", "x" * 6_000, 4096, "unknown-model") is None
+    )
+    assert agent.estimate_cost_usd(u1, "unknown-model") is None
     fit = agent.fit_output_tokens(0.50, "i", "x" * 6_000, 4096)
     assert fit is not None and 256 <= fit <= 4096
-    # Billing month uses artifact created_at (even if workflow run started previous month).
+    # Billing month relies on trusted workflow_id + spend.json["month"] (handles month-end upload drift).
     arts = [
         {
             "id": 1,
             "expired": False,
-            "created_at": "2026-12-01T00:00:05Z",
+            "created_at": "2027-01-01T00:00:05Z",
             "workflow_run": {"id": 10},
         },
         {
@@ -99,7 +107,7 @@ def test_cost_per_run_fit_and_billing_month_spend() -> None:
         0.50,
         25.0,
         lambda rid: 77 if rid == 10 else 88,
-        lambda aid: 0.125,
+        lambda aid: 0.125 if aid == 1 else 0.0,
     ) == pytest.approx(0.625)
 
 
@@ -211,6 +219,13 @@ def test_allowlist_fix_paths_pem_and_summary(
     tok = "sk-" + "proj-" + "AbCdEf1234567890"
     with pytest.raises(ValueError, match="secret"):
         agent.sanitize_summary(f"leak {tok}")
+    # Repo token formats (Tailscale, Doppler, Bearer) must all be caught by SECRET_RE.
+    for fake in (
+        "tskey-" + "auth-kAbCd1234",
+        "dp.st." + "prd.AbCdEf1234",
+        "Bearer " + "AbCdEf0123456789_xyz987",
+    ):
+        assert agent.SECRET_RE.search(fake), f"missed {fake[:8]}"
     # _zip_usd fails closed on non-dict JSON or missing/null month, returns 0.0 only on other valid month.
     for raw, exp in (
         ("[]", 0.5),
@@ -381,7 +396,7 @@ def test_attempts_public_upgrade_exclusion_and_actor_eligibility(
         "Lint and gates|Image Build (linux/amd64)|Compose Config"
     )
     cur = _pr(ref="mise/upgrade-apt", private=False)
-    perms = {"dev": "admin", "writer": "write"}
+    perms = {"dev": "admin", "other_admin": "admin", "writer": "write"}
     monkeypatch.setattr(
         agent,
         "gh",
@@ -442,6 +457,18 @@ def test_attempts_public_upgrade_exclusion_and_actor_eligibility(
         is None
     )
     cur = _pr(ref="wt/ok", private=False)
+    # Non-owner admin collaborator is rejected on a personal repo; owner passes.
+    assert (
+        agent.eligible_pr(
+            "ray-manaloto/dotfiles-v2",
+            1,
+            "t",
+            allow_draft=False,
+            bots=set(),
+            actor="other_admin",
+        )
+        is None
+    )
     assert (
         agent.eligible_pr(
             "ray-manaloto/dotfiles-v2",

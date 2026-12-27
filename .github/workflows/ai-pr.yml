@@ -24,7 +24,8 @@ permissions: {}
 concurrency:
   group: >-
     ai-pr-${{ github.event_name }}-${{ inputs.mode || github.event_name }}-${{
-    (github.event_name == 'issue_comment' && !(startsWith(github.event.comment.body, '/ai-fix') &&
+    (github.event_name == 'issue_comment' && !((github.event.comment.body == '/ai-fix' ||
+    startsWith(github.event.comment.body, '/ai-fix ')) &&
     (github.event.comment.author_association == 'OWNER' ||
     github.event.comment.user.login == 'ray-manaloto-agents[bot]' ||
     github.event.comment.user.login == 'ray-manaloto-mise-upgrade[bot]')))
@@ -58,7 +59,8 @@ jobs:
       github.event.workflow_run.head_branch != github.event.repository.default_branch &&
       !startsWith(github.event.workflow_run.head_branch, 'mise/upgrade-')) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
-      github.event.issue.state == 'open' && startsWith(github.event.comment.body, '/ai-fix') &&
+      github.event.issue.state == 'open' &&
+      (github.event.comment.body == '/ai-fix' || startsWith(github.event.comment.body, '/ai-fix ')) &&
       (github.event.comment.author_association == 'OWNER' ||
       github.event.comment.user.login == 'ray-manaloto-agents[bot]' ||
       github.event.comment.user.login == 'ray-manaloto-mise-upgrade[bot]')) ||
@@ -72,8 +74,9 @@ jobs:
       mode: fix
       pr_number: ${{ inputs.pr_number }}
       finding_id: ${{ inputs.finding_id }}
-      required_checks: Changes|Lint and gates|Pytest shard 1|Pytest shard 2|Pytest shard 3|Pytest shard 4|Bootstrap Convergence|Image Build (linux/amd64)|Image Build (linux/arm64)|Compose Config
-      fix_allow_prefixes: tests/|unix/home/.config/mise/lib/|tasks/py/
-      verify_command: python3 -I -B tasks/py/pep758_guard.py && python3 -I -B tasks/py/isolated_import_lint.py && find tasks/py unix/home/.config/mise/lib -name '*.py' -exec python3 -I -B tasks/py/schema_first_ast.py {} + && python3 -I -B -m compileall -q tasks/py unix/home/.config/mise/lib tests
+      # Narrowed to Lint and gates + unix/home/.config/mise/lib/ so the fixer cannot edit verifier scripts in tasks/py/ or weaken tests/.
+      required_checks: Lint and gates
+      fix_allow_prefixes: unix/home/.config/mise/lib/
+      verify_command: python3 -I -B tasks/py/pep758_guard.py && python3 -I -B tasks/py/isolated_import_lint.py && find unix/home/.config/mise/lib -name '*.py' -exec python3 -I -B tasks/py/schema_first_ast.py {} + && python3 -I -B -m compileall -q unix/home/.config/mise/lib
       autofix_app_client_id: ${{ vars.AUTOFIX_APP_CLIENT_ID }}
     secrets: {OPENAI_FIX_API_KEY: '${{ secrets.OPENAI_FIX_API_KEY }}', AUTOFIX_APP_PRIVATE_KEY: '${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}'}
