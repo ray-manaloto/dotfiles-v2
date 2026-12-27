@@ -10,6 +10,7 @@
         "LANDED",
         "CWD-GONE",
         "QUOTA-MENU",
+        "USAGE-LIMIT",
         "PERMISSION-REQUEST",
         "CODEX-CONFIG-DEPRECATED",
         "HOOK-APPROVAL-REQUIRED",

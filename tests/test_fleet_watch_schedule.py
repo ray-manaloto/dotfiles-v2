@@ -203,6 +203,16 @@ def test_manual_snapshot_matches_qualified_requester(scan, monkeypatch):
     ]
 
 
+def test_open_menu_is_reported_until_it_is_gone(scan, capsys):
+    """The scan of 27 December ended at its first finding, and one esc left a menu open."""
+    menu = "Switch to gpt-6-luna for lower credit usage?\n  enter select · esc back"
+    for screen, expected in [(menu, 1), (menu, 1), ("resumed", 0), (menu, 1)]:
+        scan.screens["t1"] = screen
+        assert scan.run(check=False) == 0
+        assert capsys.readouterr().out.count("QUOTA-MENU t1") == expected
+        scan.time.now += 300
+
+
 def test_first_check_window_cannot_slide(scan, tmp_path, capsys):
     assert scan.run(check=True) == 0
     assert "WARN:" in capsys.readouterr().out

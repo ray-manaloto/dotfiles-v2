@@ -23,6 +23,21 @@ Out of AI credits  (Google AI Ultra)
   Add AI credits
 Keyboard: ↑/↓ Navigate  enter Select  esc Close
 Orchestrator (Neon) | ctx 392k/~508k (77% · ~116k left) | q:85%"""
+RUN = """Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for commands that start with 'git show
+c30bad4e4cb3...'
+  4. No, cancel
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+[tool_use] | Gemini Neon (XHigh) | ctx 341k/~508k (67% · ~167k left) | q:0% | plan:example"""
+CODEX_LIMIT = """• Finished the first part.
+■ You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at
+Jan 2nd, 2027 10:34 PM."""
+CODEX_MENU = """  Approaching rate limits
+  Switch to gpt-6-luna for lower credit usage?
+› 1. Switch to gpt-6-luna                   Fast and affordable model for easier tasks.
+  2. Keep current model
+  enter select · esc back"""
 STATUS = """⚠ Statusline Error
   ⎿  ⚠ Statusline error:
      command failed: signal: killed (stderr: )"""
@@ -99,9 +114,32 @@ def test_permission_wait_has_only_the_question(agent):
     assert not findings("An example:\n" + screen, agent)
 
 
+# Herdr's status lagged behind these screens, so none of them may depend on it.
+@pytest.mark.parametrize("status", ["blocked", "working", "error", "idle"])
+@pytest.mark.parametrize(
+    ("agent", "screen", "expected"),
+    [
+        ("antigravity", RUN, ["PERMISSION-REQUEST"]),
+        ("antigravity", LIMIT + "\n" + RUN, ["PERMISSION-REQUEST"]),
+        ("antigravity", LIMIT + "\n[hc] incomplete: older output", ["QUOTA-MENU"]),
+        ("codex", CODEX_LIMIT + "\n› Ask Codex", ["USAGE-LIMIT"]),
+        ("codex", CODEX_LIMIT + "\n• Hook failed", ["USAGE-LIMIT"]),
+        ("codex", CODEX_LIMIT + "\n" + CODEX_MENU, ["USAGE-LIMIT", "QUOTA-MENU"]),
+        ("codex", CODEX_MENU, ["QUOTA-MENU"]),
+    ],
+)
+def test_stopped_session(agent, screen, expected, status):
+    assert [kind.value for kind, _ in rules.dialogs(agent, status, screen)] == expected
+
+
 @pytest.mark.parametrize(
     ("agent", "screen"),
     [
+        ("antigravity", RUN + "\n● Ran the command"),
+        ("claude-code", RUN),
+        ("codex", CODEX_LIMIT + "\n• Working (3s)"),
+        ("codex", CODEX_MENU + "\n• Working (3s)"),
+        ("claude-code", CODEX_LIMIT),
         ("claude-code", PLUGIN),
         ("claude-code", "  └ dcg unavailable: guard fails closed"),
         ("claude-code", APPROVAL),

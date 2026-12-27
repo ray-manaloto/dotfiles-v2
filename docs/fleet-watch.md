@@ -17,7 +17,9 @@ Each scans the local Herdr tabs and Docker guests. The scan filters peer
 addresses before reading tab details or screens. It skips GitHub, Git and
 the delivery inbox. Guests and the VM skip this mode. One scan runs at a time.
 
-The first scan can report a blocked prompt. The 20-minute stall rule
+The first scan can report a blocked prompt. Every later scan reports it
+again until it is gone, so a menu that survives `esc` stays in the log.
+`--follow` prints a finding once, when it starts. The 20-minute stall rule
 compares screen fingerprints across scans. A screen change, a replacement
 session or a gap over ten minutes starts the clock again. The private
 file `~/.local/state/dotfiles-v2/fleet-watch/<mac|pc>.json` stores only
@@ -72,8 +74,9 @@ a live finding.
 
 | Event | Evidence |
 | --- | --- |
-| `QUOTA-MENU` | Antigravity's limit or credit menu and its close control, even when the tab says working |
-| `PERMISSION-REQUEST` | An Antigravity approval panel with its controls or a recognized question or choice in a blocked tab |
+| `QUOTA-MENU` | Antigravity's limit or credit menu and its close control, or Codex's offer to switch models, even when the tab says working |
+| `USAGE-LIMIT` | Codex says that its usage limit is reached and has printed nothing since |
+| `PERMISSION-REQUEST` | An Antigravity approval panel or command prompt with its controls, or a recognized question or choice in a blocked tab |
 | `CODEX-CONFIG-DEPRECATED` | Codex reports its deprecated reasoning option |
 | `HOOK-APPROVAL-REQUIRED`, `HOOK-FAILED`, `HOOK-FAILED-ERR2` | Changed plugin trust, a hook failure or a missing executable |
 | `GUARD-UNAVAILABLE` | The command guard reports it has failed closed |

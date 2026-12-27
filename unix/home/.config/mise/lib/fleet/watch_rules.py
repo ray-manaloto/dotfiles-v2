@@ -40,7 +40,7 @@ _QUESTION = re.compile(
     r"(?:Do you want to (?:proceed|allow this (?:command|action|edit|tool))|"
     r"Would you like to run the following command|Accept this file edit|"
     r"Do you trust (?:the contents of this project|this (?:project|folder|workspace))|"
-    r"Allow this (?:command|action|edit|tool))\?"
+    r"Allow this (?:command|action|edit|tool)|Run this command)\?"
 )
 _ALLOW = re.compile(
     r"(?:[❯>]\s*)?(?:\d+\.\s*)?(?:Allow once|Yes, allow once|Requesting permission)"
@@ -50,6 +50,9 @@ _APPROVAL = re.compile(
 )
 _LIMIT = re.compile(r"(?:Out of AI credits|Quota limit reached) +\([^)]+\)")
 _CLOSE = re.compile(r"Keyboard: ↑/↓ Navigate +enter Select +esc Close")
+_AGY_PROMPT_KEYS = re.compile(r"↑/↓ Navigate · tab Amend\b.*")
+_CODEX_LIMIT = re.compile(r"■ You['\u2019]ve hit your usage limit\b.*")
+_CODEX_MODEL_MENU = re.compile(r"Switch to \S+ for lower credit usage\?")
 _GUARD = re.compile(r"(?:[└⎿⚠] *)?dcg unavailable: guard fails closed(?:;|$)")
 _TRUST = "└ plugin contents changed; hook approval required"
 _DEPRECATED = re.compile(
@@ -64,7 +67,11 @@ _STOP = re.compile(
 
 def dialogs(agent: str, status: str | None, screen: str) -> list[Signal]:
     """Use the live tail for dialogs. Never copy a command, file or free-form label."""
-    tail = [s for line in screen.splitlines() if (s := line.strip())][-28:]
+    tail = [
+        s
+        for line in screen.splitlines()
+        if (s := line.strip()) and not s.startswith("[hc] incomplete:")
+    ][-28:]
     if agent == "antigravity" and tail:
         if context(agent, tail[-1]) is not None:
             tail.pop()
@@ -74,6 +81,13 @@ def dialogs(agent: str, status: str | None, screen: str) -> list[Signal]:
             and any(_LIMIT.fullmatch(s) for s in tail)
         ):
             return [(Kind.QUOTA_MENU, "Antigravity limit menu open")]
+        # Herdr can still call this tab working or failed after a quota message.
+        if tail and _AGY_PROMPT_KEYS.fullmatch(tail[-1]):
+            question = next(
+                (s for s in reversed(tail) if _QUESTION.fullmatch(s)),
+                "Requesting permission",
+            )
+            return [(Kind.PERMISSION_REQUEST, question)]
         control = "┃ ctrl+k approve · alt+j manage"
         for i, line in enumerate(tail):
             if line == control and all(
@@ -84,6 +98,23 @@ def dialogs(agent: str, status: str | None, screen: str) -> list[Signal]:
                         return [(Kind.PERMISSION_REQUEST, request[1])]
     if agent == "codex" and _STOP.search("\n".join(tail)):
         return [(Kind.CONTENT_CHECK_STOP, "OpenAI content check stopped the request")]
+    if agent == "codex":
+        limits: list[Signal] = []
+        # Codex marks its output with a bullet. Newer output means it resumed,
+        # except for the notice of a hook that ran when the turn ended.
+        marked = [
+            s for s in tail if s.startswith(("■ ", "• ")) and not HOOK_FAILURE.match(s)
+        ]
+        if marked and _CODEX_LIMIT.fullmatch(marked[-1]):
+            limits.append((Kind.USAGE_LIMIT, "Codex usage limit reached"))
+        if (
+            tail
+            and tail[-1].startswith("enter select")
+            and any(_CODEX_MODEL_MENU.fullmatch(s) for s in tail)
+        ):
+            limits.append((Kind.QUOTA_MENU, "Codex model menu open"))
+        if limits:
+            return limits
     if status == "blocked":
         for line in reversed(tail):
             if _QUESTION.fullmatch(line):
