@@ -136,13 +136,14 @@ metadata:
   prefixes so `mise -C ~ doctor --json` sees real shell PATH ordering without
   masking genuine misconfigurations (`~/.local/bin` or `/opt/homebrew/bin` ahead
   of `shims`).
-- **Parallel multi-target builds & BuildKit SBOM/provenance:**
+- **Parallel multi-target builds & BuildKit provenance:**
   `tasks/container/up --target all` and `tasks/env/doctor --target all` run
   `mac`, `pc` (and `vm` for doctor) concurrently with per-target log files and
   fail-closed status aggregation; `container:up` passes
-  `docker buildx build --load --sbom=true --provenance=mode=max --metadata-file`
-  to persist BuildKit provenance and SBOM attestation metadata atomically under
+  `--output=type=docker,compression=zstd --sbom=false --provenance=mode=max`
+  and saves `--metadata-file` atomically under
   `$XDG_STATE_HOME/dotfiles-v2/inventory/buildx-<target>.metadata.json`.
+  Local builds omit the SBOM (D143). Lock-step still needs the provenance record.
 
 ## 8. `[dotfiles]` JSON/TOML Merge Fragments
 
