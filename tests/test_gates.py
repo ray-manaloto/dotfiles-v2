@@ -6022,7 +6022,7 @@ def test_pr_ship_keeps_cached_gates_skip_explicit(tmp_path) -> None:
             "#!/bin/sh\n"
             'case "$*" in\n'
             '  "config get exclude --json"|"config get skip_hooks --json") echo \'[]\' ;;\n'
-            '  "check --all --plan --json") echo \'{"steps":[]}\' ;;\n'
+            '  "check --all --plan --json") echo \'{"steps":[{"name":"pytest","status":"included","reasons":[]}]}\' ;;\n'
             "  *) exit 2 ;;\n"
             "esac\n",
             encoding="utf-8",

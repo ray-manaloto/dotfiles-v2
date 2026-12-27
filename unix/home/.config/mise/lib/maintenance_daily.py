@@ -25,13 +25,18 @@ is broken.
 from __future__ import annotations
 
 import argparse
+import codecs
 import collections
+import contextlib
 import datetime as dt
 import errno
 import fcntl
+import io
 import json
 import os
 import re
+import selectors
+import signal
 import subprocess
 import sys
 import time
@@ -45,6 +50,7 @@ MIN_AGE_HOURS = 20
 RETRY_AFTER_HOURS = 6
 MAX_AGE_HOURS = 26
 TAIL_LINES = 5
+STEP_TIMEOUT = 30 * 60
 
 # (task, apply flag, preview flag, one-line fix shown by the doctor row on failure)
 STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
@@ -221,24 +227,70 @@ def _run_step(task: str, flag: str | None) -> tuple[int, list[str], float]:
         argv.append(flag)
     tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
     started = time.monotonic()
+    # AgentsView allows 10m for prune, 1h for compaction and 5m for hub recovery.
+    hub = task == "agentsview:maintenance"
+    timeout = 2 * 60 * 60 if hub else STEP_TIMEOUT
+    deadline = started + timeout
     try:
         proc = subprocess.Popen(
             argv,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
-            text=True,
-            errors="replace",
+            start_new_session=True,
         )
     except OSError as exc:
         return 127, [f"{task}: {exc}"], time.monotonic() - started
     assert proc.stdout is not None
-    for line in proc.stdout:
-        sys.stdout.write(line)
-        sys.stdout.flush()
-        if line.strip():
-            tail.append(_ANSI.sub("", line.rstrip()))
-    rc = proc.wait()
+    decoder = io.IncrementalNewlineDecoder(
+        codecs.getincrementaldecoder("utf-8")("replace"), translate=True
+    )
+    pending = ""
+    timed_out = False
+    try:
+        # EOF can outlive the child (an inherited pipe) or precede it. Bound both.
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                block = os.read(proc.stdout.fileno(), 65536)
+                text = decoder.decode(block, final=not block)
+                sys.stdout.write(text)
+                sys.stdout.flush()
+                lines = (pending + text).split("\n")
+                pending = lines.pop()[-65536:]
+                tail.extend(_ANSI.sub("", s.rstrip()) for s in lines if s.strip())
+                if not block:
+                    break
+        rc = proc.wait(timeout=max(0, deadline - time.monotonic()))
+    except BaseException as exc:
+        # Let mise forward TERM once. A second signal can cut off the hub's EXIT trap.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            if hub and proc.poll() is None:
+                proc.terminate()
+            else:
+                os.killpg(proc.pid, signal.SIGTERM)
+            until = time.monotonic() + (300 if hub else min(5, timeout))
+            while time.monotonic() < until:
+                proc.poll()
+                os.killpg(proc.pid, 0)
+                time.sleep(0.05)
+            os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
+        if not isinstance(exc, subprocess.TimeoutExpired):
+            raise
+        timed_out = True
+        rc = 124
+    finally:
+        proc.stdout.close()
+    if pending.strip():
+        tail.append(_ANSI.sub("", pending.rstrip()))
+    if timed_out:
+        tail.append(f"{task}: timed out after {timeout}s")
+        _say(f"{tail[-1]}. Run `mise run maintenance:daily --dry-run`.", err=True)
     return rc, list(tail), time.monotonic() - started
 
 
@@ -488,4 +540,5 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda sig, _: sys.exit(128 + sig))
     sys.exit(main())

@@ -597,6 +597,52 @@ def gate_tools(repo: Repo, tmp_path: Path):
     return run, call, env, count, junit, plan, env_plan, tools
 
 
+@pytest.mark.parametrize("mode", ["check", "push", "run"])
+def test_empty_hk_plan_cannot_reuse_local_gates(repo, gate_tools, mode):
+    run, _, _, _, _, plan, env_plan, _ = gate_tools
+    head = repo.git("rev-parse", "HEAD")
+    (repo.work / ".git/dotfiles-local-gates-v2").write_text(head + "\n")
+    refs = f"refs/heads/demo {head} refs/heads/demo {head}\n"
+    env_plan["steps"][0].update(
+        status="skipped", reasons=[{"kind": "condition_true"}, {"kind": "no_files"}]
+    )
+    plan.write_text(json.dumps(env_plan))
+    assert run(mode, refs).returncode == 0
+
+    plan.write_text(json.dumps({**env_plan, "steps": []}))
+    refused = run(mode, refs)
+    assert refused.returncode != 0
+    assert "hk check --all --plan --json" in refused.stderr
+
+
+def test_unreadable_hk_plan_names_the_diagnostic(repo, gate_tools):
+    _, _, env, _, _, plan, env_plan, _ = gate_tools
+    validate = load_module("local_gate_receipt").validate_hk_plan
+    ruff, suite = env_plan["steps"]
+    invalid_steps = [
+        None,
+        [ruff],
+        [suite, suite],
+        [suite, None],
+        [suite, dict(ruff, name=" ")],
+        [suite, dict(ruff, status="unknown")],
+        [suite, dict(ruff, reasons=None)],
+        [suite, dict(ruff, status="skipped", reasons=[])],
+        [suite, dict(ruff, status="skipped", reasons=[{"kind": []}])],
+        [suite, dict(ruff, status="skipped", reasons=[{"kind": "unknown"}])],
+        [suite, dict(ruff, reasons=[{"kind": "config_exclude"}])],
+    ]
+    for payload in [b"{", b"\xff", b"null", b"{}"] + [
+        json.dumps({**env_plan, "steps": steps}).encode() for steps in invalid_steps
+    ]:
+        plan.write_bytes(payload)
+        with pytest.raises(SystemExit, match="hk check --all --plan --json"):
+            validate(env, repo.work)
+    plan.unlink()  # The plan command itself fails.
+    with pytest.raises(SystemExit, match="hk check --all --plan --json"):
+        validate(env, repo.work)
+
+
 def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
     repo: Repo, tmp_path: Path, gate_tools
 ) -> None:

@@ -81,7 +81,9 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       The hk pytest step and an unfiltered `py:test` run from the repository root share a per-worktree full-suite receipt
       for a clean commit. Targeted runs such as `mise run py:test tests/test_gate_slot.py` execute independently of the receipt, inside a shared gate:slot lane (never a bare `uv run pytest -n auto`).
       During shipping, shipkit captures the commit before invoking the local gates. Reuse of a matching combined
-      receipt checks the current worktree, hk plan and effective file exclusions again. An ignored local hk
+      receipt checks the current worktree, hk plan and effective file exclusions again. The plan must list
+      pytest exactly once. Only file selection and false conditions can explain a skipped step.
+      If the plan is empty or unreadable, inspect it with `hk check --all --plan --json` in the worktree. An ignored local hk
       override or a user configuration that disables required checks invalidates the receipt.
       Pre-push reuses pytest when every outgoing head matches the receipt. Other pushes run the ordinary pre-push
       pytest check in the current worktree. The separate review-receipts step checks each pushed stack commit.
@@ -189,6 +191,9 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
 --summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a
       failed `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see [Enforcement](#enforcement)).
+   - Run `--verify` in the worktree at the requested commit. The guard checks HEAD before each command and before
+     recording the result. A trailing `||` must propagate failure, for example `|| false`, `|| exit 1` or `|| exit "$?"`.
+     `|| echo false` is refused because echo prints the word and returns success.
    - **Stage 2 must be able to fail.** A receipt from a command that cannot exit non-zero proves nothing, so `--verify`
      classifies each `--run` before running it, in three tiers:
      1. *Refused* (obvious always-0 shapes, heuristic): a tail of `|| true` / `; exit 0` / `; true` / `&& true`; a
