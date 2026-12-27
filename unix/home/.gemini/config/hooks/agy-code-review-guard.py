@@ -847,7 +847,7 @@ STAGE1_REUSE_MIGRATION = (
     'hook, or uses mise or a jdx tool in a new way, `{"result": "new-code", "needed": "...", "shared": "...", '
     '"tools": "..."}` (docs/shipping/review-and-receipts.md, Reuse)'
 )
-# D412: a branch whose first commit is older only gets a warning, so that no pull request in flight stops on the item.
+# D422: a branch whose first commit is older only gets a warning, so that no pull request in flight stops on the item.
 STAGE1_REUSE_SINCE = datetime(2026, 12, 30, tzinfo=timezone.utc)
 STAGE1_LINE_SLACK = 20
 STAGE1_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@", re.MULTILINE)
