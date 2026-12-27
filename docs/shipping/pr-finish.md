@@ -109,6 +109,9 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    error-logging no-proposals review, and `--closes-proposal` ids present in the learn ledger); PR head, required checks and `MERGEABLE` (a short
    bounded re-read while GitHub says `UNKNOWN`); and unaddressed bot comments on both `/issues/N/comments` and `/pulls/N/comments` (refuses unless each
    id is in `--ack-comments`). Comments left by the retired OpenAI review (D259) need no ack. Dry runs are read-only.
+   The selected repository must match `origin` and both PR branches must belong to it. Each comment page must be an array with a known author and ID per comment.
+   Only `Lint, Gates, and Tests` and `Bootstrap Convergence` on a dotfiles-v2 PR to `main` may skip. The skipped job IDs and the successful
+   `Changes` classifier must share a CI run attempt at the READY head with one `docs_only=true` result. When `.shipkit.toml` supplies the required checks, each must pass.
    Agents cannot run raw `gh workflow run`; use `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow <file> -f <input>=<value>`;
    it dispatches only workflows and inputs in `gh-dispatch-allowlist.json` (repository and `main` ref pinned) and refuses anything else with exit 2.
    To answer a bot comment that `--ack-comments` would otherwise just acknowledge, reply with `~/.local/bin/dotfiles-sanctioned gh:reply --pr N --comment-id ID --body-file F`
@@ -124,14 +127,16 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    sweep and again before requesting a merge. `mise run sync:red` shows the same proof. A running sync blocks a merge
    without the override: wait for it to finish and retry. With the lead override (D155), a running sync does not block when the
    last finished verdict is the red run `--red-sync-run` names: the gate prints the `RED-SYNC OVERRIDE` line plus that a sync is
-   running, the learn review records both, and the land coalesces into one more sync at the latest `main`. A green last verdict
+   running, and the land coalesces into one more sync at the latest `main`. A green last verdict
    or no finished verdict still blocks while a sync runs. A missing, unreadable, stale, `partial` or `synced-unverified` result blocks.
    Only a full `ok` sync at that exact commit covers the fixed targets and the project guests discovered on that run.
    The verdict lists held targets. A `skipped` run synced nothing and a successful explicit `--targets` run leaves the prior verdict in force.
    A newer failure blocks until a full run goes green. Run `mise run sync:all` from the up-to-date main checkout.
 
    Only the lead may merge the fix or revert for the named failure with
-   `--red-sync-run <run id> --red-sync-reason "<20+ chars>"`. The gate prints `RED-SYNC OVERRIDE` and records the reason in the learn review.
+   `--red-sync-run <run id> --red-sync-reason "<20+ chars>"`. Before requesting the merge, finish saves the PR, head, plan, run and reason in
+   `~/.local/state/dotfiles-v2/lockstep/overrides/<pr>-<digest>.json`. This records an attempt even if the merge fails. Identical retries share
+   a record. A new learn review includes the override, and an existing READY review stays intact.
    To revert, run `mise run worktree:new revert-<slug>`, then `git revert -m 1 <merge sha>` there and ship it like any change.
    The launcher drops `XDG_STATE_HOME` so it cannot redirect the receipt lookup. A dry run warns on refusal. Queue admission
    can precede landing by minutes, so multiple requests can still observe the same head before either lands.
