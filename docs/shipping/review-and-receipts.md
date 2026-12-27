@@ -191,6 +191,9 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
 --summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a
       failed `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see [Enforcement](#enforcement)).
+   - Run `--verify` in the worktree at the requested commit. The guard checks HEAD before each command and before
+     recording the result. A trailing `||` must propagate failure, for example `|| false`, `|| exit 1` or `|| exit "$?"`.
+     `|| echo false` is refused because echo prints the word and returns success.
    - **Stage 2 must be able to fail.** A receipt from a command that cannot exit non-zero proves nothing, so `--verify`
      classifies each `--run` before running it, in three tiers:
      1. *Refused* (obvious always-0 shapes, heuristic): a tail of `|| true` / `; exit 0` / `; true` / `&& true`; a

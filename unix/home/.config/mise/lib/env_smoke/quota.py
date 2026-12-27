@@ -294,6 +294,7 @@ def _decide(
         w for w in relevant if not w.reset or datetime.fromisoformat(w.reset) > now
     ]
     age = None if read_at is None else max(timedelta(0), now - read_at)
+    fresh = False
     verdict = EnvSmokeCanReview.UNKNOWN
     if read_at is None or age is None:
         reason = "the age of the numbers is unknown"
@@ -302,6 +303,7 @@ def _decide(
     elif age > STALE:
         reason = "the numbers are over 60 minutes old"
     elif blocked or any(w.remaining_percent <= 0 for w in current):
+        fresh = age <= FRESH
         verdict = EnvSmokeCanReview.NO
         reason = blocked or "nothing left"
     elif unread:
@@ -312,16 +314,20 @@ def _decide(
         reason = "a window has reset since the reading"
     elif age > FRESH:
         reason = "the numbers are over 5 minutes old"
-    elif left < MIN_PERCENT_LEFT:
-        reason = f"under {MIN_PERCENT_LEFT}% left"
     else:
-        verdict = EnvSmokeCanReview.YES
-        reason = "allowance left"
+        # A small balance is a real measurement even if a review might not finish.
+        fresh = True
+        if left < MIN_PERCENT_LEFT:
+            reason = f"under {MIN_PERCENT_LEFT}% left"
+        else:
+            verdict = EnvSmokeCanReview.YES
+            reason = "allowance left"
     return EnvSmokeQuotaReading.model_validate(
         {
             "can_review": verdict,
             "may_try": verdict != EnvSmokeCanReview.NO,
             "probe_ok": True,
+            "fresh": fresh,
             "percent_left": left,
             "resets_at": resets_at,
             "read_at": None if read_at is None else read_at.isoformat(),
@@ -494,13 +500,15 @@ def probe_claude(
         reading = parse_claude_usage(usage, now=now)
         # Claude repeats a reading for about a minute, online or not, so an older one needs its own proof.
         if (
-            reading.can_review == EnvSmokeCanReview.YES
+            reading.fresh
+            and reading.can_review != EnvSmokeCanReview.NO
             and reading.age_seconds
             and not reachable()
         ):
             return reading.model_copy(
                 update={
                     "can_review": EnvSmokeCanReview.UNKNOWN,
+                    "fresh": False,
                     "reason": "saved numbers; Claude's server does not answer",
                 }
             )
@@ -691,12 +699,11 @@ def agy_env(scratch: Path) -> dict[str, str]:
     )
 
 
-def _agy_model(group: str, description: object) -> str | None:
+def _agy_model(group: str, names: list[str]) -> str | None:
     """The smoke model of a group: ours for Gemini, else the last model its description lists."""
     if "gemini" in group.lower():
         return AGY_SMOKE_MODEL
-    names = str(description or "").rpartition(":")[2].split(",")
-    slug = re.sub(r"[^a-z0-9]+", "-", names[-1].strip().lower())
+    slug = re.sub(r"[^a-z0-9]+", "-", names[-1].lower()) if names else ""
     return f"{slug}-low" if slug else None
 
 
@@ -736,11 +743,15 @@ def parse_agy_usage(reply: Json, *, now: datetime) -> list[EnvSmokeQuotaReading]
                     name,
                 )
             )
+        description = group.get("description")
+        models = description.rpartition(":")[2] if isinstance(description, str) else ""
+        names = [s.strip() for s in models.split(",") if _label(s.strip())]
         readings.append(
             _decide(
                 windows,
                 windows,
-                model=_agy_model(name, group.get("description")),
+                model=_agy_model(name, names),
+                group_models=names,
                 source="agy usage --json",
                 now=now,
                 read_at=now,

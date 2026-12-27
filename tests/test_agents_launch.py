@@ -35,6 +35,48 @@ GATE_OPEN = (
     "admission: open; 3 lanes)\ns1: free\ns2: busy pr:ship [open by pids [1]]\ns3: free\n"
 )
 
+# Shortened env:quota responses. The subscription and API balances are independent.
+AVAILABLE = {
+    "probe_ok": True,
+    "fresh": True,
+    "may_try": True,
+    "can_review": "yes",
+    "reason": "allowance left",
+    "percent_left": 66,
+}
+EMPTY = {
+    **AVAILABLE,
+    "may_try": False,
+    "can_review": "no",
+    "reason": "nothing left",
+    "percent_left": 0,
+}
+GEMINI = {
+    "group": "Gemini Models",
+    "group_models": ["Gemini Neon", "Orchestrator (Neon)"],
+}
+
+
+def _quota(codex=EMPTY, agy=EMPTY, claude=AVAILABLE):
+    return 0, json.dumps(
+        {
+            "credits": [{"provider": "openai", "usable_usd": 50}],
+            "readings": [
+                {"harness": "codex", "quota": codex},
+                {
+                    "harness": "agy",
+                    "quota": {
+                        **AVAILABLE,
+                        "group": "Claude and GPT models",
+                        "group_models": ["Claude Sonnet 5.5"],
+                    },
+                },
+                {"harness": "agy", "quota": {**GEMINI, **agy}},
+                {"harness": "claude", "quota": claude},
+            ],
+        }
+    )
+
 
 def _git(cwd: Path, *args: str) -> str:
     return subprocess.run(
@@ -118,6 +160,9 @@ def _runner(world: dict, calls: list | None = None) -> Callable:
         argv = list(argv)
         if calls is not None:
             calls.append(argv)
+        if argv[-1] == str(world["trusted"] / "tasks/env/quota"):
+            assert "usage_json=true" in argv
+            return world["quota"].pop(0) if "quota" in world else _quota()
         if argv[0] == "git":
             proc = subprocess.run(
                 argv, env=GIT_ENV, capture_output=True, text=True, check=False
@@ -159,7 +204,11 @@ def _check(world: dict, slug: str = "demo", calls: list | None = None, **kw) -> 
 
 
 @pytest.fixture(autouse=True)
-def _scrub(monkeypatch: pytest.MonkeyPatch) -> None:
+def _scrub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    settings = Path.home() / ".gemini/antigravity-cli/settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text('{"model":"Orchestrator (Neon)"}')
     for name in (
         "HC_TERMINAL_ID",
         "HC_TERMINAL_SOCKET",
@@ -530,6 +579,11 @@ def test_launch_verifies_foreground_cwd_and_logs_the_record(
     assert record["verified"] is True and record["settings_unchanged"] is True
     assert len(record["prompt_sha256"]) == 64 and record["session_name"] == "demo"
     assert record["busy_agent_tabs"] and record["admission_warnings"] == []
+    assert record["harness"] == "claude"
+    assert (
+        record["harness_reason"] == plan.harness_reason
+        and "nothing left" in plan.harness_reason
+    )
 
 
 def test_launch_fails_when_the_tab_is_not_in_the_worktree(
@@ -1132,7 +1186,7 @@ def test_harness_codex_launches_with_no_daemon_and_verifies_foreground(
     assert record["harness"] == "codex" and record["verified"] is True
 
 
-def test_harness_auto_resolves_from_entry_then_caller_tab_then_claude(
+def test_harness_auto_uses_allowance_unless_pinned_or_explicit(
     world: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world["terminals"].append(
@@ -1151,11 +1205,19 @@ def test_harness_auto_resolves_from_entry_then_caller_tab_then_claude(
         "status": {"app": "antigravity", "state": "working"},
     }
 
-    # 1. Calling tab is antigravity (with no entry harness) -> auto resolves to agy.
+    # The caller supplies a space, never its own harness. Even a small fresh balance counts.
     monkeypatch.setenv("HC_TERMINAL_ID", "t_agy")
+    small = {
+        **AVAILABLE,
+        "can_review": "unknown",
+        "reason": "under 5% left",
+        "percent_left": 2,
+    }
+    world["quota"] = [_quota(codex=small)]
     plan = _check(world)
     assert plan.reasons == []
-    assert plan.harness == "agy"
+    assert plan.harness == "codex" and plan.space == "spc1"
+    assert world["quota"] == []  # the explicit choices below must not probe
 
     # 2. Entry pins harness=agy with unset HC_TERMINAL_ID (or claude caller) -> auto resolves to agy.
     monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
@@ -1176,14 +1238,126 @@ def test_harness_auto_resolves_from_entry_then_caller_tab_then_claude(
     plan_entry = _check(world, space="spc1")
     assert plan_entry.reasons == []
     assert plan_entry.harness == "agy"
+    assert "pinned" in plan_entry.harness_reason
 
     # 3. Explicit harness=claude overrides entry harness=agy.
     plan_override = _check(world, space="spc1", harness="claude")
     assert plan_override.reasons == []
     assert plan_override.harness == "claude"
+    assert "explicit" in plan_override.harness_reason
 
     # 4. Invalid harness refuses cleanly.
     _refusal(_check(world, space="spc1", harness="bogus"), "must be one of")
+
+
+@pytest.mark.parametrize(
+    ("codex", "agy", "winner"), [(40, 70, "agy"), (70, 40, "codex"), (40, 40, "codex")]
+)
+def test_auto_compares_only_the_two_primary_allowances(world, codex, agy, winner):
+    world["quota"] = [
+        _quota(
+            {**AVAILABLE, "percent_left": codex},
+            {**AVAILABLE, "percent_left": agy},
+            {**AVAILABLE, "percent_left": 99},
+        )
+    ]
+    plan = _check(world, space="spc1")
+    assert plan.reasons == [] and plan.harness == winner
+    assert "Gemini Models" in plan.harness_reason
+
+
+def test_auto_reads_the_configured_agy_model_and_explains_a_dry_run(
+    world, monkeypatch, capsys
+):
+    settings = Path.home() / ".gemini/antigravity-cli/settings.json"
+    settings.write_text('{"model":"Claude Sonnet 5.5"}')
+    world["quota"] = [_quota()]
+    plan = _check(world, space="spc1")
+    assert plan.harness == "agy" and "Claude and GPT models" in plan.harness_reason
+    monkeypatch.setenv("DOTFILES_TRUSTED_ROOT", str(REPO))
+    monkeypatch.setenv("DOTFILES_AGENT_STREAMS_STATE", str(world["state"]))
+    monkeypatch.setattr(al, "check", lambda *_a, **_kw: plan)
+    assert al.main(["demo", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert f"selected agy: {plan.harness_reason}" in out
+    assert al.agent_argv(plan)[:2] == ["agy", "-i"]
+
+
+@pytest.mark.parametrize("models", [[], ["Claude Sonnet 5.5"]])
+def test_ambiguous_or_unknown_agy_group_is_never_borrowed(world, models):
+    settings = Path.home() / ".gemini/antigravity-cli/settings.json"
+    settings.write_text('{"model":"Claude Sonnet 5.5"}' if models else "{}")
+    world["quota"] = [_quota(agy={**AVAILABLE, "group_models": models})] * 3
+    plan = _check(world, space="spc1")
+    assert plan.harness == "claude" and "skipped" in plan.harness_reason
+    assert "configured model" in plan.harness_reason
+
+
+def test_may_try_refusal_and_model_specific_limit_both_count(world):
+    world["quota"] = [
+        _quota(codex={**AVAILABLE, "may_try": False}, claude={**EMPTY, "may_try": True})
+    ] * 2
+    plan = _check(world, space="spc1")
+    assert not plan.harness
+    _refusal(plan, "no confirmed subscription")
+    _refusal(plan, "may_try=false")
+
+
+def test_no_launch_despite_other_group_and_api_credit(world, monkeypatch, capsys):
+    limited = {
+        **EMPTY,
+        "windows": [
+            {"label": "Weekly", "remaining_percent": 80},
+            {"label": "5-hour", "remaining_percent": 0},
+        ],
+    }
+    world["quota"] = [_quota(agy=limited, claude=EMPTY)] * 2
+    plan = _check(world, space="spc1")
+    assert not plan.harness
+    monkeypatch.setenv("DOTFILES_TRUSTED_ROOT", str(REPO))
+    monkeypatch.setenv("DOTFILES_AGENT_STREAMS_STATE", str(world["state"]))
+    monkeypatch.setattr(al, "check", lambda *_a, **_kw: plan)
+    monkeypatch.setattr(al, "launch", lambda *_a: pytest.fail("started a tab"))
+    assert al.main(["demo"]) == al.EX_REFUSED
+    error = capsys.readouterr().err
+    assert all(ai in error for ai in ("codex", "agy", "claude"))
+    assert error.count("nothing left") == 3
+
+
+def test_auto_retries_only_uncertain_readings_once(world):
+    old = {
+        **AVAILABLE,
+        "fresh": False,
+        "can_review": "unknown",
+        "reason": "the numbers are over 5 minutes old",
+    }
+    world["quota"] = [_quota(codex=old, agy=AVAILABLE), _quota(codex=old)]
+    calls = []
+    plan = _check(world, space="spc1", calls=calls)
+    assert plan.harness == "agy" and not plan.reasons
+    assert "old" in plan.harness_reason and "retry" in plan.harness_reason
+    assert [s for c in calls for s in c if s.startswith("usage_harness=")] == [
+        "usage_harness=codex,agy",
+        "usage_harness=codex",
+    ]
+    world["quota"] = [(1, "failed"), _quota(codex=AVAILABLE)]
+    assert _check(world, space="spc1").harness == "codex"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        (1, "failure"),
+        (0, "{"),
+        (0, '{"readings":[]}'),
+        _quota(codex={**AVAILABLE, "probe_ok": False}, claude={"probe_ok": False}),
+    ],
+)
+def test_auto_never_guesses_after_failed_readings(world, bad):
+    world["quota"] = [bad] * 4
+    plan = _check(world, space="spc1")
+    assert not plan.harness and world["quota"] == []
+    _refusal(plan, "retry")
 
 
 def test_accepts_optional_github_issue_in_mise_local_toml_and_refuses_bad_values(

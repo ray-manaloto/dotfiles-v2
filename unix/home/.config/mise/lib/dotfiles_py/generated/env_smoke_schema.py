@@ -217,6 +217,14 @@ class EnvSmokeQuotaReading(BaseModel):
     """
     Whether the quota meter itself answered with a parseable payload.
     """
+    fresh: StrictBool = False
+    """
+    A current, usable measurement, independent of the minimum for review. A fresh reading can be empty.
+    """
+    group_models: list[StrictStr] = []
+    """
+    Model names the provider lists for this group, for matching an interactive session's configured model.
+    """
     group: StrictStr | None = None
     """
     Model group this reading covers, when the harness meters groups separately.
