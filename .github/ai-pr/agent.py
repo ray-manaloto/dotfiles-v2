@@ -9,6 +9,7 @@ provider's own monthly spend limit (docs/api-credits.md), not here.
 from __future__ import annotations
 
 import base64
+import http.client as http_client
 import importlib.util
 import json
 import os
@@ -45,7 +46,11 @@ CALL_TIMEOUT_S = 400
 HEADING = "## Advisory PR review"
 MARK = "<!-- ai-pr-review:v2"
 REVIEW_BOT = "github-actions[bot]"
-FIX_BOT = "ray-manaloto-autofix[bot]"
+# Here and not an input: a caller must not be able to widen who may cause a paid call.
+BOTS = frozenset(
+    f"ray-manaloto-{x}[bot]" for x in ("mise-upgrade", "agents", "autofix")
+)
+FIX_TITLE = "fix(ai): "
 LOCK_FILES = frozenset(
     (
         "mise.lock",
@@ -67,7 +72,9 @@ SECRET_RE = re.compile(
     r"|\bdp\.st\.[A-Za-z0-9_.-]{4,}"
     r"|\bBearer\s+(?!\$|\{|<)[A-Za-z0-9._~+/=-]{20,}"
     r"|://[^/\s:@]{1,64}:[^/\s@]{8,}@"
-    r'|\b(?:password|client_secret|api_key|access_token)["\']?\s*[:=]\s*["\']?[A-Za-z0-9_+./=-]{12,}',
+    # Not `\b`: the name may follow an underscore, as in DB_PASSWORD.
+    r"|(?<![A-Za-z0-9])(?:password|passwd|client_secret|api_?key|access_token|auth_token|secret_access_key|secret_key|token)"
+    r'["\']?\s*[:=]\s*["\']?[A-Za-z0-9_+./=-]{12,}',
     re.IGNORECASE,
 )
 ACCOUNT_RE = re.compile(
@@ -162,11 +169,11 @@ def gh_all(path: str, key: str = "") -> list[dict[str, Any]]:
     return [item for page in pages for item in (page[key] if key else page)]
 
 
-def trusted(repo: str, login: str, bots: list[str]) -> bool:
+def trusted(repo: str, login: str) -> bool:
     """An App on the list or an admin. Never `author_association`: GitHub reports the owner here as CONTRIBUTOR."""
     if not login:
         return False
-    if login in bots:
+    if login in BOTS:
         return True
     if login.endswith("[bot]"):
         return False
@@ -201,10 +208,11 @@ def eligible_pr(env: Any, *, fix: bool) -> dict[str, Any]:
     if not number.isdigit():
         raise Skip("no pull request number.")
     repo = env["GITHUB_REPOSITORY"]
-    bots = [b.strip() for b in env.get("ALLOWED_BOTS", "").split(",") if b.strip()]
     pr = open_pr(repo, int(number), fix=fix)
-    for login in dict.fromkeys((pr["user"]["login"], env.get("ACTOR", ""))):
-        if not trusted(repo, login, bots):
+    # A re-run keeps the first actor; only the triggering actor says who clicked it.
+    who = [env.get(f"GITHUB_{x}", "") for x in ("ACTOR", "TRIGGERING_ACTOR")]
+    for login in dict.fromkeys((pr["user"]["login"], *who)):
+        if not trusted(repo, login):
             raise Skip("the PR's author or the person who started this is not trusted.")
     return pr
 
@@ -253,7 +261,7 @@ def http(url: str, token: str, body: Any = None, **headers: str) -> dict[str, An
             got = json.loads(res.read())
     except urllib.error.HTTPError as exc:
         raise Unavailable(_why(exc.code, exc.read(16_384))) from exc
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, http_client.HTTPException) as exc:
         raise Unavailable(f"no answer ({type(exc).__name__})") from exc
     if not isinstance(got, dict):
         raise Unavailable("unexpected answer")
@@ -645,7 +653,7 @@ def propose(env: Any) -> None:
     head, number = pr["head"]["sha"], pr["number"]
     commits = gh_all(f"repos/{repo}/pulls/{number}/commits")
     if (
-        sum((c.get("author") or {}).get("login") == FIX_BOT for c in commits)
+        sum(c["commit"]["message"].startswith(FIX_TITLE) for c in commits)
         >= MAX_FIX_COMMITS
     ):
         raise Skip(f"this PR already has {MAX_FIX_COMMITS} fixer commits.")
@@ -729,7 +737,7 @@ def commit_title(summary: Any) -> str:
     text = " ".join(
         re.sub(r"[^\w .,:;'()/-]+", " ", str(summary or ""), flags=re.ASCII).split()
     )
-    return f"fix(ai): {text[:100].strip() or 'automated fix'}"
+    return f"{FIX_TITLE}{text[:100].strip() or 'automated fix'}"
 
 
 def publish(env: Any) -> None:

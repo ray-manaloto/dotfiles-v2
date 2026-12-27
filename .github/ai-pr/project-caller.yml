@@ -28,3 +28,5 @@ jobs:
     # `@main`, not a commit: Anthropic's sign-in rule accepts this workflow only as it is on main.
     uses: ray-manaloto/dotfiles-v2/.github/workflows/ai-pr-agent.yml@main # zizmor: ignore[unpinned-uses]
     with: {mode: review}
+    # Empty until the project has an OpenAI key; then risky files get a second review.
+    secrets: {OPENAI_REVIEW_API_KEY: '${{ secrets.OPENAI_REVIEW_API_KEY }}'}

@@ -4,6 +4,7 @@ what a fix may change. No test reaches a network."""
 from __future__ import annotations
 
 import base64
+import http.client
 import importlib.util
 import json
 import subprocess
@@ -91,8 +92,8 @@ def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
             "GITHUB_OUTPUT": str(out),
             "GITHUB_STEP_SUMMARY": str(summary),
             "PR_NUMBER": "7",
-            "ACTOR": "dev",
-            "ALLOWED_BOTS": "app[bot]",
+            "GITHUB_ACTOR": "dev",
+            "GITHUB_TRIGGERING_ACTOR": "dev",
             "FIX_PREFIXES": LIB,
             "REQUIRED_CHECKS": "Lint and gates",
         }
@@ -227,6 +228,18 @@ def test_provider_error_hides_accounts_and_keys() -> None:
     assert agent._why(502, b"<html>") == "HTTP 502"
 
 
+def test_a_broken_connection_counts_as_no_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Broken:
+        def open(self, *_: Any, **__: Any) -> Any:
+            raise http.client.IncompleteRead(b"{")
+
+    monkeypatch.setattr(agent.urllib.request, "build_opener", lambda *_: Broken())
+    with pytest.raises(agent.Unavailable, match="IncompleteRead"):
+        agent.http("https://api.example", "")
+
+
 def test_claude_sign_in_and_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, str, Any]] = []
     reply = {
@@ -265,6 +278,47 @@ def test_claude_sign_in_and_answer(monkeypatch: pytest.MonkeyPatch) -> None:
         agent.ask_claude(env, "p", "d", {})
 
 
+def test_openai_request_and_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str, Any]] = []
+    reply = {
+        "status": "completed",
+        "output": [
+            {"type": "reasoning"},
+            {"type": "message", "content": [{"type": "output_text", "text": "{}"}]},
+        ],
+        "usage": {"input_tokens": 3, "output_tokens": 2},
+    }
+
+    def http(url: str, token: str, body: Any = None, **_: str) -> dict[str, Any]:
+        calls.append((url, token, body))
+        return reply
+
+    monkeypatch.setattr(agent, "http", http)
+    with pytest.raises(agent.Unavailable, match="not set up"):
+        agent.ask_openai({"OPENAI_MODEL": "m"}, "p", "d", {})
+    env = {"OPENAI_MODEL": "m", "OPENAI_API_KEY": "k"}
+    assert agent.ask_openai(env, "p", "d", {}) == ("{}", 3, 2)
+    url, token, body = calls[0]
+    assert url == "https://api.openai.com/v1/responses" and token == "k"
+    assert body["tools"] == [] and body["store"] is False and body["input"] == "d"
+    reply["status"] = "incomplete"
+    with pytest.raises(agent.Unavailable, match="incomplete"):
+        agent.ask_openai(env, "p", "d", {})
+
+
+@pytest.mark.parametrize("answer", ["no json", "[]"])
+def test_a_useless_answer_moves_on(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    first = ("Claude", lambda *_: (answer, 1, 1))
+    monkeypatch.setattr(
+        agent, "PROVIDERS", [first, ("OpenAI", lambda *_: ("{}", 1, 1))]
+    )
+    answers, missing = agent.ask({}, 1, "p", "d", {})
+    assert answers == [("OpenAI", {})] and missing[0].startswith("Claude")
+
+
 # ---------------------------------------------------------------- who and what
 
 
@@ -276,8 +330,10 @@ def test_claude_sign_in_and_answer(monkeypatch: pytest.MonkeyPatch) -> None:
         ({"head__repo": None}, {}, "public"),
         ({"head__repo__full_name": "stranger/dotfiles-v2"}, {}, "fork"),
         ({"draft": True}, {}, "draft"),
-        ({}, {"ACTOR": "stranger"}, "404"),
-        ({}, {"ACTOR": "other[bot]"}, "not trusted"),
+        ({}, {"GITHUB_ACTOR": "stranger"}, "404"),
+        ({}, {"GITHUB_ACTOR": "other[bot]"}, "not trusted"),
+        ({}, {"GITHUB_TRIGGERING_ACTOR": "stranger"}, "404"),
+        ({}, {"GITHUB_TRIGGERING_ACTOR": ""}, "not trusted"),
         ({"user__login": "other[bot]"}, {}, "not trusted"),
         ({}, {"PR_NUMBER": ""}, "number"),
     ],
@@ -297,6 +353,27 @@ def test_write_access_is_not_enough(run: Any, monkeypatch: pytest.MonkeyPatch) -
         {**pr_answers(), "collaborators/dev/permission": {"permission": "write"}},
     )
     assert asked == []
+
+
+def test_our_app_may_start_a_review(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = provide(monkeypatch, Claude={"findings": []})
+    app = "ray-manaloto-agents[bot]"
+    run(
+        "review",
+        pr_answers(user__login=app),
+        GITHUB_ACTOR=app,
+        GITHUB_TRIGGERING_ACTOR=app,
+    )
+    assert asked == ["Claude"]
+
+
+@pytest.mark.parametrize(
+    "name", ["password", "DB_PASSWORD", "OPENAI_API_KEY", "GITHUB_TOKEN"]
+)
+def test_a_named_secret_is_not_sent(name: str) -> None:
+    patch = f"@@ -1 +1 @@\n+{name}=" + "not-a-" + "real-one"
+    sent, _, left_out = agent.pick_patches([{"filename": "a.py", "patch": patch}])
+    assert sent == [] and "secret" in left_out[0]
 
 
 def test_limit_keeps_risky_files() -> None:
@@ -354,6 +431,9 @@ def test_comment_passes_pr_finish_and_is_updated_in_place(run: Any) -> None:
     assert [(a[1], a[2].split("/")[-1], d) for a, d in hub.sent] == [
         ("PATCH", "5", {"body": "new"})
     ]
+    first = {**answers, "issues/7/comments": [other]}
+    _, _, hub = run("comment", first, REVIEW=review)
+    assert [(a[1], d) for a, d in hub.sent] == [("POST", {"body": "new"})]
     _, summary, hub = run(
         "comment", {**answers, "pulls/7": make_pr(head__sha="c" * 40)}, REVIEW=review
     )
@@ -380,8 +460,15 @@ def fix_answers(text: str = "x = 1\ny = 2\n", **changes: Any) -> dict[str, Any]:
 def test_fix_from_failed_check_to_commit(
     run: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    provide(monkeypatch, Claude={"summary": "fix y [skip ci] @dev", "edits": [EDIT]})
+    seen: list[str] = []
+
+    def call(_env: Any, _prompt: str, data: str, _schema: Any) -> tuple[str, int, int]:
+        seen.append(json.loads(data)["report"])
+        return json.dumps({"summary": "fix y [skip ci] @dev", "edits": [EDIT]}), 1, 1
+
+    monkeypatch.setattr(agent, "PROVIDERS", [("Claude", call)])
     out, _, _ = run("propose", fix_answers(), RUN_ID="9", RUN_SHA=HEAD)
+    assert "boom" in seen[0] and "\x1b" not in seen[0] and FAKE_KEY not in seen[0]
     assert out["fix"]["edits"] == [EDIT] and out["fix"]["head"] == HEAD
     _, summary, hub = run("publish", fix_answers(), FIX=json.dumps(out["fix"]))
     change = hub.sent[0][1]["variables"]["i"]
@@ -401,7 +488,8 @@ def test_fix_from_failed_check_to_commit(
     [
         ({"auto_merge": {"method": "squash"}}, {}, "auto-merge"),
         ({"head__ref": "mise/upgrade-apt"}, {}, "update branches"),
-        ({"head__ref": "main"}, {}, "base branch"),
+        ({"head__ref": "main", "base__ref": "release"}, {}, "base branch"),
+        ({"head__ref": "release", "base__ref": "release"}, {}, "base branch"),
         ({}, {"RUN_SHA": "c" * 40}, "older commit"),
         ({}, {"REQUIRED_CHECKS": "Other"}, "no check"),
         ({}, {"FIX_PREFIXES": "app/"}, "no file"),
@@ -418,18 +506,29 @@ def test_no_fix(
     assert out == {} and asked == [] and why in summary
 
 
+@pytest.mark.parametrize(("commits", "asked"), [(1, ["Claude"]), (2, [])])
 def test_two_fixer_commits_are_the_end(
-    run: Any, monkeypatch: pytest.MonkeyPatch
+    run: Any, monkeypatch: pytest.MonkeyPatch, commits: int, asked: list[str]
 ) -> None:
-    asked = provide(monkeypatch, Claude={"summary": "", "edits": [EDIT]})
-    commits = [{"author": {"login": agent.FIX_BOT}}] * 2
-    run(
-        "propose",
-        {**fix_answers(), "pulls/7/commits": commits},
-        RUN_ID="9",
-        RUN_SHA=HEAD,
-    )
-    assert asked == []
+    got = provide(monkeypatch, Claude={"summary": "", "edits": [EDIT]})
+    done = [{"commit": {"message": agent.commit_title("x")}}] * commits
+    human = {"commit": {"message": "fix(ci): by hand"}}
+    answers = {**fix_answers(), "pulls/7/commits": [human, *done]}
+    run("propose", answers, RUN_ID="9", RUN_SHA=HEAD)
+    assert got == asked
+
+
+@pytest.mark.parametrize(
+    ("changes", "why"),
+    [
+        ({"head__sha": "c" * 40}, "newer commit"),
+        ({"auto_merge": {"method": "squash"}}, "auto-merge"),
+    ],
+)
+def test_no_commit_when_the_pr_changed(run: Any, changes: Any, why: str) -> None:
+    fix = json.dumps({"pr": 7, "head": HEAD, "summary": "s", "edits": [EDIT]})
+    _, summary, hub = run("publish", fix_answers(**changes), FIX=fix)
+    assert hub.sent == [] and why in summary
 
 
 def test_fix_one_finding_of_this_commit(
@@ -444,7 +543,11 @@ def test_fix_one_finding_of_this_commit(
         return json.dumps({"summary": "s", "edits": [EDIT]}), 1, 1
 
     monkeypatch.setattr(agent, "PROVIDERS", [("Claude", call)])
-    thread = [{"id": 1, "user": {"login": agent.REVIEW_BOT}, "body": body}]
+    stale = body.replace(HEAD, "c" * 40).replace("Second thing", "Old thing")
+    thread = [
+        {"id": n, "user": {"login": agent.REVIEW_BOT}, "body": b}
+        for n, b in enumerate((stale, body))
+    ]
     out, _, _ = run(
         "propose",
         {**fix_answers(), "issues/7/comments": thread},
@@ -454,20 +557,20 @@ def test_fix_one_finding_of_this_commit(
 
 
 @pytest.mark.parametrize(
-    "edit",
+    ("edit", "why"),
     [
-        {**EDIT, "path": "tasks/py/pr_finish.py"},
-        {**EDIT, "path": f"{LIB}../../x.py"},
-        {**EDIT, "path": f"{LIB}hook_guard.py"},
-        {**EDIT, "path": f"{LIB}data.json"},
-        {**EDIT, "old": "="},
-        {**EDIT, "old": ""},
-        {**EDIT, "new": FAKE_KEY},
-        {"path": TARGET},
+        ({**EDIT, "path": "app/tool.py"}, "may not change"),
+        ({**EDIT, "path": f"{LIB}../../x.py"}, "may not change"),
+        ({**EDIT, "path": f"{LIB}hook_guard.py"}, "may not change"),
+        ({**EDIT, "path": f"{LIB}data.json"}, "may not change"),
+        ({**EDIT, "old": "="}, "exactly once"),
+        ({**EDIT, "old": ""}, "exactly once"),
+        ({**EDIT, "new": FAKE_KEY}, "secret"),
+        ({"path": TARGET}, "malformed"),
     ],
 )
-def test_refused_edits(edit: dict[str, str]) -> None:
-    with pytest.raises(agent.Skip):
+def test_refused_edits(edit: dict[str, str], why: str) -> None:
+    with pytest.raises(agent.Skip, match=why):
         agent.apply_edits([edit], lambda _: "x = 1\ny = 2\n", [LIB])
 
 
