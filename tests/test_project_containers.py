@@ -21,6 +21,7 @@ from test_container_up_preflight import (
     REPO_ROOT,
     _function_source,
     _harness,
+    _pending,
     _records,
     _write_executable,
 )
@@ -1738,7 +1739,9 @@ def _live_project_guest(
 _CANDIDATE_ID = "0" * 63 + "1"
 
 
-def _with_replacement_that_starts(env: dict[str, str], fail: str = "") -> None:
+def _with_replacement_that_starts(
+    env: dict[str, str], fail: str = "", hostname: str = "proj-cpp-core-pc"
+) -> None:
     """Let a project recreate run to the end: `create` yields a candidate that reads back as correct.
 
     The shared stub fails the replacement on purpose (empty `create`), so a recreate rolls back.
@@ -1786,7 +1789,7 @@ def _with_replacement_that_starts(env: dict[str, str], fail: str = "") -> None:
     tailscale = json.dumps(
         {
             "BackendState": "Running",
-            "Self": {"HostName": "proj-cpp-core-pc", "Tags": ["tag:dev-env"]},
+            "Self": {"HostName": hostname, "Tags": ["tag:dev-env"]},
         }
     )
     _write_executable(
@@ -1903,9 +1906,13 @@ def test_project_recreate_whose_replacement_fails_is_not_success(
     env, log = _harness(tmp_path)
     guest = _live_project_guest(env, tmp_path)
     _with_replacement_that_starts(guest, step)
+    marker = _pending(env, "proj-cpp-core")
+    marker.parent.mkdir(parents=True)
+    marker.write_text('{"since_unix":1}')
     result = _run_up(guest, target="pc", project="ray-manaloto/cpp-core")
     assert result.returncode != 0
     assert f"replacement {step} failed" in result.stderr
+    assert marker.read_text() == '{"since_unix":1}'
     records = [args for _, args in _records(log)]
     # The old guest is restarted and never removed.
     assert records[-1] == "start existing-container-id", records

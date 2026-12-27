@@ -32,12 +32,15 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   retry it: re-run `mise run container:up --project <owner>/<repo>`. When the first count is zero the guest is paused
   (`docker pause`, the cgroup freezer): the daemon rejects `docker exec` on a paused container and the frozen `tailscaled`
   cannot accept or spawn an SSH login. The sessions are counted again while paused; a session that appeared leads to
-  unpause and defer, and only a still-idle guest is removed (project guests: stopped). Every error path retries the
+  unpause and defer. An idle guest stops while its replacement uses the same ports and volumes. It stays available
+  for recovery until the candidate completes setup and passes the running check. Failed setup stops the candidate,
+  restores the checkout and restarts a previously running guest. Shared volume writes persist. The pending record
+  clears only on success. Every error path before the stop retries the
   unpause (including the EXIT trap) and warns with the manual command if it cannot, a guest an earlier run left paused is
   refused with that hint, and sessions that cannot be read, or a guest that cannot be paused, refuse (fail-closed). <!-- env-policy: ok a paused guest is a sync mechanism, not a rule -->
   Best-effort remainder: an SSH handshake that has not yet spawned a login shell is dropped when the guest goes away,
   `docker attach` and processes started outside Docker and Tailscale SSH are not counted, and a `SIGKILL` of
-  `container:up` between the pause and the removal leaves the guest paused (`docker unpause <id>`). While paused the
+  `container:up` between the pause and the stop leaves the guest paused (`docker unpause <id>`). While paused the
   guest is briefly off the tailnet; `docker stop` of a paused guest is not delayed (measured: about 1s).
   Pass `--allow-active-sessions` to kill live sessions on purpose (no pause, no count).
   Exit is fail-closed: a target that left no result counts as failed.

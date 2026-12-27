@@ -121,6 +121,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
         '{{.Image}}') printf '%s\\n' "$singleton_image"; exit 0 ;;
         '{{.Id}}') printf '%s\\n' "$singleton_id"; exit 0 ;;
         '{{len .ExecIDs}}')
+          [ -z "${BAD_EXECS:-}" ] || { echo "$BAD_EXECS"; exit 0; }
           [ "${EXECIDS_FAIL:-false}" = true ] && exit 1
           if [ -e "$PAUSED_STATE" ]; then
             [ "${PAUSED_QUERY_FAIL:-false}" = true ] && exit 1
@@ -128,7 +129,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
           fi
           printf '0\\n'; exit 0 ;;
         '{{index .Config.Labels "io.dotfiles-v2.cuda"}}') printf '%s\\n' "$singleton_cuda"; exit 0 ;;
-        '{{.State.Paused}}') [ "${ALREADY_PAUSED:-false}" = true ] && printf 'true\\n' || printf 'false\\n'; exit 0 ;;
+        '{{.State.Paused}}') [ "${ALREADY_PAUSED:-false}" = true ] && printf 'true\\n' || echo "${PAUSE_READ:-false}"; exit 0 ;;
         # Restart backoff as sampled on pc: Running=true, Restarting=true, Pid 0, and docker top/exec/pause refused.
         # After `update --restart=no` Docker runs the one scheduled restart, then the guest stays exited (also
         # observed on pc); RESTART_COMES_UP models a guest that comes up and stays up instead.
@@ -154,6 +155,8 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
         # The name alone, as the first settle version read it (keeps red runs on that version comparable).
         '{{.HostConfig.RestartPolicy.Name}}') p="${RESTART_POLICY:-unless-stopped|0}"; printf '%s\\n' "${p%%|*}"; exit 0 ;;
         '{{.State.Running}}')
+          [ -z "${EMPTY_RUNNING:-}" ] || [ ! -e "$TAG_STATE" ] || [ ! -f "$DOCKER_LOG.checked" ] || exit 0
+          [ ! -e "$TAG_STATE" ] || touch "$DOCKER_LOG.checked"
           # A guest settled down with restarts off reads as stopped from then on.
           if [ "${RESTARTING:-false}" = true ] && [ -e "$RESTART_UPDATED" ] && [ "${RESTART_COMES_UP:-false}" != true ]; then
             printf 'false\\n'; exit 0
@@ -184,6 +187,7 @@ if [ "${1:-}" = top ] || [ "${1:-}" = pause ]; then
   fi
 fi
 if [ "${1:-}" = top ]; then
+  [ -z "${BAD_TOP:-}" ] || { echo "$BAD_TOP"; exit 0; }
   # Like Docker, a ps column list without pid is an error.
   case "$*" in *pid*) ;; *) echo "Error response from daemon: Couldn't find PID field in ps output" >&2; exit 1 ;; esac
   printf 'PID COMMAND\\n1 sleep\\n'
@@ -192,7 +196,7 @@ if [ "${1:-}" = top ]; then
   fi
   exit 0
 fi
-if [ "${1:-}" = stop ]; then rm -f "$PAUSED_STATE"; exit 0; fi
+if [ "${1:-}" = stop ] && [ -z "${BUILD_ORDER_MODE:-}" ]; then rm -f "$PAUSED_STATE"; exit 0; fi
 if [ "${1:-}" = pause ]; then
   [ "${PAUSE_FAIL:-false}" = true ] && exit 1
   # The daemon applied the pause but the client saw an error (dropped ssh, timeout).
@@ -208,17 +212,16 @@ fi
 if [ "${1:-}" = rm ] && [ "${RM_FAIL:-false}" = true ]; then
   echo "Error response from daemon: removal failed" >&2; exit 1
 fi
-if [ "${1:-}" = rm ]; then
-  # Like Docker, removing a container that is already gone fails. Exactly one
+if [ "${1:-}" = stop ]; then
+  # Simulate one concurrent replacement taking the old guest down. Exactly one
   # caller can claim an ID because a noclobber create is atomic: no lock, sleep or retry.
   [ -f "$SINGLETON_STATE" ] || exit 1
   IFS='|' read -r rm_id _ <"$SINGLETON_STATE"
-  [ "$rm_id" = "${3:-}" ] || exit 1
+  [ "$rm_id" = "${2:-}" ] || exit 1
   (set -C && : >"${SINGLETON_STATE}.claimed.${rm_id}") 2>/dev/null || exit 1
   tmp_state="${SINGLETON_STATE}.tmp.$$"
   printf 'none|false|false|\\n' >"$tmp_state"
   mv -f "$tmp_state" "$SINGLETON_STATE"
-  log_line "${DOCKER_HOST:-desktop}" "REMOVED ${3:-}"
   rm -f "$PAUSED_STATE"
   exit 0
 fi
@@ -226,7 +229,7 @@ if [ "${1:-}" = run ] && [ "${2:-}" = --rm ]; then
   [ "${PREFLIGHT_FAIL:-false}" = true ] && exit 42
   exit 0
 fi
-if [ "${1:-}" = run ] && [ "${2:-}" = -d ]; then
+if [ "${1:-}" = create ] || { [ "${1:-}" = run ] && [ "${2:-}" = -d ]; }; then
   if [ "${SIMULATE_EXISTING:-false}" = true ] && [ "${RACE_MODE:-false}" = true ]; then
     for image_id; do :; done
     cuda=false
@@ -542,11 +545,12 @@ def test_failed_policy_preflight_keeps_existing_container(
     assert not list(state.glob(f".buildx-{target}.metadata.*"))
 
 
-def test_successful_preflight_removes_the_simulated_existing_container(
-    tmp_path: Path,
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_failed_launch_restores_the_existing_container(
+    tmp_path: Path, target: str
 ) -> None:
     env, log = _harness(tmp_path)
-    result = _run("pc", {**env, "SIMULATE_EXISTING": "true"})
+    result = _run(target, {**env, "SIMULATE_EXISTING": "true"})
 
     assert (
         result.returncode != 0
@@ -554,9 +558,9 @@ def test_successful_preflight_removes_the_simulated_existing_container(
     records = _records(log)
     commands = [args for _, args in records]
     preflight_index = next(i for i, args in enumerate(commands) if "run --rm" in args)
-    removal_index = next(i for i, args in enumerate(commands) if "rm -f" in args)
-    assert preflight_index < removal_index
-    assert "existing-container-id" in commands[removal_index]
+    assert "rm" not in _verbs(log)
+    assert preflight_index < _verbs(log).index("stop") < _verbs(log).index("create")
+    assert commands[-1].endswith("start existing-container-id")
 
 
 def _pending(env: dict[str, str], key: str) -> Path:
@@ -579,15 +583,15 @@ def test_recreate_defers_for_a_guest_with_live_sessions(
         extra["usage_allow_active_sessions"] = "true"
     result = _run(target, {**env, **extra})
 
-    removed = any("rm -f" in args for _, args in _records(log))
+    stopped = "stop" in _verbs(log)
     marker = _pending(env, target)
     if allow:
-        assert removed
+        assert stopped
         assert not marker.exists()
     else:
         assert result.returncode == 0
         assert "WARN recreate deferred: " in result.stderr
-        assert not removed
+        assert not stopped
         data = json.loads(marker.read_text(encoding="utf-8"))
         assert data["key"] == target
         assert data["exec_sessions"] + data["ssh_logins"] > 0
@@ -608,10 +612,29 @@ def test_a_pending_recreate_completes_on_a_later_idle_run(tmp_path: Path) -> Non
     assert again.returncode == 0
     assert json.loads(marker.read_text(encoding="utf-8"))["since_unix"] == first
 
-    # Idle now: the recreate proceeds (the launch stub stops it after the removal).
-    _run("pc", {**env, "SIMULATE_EXISTING": "true"})
-    assert any("rm -f" in args for _, args in _records(log))
+    # The launch still fails. An idle check cannot settle a pending replacement.
+    assert _run("pc", {**env, "SIMULATE_EXISTING": "true"}).returncode
+    assert json.loads(marker.read_text())["since_unix"] == first
+
+    from test_project_containers import _with_replacement_that_starts
+
+    _with_replacement_that_starts(env, hostname="dotfiles-v2-pc")
+    result = _run("pc", {**env, "SIMULATE_EXISTING": "true"})
+    assert result.returncode == 0, result.stderr
+    assert _verbs(log)[-5:] == ["inspect", "rename", "rename", "inspect", "rm"]
     assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "bad", ["BAD_EXECS", "BAD_TOP", "EMPTY_RUNNING", "PAUSE_READ", "grep"]
+)
+def test_unreadable_sessions_preserve_guest(tmp_path: Path, bad: str) -> None:
+    env, log = _harness(tmp_path)
+    if bad == "grep":
+        _write_executable(tmp_path / "bin/grep", "#!/bin/sh\nexit 2\n")
+    result = _run("pc", {**env, "SIMULATE_EXISTING": "true", bad: "unknown"})
+    assert not {"rm", "stop", "create"}.intersection(_verbs(log))
+    assert result.returncode and "docker" in result.stderr
 
 
 def test_recreate_fails_closed_when_the_session_query_fails(tmp_path: Path) -> None:
@@ -636,13 +659,11 @@ def test_a_crash_looping_guest_with_no_sessions_is_replaced(
     result = _run(target, {**env, "SIMULATE_EXISTING": "true", "RESTARTING": "true"})
 
     commands = [args for _, args in _records(log)]
-    assert any("rm -f existing-container-id" in args for args in commands), (
-        result.stderr
-    )
+    assert any("stop existing-container-id" in args for args in commands), result.stderr
     # The mac daemon's lines carry a leading `--context desktop-linux`.
     verbs = [a.removeprefix("--context desktop-linux ") for a in commands]
     update = next(i for i, a in enumerate(verbs) if a.startswith("update --restart=no"))
-    assert update < next(i for i, a in enumerate(verbs) if a.startswith("rm -f"))
+    assert update < next(i for i, a in enumerate(verbs) if a.startswith("stop "))
     assert not any(a.startswith(("top ", "pause ")) for a in verbs)
     assert "stayed down" in result.stderr
     assert "cannot be ruled out" not in result.stderr
@@ -810,13 +831,13 @@ def test_a_run_killed_while_settling_restores_the_restart_policy(
 
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
-def test_a_failed_removal_puts_the_checkout_back_before_the_old_guest_resumes(
+def test_a_failed_replacement_puts_the_checkout_back_before_the_old_guest_resumes(
     tmp_path: Path, target: str
 ) -> None:
-    # #1051: the checkout moves before `docker rm -f`; when the removal fails the old guest is kept, so
+    # The checkout moves before launch. When launch fails the old guest is kept, so
     # its checkout goes back to the branch and commit it had.
     env, _log = _harness(tmp_path)
-    result = _run(target, {**env, "SIMULATE_EXISTING": "true", "RM_FAIL": "true"})
+    result = _run(target, {**env, "SIMULATE_EXISTING": "true"})
 
     assert result.returncode != 0
     moves = Path(env["CHECKOUT_LOG"]).read_text(encoding="utf-8").splitlines()
@@ -891,7 +912,7 @@ def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) ->
     builder_records = Path(env["BUILDX_LOG"]).read_text(encoding="utf-8").splitlines()
     assert builder_records.count("ssh://pc\tunset") == 2
 
-    standard_runs = [args for args in records if "run --rm" in args or "run -d" in args]
+    standard_runs = [a for a in records if a.startswith(("run --rm", "create "))]
     # A stale caller can now fail at ID-bound inspection before preflight.
     preflight_images = {
         args.split()[-2]
@@ -902,7 +923,7 @@ def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) ->
     assert any("run --rm" in args for args in standard_runs)
     # The singleton snapshot lets exactly one overlapping invocation replace the
     # container; the other refuses. The winner launches its own build's image.
-    launches = [args for args in standard_runs if "run -d" in args]
+    launches = [args for args in standard_runs if args.startswith("create ")]
     assert len(launches) == 1
     assert PC_IMAGE_ID in launches[0] or PC_STANDARD_IMAGE_ID in launches[0]
 
@@ -957,8 +978,8 @@ def test_overlapping_flagless_pc_up_aborts_when_cuda_replaces_its_snapshot(
     assert "changed during this build" in standard_err
 
     records = [args for host, args in _records(log) if host == "ssh://pc"]
-    assert sum("rm -f" in args for args in records) == 1
-    assert sum("run -d" in args for args in records) == 1
+    assert sum(args.startswith("stop ") for args in records) == 1
+    assert sum(args.startswith("create ") for args in records) == 1
     assert (
         Path(env["SINGLETON_STATE"])
         .read_text(encoding="utf-8")
@@ -1037,7 +1058,7 @@ def _verbs(log: Path) -> list[str]:
     return verbs
 
 
-def test_idle_guest_is_paused_while_it_is_rechecked_then_removed(
+def test_idle_guest_is_paused_while_it_is_rechecked_then_stopped(
     tmp_path: Path,
 ) -> None:
     # The session count is a snapshot; pausing blocks docker exec and tailscaled so a
@@ -1046,10 +1067,8 @@ def test_idle_guest_is_paused_while_it_is_rechecked_then_removed(
     _run("pc", {**env, "SIMULATE_EXISTING": "true"})
     verbs = _verbs(log)
     assert "pause" in verbs and "unpause" not in verbs
-    assert verbs.index("pause") < next(
-        i for i, a in enumerate(_records(log)) if "rm -f" in a[1]
-    )
-    assert not Path(env["PAUSED_STATE"]).exists()  # removed, so nothing stays frozen
+    assert verbs.index("pause") < verbs.index("stop")
+    assert not Path(env["PAUSED_STATE"]).exists()
 
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
