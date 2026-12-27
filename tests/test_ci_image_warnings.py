@@ -397,6 +397,45 @@ def test_a_log_without_an_image_build_is_not_clean():
     assert warnings.main(["--root", str(ROOT), "--log", str(FIXTURE)]) == 0
 
 
+def test_cache_only_build_still_checks_warnings(tmp_path):
+    prefix = "Image Build (linux/arm64)\tUNKNOWN STEP\t2026-12-27T00:00:00.0Z "
+    log = tmp_path / "reader.log"
+    log.write_text(
+        f"{prefix}  outputs: type=cacheonly\n"
+        f"{prefix}##[group]Metadata\n"
+        f'{prefix}  "buildx.build.ref": "builder/node/abcd1234",\n',
+        encoding="utf-8",
+    )
+    args = ["--root", str(ROOT), "--log", str(log)]
+    assert warnings.main(args) == 0
+    with log.open("a", encoding="utf-8") as stream:
+        stream.write(f"{prefix}##[warning]unexpected\n")
+    assert warnings.main(args) == 1
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["outputs: type=cacheonly", "##[error]buildx failed with: exit code: 1"],
+        ["outputs: type=cacheonly", "##[group]Reference", "builder/node/abcd1234"],
+        [
+            "outputs: type=cacheonly",
+            "#8 0.1 ##[group]Metadata",
+            '#8 0.2 "buildx.build.ref": "builder/node/abcd1234"',
+        ],
+        ["outputs: type=cacheonly", '"buildx.build.ref": "builder/node/abcd1234"'],
+        ["outputs: type=cacheonly", "##[group]Metadata", '"buildx.build.ref": ""'],
+        [
+            "outputs: type=image,push=false",
+            "##[group]Metadata",
+            '"buildx.build.ref": "builder/node/abcd1234"',
+        ],
+    ],
+)
+def test_unfinished_build_or_missing_writer_digest_is_not_clean(lines):
+    assert not warnings.image_built(lines)
+
+
 def test_main_rejects_a_log_with_no_image_build(tmp_path):
     log = tmp_path / "job.log"
     log.write_text("nothing built here\n", encoding="utf-8")
