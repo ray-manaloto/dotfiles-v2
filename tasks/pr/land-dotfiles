@@ -99,10 +99,11 @@ try:
             if not os.path.isabs(raw):
                 raw = os.path.join(os.path.dirname(live_path), raw)
             norm = os.path.normpath(raw)
+            real = os.path.realpath(raw)
             expected = os.path.normpath(os.path.join(root_dir, "unix", "home", *rel_parts))
             expected_real = os.path.normpath(os.path.join(os.path.realpath(root_dir), "unix", "home", *rel_parts))
-            if norm in (expected, expected_real) or os.path.realpath(norm) == expected_real:
-                found.append((tilde_path, live_path, norm))
+            if norm in (expected, expected_real) or real == expected_real or os.path.realpath(norm) == expected_real:
+                found.append((tilde_path, live_path, real))
         return found
     es = entries()
     for w in sorted("%s=%s" % (label(e), e.get("state")) for e in es if e.get("state") == "source_missing"):

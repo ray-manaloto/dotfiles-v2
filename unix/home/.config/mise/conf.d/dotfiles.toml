@@ -127,6 +127,7 @@ exclude = ["*"]
 "~/.config/opencode/agents/verification-altitude-reviewer.md" = { main_checkout = true }
 "~/.config/opencode/opencode.json/common" = { source = "{{ mise_config_dir }}/assets/opencode/common.json", merge = true, permissions = "0600" }
 "~/.config/opencode/plugins/dcg-guard.js" = { main_checkout = true }
+"~/.config/opencode/plugins/dotfiles-guard.js" = { main_checkout = true }
 # Retired with the Savant review step (D250): plain `dot apply` leaves the link of a deleted entry dangling. The Claude
 # mirror is listed too because the Mac sync did not run `bootstrap:skills` then (#1283). Delete all three once every target synced.
 "~/.agents/skills/opencode-savant-review" = { mode = "absent" }
@@ -408,21 +409,20 @@ for _mig_spec in \
   _mig_path="${_mig_spec%%|*}"
   _mig_suffix="${_mig_spec#*|}"
   if [ -L "${_mig_path}" ]; then
-    _mig_norm="$(python3 -c 'import os,sys; p=sys.argv[1]; t=os.readlink(p); t=t if os.path.isabs(t) else os.path.join(os.path.dirname(p),t); print(os.path.normpath(t))' "${_mig_path}")" || exit 1
-    case "${_mig_norm}" in
-      */"${_mig_suffix}")
-        if [ -f "${_mig_path}" ]; then
-          _mig_tmp="$(mktemp "${_mig_path}.XXXXXX")" || exit 1
-          cp -L "${_mig_path}" "${_mig_tmp}" &&
-            chmod 0600 "${_mig_tmp}" &&
-            mv "${_mig_tmp}" "${_mig_path}" || { rm -f "${_mig_tmp:-}"; exit 1; }
-        elif [ ! -e "${_mig_path}" ]; then
-          rm -f "${_mig_path}" || exit 1
-        else
-          echo "ERROR: ${_mig_path} is a legacy symlink pointing to a non-regular file (${_mig_norm}); fix manually" >&2
-          exit 1
-        fi ;;
-    esac
+    _mig_norm="$(python3 -c 'import os,sys; p,suf=sys.argv[1],sys.argv[2]; t=os.readlink(p); t=t if os.path.isabs(t) else os.path.join(os.path.dirname(p),t); n,r=os.path.normpath(t),os.path.realpath(t); s="/"+suf; print(r if (n.endswith(s) or r.endswith(s)) else "")' "${_mig_path}" "${_mig_suffix}")" || exit 1
+    if [ -n "${_mig_norm}" ]; then
+      if [ -f "${_mig_path}" ]; then
+        _mig_tmp="$(mktemp "${_mig_path}.XXXXXX")" || exit 1
+        cp -L "${_mig_path}" "${_mig_tmp}" &&
+          chmod 0600 "${_mig_tmp}" &&
+          mv "${_mig_tmp}" "${_mig_path}" || { rm -f "${_mig_tmp:-}"; exit 1; }
+      elif [ ! -e "${_mig_path}" ]; then
+        rm -f "${_mig_path}" || exit 1
+      else
+        echo "ERROR: ${_mig_path} is a legacy symlink pointing to a non-regular file (${_mig_norm}); fix manually" >&2
+        exit 1
+      fi
+    fi
   fi
 done
 '''

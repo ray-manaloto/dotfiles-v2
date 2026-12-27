@@ -89,7 +89,7 @@
       "UserPromptSubmit": [],
       "PreToolUse": [
         {
-          "matcher": "Bash|Read|Edit|Write|Grep",
+          "matcher": "Bash|Read|Edit|Write|MultiEdit|ApplyPatch|NotebookEdit|Grep|Glob",
           "hooks": [
             {
               "type": "command",

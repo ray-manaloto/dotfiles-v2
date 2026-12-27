@@ -86,9 +86,9 @@ The drift check governs Claude, OpenCode and ZCode; G32-4 adds the remaining fil
 | --- | --- | --- |
 | Codex | `~/.codex/config.toml`, `hooks.json`, profiles, agents, rules | `assets/codex/**` (merge and copy entries in `conf.d/dotfiles.toml`) |
 | agy | `~/.gemini/antigravity-cli/settings.json`, `~/.gemini/config/{mcp_config.json,hooks.json,AGENTS.md}` | `assets/gemini/**` (its `permissions` rendered from the Claude rules by `mise run agy:permissions`, checked by `agy-permissions-parity`), `unix/home/.gemini/config/` |
-| OpenCode | `~/.config/opencode/{opencode.json,AGENTS.md,plugins/dcg-guard.js}` | `unix/home/.config/mise/assets/opencode/common.json` (merge, including V2 `permissions` and `policies`), `unix/home/.config/opencode/{AGENTS.md,plugins/dcg-guard.js}` |
+| OpenCode | `~/.config/opencode/{opencode.json,AGENTS.md,plugins/{dcg-guard,dotfiles-guard}.js}` | `unix/home/.config/mise/assets/opencode/common.json` (merge, including V2 `permissions` and `policies`), `unix/home/.config/opencode/{AGENTS.md,plugins/{dcg-guard,dotfiles-guard}.js}`, `unix/home/.config/mise/lib/harness_pretool_guard.py` |
 | Hermes | `~/.hermes/config.yaml`, `~/.hermes/SOUL.md` | `assets/hermes/mcp-browse.yaml`, the `SOUL.md` block in `conf.d/dotfiles.toml` |
-| zcode | `~/.zcode/cli/{setting.json,pretool-guard.py}`, `~/.zcode/AGENTS.md` | `unix/home/.config/mise/assets/zcode/setting.json` (merge, `permission.mode = "guarded"`, fail-closed `PreToolUse` hook), `unix/home/.zcode/cli/pretool-guard.py`, `assets/agents/zcode-AGENTS.md.tera` |
+| zcode | `~/.zcode/cli/{setting.json,pretool-guard.py}`, `~/.zcode/AGENTS.md` | `unix/home/.config/mise/assets/zcode/setting.json` (merge, `permission.mode = "guarded"`, fail-closed `PreToolUse` hook), `unix/home/.zcode/cli/pretool-guard.py`, `unix/home/.config/mise/lib/harness_pretool_guard.py`, `assets/agents/zcode-AGENTS.md.tera` |
 
 The Codex common merge sets `approval_policy = "never"` and `sandbox_mode = "danger-full-access"`
 on every target (D153). Unprofiled commands can write without a prompt or filesystem sandbox.

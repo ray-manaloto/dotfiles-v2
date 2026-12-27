@@ -410,6 +410,8 @@ claude doctor </dev/null 2>&1 | grep -Fq "Running: native"
 test -w /home/dev/.local/share/opencode
 test -f /home/dev/.config/opencode/opencode.json
 test ! -L /home/dev/.config/opencode/opencode.json
+test -f /home/dev/.config/opencode/plugins/dcg-guard.js
+test -f /home/dev/.config/opencode/plugins/dotfiles-guard.js
 test "$(readlink -f /home/dev/.config/opencode/AGENTS.md)" = "/workspace/unix/home/.config/opencode/AGENTS.md"
 test "$(readlink -f /home/dev/.claude/CLAUDE.md)" = "/workspace/unix/home/.claude/CLAUDE.md"
 grep -Fq "## Codex-Specific Instructions" /home/dev/.codex/AGENTS.md
@@ -589,6 +591,8 @@ want="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys
 test "${link}" = "${want}"
 test -f "${HOME}/.config/opencode/opencode.json"
 test ! -L "${HOME}/.config/opencode/opencode.json"
+test -f "${HOME}/.config/opencode/plugins/dcg-guard.js"
+test -f "${HOME}/.config/opencode/plugins/dotfiles-guard.js"
 link_oc_agents="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/.config/opencode/AGENTS.md")"
 want_oc_agents="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.config/opencode/AGENTS.md")"
 test "${link_oc_agents}" = "${want_oc_agents}"

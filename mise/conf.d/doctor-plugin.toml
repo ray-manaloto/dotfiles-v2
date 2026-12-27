@@ -36,11 +36,14 @@ PY
 hint = "Keep claude, codex, agy, opencode, and mise in disable_tools and auto_install_disable_tools (not [tools]) in unix/home/.config/mise/config.toml, and repeat that list plus webclaw in config.pc.toml. Details: `mise run doctor:explain native-harnesses`."
 
 [doctor.checks.zcode-config]
-description = "Committed ZCode settings (merge asset), pretool-guard, and AGENTS.md are registered in [dotfiles] and pass zcode doctor --json"
+description = "Committed ZCode settings (merge asset), pretool-guard, shared harness guard, OpenCode guard plugins, and AGENTS.md are registered in [dotfiles] and pass zcode doctor --json"
 timeout = "60s"
 run = '''
 test -f unix/home/.config/mise/assets/zcode/setting.json
+test -f unix/home/.config/mise/lib/harness_pretool_guard.py
 test -x unix/home/.zcode/cli/pretool-guard.py
+test -f unix/home/.config/opencode/plugins/dcg-guard.js
+test -f unix/home/.config/opencode/plugins/dotfiles-guard.js
 python3 - <<'PY'
 import json
 import os
@@ -55,12 +58,22 @@ cfg_path = Path("unix/home/.config/mise/assets/zcode/setting.json")
 data = json.loads(cfg_path.read_text(encoding="utf-8"))
 assert data.get("permission", {}).get("mode") == "guarded", f"Expected ZCode permission.mode == 'guarded', got {data.get('permission', {}).get('mode')!r}"
 assert data.get("hooks", {}).get("enabled") is True, "ZCode hooks.enabled must be true"
+pretool = data.get("hooks", {}).get("events", {}).get("PreToolUse", [])
+matchers = "|".join(str(entry.get("matcher") or "") for entry in pretool if isinstance(entry, dict))
+for req_tool in ("Bash", "Read", "Edit", "Write", "MultiEdit", "ApplyPatch", "Grep", "Glob"):
+    assert req_tool in matchers.split("|"), f"ZCode PreToolUse matcher missing {req_tool}: {matchers!r}"
 mise_dir = Path("unix/home/.config/mise")
 if not (mise_dir / "config.toml").is_file():
     sys.exit("missing required unix/home/.config/mise/config.toml")
 cfg = global_config(mise_dir)
 dotfiles = cfg.get("dotfiles", {})
-for key in ("~/.zcode/cli/setting.json/common", "~/.zcode/cli/pretool-guard.py", "~/.zcode/AGENTS.md"):
+for key in (
+    "~/.zcode/cli/setting.json/common",
+    "~/.zcode/cli/pretool-guard.py",
+    "~/.zcode/AGENTS.md",
+    "~/.config/opencode/plugins/dcg-guard.js",
+    "~/.config/opencode/plugins/dotfiles-guard.js",
+):
     assert key in dotfiles, f"Missing {key} in unix/home/.config/mise global [dotfiles] declarations"
 if shutil.which("zcode"):
     env = dict(os.environ)
@@ -77,7 +90,7 @@ if shutil.which("zcode"):
     assert zcfg.get("diagnostics") == [], zcfg
 PY
 '''
-hint = "Keep unix/home/.config/mise/assets/zcode/setting.json valid (mode=guarded, hooks enabled), unix/home/.zcode/cli/pretool-guard.py executable, registered in global [dotfiles] declarations with ~/.zcode/AGENTS.md, and passing zcode doctor --json. Details: `mise run doctor:explain zcode-config`."
+hint = "Keep unix/home/.config/mise/assets/zcode/setting.json valid (mode=guarded, hooks enabled covering Bash/Read/Edit/Write/MultiEdit/ApplyPatch/Grep/Glob), unix/home/.zcode/cli/pretool-guard.py executable, shared harness_pretool_guard.py + OpenCode plugins registered in global [dotfiles], and passing zcode doctor --json. Details: `mise run doctor:explain zcode-config`."
 
 [doctor.checks.plugin-drift]
 description = "Warn-only: tracked plugins (planning-with-files) trail their latest upstream release"
