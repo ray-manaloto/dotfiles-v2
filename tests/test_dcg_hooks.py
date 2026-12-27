@@ -402,3 +402,17 @@ def test_agy_guard_denies_a_slow_dcg_before_its_own_hook_timeout(
             check=False,
         )
         assert json.loads(proc.stdout)["decision"] == decision
+
+
+def test_agy_guard_denies_when_its_input_never_ends(tmp_path: Path) -> None:
+    hooks = json.loads((AGY_GUARD.parents[1] / "hooks.json").read_text())
+    limit = hooks["dcg-guard"]["PreToolUse"][0]["hooks"][0]["timeout"]
+    with subprocess.Popen(
+        [sys.executable, "-I", "-B", str(AGY_GUARD)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+    ) as proc:
+        assert proc.stdout is not None
+        proc.wait(timeout=limit - 1)
+        assert json.loads(proc.stdout.read())["decision"] == "deny"

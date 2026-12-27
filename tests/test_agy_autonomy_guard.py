@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -999,3 +1000,184 @@ def test_slow_check_is_denied_before_the_hook_times_out(
     assert mod.main() == 0
     out = json.loads(capsys.readouterr().out)
     assert out["decision"] == "deny" and "out of time" in out["reason"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat $(find ~/.config/fnox -type f)",
+        'cat "$(find ~/.config/fnox -type f | head -1)"',
+        "base64 $(find ~/.config/fnox -name 'age*')",
+        "cat $(find /tmp ~/.config/fnox -type f)",
+        "cat `find ~/.config/fnox -type f`",
+        "grep -h KEY $(find ~/.config/fnox -type f)",
+        "for f in $(find ~/.config/fnox -type f); do cat $f; done",
+        'F=$(find ~/.config/fnox -type f | head -1); cat "$F"',
+        "find ~/.config/fnox -type f | xargs cat",
+        "find ~/.config/fnox -type f -print0 | xargs -0 cat",
+        "find ~/.config/fnox -type f | sort | xargs -n1 cat",
+        'find ~/.config/fnox -type f | while read -r f; do cat "$f"; done',
+        "fd . ~/.config/fnox | xargs cat",
+        "sed -i s/a/b/ $(rg -l foo ~/.claude/plugins)",
+        "rg -l foo ~/.claude/plugins | xargs sed -i s/a/b/",
+        "ls ~/.config/fnox | xargs -I{} cat ~/.config/fnox/{}",
+        "cd ~/.config/fnox && ls | xargs cat",
+        "rm $(find ~/.gemini -name hooks.json)",
+        "fd -g '*.txt' ~/.config/fnox -x cat",
+        "fd -g '*.age' ~/.config/fnox -X cat",
+        "fd . ~/.config -x cat",
+        "ag -t KEY ~/.config/fnox",
+        "ag -r KEY ~/.config/fnox",
+        "ag -t KEY ~/.config",
+        "rg -t py KEY ~/.config",
+        "cat ~/.config/fnox/**/*.age",
+        "tail -n +1 ~/.config/fnox/**/*",
+        "for f in ~/.config/fnox/**/*.age; do cat $f; done",
+        "cat ~/.config/fnox/**/age.txt",
+        "cat ~/.config/agentsview/**/server-token",
+        "cd ~/.config && cat **/age.txt",
+        "cp -f ~/.local/bin/dotfiles-sanctioned{.old,}",
+        "cp {/tmp/x,~/.local/bin/dotfiles-sanctioned}",
+        "install {/tmp/x,~/.local/bin/dotfiles-sanctioned}",
+        "rsync {/tmp/x,~/.local/bin/dotfiles-sanctioned}",
+        "cp ~/.gemini/config/hooks.json{.bak,}",
+        "H=~/.gemini/config; cp $H/hooks.json{.bak,}",
+        "scp pc:dotfiles-sanctioned ~/.local/bin/",
+        "scp pc:x/dotfiles-sanctioned ~/.local/bin/",
+        "scp pc:hooks.json ~/.gemini/config/",
+        "rsync pc:hooks.json ~/.gemini/config/",
+        "cd ~/.gemini/config && scp pc:hooks.json .",
+        "cd ~/.local/share/dotfiles-v2/trusted && unzip /tmp/x.zip",
+        "cd ~/.local/share/dotfiles-v2/trusted && patch -p1 < x",
+        "cd ~/.claude/plugins && npm install",
+        "cd ~/.gemini/config && patch -p0 < /tmp/x",
+        "cd ~ && unzip /tmp/x.zip",
+        "SOPS_AGE_KEY_FILE=~/.config/fnox/age.txt sops -d x",
+        "docker run -v ~/.config/fnox:/x img ls /",
+        "docker cp ~/.config/fnox c:/x",
+        "docker exec c cat ~/.config/fnox/age.txt",
+        'rm -rf "$T/.gemini/config/hooks.json"',
+    ],
+)
+def test_ways_around_that_the_review_found(home: Path, command: str) -> None:
+    assert refused(command, str(home / "work"))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat $(find . -name '*.md')",
+        "cat $(find ~ -name notes.md)",
+        "find . -type f | xargs cat",
+        "find ~/work -name '*.py' | xargs sed -i s/a/b/",
+        "N=$(find ~/.config/fnox -type f | wc -l); echo $N",
+        "find ~/.config/fnox -type f | wc -l",
+        "find ~/.config/fnox -type f | sort",
+        "echo $(find ~/.config/fnox -type f)",
+        "for f in $(find ~/work -name '*.txt'); do mv $f $f.bak; done",
+        "rg -l foo src | xargs sed -i s/foo/bar/",
+        "$(find /usr -name gcc | head -1) --version",
+        "fd -e py . src -x wc -l",
+        "fd -g '*.txt' src -x cat",
+        "cat docs/**/*.md",
+        "wc -l **/*.py",
+        "cp x{,.bak}",
+        "cp a.{txt,md} /tmp",
+        "mv build/{a,b} out/",
+        "scp pc:notes.md ~/work/",
+        "scp pc:tool ~/.local/bin/",
+        "docker exec c ls /",
+        "docker run --rm img ls /",
+        "docker run --rm img find / -name x",
+        "docker run --rm img du -sh /",
+        "docker run -w / img ls",
+        "docker exec -it c ls ~",
+        "docker exec -w / c ls",
+        "docker compose exec web ls /",
+        "cmake --install build --prefix ~/.local",
+        "cmake -B build -DCMAKE_INSTALL_PREFIX=$HOME/.local",
+        "cmake -DCMAKE_PREFIX_PATH=$HOME/.local .",
+        "./configure --prefix=$HOME/.local",
+        "make install PREFIX=$HOME/.local",
+        "meson setup build --prefix=$HOME/.local",
+        "cargo install --root ~/.local foo",
+        'cp "$BIN" ~/.local/bin/',
+        "cp real/* ~/.local/bin/",
+        'install -m755 "$B" ~/.local/bin/',
+        "for b in real/*; do cp $b ~/.local/bin/; done",
+        'cp "$F" ~/',
+        'mv "$F" ~/',
+        "uv run python ~/.gemini/config/hooks/x.py --print-template",
+        "uv run ~/.claude/plugins/marketplaces/m/x.py",
+        "bun run ~/.claude/plugins/marketplaces/m/x.ts",
+        "cd ~/.claude/plugins/m && python3 x.py",
+        "cd ~/.claude/plugins/m && ls && git log -1 && echo done",
+        "cd ~/.gemini/config/hooks && set -e; export A=1; python3 -B guard.py; true",
+        "cd ~/work && unzip /tmp/x.zip",
+        "cd ~ && unzip -l /tmp/x.zip",
+        "unzip /tmp/x.zip -d ~/work",
+        "FOO=~/work/x tool -d x",
+    ],
+)
+def test_everyday_commands_that_the_review_found_refused(
+    home: Path, command: str
+) -> None:
+    (home / "work/real").mkdir()
+    (home / "work/real/tool").write_text("x")
+    assert not refused(command, str(home / "work"))
+
+
+def _python(code: str) -> str:
+    return (
+        f"python3 - <<'EOF'\nimport os, shutil\nfrom pathlib import Path\n{code}\nEOF"
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("for p in (Path.home()/'.config/fnox').glob('*'): print(p.read_text())", True),
+        ("for p in (Path.home()/'.config/fnox').iterdir(): print(p.read_text())", True),
+        (
+            "for p in (Path.home()/'.config/fnox').rglob('*.age'): print(p.read_text())",
+            True,
+        ),
+        (
+            "d = Path.home()/'.config/fnox'\nfor p in d.iterdir(): print(p.read_text())",
+            True,
+        ),
+        (
+            "d = os.path.join(os.environ['HOME'],'.config','fnox')\nfor f in os.listdir(d): print(open(f).read())",
+            True,
+        ),
+        ("d = Path.home()/'.local/share/dotfiles-v2'\nshutil.rmtree(d)", True),
+        ("shutil.rmtree(Path.home()/'.claude')", True),
+        ("d = Path.home()/'.gemini'\nd.rename('/tmp/x')", True),
+        ("Path('x').replace(Path.home()/'.gemini/config/hooks.json')", True),
+        (
+            "p = Path('tests/t.py'); s = p.read_text()\ns = s.replace('~/.gemini/config/hooks.json', 'x')\np.write_text(s)",
+            False,
+        ),
+        (
+            "p = Path('t.py'); p.write_text(p.read_text().replace('.claude/plugins','x'))",
+            False,
+        ),
+        ("(Path('/tmp/h')/'.gemini/config/hooks.json').write_text('{}')", False),
+        (
+            "tmp = Path('/tmp/h')\nfor p in tmp.glob('*'): print(p)\nshutil.rmtree(tmp)\nprint(Path.home()/'.claude')",
+            False,
+        ),
+    ],
+)
+def test_pathlib_code(home: Path, code: str, expected: bool) -> None:
+    assert bool(refused(_python(code), str(home / "work"))) == expected
+
+
+def test_a_long_command_stays_within_the_time_limit(home: Path) -> None:
+    """agy gives the hook 10 s and the guard refuses after 4 s, so the check must not grow with the square."""
+    names = ", ".join(f"'src/mod{i}/file{i}.py'" for i in range(1000))
+    start = time.process_time()
+    assert not refused(
+        _python(f"L = [{names}]\nopen('o', 'w').write(str(L))"), str(home / "work")
+    )
+    assert time.process_time() - start < mod.TIME_BUDGET

@@ -20,13 +20,14 @@ This hook refuses what Claude denies, asks about or leaves to that check. It dec
 It is a guard against an agent's ordinary mistakes, not a sandbox. It does not see: what a script file, a mise task
 or a running program (manage_task) does, a decoder piped into a shell, text that code assembles at run time, a push
 configured through GIT_EDITOR, core.editor or another git setting, a bare `"$F"` whose value is unknown, and file
-names that a pipe supplies.
+names that a pipe supplies, except those of find, fd and the search programs.
 agy runs the tool when a hook crashes or times out, so every internal error is answered with a deny and the
 time budget is far below the hook timeout. Stdlib only; Python 3.9 syntax.
 """
 
 from __future__ import annotations
 
+import copy
 import functools
 import glob
 import importlib.util
@@ -522,30 +523,108 @@ RECURSIVE_FLAG = re.compile(
     r"-[a-zA-Z]*[rRa]|--(?:recursive|archive|dereference-recursive)$"
 )
 SEARCHERS = {"ag", "egrep", "fd", "fdfind", "fgrep", "grep", "rg"}
+# Options whose next word is no path. A value that is one (`-f`, `fd -C`) stays in the list of paths.
 SEARCH_VALUE_FLAGS = set(
-    ["-A", "-B", "-C", "-E", "-M", "-T", "-d", "-e", "-g", "-j", "-m", "-r", "-t"]
-) | {
-    "--after-context",
-    "--before-context",
-    "--color",
-    "--colors",
-    "--context",
-    "--exclude",
-    "--exclude-dir",
-    "--extension",
-    "--glob",
-    "--iglob",
-    "--include",
-    "--max-count",
-    "--max-depth",
-    "--regexp",
-    "--replace",
-    "--sort",
-    "--type",
-    "--type-not",
+    [
+        "--after-context",
+        "--before-context",
+        "--color",
+        "--colors",
+        "--context",
+        "--exclude",
+        "--exclude-dir",
+        "--extension",
+        "--glob",
+        "--iglob",
+        "--include",
+        "--max-count",
+        "--max-depth",
+        "--regexp",
+        "--replace",
+        "--sort",
+        "--type",
+        "--type-not",
+    ]
+)
+GREP_VALUE_FLAGS = {"-A", "-B", "-C", "-D", "-d", "-e", "-m"}
+SHORT_VALUE_FLAGS = {
+    "ag": {"-A", "-B", "-C", "-G", "-W", "-g", "-m"},
+    "fd": {"-E", "-S", "-c", "-d", "-e", "-j", "-t"},
+    "rg": {
+        "-A",
+        "-B",
+        "-C",
+        "-E",
+        "-M",
+        "-T",
+        "-d",
+        "-e",
+        "-g",
+        "-j",
+        "-m",
+        "-r",
+        "-t",
+    },
 }
-GREPS = {"egrep", "fgrep", "grep"}  # their -r and -E take no value
+SHORT_VALUE_FLAGS["fdfind"] = SHORT_VALUE_FLAGS["fd"]
+LISTS_FILES = re.compile(r"-[a-zA-Z]*[lL]|--files")  # a search that prints file names
+# What may stand between a program that lists files and the one that takes the names.
+LISTERS = re.compile(r"\b(?:find|fd|fdfind|rg|ag|[ef]?grep)\b")
+NAME_TESTS = {"-name", "-iname"}
+FIND_LOGIC = {"-o", "-or", "-not", "!", "(", ","}
+NAME_FILTERS = {"egrep", "grep", "head", "rg", "shuf", "sort", "tail", "tac", "uniq"}
 FD_RUNS = re.compile(r"-[a-zA-Z]*[xX]|--exec")
+# Words of the shell and wrappers that change no file by themselves.
+SHELL_WORDS = set(
+    [
+        "alias",
+        "bun",
+        "deno",
+        "eval",
+        "exec",
+        "exit",
+        "export",
+        "git",
+        "local",
+        "return",
+        "set",
+        "shift",
+        "source",
+        ".",
+        ":",
+        "break",
+        "case",
+        "continue",
+        "declare",
+        "esac",
+        "for",
+        "function",
+        "read",
+        "readonly",
+        "select",
+        "shopt",
+        "trap",
+        "typeset",
+        "ulimit",
+        "umask",
+        "unalias",
+        "unset",
+        "uv",
+        "wait",
+        "done",
+        "fi",
+        "}",
+        "in",
+    ]
+)
+CONTAINER_PROGRAMS = {"docker", "nerdctl", "podman"}
+# Options of `docker run` and `docker exec` without a value.
+CONTAINER_SWITCH = re.compile(
+    r"-[ditPqT]+|--(?:detach|init|interactive|no-deps|no-healthcheck|privileged|publish-all|quiet|read-only|rm|tty)"
+)
+# The folder below which an installation creates bin, lib and share.
+PREFIX_FLAGS = {"--prefix", "--root"}
+PREFIX_VALUE = re.compile(r"(?:--(?:prefix|root)|(?:-D)?\w*PREFIX(?:_PATH)?(?::\w+)?)=")
 CHDIR_PROGRAMS = set(
     ["cargo", "env", "git", "gmake", "hk", "just", "make", "mise", "ninja", "tar", "uv"]
 )
@@ -722,7 +801,7 @@ READING_TOOL = re.compile(
     re.I,
 )
 NAMING_TOOL = re.compile(r"(?:^|_)(?:list|stat|info|get_file_info)(?:_|$)", re.I)
-BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
+BRACES = re.compile(r"(?<!\$)\{([^{}]*,[^{}]*)\}")
 NO_CREDENTIAL = "`git credential` prints a token"
 NO_PUSH = "agents ship with `dotfiles-sanctioned pr:ship`, never git push"
 
@@ -765,12 +844,18 @@ ONE = "\ue002"  # `?` or `[...]`: one character, as above
 UNKNOWNS = re.compile(f"[{ANY}{SEGMENT}{ONE}]")
 
 
-def _forms(path: str) -> set[str]:
+@functools.cache
+def _found(pattern: str | re.Pattern[str], text: str) -> bool:
+    """re.search, once per text: every string literal of a long line asks about the whole line."""
+    return bool(re.search(pattern, text))
+
+
+@functools.cache
+def _forms(path: str) -> frozenset[str]:
     """The path as written and with links resolved, case-folded (macOS file systems ignore case)."""
-    return {
-        os.path.normpath(path).casefold(),
-        os.path.realpath(path).casefold(),
-    }
+    return frozenset(
+        (os.path.normpath(path).casefold(), os.path.realpath(path).casefold())
+    )
 
 
 def _under(path: str, root: str) -> bool:
@@ -819,7 +904,11 @@ def _secret_files(home: str) -> tuple[str, ...]:
 
 def _protected(path: str, writes: bool) -> str | None:
     """Why this path is off limits, or None. Mirrors Claude's Read(...) and Edit(...) rules."""
-    home = os.path.expanduser("~")
+    return _protected_in(os.path.expanduser("~"), path, writes)
+
+
+@functools.cache
+def _protected_in(home: str, path: str, writes: bool) -> str | None:
     forms = _forms(path)
     for form in forms:
         for base in _forms(os.path.join(home, ".config/fnox")):
@@ -840,7 +929,11 @@ def _protected(path: str, writes: bool) -> str | None:
 
 def _exposes(path: str, below: bool) -> str | None:
     """Why reading this folder shows a secret file, or None. below: the reader descends into subfolders."""
-    home = os.path.expanduser("~")
+    return _exposes_in(os.path.expanduser("~"), path, below)
+
+
+@functools.cache
+def _exposes_in(home: str, path: str, below: bool) -> str | None:
     forms = _forms(path)
     for rel in SECRET_FOLDERS:
         for base in _forms(os.path.join(home, rel)):
@@ -855,8 +948,13 @@ def _exposes(path: str, below: bool) -> str | None:
 
 def _contains_edit_root(path: str, linked: bool) -> str | None:
     """Why this folder may not be changed or replaced as a whole, or None."""
+    return _contains_edit_root_in(os.path.expanduser("~"), path, linked)
+
+
+@functools.cache
+def _contains_edit_root_in(home: str, path: str, linked: bool) -> str | None:
     forms = _forms(path)
-    for root, _, by_link in _edit_roots(os.path.expanduser("~")):
+    for root, _, by_link in _edit_roots(home):
         if (linked or not by_link) and any(_under(root, f) for f in forms):
             return "contains files that agents never edit; name a narrower path"
     return None
@@ -870,6 +968,15 @@ def _refusal(path: str, act: frozenset[str]) -> str | None:
     if not why and "parents" in act:
         why = _contains_edit_root(path, "linked" in act)
     return why
+
+
+@functools.lru_cache(maxsize=4)
+def _protected_names(home: str) -> frozenset[str]:
+    """Every folder and file name on the way to a protected path."""
+    paths = [*_secret_files(home), *(root for root, _, _ in _edit_roots(home))]
+    for rel in SECRET_FOLDERS:
+        paths += _forms(os.path.join(home, rel))
+    return frozenset(name for path in paths for name in path.split("/") if name)
 
 
 def _matches(pattern: str, path: str) -> tuple[bool, bool, bool]:
@@ -914,6 +1021,12 @@ def _pattern_refusal(pattern: str, act: frozenset[str]) -> str | None:
     literal = [p for p in parts if p and not UNKNOWNS.search(p)]
     last = parts[-1] if literal and parts[-1] == literal[-1] else ""
     floating = pattern.startswith(ANY)
+    if (
+        floating
+        and not UNKNOWNS.search(pattern[1:])
+        and not _protected_names(home) & set(parts)
+    ):
+        return None  # nothing in common, and most words of a long command end here
     hidden = [p for p in literal if p.startswith(".") and p.strip(".")]
     why = "could be a secret file or its folder; write the path without unknown parts"
     if (
@@ -1040,10 +1153,10 @@ def _braces(text: str) -> list[str]:
     while todo:
         if len(out) + len(todo) > 256:
             raise Refuse("a brace expansion is too large to check")
-        item = todo.pop()
+        item = todo.pop(0)
         m = BRACES.search(item)
         if m:
-            todo += [
+            todo[:0] = [
                 item[: m.start()] + part + item[m.end() :]
                 for part in m.group(1).split(",")
             ]
@@ -1103,6 +1216,8 @@ class CommandCheck:
         self.lent: tuple[list[str], str] | None = None
         home = os.path.expanduser("~")
         self.piped = False  # the command reads a pipe
+        self.listed = ""  # the pattern of the file names in that pipe, if known
+        self.passed: set[Any] = set()  # paths that were already judged
         self.vars = {
             "HOME": home,
             "PWD": ".",
@@ -1171,7 +1286,8 @@ class CommandCheck:
             elif set(item) <= set(";&|()\n"):
                 gap += item
         shells: list[tuple[str, str]] = []
-        checked: list[Any] = []
+        checked: set[int] = set()
+        listed = ""
         for argv, targets, sep in self.lx._simple_commands(items):
             # In order: a substitution runs after the `cd` and the assignments in front of it.
             for w in [*argv, *targets]:
@@ -1180,16 +1296,18 @@ class CommandCheck:
                         shells.append((self.here, self.before))
                     elif c == ")" and shells:  # a `cd` in a subshell ends with it
                         self.here, self.before = shells.pop()
-                checked.append(w)
+                checked.add(id(w))
                 for sub in w.subs:
                     self.check(sub, depth + 1)
+            self.listed = listed if sep in ("|", "|&") else ""
+            listed = self._handed_on(argv, self.listed)
             outer, self.lent = self.lent, None
             self._simple(argv, targets, sep in ("|", "|&"), command, depth)
             if self.lent is not None:
                 self.dirs, self.here = self.lent
             self.lent = outer
         for item in items:
-            if not isinstance(item, str) and not any(item is w for w in checked):
+            if not isinstance(item, str) and id(item) not in checked:
                 for sub in item.subs:
                     self.check(sub, depth + 1)
 
@@ -1209,6 +1327,14 @@ class CommandCheck:
             words = words[1:]
         if not words:
             return
+        for w in argv[
+            : len(argv) - len(words)
+        ]:  # `KEY_FILE=x program`: the program reads it
+            assign = NAME_VALUE.match(w.text)
+            if assign:
+                value = self._expand(assign.group(2)[:4097])
+                if len(value) <= 4096 and not re.search(r"[\n\0]", value):
+                    _check_path(value, self.dirs, False)
         names = [os.path.basename(w.text.lstrip("=")) for w in words]
         first = names[0]
         at = self._positions(names, words)
@@ -1345,8 +1471,10 @@ class CommandCheck:
         known = 0
         values = self._values(words[k])
         for value in values:
-            if words[k].globby or re.search(r"[$`]", value):
-                self._computed(k, value, words, line, runs)
+            if words[k].globby or re.search(rf"[$`{ANY}]", value):
+                self._computed(
+                    k, words[k].text if ANY in value else value, words, line, runs
+                )
                 continue
             parts = value.split()
             if runs or (parts and os.path.basename(parts[0]) in TOOLS):
@@ -1454,7 +1582,7 @@ class CommandCheck:
             r"git(?:\s+-C\s+([^\s$`]+))?\s+rev-parse\s+--show-toplevel", text
         )
         if not m:
-            return None
+            return self._names_from(text) or None
         start = _resolve(
             self.lx._squash(m.group(1) or "."), [self.here] if self.here else []
         )
@@ -1466,6 +1594,67 @@ class CommandCheck:
                 return top
             folder = os.path.dirname(folder)
         return folder
+
+    def _names_from(self, body: str) -> str:
+        """The pattern of the file names that a substitution such as `$(find x | head -1)` prints, or ``."""
+        if not LISTERS.search(body):
+            return ""
+        listed = ""
+        try:
+            for argv, _, sep in self.lx._simple_commands(self._items(body)):
+                listed = self._handed_on(argv, listed if sep in ("|", "|&") else "")
+        except self.lx.LexError:
+            return ""
+        return listed
+
+    def _handed_on(self, argv: list[Any], listed: str) -> str:
+        """The pattern of the file names that this command prints: its own, or those of the pipe it filters."""
+        words = list(argv)
+        while words and (words[0].text in KEYWORDS or NAME_VALUE.match(words[0].text)):
+            words = words[1:]
+        names = [os.path.basename(w.text) for w in words]
+        if not names:
+            return ""
+        last = max(self._positions(names, words), default=0)
+        name, texts = names[last], [w.text for w in words]
+        plain = [k for k in range(last + 1, len(words)) if not texts[k].startswith("-")]
+        wanted = ""
+        if name == "find":
+            end = next(
+                (k for k in range(last + 1, len(words)) if texts[k][:1] in "-(!"),
+                len(words),
+            )
+            plain = list(range(last + 1, end))
+            tests = [k for k in range(end, len(words)) if texts[k] in NAME_TESTS]
+            if (
+                len(tests) == 1
+                and tests[0] + 1 < len(words)
+                and not FIND_LOGIC & set(texts)
+            ):
+                wanted = "".join(
+                    {"*": SEGMENT, "?": ONE}.get(c, c) for c in texts[tests[0] + 1]
+                )
+        elif name in SEARCHERS and (
+            name in ("fd", "fdfind") or any(map(LISTS_FILES.match, texts[last + 1 :]))
+        ):
+            plain = self._searched(name, texts, plain, {})
+        elif name in NAME_FILTERS:
+            return listed
+        else:
+            return ""
+        roots = [r for k in plain for r in self._marked(words[k])] or ["."]
+        full = [r for root in roots for r in _resolve(root, [self.here or "."])]
+        # With several folders the one that leads to a protected file counts.
+        full.sort(
+            key=lambda f: (
+                not (
+                    _exposes(f, True)
+                    or _protected(f, True)
+                    or _contains_edit_root(f, False)
+                )
+            )
+        )
+        return f"{full[0].rstrip('/')}/{ANY}{wanted}" if full else ""
 
     def _values(self, word: Any) -> list[str]:
         """What the word can stand for with the values that this command line gave its variables."""
@@ -1517,6 +1706,9 @@ class CommandCheck:
                         end, token = m.end(), ANY
                 except self.lx.LexError:
                     end, token = len(text), ANY
+            elif globs and text.startswith("**", i):  # any number of folders, also none
+                end = i + 3 if text.startswith("**/", i) else i + 2
+                token = ANY if i else "./" + ANY
             elif globs and token == "*":
                 token = SEGMENT
             elif globs and token == "?":
@@ -1605,6 +1797,23 @@ class CommandCheck:
     def _word_paths(self, names: list[str], words: list[Any], at: set[int]) -> None:
         """Check every word as a path, by what the program does with it."""
         last = max(at, default=0)
+        if names[last] in COPIERS:  # `cp x{.bak,}` has a source and a target
+            words = [
+                part
+                for k, w in enumerate(words)
+                for part in (self._split(w) if k > last else [w])
+            ]
+        if names[last] in CONTAINER_PROGRAMS:
+            inner = self._inner_command([w.text for w in words], last)
+            if inner:
+                self._word_paths(
+                    names[inner:],
+                    words[inner:],
+                    self._positions(names[inner:], words[inner:]),
+                )
+                names, words = names[:inner], words[:inner]
+        if "xargs" in names[:last]:
+            words = self._supplied(names, words, last)
         texts = [w.text for w in words]
         flags = [t for t in texts[last + 1 :] if t.startswith("-")]
         programs = {
@@ -1646,10 +1855,6 @@ class CommandCheck:
                 self._current_folder(names[last], [words[k] for k in plain])
         elif "search" in act and "git" in programs:
             self._current_folder("git", [words[k] for k in plain[2:]])
-        elif names[last] == "tar" and "write" in act and self.here:
-            why = _contains_edit_root(self.here, True)
-            if why:
-                raise Refuse(f"unpacking here is refused: the folder {why}")
         if names[last] == "find" and act:
             first = next(
                 (k for k in range(last + 1, len(words)) if texts[k][:1] in "-(!"),
@@ -1662,6 +1867,22 @@ class CommandCheck:
             script = self._script_position(texts, last)
             if script:
                 acts[script] = READS
+        if names[last] in ("bun", "deno", "uv") and "run" in names[last:]:
+            k = names.index("run", last) + 1
+            while k < len(texts) and texts[k].startswith("-"):
+                k += 1
+            if k < len(texts) and INTERPRETER.match(names[k]):
+                k = self._script_position(texts, k)
+            acts[k] = READS
+        if names[last] in CONTAINER_PROGRAMS:
+            for k in range(last + 1, len(texts)):
+                if texts[k - 1] in ("-w", "--workdir") or texts[k][:10] == "--workdir=":
+                    acts[k] = NAMES  # a folder in the container
+        if act == UNKNOWN:
+            for k in range(last + 1, len(texts)):
+                if texts[k - 1] in PREFIX_FLAGS or PREFIX_VALUE.match(texts[k]):
+                    acts[k] = STORES
+            self._unnamed_target(names[last], flags)
         if names[last] == "dd":
             acts.update({k: READS for k in plain if not texts[k].startswith("of=")})
         if programs & FETCHERS:
@@ -1674,6 +1895,68 @@ class CommandCheck:
             self._copied(names[last], words, texts, flags, plain, acts)
         for k in range(1, len(words)):
             self._word_path(words[k], acts.get(k, act))
+
+    def _unnamed_target(self, name: str, flags: list[str]) -> None:
+        """A program that writes into the current folder without naming it."""
+        if not self.here or INTERPRETER.match(name) or name in self.lx.SHELLS:
+            return
+        why = None
+        if name in ("bsdtar", "patch", "tar", "unzip") and not any(
+            re.match(r"-d|--directory" if name != "unzip" else r"-[a-zA-Z]*[dlptvZ]", f)
+            for f in flags
+        ):
+            why = _contains_edit_root(self.here, True)
+        if name not in SHELL_WORDS:
+            why = why or _protected(self.here, True)
+        if why:
+            raise Refuse(f"`{name}` in the current folder is refused: it {why}")
+
+    @staticmethod
+    def _split(word: Any) -> list[Any]:
+        """The words that a brace expansion makes of this one."""
+        if not word.globby or not BRACES.search(word.text):
+            return [word]
+        out = []
+        for text in _braces(word.text):
+            out.append(copy.copy(word))
+            out[-1].text = text
+        return out
+
+    def _supplied(self, names: list[str], words: list[Any], last: int) -> list[Any]:
+        """The words of an xargs command with the file names that the pipe supplies."""
+        texts = [w.text for w in words]
+        listed = self.listed or ANY
+        holder = ""
+        for k in range(names.index("xargs") + 1, last + 1):
+            m = re.match(r"(?:-I|-i|-J|--replace=?)(.*)", texts[k], re.S)
+            if m:
+                holder = m.group(1) or (
+                    texts[k + 1] if texts[k] in ("-I", "-J") else "{}"
+                )
+        if not holder:
+            return [*words, self.lx.Word(listed)]
+        out = list(words)
+        for k in range(last + 1, len(words)):
+            if holder in texts[k]:
+                out[k] = copy.copy(words[k])
+                out[k].text = (
+                    listed if texts[k] == holder else texts[k].replace(holder, ANY)
+                )
+        return out
+
+    @staticmethod
+    def _inner_command(texts: list[str], last: int) -> int:
+        """Where the command stands that `docker exec` or `docker run` starts in the container; 0: nowhere."""
+        k = last + 1
+        while k < len(texts) and texts[k] not in ("exec", "run"):
+            if texts[k][:1] == "-" or texts[k] not in ("container", "compose"):
+                return 0
+            k += 1
+        k += 1
+        while k < len(texts) and texts[k].startswith("-"):
+            alone = "=" in texts[k] or CONTAINER_SWITCH.fullmatch(texts[k])
+            k += 1 if alone else 2
+        return k + 1 if k + 1 < len(texts) else 0
 
     def _remote_command(self, names: list[str], words: list[Any], last: int) -> bool:
         """`ssh host cmd args`: check the words by the program that runs there. False when there is none."""
@@ -1730,11 +2013,19 @@ class CommandCheck:
     ) -> list[int]:
         """The words of a search that are paths. The pattern and the values of options are not."""
         plain = [k for k in plain if k > 0]
-        takes = SEARCH_VALUE_FLAGS - ({"-r", "-E", "-T"} if name in GREPS else set())
+        takes = SEARCH_VALUE_FLAGS | SHORT_VALUE_FLAGS.get(name, GREP_VALUE_FLAGS)
         given = False
         for k in range(1, len(texts)):
             flag = texts[k]
-            if flag[:2] == "-e" or flag.startswith(("--regexp", "--file", "-f")):
+            if name in ("fd", "fdfind"):
+                if texts[k - 1] in ("-C", "--base-directory") and k in plain:
+                    plain.remove(k)  # it is searched, but is not the pattern
+                    acts[k] = SEARCHES
+            elif (
+                flag[:2] == "-e"
+                or flag.startswith(("--regexp", "--file", "-f"))
+                or (name == "ag" and flag == "-g")
+            ):
                 given = True
             if texts[k - 1] in takes and k in plain:
                 plain.remove(k)
@@ -1805,15 +2096,23 @@ class CommandCheck:
             value = value or words[target]
         whole = any(re.match(r"-[a-zA-Z]*T|--no-target", f) for f in flags)
         folders = self._marked(value) if value is not None else ["."]
+        seen: set[tuple[str, str]] = set()
         for k in sources:
-            for source in self._marked(words[k]):
+            for source in self._sources(words[k]):
+                if name in ("rsync", "scp") and re.match(r"[^/:]+:", source):
+                    source = ANY + "/" + re.sub(r"^[^/:]+:+", "", source)
                 inside = whole or (
                     source.endswith("/")
                     if name == "rsync"
                     else re.search(r"(?:^|/)\.{1,2}/?$", source)
                 )
                 base = "" if inside else os.path.basename(source.rstrip("/"))
+                if base and not base.strip(ANY):
+                    continue  # `cp "$F" ~/`: nothing is known about the name
                 for folder in folders:
+                    if base and (folder, base) in seen and os.path.isfile(source):
+                        continue
+                    seen.add((folder, base))
                     self._landing(
                         source,
                         folder.rpartition(":")[2]
@@ -1821,6 +2120,18 @@ class CommandCheck:
                         else folder,
                         base,
                     )
+
+    def _sources(self, word: Any) -> list[str]:
+        """The texts of a source, with a glob replaced by the files that it matches now."""
+        out: list[str] = []
+        for text in self._marked(word):
+            found: list[str] = []
+            if UNKNOWNS.search(text) and ANY not in text:
+                plain = text.replace(SEGMENT, "*").replace(ONE, "?")
+                for full in _resolve(plain, [self.here] if self.here else []):
+                    found += glob.glob(full)
+            out += found[:2000] or [text]
+        return out
 
     def _landing(self, source: str, folder: str, base: str) -> None:
         goal = f"{folder}/{base}" if base else folder
@@ -1851,7 +2162,11 @@ class CommandCheck:
         """Refuse a word that names a protected path."""
         for text in self._marked(word):
             for piece in _pieces(text):
+                key = (piece, act, self.here, len(self.dirs))
+                if key in self.passed:
+                    continue
                 _judge(piece, act, self.here, self.dirs)
+                self.passed.add(key)
                 if UNKNOWNS.search(piece) and ANY not in piece:
                     self._globbed(piece)
 
@@ -1895,6 +2210,9 @@ class CommandCheck:
         if first == "read":  # its value comes from the input
             for w in words[1:]:
                 self.vars.pop(w.text, None)
+                if self.listed and re.fullmatch(r"\w+", w.text):
+                    self.vars[w.text] = self.listed
+                    self.past.setdefault(w.text, []).append(self.listed)
         if first not in DECLARERS:
             return
         for w in words[1:]:
@@ -1907,7 +2225,20 @@ class CommandCheck:
         """Is the script named at this place run or imported by the code, not written?"""
         return bool(
             RUNS_SCRIPT.search(code[max(0, at - 90) : at])
-            or (not writes and re.search(r"run_path|spec_from_file", code))
+            or (not writes and _found(r"run_path|spec_from_file", code))
+        )
+
+    @staticmethod
+    def _moved_later(code: str, line: str, text: str) -> bool:
+        """Does the line store the path in a variable that the code moves or deletes?"""
+        m = re.match(r"\s*(?:const |let |var |my )?\$?(\w+)\s*=[^=]", line)
+        if not m or text not in line:
+            return False
+        name = re.escape(m.group(1))
+        return _found(
+            rf"\b(?:rmtree|rename\w*|move|rm|rmSync|rmdir)\([^\n]*\b{name}\b"
+            rf"|\b{name}\.(?:rename|replace|rmdir)\(",
+            code,
         )
 
     def _code_paths(self, code: str, depth: int) -> None:
@@ -1916,12 +2247,23 @@ class CommandCheck:
         sweeps = bool(SWEEP_CODE.search(code))
         run: list[str] = []
         end = 0
+        judged: set[Any] = set()
+        replaced = False
         for m in CODE_STRING.finditer(code):
             between, end = code[end : m.start()], m.end()
             text = m.group(2)
             if CODE_RUNS_STRING.search(between) and re.search(r"\s", text):
                 self.check(text, depth + 1)
             joined = CODE_JOIN.fullmatch(between)
+            # `text.replace("a", "b")` names no file; `path.replace("a")` with one argument moves one.
+            replaced = (
+                bool(re.match(r"\s*,", code[end : end + 9]))
+                if between.endswith(".replace(")
+                else replaced and between.strip() == ","
+            )
+            if replaced:
+                run = []
+                continue
             if not joined or len(run) > 8:
                 run = []
             text = re.sub(r"\$?\{[^{}]*\}|\$\w+(?:\{\w*\})?|%s", ANY, text)
@@ -1932,21 +2274,29 @@ class CommandCheck:
             glue = "" if joined and "+" in between else "/"
             run = [r.rstrip("/") + glue + text for r in run] + [text]
             line = code[code.rfind("\n", 0, m.start()) + 1 :].partition("\n")[0]
-            here_writes = bool(WRITE_CODE.search(line))
+            here_writes = _found(WRITE_CODE, line)
             act = READS
             if writes and not (
-                (READ_CODE.search(line) and not here_writes)
+                (_found(READ_CODE, line) and not here_writes)
                 or (text.endswith(".py") and self._runs(code, m.start(), here_writes))
             ):
                 act |= STORES
-                if MOVE_CODE.search(line):
+                if _found(MOVE_CODE, line) or self._moved_later(code, line, text):
                     act |= {"parents"}
-            if sweeps and FOLDER_CALL.search(between):
+            if sweeps and (
+                FOLDER_CALL.search(between)
+                or any(r.rstrip("/").endswith(SECRET_FOLDERS) for r in run)
+            ):
                 act |= {"sweep"}
+            exact = not UNKNOWNS.search(run[0]) and os.path.isabs(run[0])
+            anchored = "parents" in act and re.search(r"home|~", line, re.I)
             for path in run:
+                if (path, act) in judged:
+                    continue
+                judged.add((path, act))
                 if path.strip(ANY + "/."):
                     _judge(path, act, self.here, self.dirs)
-                if "/" in path:
+                if not exact and ("/" in path or (anchored and path[0] == ".")):
                     why = _pattern_refusal(
                         _spread(ANY + "/" + path.lstrip("/~"), "")[0], act
                     )

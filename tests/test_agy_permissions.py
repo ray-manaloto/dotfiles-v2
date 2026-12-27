@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import types
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -66,9 +67,18 @@ def test_render_skips_carved_out_allows_and_lists_inner_wildcard_denies(
     assert r"command(regex:.*\bgh\s+secret.*)" in deny
     assert r"command(regex:.*\bgh\s+api.*git/refs.*\s+-X.*)" in deny
     # The same second layer for agy's own prefixes, but not for ordinary words and reads.
-    assert r"command(regex:.*\bgit\s+push.*)" in deny
-    assert r"command(regex:.*\bfnox\s+get.*)" in deny
-    assert not [r for r in deny if "sudo" in r and "regex:" in r]
+    own = [r[len("command(regex:") : -1] for r in deny if r"|xargs|" in r]
+    assert own
+    for line, denied in (
+        ("echo $(git push x)", True),
+        ("cd x && git push $(cat b)", True),
+        ("A=1 B=$(x) fnox get K", True),
+        ("if sudo doppler run $(x); then", True),
+        ("rg -n 'git push' $(git ls-files docs)", False),
+        ('git commit -m "explain git push" $(x)', False),
+    ):
+        assert any(re.search(r, line) for r in own) == denied, line
+    assert not [r for r in deny if r"\bsudo\s" in r]
     assert not [r for r in deny if r.endswith(r"\bgh\s+-R.*)")]
     # A Claude ask is a deny here, because nobody answers.
     assert "command(claude mcp add)" in deny

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from typing import Any
@@ -56,6 +57,16 @@ def _recovery_or_deny(cmd: str, reason: str) -> int:
 
 # agy runs the tool when the hook itself times out (10 s in hooks.json), so dcg gets clearly less.
 DCG_TIMEOUT = 6
+# The limit for everything, also for reading an input that never ends.
+TIME_BUDGET = 8
+
+
+class OutOfTime(BaseException):
+    pass
+
+
+def _out_of_time(*_: object) -> None:
+    raise OutOfTime
 
 
 def _resolve_dcg_bin() -> str | None:
@@ -156,4 +167,10 @@ def main() -> int:
     return _allow()
 
 
-raise SystemExit(main())
+signal.signal(signal.SIGALRM, _out_of_time)
+signal.alarm(TIME_BUDGET)
+try:
+    code = main()
+except OutOfTime:
+    code = _deny("Blocked by agy-dcg-guard: the check ran out of time")
+raise SystemExit(code)
