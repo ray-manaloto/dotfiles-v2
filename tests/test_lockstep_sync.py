@@ -35,7 +35,7 @@ if [ "$3" = dot ]; then
     [ -e "$FAKE_DIR/dot-apply-noop" ] || rm -f "$FAKE_DIR/dot-status.json"
     exit 0
   fi
-  cat "$FAKE_DIR/dot-status.json" 2>/dev/null || echo '{"files":[],"edits":[]}'
+  cat "$FAKE_DIR/dot-status.json" 2>/dev/null || echo '{"files":[{"target":"~/.a","state":"applied"}],"edits":[]}'
   exit 0
 fi
 task="$4"; shift 4

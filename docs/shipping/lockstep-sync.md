@@ -7,6 +7,10 @@ The lead host is the only owner (#940): inside a guest (`container=docker` or th
 checks use) `trigger` prints one line saying so and marks nothing, starts no runner and prints no sync warnings, `sync:all`
 and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not applicable.
 
+Both the strict Mac check and `pc` host verification require a successful `mise -C ~ dot status --json` with at least
+one managed entry across `files` and `edits`. Each collection present must be a list of entries with a state.
+If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is loaded on the target.
+
 - **What it runs:** per target, concurrently with a buffered log each: `mac` runs `host:trust`, `reviewer_plugins.py sync`, then
   `land-dotfiles --apply --strict` (applies declared dotfiles from the main checkout and fails while any is missing or drifted, or
   when the check cannot run), then `bootstrap:skills` (drops the skill links of a removed tool); `pc` is `pc:sync` (bootstrap, then `tasks/pc/host-verify`: fails while any declared dotfile is missing, differs or has no source, or a locked global tool is not installed; `env:doctor --target pc-host` runs the same check); `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
