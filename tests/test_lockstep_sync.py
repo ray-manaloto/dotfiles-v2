@@ -1141,14 +1141,28 @@ def test_repeat_requires_ci_after_unchecked_success(lk: Env, prior: str) -> None
     assert first["sha"] == sha and prior in first["ci_gate"]
     assert not (lk.fake / "gh_calls").exists()
 
-    assert (
-        lk.run("trigger", "--sha", sha, DOTFILES_LOCKSTEP_REQUIRE_CI="1").returncode
-        == 0
-    )
+    # A watcher retry must not keep the merge gate busy while CI is pending.
+    lk.env.update(DOTFILES_LOCKSTEP_REQUIRE_CI="1", DOTFILES_LOCKSTEP_CI_TIMEOUT="1")
+    for checks, state in enumerate(("running", "cancelled", "unreadable"), 1):
+        (lk.fake / "ci-state").write_text(state)
+        proc = lk.run("trigger", "--sha", sha)
+        assert proc.returncode == 0, proc.stderr
+        lk.idle()
+        assert lk.last() == first
+        assert (lk.fake / "gh_calls").read_text().count("event=push") == checks
+
+    (lk.fake / "ci-state").write_text("red")
+    assert lk.run("trigger", "--sha", sha).returncode == 0
     lk.idle()
     assert lk.last()["status"] == "skipped"
     assert "main CI red" in lk.last()["skipped"]
     assert _syncs(lk) == 1
+
+    (lk.fake / "ci-state").write_text("success")
+    for _ in range(2):
+        assert lk.run("trigger", "--sha", sha).returncode == 0
+        lk.idle()
+        assert _syncs(lk) == 2
 
 
 def test_legacy_success_needs_at_most_one_verified_rollout(lk: Env) -> None:

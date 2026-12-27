@@ -97,7 +97,9 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   `origin/main` and `last.json` and `last-success.json` record the same successful run with no held or explicitly
   selected targets. When CI is required, both the watcher and the runner also require `ci_gate` to record a
   successful push or merge queue run for that commit. A manual, bypassed or missing verdict sends the request
-  through the normal CI gate. The next verified full success covers repeats, including when it carries an export warning.
+  through the CI gate. If only CI proof is missing, the runner checks once. Red CI produces a skipped receipt.
+  Pending, cancelled or unreadable CI leaves the prior rollout intact and releases the merge gate until fallback.
+  The next verified full success covers repeats, including when it carries an export warning.
   A forced request, a pending Mac or pc container recreate, or a failed fetch or sync keeps the
   normal run and CI checks. Newer lands coalesce into one run against the latest `main`. When the checkout has `gate:slot`, only
   the triggered `ctr-mac` target takes a lane, and only for `container:up`. Other targets can finish even

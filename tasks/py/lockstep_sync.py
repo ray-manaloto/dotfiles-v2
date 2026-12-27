@@ -2861,7 +2861,7 @@ def ci_wait(root: Path, ref: str, watch_dirty: bool) -> tuple[str, str, str]:
     """Wait until origin/<ref>'s CI is green. Returns (verdict, sha, detail).
 
     verdict: go (green), superseded (a newer land marked dirty: the caller reruns for the newest sha),
-    or skip (red, or no usable verdict before the timeout; `detail` is the receipt reason).
+    defer (only CI proof is missing for an applied rollout), or skip (red or timeout).
     A cancelled run is treated as superseded by a newer merge: keep waiting on the newest sha.
     """
     poll = float(os.environ.get("DOTFILES_LOCKSTEP_CI_POLL", CI_POLL_S))
@@ -2898,6 +2898,15 @@ def ci_wait(root: Path, ref: str, watch_dirty: bool) -> tuple[str, str, str]:
             return "go", sha, detail
         if state == "red":
             return "skip", sha, f"main CI red at {sha[:12]}: {detail}{stale}"
+        # Do not block merges for hours to recheck CI on an already applied rollout.
+        if (
+            watch_dirty
+            and not fetch_error
+            and _covered_by_last_sync(
+                read_json(claimed_path()) or {}, sha, rollout_only=True
+            )
+        ):
+            return "defer", sha, f"main CI {state} at {sha[:12]}: {detail}"
         if time.monotonic() >= deadline:
             return (
                 "skip",
@@ -3039,6 +3048,11 @@ def run_once(
         verified_sha = sha
         if verdict == "superseded":
             return True  # a newer land is pending: the runner loop gates the newest sha
+        if verdict == "defer":
+            sys.stderr.write(
+                f"sync:all: {detail}. Retry on fallback or run `mise run sync:now`\n"
+            )
+            return False
         if verdict == "skip":
             started = time.time_ns()
             sys.stderr.write(f"sync:all: WARNING skipped: {detail}\n")
@@ -3153,7 +3167,9 @@ def recover_claim() -> None:
         claimed_path().unlink()
 
 
-def _covered_by_last_sync(marker: dict, tip: str) -> bool:
+def _covered_by_last_sync(
+    marker: dict, tip: str, *, rollout_only: bool = False
+) -> bool:
     """Only a repeat land at the same main tip can reuse a completed rollout."""
     if (
         _forced(marker)
@@ -3170,7 +3186,7 @@ def _covered_by_last_sync(marker: dict, tip: str) -> bool:
     ):
         return False
     last = read_json(state / "last.json") or {}
-    require_ci = marker.get("require_ci") != "0"
+    require_ci = not rollout_only and marker.get("require_ci") != "0"
     # A deliberate hold counts for last-success, but a repeat must catch up held targets.
     return (
         last.get("status") == "ok"
