@@ -26,6 +26,14 @@ with the stored reading. Reset times are shown but never compared: on an unused 
 - The doctor check `allowance-watch-job` fails when the job is not loaded, when there was no reading for 12 hours, or while a
   message is waiting. One AI without a reading only warns.
 
+## Resuming Antigravity streams
+
+After a confirmed `is back`, the watcher checks verified `agents:launch` records against live terminals and worktrees.
+It presses only Esc on the matching quota menu and sends `continue` only after seeing the quota warning and an empty prompt.
+Reviewers go first, with 20 seconds between sends. Below 15% on either window or under `gate:slot` pressure,
+the watcher waits for a fresh reading on a later run. On the Mac, preview a return with `mise run allowance:watch --dry-run`.
+An unchanged allowance with no pending return produces no resume actions.
+
 ## Claude's saved resets
 
 Claude Code has no command that lists them without a dialog (anthropics/claude-code#108851), so `env:quota` reports
