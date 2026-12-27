@@ -60,6 +60,8 @@ project_helper_image() {
 
 project_workspace_helper=""
 project_workspace_helper_name=""
+# shellcheck disable=SC2034 # consumed by tasks/container/sync recovery
+project_workspace_helper_was_dead=false
 
 start_project_workspace_helper() {
 	local image="$1" helper_name="${2:-}" ttl="${DOTFILES_WORKSPACE_HELPER_TTL:-1800}" id
@@ -67,6 +69,7 @@ start_project_workspace_helper() {
 	[[ ${ttl} =~ ^[1-9][0-9]*$ ]] || ttl=1800
 	project_workspace_helper=""
 	project_workspace_helper_name=""
+	project_workspace_helper_was_dead=false
 	if [[ -n ${helper_name} ]]; then
 		name_args=(--name "${helper_name}")
 		project_workspace_helper_name="${helper_name}"
@@ -92,6 +95,9 @@ start_project_workspace_helper() {
 stop_project_workspace_helper() {
 	local id="${project_workspace_helper:-}" pending="${project_workspace_helper_name:-}"
 	local err="" inspect_rc=0 stop_err="" stop_rc=0 rm_err="" rm_rc=0
+	local drain_tries="${DOTFILES_WORKSPACE_HELPER_DRAIN_TRIES:-15}"
+	[[ ${drain_tries} =~ ^[1-9][0-9]*$ ]] || drain_tries=15
+	project_workspace_helper_was_dead=false
 	if [[ -z ${id} && -n ${pending} ]]; then
 		# docker run -d failed before returning an immutable ID; check whether the daemon created it.
 		# shellcheck disable=SC2154
@@ -109,11 +115,44 @@ stop_project_workspace_helper() {
 		fi
 	fi
 	[[ -n ${id} ]] || return 0
-	# Stop the helper (ending any lingering exec process in its private PID namespace), then
-	# remove it without --force: non-forced `docker rm` succeeds only when the daemon confirms
-	# the container is stopped and removed.
-	# shellcheck disable=SC2154
-	stop_err="$("${pc_docker[@]}" stop -t 5 "${id}" 2>&1 >/dev/null </dev/null)" || stop_rc=$?
+	# Never SIGKILL an active docker exec (e.g. an in-flight git checkout or fetch after a dropped SSH
+	# connection): `docker stop` ends PID 1 (/bin/sleep under --init) immediately and PID-namespace
+	# teardown would SIGKILL the running exec without running git's SIGTERM lockfile cleanup. Wait
+	# boundedly for active execs to finish; fail closed if any stay active or state is unreadable.
+	local state="" running="" execs="" try
+	for ((try = 0; try < drain_tries; try++)); do
+		inspect_rc=0
+		# shellcheck disable=SC2154
+		state="$("${pc_docker[@]}" container inspect --format '{{.State.Running}}|{{len .ExecIDs}}' "${id}" 2>&1 </dev/null)" || inspect_rc=$?
+		if ((inspect_rc != 0)); then
+			echo "project guest: could not inspect workspace helper ${id}: ${state:-exit ${inspect_rc}}" >&2
+			return 1
+		fi
+		IFS='|' read -r running execs <<<"${state}"
+		if [[ ! ${running} =~ ^(true|false)$ || ! ${execs} =~ ^[0-9]+$ ]]; then
+			echo "project guest: unreadable workspace helper state for ${id}: ${state}" >&2
+			return 1
+		fi
+		if [[ ${running} == false || ${execs} == 0 ]]; then
+			break
+		fi
+		if ((try + 1 < drain_tries)); then
+			sleep 1
+		fi
+	done
+	if [[ ${running} == true && ${execs} != 0 ]]; then
+		echo "project guest: workspace helper ${id} still has ${execs} active exec session(s); refusing to kill in-flight git work" >&2
+		return 1
+	fi
+	if [[ ${running} == false ]]; then
+		# shellcheck disable=SC2034 # consumed by tasks/container/sync recovery
+		project_workspace_helper_was_dead=true
+	else
+		# Stop the idle helper, then remove it without --force: non-forced `docker rm` succeeds
+		# only when the daemon confirms the container is stopped and removed.
+		# shellcheck disable=SC2154
+		stop_err="$("${pc_docker[@]}" stop -t 5 "${id}" 2>&1 >/dev/null </dev/null)" || stop_rc=$?
+	fi
 	rm_err="$("${pc_docker[@]}" rm "${id}" 2>&1 >/dev/null </dev/null)" || rm_rc=$?
 	if ((rm_rc != 0)); then
 		[[ -z ${stop_err} ]] || echo "project guest: workspace helper stop failed (${stop_rc}): ${stop_err}" >&2

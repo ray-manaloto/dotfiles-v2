@@ -170,8 +170,9 @@ and leased checkout at `/project`, starts one git-only helper container (`dotfil
 with Docker's default isolation, a bounded `/bin/sleep` TTL, and only the existing workspace volume
 mounted via `dotfiles-v2.require-existing=true`) so every Git command runs via `docker exec` using
 the image's Git with `core.hooksPath=/dev/null`, pauses the guest while checking and moving its
-workspace volume, stops and removes that helper without `--force` before `unpause` (proving no
-helper process can still change files), then resumes the guest and applies bootstrap. Each step logs
+workspace volume, drains any active exec sessions and stops and removes that helper without
+`--force` before `unpause` (proving no helper process can still change files), then resumes the
+guest and applies bootstrap. Each step logs
 its elapsed seconds (`container:sync: step <name> <N>s`). Schedule this brief pause with the guest's users.
 After bootstrap, sync runs `tasks/lib/project-checkout-ff.sh` inside the guest: `git fetch origin main` (by name, so a branch the remote deleted is never served from a stale tracking ref), then <!-- env-policy: ok the in-guest fast-forward is the sync mechanism, not a rule -->
 `git merge --ff-only <fetched origin/main commit>` only when `/project` is on `main`, has no merge, rebase, cherry-pick,

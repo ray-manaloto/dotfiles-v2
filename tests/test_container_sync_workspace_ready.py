@@ -47,6 +47,7 @@ def test_project_sync_releases_lock_only_after_writes_stop(
         + """
         pc_docker=(docker_stub)
         project_workspace_helper=helper project_workspace_helper_name=
+        project_workspace_helper_was_dead=false
         checkout_started=true fetch_done=true rollback_image=img name=proj-demo
         host=pc guest_id=guest
         project_lock_path=path project_lock_owner=holder

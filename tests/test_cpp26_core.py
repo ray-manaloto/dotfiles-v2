@@ -340,13 +340,13 @@ def test_dotfiles_env_deduplicates_llvm23_and_preserves_order(tmp_path: Path) ->
 
 def test_container_up_launches_guests_only_through_the_shared_flags() -> None:
     up_txt = CONTAINER_UP.read_text(encoding="utf-8")
-    # Preflight, pc launch and mac launch use the library; the two git-only
-    # workspace helpers keep Docker's default isolation.
+    # Preflight, pc launch and mac launch use the library; the three git-only
+    # workspace helper launches keep Docker's default isolation.
     assert up_txt.count('"${guest_flags[@]}"') == 3
     workspace = (REPO_ROOT / "tasks/lib/project-workspace.sh").read_text(
         encoding="utf-8"
     )
-    assert workspace.count("--ipc private") == 2
+    assert workspace.count("--ipc private") == 3
     assert "persistent-mounts.jq" in workspace
     for retired in ("--cap-add", "seccomp_profile", "seccomp.json", "--privileged"):
         assert retired not in up_txt + workspace, retired

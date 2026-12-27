@@ -356,6 +356,7 @@ sync_project() {
 	checkout_started=false
 	project_workspace_helper=""
 	project_workspace_helper_name=""
+	project_workspace_helper_was_dead=false
 	trap finish_project_sync EXIT
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
@@ -501,7 +502,7 @@ sync_project() {
 }
 
 finish_project_sync() {
-	local rc=$? can_resume=true state probe_out
+	local rc=$? can_resume=true state probe_out helper_was_dead=false git_locks=""
 	project_lock_quiesce # recovery below must not be interrupted by the lock monitor
 	# Before checkout starts (and once fetch has finished), the helper has no background writer:
 	# clean up fetch_ref inside it so a pre-checkout failure needs no second container.
@@ -518,6 +519,8 @@ finish_project_sync() {
 			echo "container:sync: could not confirm workspace helper stopped and removed on ${host}; verify it and /workspace before recovery" >&2
 			can_resume=false
 			rc=1
+		else
+			helper_was_dead="${project_workspace_helper_was_dead:-false}"
 		fi
 	fi
 	if [[ ${pause_requested} == true ]]; then
@@ -541,6 +544,18 @@ finish_project_sync() {
 					echo "container:sync: could not restore /workspace; leaving ${guest_id} paused for recovery" >&2
 					can_resume=false
 					rc=1
+				elif [[ ${checkout_started} == true && ${helper_was_dead} == true ]]; then
+					if ! git_locks="$("${pc_docker[@]}" exec -w /workspace "${project_workspace_helper}" /bin/bash -euo pipefail -c 'find /workspace/.git -name "*.lock" -print' </dev/null)"; then
+						echo "container:sync: could not verify /workspace/.git lock files after unexpected helper exit; leaving ${guest_id} paused for recovery" >&2
+						can_resume=false
+						rc=1
+					elif [[ -n ${git_locks} ]]; then
+						echo "container:sync: workspace helper died during checkout leaving git lock file(s) in /workspace/.git (${git_locks//$'\n'/, }); leaving ${guest_id} paused for recovery" >&2
+						can_resume=false
+						rc=1
+					elif [[ -n ${fetch_ref} ]] && project_workspace_git update-ref -d "${fetch_ref}"; then
+						fetch_ref=""
+					fi
 				elif [[ -n ${fetch_ref} ]] && project_workspace_git update-ref -d "${fetch_ref}"; then
 					fetch_ref=""
 				fi

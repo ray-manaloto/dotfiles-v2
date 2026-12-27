@@ -148,6 +148,9 @@ run_workspace_cmd() {
 			if [[ ${FAKE_DROP_SSH_AT:-} == checkout-after-write && ! -f "${FAKE_STATE}/tripped_checkout" ]]; then
 				: >"${FAKE_STATE}/tripped_checkout"
 				(cd "${FAKE_WS}" && "${REAL_GIT}" -c "url.file://${FAKE_ORIGIN}.insteadOf=${REPO_URL}" "${cmd[@]:1}") >/dev/null 2>&1 || true
+				if [[ -n ${CURRENT_HELPER_ID:-} && ${FAKE_EXEC_DRAIN_POLLS:-0} -gt 0 ]]; then
+					printf '%d\n' "${FAKE_EXEC_DRAIN_POLLS}" >"${FAKE_STATE}/containers/${CURRENT_HELPER_ID}.exec_polls"
+				fi
 				trip_ssh_drop
 			fi
 			if [[ ${FAKE_DROP_SSH_AT:-} == checkout-dirty-lock && ! -f "${FAKE_STATE}/tripped_checkout" ]]; then
@@ -160,6 +163,15 @@ run_workspace_cmd() {
 			fi
 			if [[ ${FAKE_KILL_HELPER_AT:-} == during-checkout && ! -f "${FAKE_STATE}/killed_checkout" ]]; then
 				: >"${FAKE_STATE}/killed_checkout"
+				if [[ -n ${CURRENT_HELPER_ID:-} && -f "${FAKE_STATE}/containers/${CURRENT_HELPER_ID}" ]]; then
+					printf 'stopped\n' >"${FAKE_STATE}/containers/${CURRENT_HELPER_ID}"
+				fi
+				echo "Error response from daemon: container ${CURRENT_HELPER_ID:-unknown} is not running" >&2
+				exit 137
+			fi
+			if [[ ${FAKE_KILL_HELPER_AT:-} == during-checkout-with-lock && ! -f "${FAKE_STATE}/killed_checkout" ]]; then
+				: >"${FAKE_STATE}/killed_checkout"
+				: >"${FAKE_WS}/.git/index.lock"
 				if [[ -n ${CURRENT_HELPER_ID:-} && -f "${FAKE_STATE}/containers/${CURRENT_HELPER_ID}" ]]; then
 					printf 'stopped\n' >"${FAKE_STATE}/containers/${CURRENT_HELPER_ID}"
 				fi
@@ -284,6 +296,26 @@ container)
 				exit 95
 				;;
 			esac
+			exit 0
+		fi
+		# Helper running + active exec count inspect.
+		if [[ ${fmt} == '{{.State.Running}}|{{len .ExecIDs}}' ]]; then
+			if [[ ! -f "${FAKE_STATE}/containers/${target}" ]]; then
+				echo "Error: No such container: ${target}" >&2
+				exit 1
+			fi
+			cstate="$(cat "${FAKE_STATE}/containers/${target}")"
+			crunning=false
+			[[ ${cstate} == running ]] && crunning=true
+			exec_count=0
+			if [[ ${crunning} == true && -f "${FAKE_STATE}/containers/${target}.exec_polls" ]]; then
+				rem="$(cat "${FAKE_STATE}/containers/${target}.exec_polls")"
+				if ((rem > 0)); then
+					exec_count=1
+					printf '%d\n' "$((rem - 1))" >"${FAKE_STATE}/containers/${target}.exec_polls"
+				fi
+			fi
+			printf '%s|%s\n' "${crunning}" "${exec_count}"
 			exit 0
 		fi
 		# Pending helper lookup by container name.
@@ -985,6 +1017,62 @@ def test_checkout_failure_rolls_back_and_unpauses(tmp_path: Path) -> None:
     assert rig.surviving_containers() == []
     assert rig.sync_refs() == []
     assert not (rig.state / "force_rm_used").exists()
+
+
+def test_active_exec_drains_cleanly_before_helper_stop(tmp_path: Path) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    res = rig.run_sync(
+        FAKE_DROP_SSH_AT="checkout-after-write",
+        FAKE_SSH_STAYS_DOWN="0",
+        FAKE_EXEC_DRAIN_POLLS="2",
+        DOTFILES_WORKSPACE_HELPER_DRAIN_TRIES="5",
+    )
+    assert res.returncode != 0
+    assert rig.workspace_head() == rig.commit_a
+    assert not rig.guest_paused()
+    assert not rig.lock_retained()
+    assert rig.surviving_containers() == []
+    assert not (rig.state / "force_rm_used").exists()
+    calls = rig.docker_calls()
+    first_stop = next(i for i, c in enumerate(calls) if c.startswith("stop "))
+    drain_inspects = [
+        i
+        for i, c in enumerate(calls[:first_stop])
+        if "{{.State.Running}}|{{len .ExecIDs}}" in c
+    ]
+    assert len(drain_inspects) == 3, calls[: first_stop + 1]
+
+
+def test_active_exec_refuses_stop_when_drain_times_out(tmp_path: Path) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    res = rig.run_sync(
+        FAKE_DROP_SSH_AT="checkout-after-write",
+        FAKE_SSH_STAYS_DOWN="0",
+        FAKE_EXEC_DRAIN_POLLS="10",
+        DOTFILES_WORKSPACE_HELPER_DRAIN_TRIES="2",
+    )
+    assert res.returncode != 0
+    assert rig.guest_paused()
+    assert rig.lock_retained()
+    assert not (rig.state / "force_rm_used").exists()
+    assert "refusing to kill in-flight git work" in res.stderr
+    calls = rig.docker_calls()
+    assert not any(c.startswith(("stop ", "rm ")) for c in calls), calls
+    assert not any(c.startswith(f"unpause {GUEST_ID}") for c in calls), calls
+
+
+def test_helper_killed_during_checkout_with_stale_git_lock_fails_closed(
+    tmp_path: Path,
+) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    res = rig.run_sync(FAKE_KILL_HELPER_AT="during-checkout-with-lock")
+    assert res.returncode != 0
+    assert rig.guest_paused()
+    assert rig.lock_retained()
+    assert rig.surviving_containers() == []
+    assert not (rig.state / "force_rm_used").exists()
+    assert "leaving git lock file(s) in /workspace/.git" in res.stderr
+    assert not any(c.startswith(f"unpause {GUEST_ID}") for c in rig.docker_calls())
 
 
 def test_mise_preflight_failure_uses_single_helper_and_cleans_up(
