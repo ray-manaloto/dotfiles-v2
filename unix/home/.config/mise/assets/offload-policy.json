@@ -8,13 +8,17 @@
       "$DOTFILES_WORKTREE_ROOT/*/*/.planning",
       "$DOTFILES_REPOS_ROOT/ray-manaloto/*/.planning",
       "$DOTFILES_SCRATCH_ROOT/phase0-finish",
+      "$DOTFILES_SCRATCH_ROOT/work-lead"
+    ],
+    "mac_optional": [
       "$DOTFILES_SCRATCH_ROOT/session-sweep",
-      "$DOTFILES_SCRATCH_ROOT/work-lead",
       ".claude/projects/*-ray-manaloto-dotfiles-v2/memory"
     ],
     "pc": ["*/worktrees/*/*/.planning", "*/research"],
     "include": "[.](md|tsv|txt|jsonl?|ya?ml|toml)\\Z",
-    "exclude": "credential|auth|token|secret|password|sign[-_]?in|login|cookie|session[-_]?log|transcript|service[-_]?account|(private|access)[-_]?key|keyfile|[.]env|[.]noindex$|^(age[.]txt|[.](git|ssh|aws|config|venv|claude|codex|gemini)|sessions?|chats?|__pycache__|node_modules|downloads?|tools|vendor|out|src|apm-1-0-1|ci-1464|six|six-scratch-4d)$",
+    "notes": "[.](md|tsv|txt)\\Z",
+    "exclude": "[.]env([.].*)?|age[.]txt|[.]?(credentials?|more-credentials|auth|oauth2?|tokens?|key-token|(access|refresh|id)[-_]?token|secrets?|client[-_]?secret|passwords?|sign[-_]?in|login|cookies?|session[-_]?log|transcript|service[-_]?account|(private|access|api)[-_]?key|keyfile)[.][^.]+",
+    "exclude_dirs": "[.]noindex\\Z|^([.](git|ssh|aws|config|venv|claude|codex|gemini)|sessions?|chats?|__pycache__|node_modules|downloads?|tools|vendor|out|src|apm-1-0-1|ci-1464|six|six-scratch-4d)\\Z",
     "max_bytes": 5000000,
     "days": 14,
     "months": 6

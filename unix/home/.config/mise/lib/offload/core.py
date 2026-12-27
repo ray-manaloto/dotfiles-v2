@@ -662,13 +662,14 @@ def _has_symlink_component(base: Path, rel: str) -> bool:
 
 
 def _load_upload_receipts(
-    uploads_path: Path, *, strict: bool = True
+    uploads_path: Path, *, strict: bool = True, max_age_seconds: int | None = None
 ) -> dict[tuple[str, str], str]:
     """Map `(remote_path, plaintext_sha256) -> remote_sha256` from previous encrypted uploads.
 
     `strict` (apply path) raises on a malformed line so the same-name overwrite guard can never
     be weakened; verify passes `strict=False` because a skipped receipt there only fails the file.
     """
+    now = time.time_ns()
     receipts: dict[tuple[str, str], str] = {}
     try:
         lines = uploads_path.read_text(encoding="utf-8").splitlines()
@@ -708,6 +709,13 @@ def _load_upload_receipts(
             if strict:
                 raise malformed
             continue
+        if max_age_seconds is not None:
+            stamp = row.get("timestamp_unix_ns")
+            if (
+                not isinstance(stamp, int)
+                or not 0 <= now - stamp <= max_age_seconds * 10**9
+            ):
+                continue
         receipts[(row["remote_path"], pt)] = rt
     return receipts
 

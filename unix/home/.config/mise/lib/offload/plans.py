@@ -1,6 +1,8 @@
 """Publish only complete, verified archives. Private hard links identify task files."""
 
+import os
 import re
+import select
 import shutil
 import sys
 import tempfile
@@ -11,6 +13,23 @@ from subprocess import DEVNULL, PIPE, Popen, check_output, run
 
 from fleet.core import FleetHost, resolve_target
 from offload import core
+
+IDLE_TIMEOUT = 60
+MAX_TRANSFER_BYTES = 1 << 30
+FRESH_SECONDS = 48 * 3600
+
+
+def run_with_coverage(cmd, specs, **options):
+    # Only relay declared source labels and known states, never raw Docker/SSH errors.
+    proc = run(cmd, stderr=PIPE, **options)
+    for line in (proc.stderr or b"").decode(errors="replace").splitlines():
+        label, _, state = line.partition(": ")
+        if label.removeprefix("plan source ") in specs and re.fullmatch(
+            r"(optional )?(present|empty|missing|unreadable)( \(symlink refused\))?",
+            state,
+        ):
+            sys.stderr.write(f"{line}\n")
+    proc.check_returncode()
 
 
 def pack(host, policy, dest):
@@ -38,7 +57,12 @@ def pack(host, policy, dest):
     cmd += ["-I", "-B", "-", host, policy.plans.model_dump_json()]
     args = core.age_command(policy)
     with Popen(args, stdin=PIPE, stdout=dest, stderr=DEVNULL) as age:
-        run(cmd, input=src, stdout=age.stdin, stderr=DEVNULL, check=True, timeout=900)
+        specs = (
+            policy.plans.pc
+            if host == "pc"
+            else policy.plans.mac + policy.plans.mac_optional
+        )
+        run_with_coverage(cmd, specs, input=src, stdout=age.stdin, timeout=900)
     if age.returncode:
         sys.exit("encryption failed")
 
@@ -54,6 +78,13 @@ def key(p):
 
 def digest(p):
     return key(p)[-64:]
+
+
+def intact(p):
+    try:
+        return core.sha256_file(p) == digest(p)
+    except OSError:
+        return False
 
 
 def publish(tmp, directory, host, expected):
@@ -91,34 +122,52 @@ def rotate(paths, rules, verified):
             continue
         if 0 < month <= rules.months and month not in kept:
             kept.add(month)
-        elif digest(p) in verified and core.sha256_file(p) == digest(p) and owned(p):
+        elif digest(p) in verified and intact(p) and owned(p):
             (p.parent.parent / p.name).unlink()
             p.unlink()
 
 
-def receipts(policy, rule, files):
-    log = core._load_upload_receipts(core.state_dir() / "uploads.jsonl", strict=False)
+def receipts(policy, rule, files, *, max_age_seconds=None):
+    log = core._load_upload_receipts(
+        core.state_dir() / "uploads.jsonl",
+        strict=False,
+        max_age_seconds=max_age_seconds,
+    )
     prefix = f"{policy.remote_name}:{policy.remote_root}/{rule.remote_prefix}/"
     return tuple(
         digest(p)
         for paths in files.values()
         for p in paths
-        if log.get((prefix + p.name, digest(p))) == digest(p)
-        and core.sha256_file(p) == digest(p)
+        if log.get((prefix + p.name, digest(p))) == digest(p) and intact(p)
     )[-512:]  # Bound the SSH command. Leave excess copies for a later run.
 
 
-def exchange(own, tmp, since, verified):
+def exchange(own, tmp, since, verified, specs):
     pc = resolve_target(FleetHost.PC, FleetHost.MAC)
     cmd = ["/usr/local/bin/mise", "run", "-qr", "backup:plans", "exchange"]
     with own.open("rb") as src, tmp.open("x+b") as reply:
         argv = pc.argv([*cmd, key(own), since, *verified])
-        run(argv, stdin=src, stdout=reply, stderr=DEVNULL, check=True, timeout=1800)
+        run_with_coverage(argv, specs, stdin=src, stdout=reply, timeout=1800)
         size = reply.seek(-73, 2)
         expected = reply.read().decode("ascii", errors="replace")
         reply.truncate(size)
         core._durable_sync(reply.fileno())
     return publish(tmp, own.parent, "pc", expected)
+
+
+def receive(dest):
+    remaining = MAX_TRANSFER_BYTES
+    fd = sys.stdin.fileno()
+    while True:
+        if not select.select([fd], [], [], IDLE_TIMEOUT)[0]:
+            sys.exit("stalled plan transfer")
+        data = os.read(fd, min(1024 * 1024, remaining + 1))
+        if not data:
+            return
+        remaining -= len(data)
+        if remaining < 0:
+            sys.exit("oversized plan transfer")
+        dest.write(data)
 
 
 def main(mode="run", incoming="", since="00000000", *verified):
@@ -127,7 +176,11 @@ def main(mode="run", incoming="", since="00000000", *verified):
         return
     if not host or mode not in ("run", "check", "scheduled", "exchange"):
         sys.exit("requires a fleet host and valid mode")
+    if mode == "exchange" and sys.stdin.isatty():
+        sys.exit("refusing terminal input")
     policy = core.load_policy()
+    if policy.plans is None:
+        sys.exit("missing plan backup policy")
     rule = next(r for r in policy.rules if r.id == "plans")
     directory = Path.home() / rule.source_dir / ".owned"
     if directory.resolve() != directory:
@@ -140,16 +193,25 @@ def main(mode="run", incoming="", since="00000000", *verified):
         for side in ("mac", "pc"):
             paths = sorted(filter(owned, directory.glob(f"{side}-*.age")), reverse=True)
             files[side] = paths
-            if paths and core.sha256_file(paths[0]) == digest(paths[0]):
+            if paths and intact(paths[0]):
                 age = time.time() - paths[0].stat().st_mtime
                 lag = (date.today() - date.fromisoformat(key(paths[0])[:8])).days
                 if lag == 0:
                     current[side] = paths[0]
-                if mode == "check" and not (0 <= age <= 172800 and 0 <= lag <= 2):
+                if mode == "check" and not (
+                    0 <= age <= FRESH_SECONDS and 0 <= lag <= 2
+                ):
                     sys.exit(f"WARN stale {side} plan backup (48h limit)")
             elif mode == "check":
                 sys.exit(f"WARN no verified {side} plan backup")
         if mode == "check":
+            if host == "mac":
+                latest = {side: paths[:1] for side, paths in files.items()}
+                recent = receipts(policy, rule, latest, max_age_seconds=FRESH_SECONDS)
+                if len(recent) != len(latest):
+                    sys.exit(
+                        "WARN each plan origin needs a matching Drive receipt within 48h"
+                    )
             return
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=directory) as scratch:
@@ -160,17 +222,25 @@ def main(mode="run", incoming="", since="00000000", *verified):
                     core._durable_sync(dest.fileno())
                 stamp = f"{today}-{core.sha256_file(tmp)}"
                 current[host] = publish(tmp, directory, host, stamp)
+            if host == "pc" and mode != "exchange":
+                return
             synced = directory / "exchanged"
             if host == "mac" and synced.is_file(follow_symlinks=False):
                 since = date.fromisoformat(synced.read_text()).strftime("%Y%m%d")
-            pending = (p for p in files[host] if since < key(p)[:8] < today)
-            own = min(pending, default=current[host])
+            own = current[host]
+            for pending in reversed(files[host]):
+                if since < key(pending)[:8] < today:
+                    if intact(pending):
+                        own = pending
+                        break
+                    sys.stderr.write(
+                        f"WARN skipped damaged {host} plan {key(pending)[:8]}\n"
+                    )
             tmp = Path(scratch) / "in"
             if host == "pc":
-                if mode != "exchange":
-                    return
-                with tmp.open("xb", buffering=0) as dest:
-                    shutil.copyfileobj(sys.stdin.buffer, dest)
+                with tmp.open("xb") as dest:
+                    receive(dest)
+                    dest.flush()
                     core._durable_sync(dest.fileno())
                 peer = publish(tmp, directory, "mac", incoming)
                 with own.open("rb") as src:
@@ -179,11 +249,16 @@ def main(mode="run", incoming="", since="00000000", *verified):
             else:
                 done = since == today and len(current) == 2 and mode == "scheduled"
                 candidates = {"today": current.values()} if done else files
-                verified = receipts(policy, rule, candidates)
+                verified = receipts(
+                    policy,
+                    rule,
+                    candidates,
+                    max_age_seconds=FRESH_SECONDS if done else None,
+                )
                 if done and len(verified) == 2:
                     return
                 try:
-                    peer = exchange(own, tmp, since, verified)
+                    peer = exchange(own, tmp, since, verified, policy.plans.pc)
                     day = Path(scratch) / "day"
                     day.write_text(min(key(own), key(peer))[:8])
                     day.replace(synced)

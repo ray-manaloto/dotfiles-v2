@@ -1,45 +1,99 @@
 """Run with stdlib Python on the Mac or in a read-only view of pc build volumes."""
 
-import glob
+import io
 import json
 import os
 import re
 import stat
 import sys
 import tarfile
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 
-def sources(base, patterns, skip, include):
-    for spec in patterns:
-        for match in glob.iglob(os.path.expandvars(spec), root_dir=base):
-            root = base / match
-            if root.resolve() != root or any(skip(p) for p in root.parts[-3:]):
-                continue
-            for folder, dirs, files, fd in os.fwalk(
-                root, onerror=lambda e: sys.exit(e.strerror)
-            ):
+def roots(path, parts, skip, states, parent=None):
+    # glob silently treats permission errors as no matches, even mid-pattern.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        fd = os.open(path if parent is None else path.name, flags, dir_fd=parent)
+    except FileNotFoundError:
+        if parent is None:
+            return
+        raise
+    try:
+        if not parts:
+            yield path, fd
+            return
+        pattern, *tail = parts
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                if not fnmatchcase(entry.name, pattern):
+                    continue
+                if "*" in pattern and (entry.name.startswith(".") or skip(entry.name)):
+                    continue
+                if entry.is_symlink():
+                    states.add("symlink")
+                elif entry.is_dir(follow_symlinks=False):
+                    yield from roots(path / entry.name, tail, skip, states, fd)
+    finally:
+        os.close(fd)
+
+
+def sources(base, spec, rules, states):
+    def fail(error):
+        raise error
+
+    skip = re.compile(rules["exclude_dirs"], re.I).search
+    exclude = re.compile(rules["exclude"], re.I).fullmatch
+    parts = list(Path(spec).parts)
+    include = re.compile(
+        rules["include" if parts[-1] == ".planning" else "notes"], re.I
+    )
+    if parts[0].startswith("$"):
+        base = Path(os.environ.get(parts.pop(0)[1:], ""))
+        if not base.is_absolute():
+            return
+    try:
+        if base.resolve() != base:
+            states.add("symlink")
+            return
+        for root, directory in roots(base, parts, skip, states):
+            states.add("empty")
+            for folder, dirs, files, fd in os.fwalk(dir_fd=directory, onerror=fail):
                 if ".git" in dirs or ".git" in files:
                     dirs.clear()
                     continue
                 dirs[:] = [d for d in dirs if not skip(d)]
                 for name in files:
-                    if include(name) and not skip(name):
-                        yield Path(folder, name), fd
+                    if not include.search(name) or exclude(name):
+                        continue
+                    st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    regular = stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+                    if not regular or st.st_size > rules["max_bytes"]:
+                        continue
+                    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                    with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as f:
+                        # Finish the bounded read before writing a streaming tar header.
+                        data = f.read(st.st_size)
+                        if len(data) != st.st_size:
+                            raise OSError("short plan read")
+                        yield Path(root, folder, name), st, io.BytesIO(data)
+                        end = os.fstat(f.fileno())
+                        if st.st_ctime_ns != end.st_ctime_ns or st.st_ino != end.st_ino:
+                            sys.exit("plan changed while reading")
+    except OSError:
+        states.add("unreadable")
 
 
 def pack(base, rules, host, output):
-    skip = re.compile(rules["exclude"], re.I).search
-    include = re.compile(rules["include"], re.I).search
+    optional = rules.get(f"{host}_optional", [])
+    failed = False
     count = 0
     with tarfile.open(fileobj=output, mode="w|zst") as tar:
-        for path, fd in sources(base, rules[host], skip, include):
-            st = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
-            regular = stat.S_ISREG(st.st_mode) and st.st_nlink == 1
-            if not regular or st.st_size > rules["max_bytes"]:
-                continue
-            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            with os.fdopen(os.open(path.name, flags, dir_fd=fd), "rb") as f:
+        for spec in dict.fromkeys(rules[host] + optional):
+            required = spec in rules[host]
+            states = set()
+            for path, st, f in sources(base, spec, rules, states):
                 if path.is_relative_to(base):
                     name = path.relative_to(base)
                 else:
@@ -48,12 +102,21 @@ def pack(base, rules, host, output):
                 item = tarfile.TarInfo(str(name))
                 item.size, item.mtime = st.st_size, int(st.st_mtime)
                 tar.addfile(item, f)
-                end = os.fstat(f.fileno())
-                if st.st_ctime_ns != end.st_ctime_ns or st.st_ino != end.st_ino:
-                    sys.exit("plan changed while reading")
                 count += 1
+                states.add("present")
+            state = next(
+                (s for s in ("unreadable", "present", "empty") if s in states),
+                "missing",
+            )
+            if required and state in ("missing", "unreadable"):
+                failed = True
+            label = "" if required else "optional "
+            note = " (symlink refused)" if "symlink" in states else ""
+            sys.stderr.write(f"plan source {spec}: {label}{state}{note}\n")
     if not count:
         sys.exit("no plan files found")
+    if failed:
+        sys.exit("incomplete plan sources")
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +32,8 @@ def policy(tmp_path, monkeypatch):
         "XDG_DATA_HOME",
         "XDG_STATE_HOME",
         "XDG_RUNTIME_DIR",
+        "XDG_CONFIG_DIRS",
+        "XDG_DATA_DIRS",
         "CLAUDE_CONFIG_DIR",
     ):
         monkeypatch.setenv(name, str(home if name == "HOME" else home / name))
@@ -43,6 +46,13 @@ def policy(tmp_path, monkeypatch):
         monkeypatch.setenv(f"DOTFILES_{name}_ROOT", str(home / "dev" / sub))
     monkeypatch.setenv("MISE_AUTO_INSTALL", "0")
     monkeypatch.setenv("MISE_NOT_FOUND_AUTO_INSTALL", "0")
+    for directory in (
+        "worktrees.noindex/repo/current/.planning",
+        "github/ray-manaloto/project/.planning",
+        "tmp/phase0-finish",
+        "tmp/work-lead",
+    ):
+        (home / "dev" / directory).mkdir(parents=True)
     return core.load_policy()
 
 
@@ -151,6 +161,143 @@ def test_empty_or_unreadable_input_fails(policy, tmp_path):
         packed(policy, tmp_path, "pc")
 
 
+def test_credential_words_in_plan_names(policy):
+    home = Path.home()
+    worktrees = Path(os.environ["DOTFILES_WORKTREE_ROOT"]) / "repo"
+    notes = [write(work_notes() / "author-notes.md")]
+    for slug in ("auth-refresh", "login-fix", "tokenizer", "credential-hardening"):
+        folder = worktrees / slug / ".planning" / slug
+        notes.append(write(folder / "findings.md"))
+        notes.append(write(folder / "plan.json"))
+        for name in ("token.json", "OAuth.json", ".env.txt", "credentials.yaml"):
+            write(folder / name)
+    write(work_notes() / "ordinary.md")
+    assert set(contents(packed(policy, home, "mac"))) == {
+        "dev/tmp/work-lead/ordinary.md",
+        *(str(p.relative_to(home)) for p in notes),
+    }
+
+
+@pytest.mark.parametrize("host", ["mac", "pc"])
+def test_scratch_notes_exclude_settings(policy, tmp_path, host):
+    base = Path.home() if host == "mac" else tmp_path
+    if host == "pc":
+        (base / "build/worktrees/repo/topic/.planning").mkdir(parents=True)
+    folder = work_notes() if host == "mac" else base / "build/research"
+    note = write(folder / "decisions.tsv")
+    for name in ("settings.json", "config.yaml", "data.jsonl", "cli.toml", "user.yml"):
+        write(folder / name, b'{"access_token":"not' + b'-real"}')
+    assert contents(packed(policy, base, host)) == {
+        str(note.relative_to(base)): b"note"
+    }
+
+
+@pytest.mark.parametrize(
+    "failure", ["unset", "missing", "absent-root", "symlink", "unreadable"]
+)
+def test_required_source_failure_prevents_publication(
+    local, monkeypatch, capfd, failure
+):
+    root, _ = local
+    worktrees = Path(os.environ["DOTFILES_WORKTREE_ROOT"])
+    folder = worktrees / "repo/current/.planning"
+    if failure == "unset":
+        monkeypatch.delenv("DOTFILES_WORKTREE_ROOT")
+    elif failure == "absent-root":
+        monkeypatch.setenv("DOTFILES_WORKTREE_ROOT", str(worktrees / "absent"))
+    elif failure == "missing":
+        folder.rmdir()
+    elif failure == "symlink":
+        folder.rmdir()
+        folder.symlink_to(work_notes(), target_is_directory=True)
+    else:
+        if os.getuid() == 0:
+            pytest.skip("root ignores mode bits")
+        (worktrees / "repo").chmod(0)
+    try:
+        with pytest.raises((subprocess.CalledProcessError, SystemExit)):
+            plans.main("scheduled")
+    finally:
+        (worktrees / "repo").chmod(0o700)
+    assert not list(root.rglob("*.age"))
+    err = capfd.readouterr().err
+    condition = "missing" if failure in ("unset", "absent-root") else failure
+    assert any("WORKTREE_ROOT" in s and condition in s for s in err.splitlines())
+    assert str(Path.home()) not in err and "local note" not in err
+
+
+def test_source_coverage_and_nested_failure(policy, capsys):
+    write(work_notes() / "notes.md")
+    root = Path(os.environ["DOTFILES_WORKTREE_ROOT"]) / "repo"
+    (root / "linked").symlink_to(root / "current", target_is_directory=True)
+    packed(policy, Path.home(), "mac")
+    rows = capsys.readouterr().err.splitlines()
+    for label, state in (
+        ("WORKTREE_ROOT", "symlink"),
+        ("REPOS_ROOT", "empty"),
+        ("phase0-finish", "empty"),
+        ("session-sweep", "optional"),
+        ("work-lead", "present"),
+        ("memory", "optional"),
+    ):
+        assert any(label in s and state in s for s in rows)
+    if os.getuid() != 0:
+        private = write(work_notes() / "private/blocked.md").parent
+        private.chmod(0)
+        try:
+            with pytest.raises(SystemExit):
+                packed(policy, Path.home(), "mac")
+        finally:
+            private.chmod(0o700)
+        err = capsys.readouterr().err
+        assert "work-lead" in err and "unreadable" in err and "private" not in err
+
+
+def test_required_pc_pattern_and_optional_mac_link(policy, tmp_path, capsys):
+    write(tmp_path / "main-build/research/decisions.md")
+    with pytest.raises(SystemExit):
+        packed(policy, tmp_path, "pc")
+    assert "*/worktrees/*/*/.planning: missing" in capsys.readouterr().err
+    write(work_notes() / "notes.md")
+    optional = work_notes().with_name("session-sweep")
+    optional.symlink_to(work_notes(), target_is_directory=True)
+    assert len(contents(packed(policy, Path.home(), "mac"))) == 1
+    assert (
+        "session-sweep: optional missing (symlink refused)" in capsys.readouterr().err
+    )
+
+
+def test_required_pattern_cannot_be_downgraded(policy, capsys):
+    write(work_notes() / "notes.md")
+    rules = policy.plans.model_dump()
+    pattern = rules["mac_optional"][0]
+    rules["mac"].append(pattern)
+    with pytest.raises(SystemExit):
+        pack.pack(Path.home(), rules, "mac", io.BytesIO())
+    err = capsys.readouterr().err
+    assert err.count(pattern) == 1 and f"{pattern}: missing" in err
+
+
+def test_read_error_identifies_source(policy, capsys, monkeypatch):
+    write(work_notes() / "private.md")
+    original = os.fdopen
+
+    def faulty(fd, mode):
+        f = original(fd, mode)
+
+        def read(size):
+            raise OSError(errno.EIO, "private read failure")
+
+        f.read = read
+        return f
+
+    monkeypatch.setattr(os, "fdopen", faulty)
+    with pytest.raises(SystemExit):
+        packed(policy, Path.home(), "mac")
+    err = capsys.readouterr().err
+    assert "work-lead: unreadable" in err and "private" not in err
+
+
 def test_does_not_read_an_archive_with_wrong_key(policy, tmp_path, monkeypatch):
     expected = disposable()[1]
     other = disposable()[0]
@@ -179,6 +326,7 @@ def test_owner_tty_decodes_hex_without_key_arguments(
     archive = encrypt(
         tmp_path / "notes.age", recipient, packed(policy, Path.home(), "mac")
     )
+    assert "work-lead: present" in capsys.readouterr().err
     original = restore.read
     commands = []
 
@@ -336,6 +484,33 @@ def test_recovery_rejects_links_and_parent_traversal(policy, tmp_path, kind):
     assert not (tmp_path / "escaped").exists()
 
 
+@pytest.mark.parametrize("failure", ["no-match", "late-link"])
+def test_failed_restore_is_retryable(policy, tmp_path, failure):
+    key, recipient = disposable()
+    script = recovery_cli(tmp_path, recipient)
+    buf = io.BytesIO()
+    with tarfile.open(mode="w:zst", fileobj=buf) as tar:
+        tar.addfile(tarfile.TarInfo("note.md"))
+        if failure == "late-link":
+            link = tarfile.TarInfo("refused")
+            link.type, link.linkname = tarfile.SYMTYPE, "note.md"
+            tar.addfile(link)
+    archive = encrypt(tmp_path / "bad.age", recipient, buf.getvalue())
+    dest = tmp_path / "result"
+    before = set(tmp_path.iterdir())
+    member = "." if failure == "late-link" else "missing"
+    assert recover(script, key, "restore", archive, member, dest).returncode != 0
+    assert set(tmp_path.iterdir()) == before
+    write(work_notes() / "note.md")
+    good = encrypt(tmp_path / "good.age", recipient, packed(policy, Path.home(), "mac"))
+    assert recover(script, key, "restore", good, ".", dest).returncode == 0
+    assert (dest / "dev/tmp/work-lead/note.md").read_bytes() == b"note"
+    existing = tmp_path / "empty"
+    existing.mkdir()
+    assert recover(script, key, "restore", good, ".", existing).returncode != 0
+    assert not list(existing.iterdir())
+
+
 @pytest.fixture
 def local(policy, monkeypatch):
     key, recipient = disposable()
@@ -383,6 +558,9 @@ def test_make_once_abstain_on_overlap_or_foreign_replacement(local):
 def test_pack_pc_reads_only_build_volumes(local, monkeypatch, tmp_path):
     root, key = local
     source = tmp_path / "mounts"
+    (source / "dotfiles-v2-build/worktrees/workspace/topic/.planning").mkdir(
+        parents=True
+    )
     names = ["dotfiles-v2-build", "project-build"]
     paths = {f"{v}/research/decisions.md": v.encode() for v in names}
     for name, value in paths.items():
@@ -521,6 +699,53 @@ def archive(home, origin, day, data=b"fixture"):
     return link
 
 
+def receipt(path, **changes):
+    sha = plans.digest(path)
+    row = {
+        "remote_path": f"gdrive:Offload/mac/plans/{path.name}",
+        "plaintext_sha256": sha,
+        "remote_sha256": sha,
+        "timestamp_unix_ns": time.time_ns(),
+    }
+    with (core.state_dir() / "uploads.jsonl").open("a") as log:
+        log.write(json.dumps(row | changes) + "\n")
+
+
+def test_mac_requires_recent_receipt_for_each_origin(policy, monkeypatch):
+    mac, pc = [archive(Path.home(), side, date.today()) for side in ("mac", "pc")]
+    monkeypatch.setattr(core, "detect_offload_host", lambda _: core.OffloadHost.MAC)
+    monkeypatch.setattr(core, "default_offload_runner", lambda *_: (0, "{}", ""))
+    for change in (
+        None,
+        {"remote_path": "gdrive:Offload/other/" + pc.name},
+        {"remote_sha256": "0" * 64},
+        {"timestamp_unix_ns": time.time_ns() - 172801 * 10**9},
+        {"timestamp_unix_ns": time.time_ns() + 3600 * 10**9},
+        {"timestamp_unix_ns": None},
+    ):
+        if change:
+            receipt(mac)
+            receipt(pc, **change)
+        with pytest.raises(SystemExit, match="Drive"):
+            plans.main("check")
+    receipt(pc)
+    plans.main("check")
+
+
+def test_expired_receipt_allows_scheduled_retry(local, monkeypatch):
+    today = date.today()
+    own = archive(Path.home(), "mac", today)
+    peer = archive(Path.home(), "pc", today)
+    (own.parent / "exchanged").write_text(today.strftime("%Y%m%d"))
+    receipt(own)
+    receipt(peer, timestamp_unix_ns=0)
+    monkeypatch.setattr(plans, "exchange", lambda *_: peer)
+    calls = []
+    monkeypatch.setattr(plans, "drive", lambda: calls.append(True))
+    plans.main("scheduled")
+    assert calls == [True]
+
+
 @pytest.mark.parametrize("host", list(core.OffloadHost))
 def test_doctor_known_bad_and_recovery(policy, monkeypatch, host):
     home = Path.home()
@@ -535,7 +760,7 @@ def test_doctor_known_bad_and_recovery(policy, monkeypatch, host):
     monkeypatch.setattr(core, "default_offload_runner", quota)
     with pytest.raises(SystemExit, match="no verified mac"):
         plans.main("check")
-    archive(home, "mac", date.today())
+    own = archive(home, "mac", date.today())
     with pytest.raises(SystemExit, match="no verified pc"):
         plans.main("check")
     # A newly received archive can contain data from before a long outage.
@@ -548,11 +773,39 @@ def test_doctor_known_bad_and_recovery(policy, monkeypatch, host):
     with pytest.raises(SystemExit, match="stale pc"):
         plans.main("check")
     os.utime(peer)
+    if host == "mac":
+        receipt(own)
+        receipt(peer)
     plans.main("check")
     peer.write_bytes(b"truncated")
     with pytest.raises(SystemExit, match="no verified pc"):
         plans.main("check")
     assert bool(queries) == (host == "mac")
+
+
+@pytest.mark.parametrize("failure", ["stalled", "terminal", "oversized"])
+def test_pc_rejects_bad_input_and_frees_lock(policy, monkeypatch, failure):
+    current = archive(Path.home(), "pc", date.today())
+    monkeypatch.setattr(core, "detect_offload_host", lambda _: core.OffloadHost.PC)
+    monkeypatch.setattr(plans, "IDLE_TIMEOUT", 0.1, raising=False)
+    monkeypatch.setattr(plans, "MAX_TRANSFER_BYTES", 4, raising=False)
+    reader, writer = os.pipe()
+    with (
+        os.fdopen(reader) as stream,
+        ThreadPoolExecutor(max_workers=1) as pool,
+        os.fdopen(writer, "wb", buffering=0) as sender,
+    ):
+        monkeypatch.setattr(sys, "stdin", stream)
+        if failure == "terminal":
+            monkeypatch.setattr(stream, "isatty", lambda: True)
+        sender.write(b"12345" if failure == "oversized" else b"1")
+        if failure != "stalled":
+            sender.close()
+        request = pool.submit(plans.main, "exchange", plans.key(current))
+        with pytest.raises(SystemExit, match=failure):
+            request.result(timeout=3)
+        with core.acquire_run_lock(core.state_dir() / "plans.lock"):
+            assert list(current.parent.iterdir()) == [current]
 
 
 def test_rotation_requires_verified_unchanged_task_file(policy):
@@ -612,7 +865,8 @@ def test_expired_sign_in_sanitized_before_rclone_stderr_is_shortened(
 
 
 @pytest.mark.parametrize(
-    "failure", ["none", "down", "cut", "expired", "full", "torn", "catchup"]
+    "failure",
+    ["none", "down", "cut", "expired", "full", "torn", "catchup", "damaged", "io"],
 )
 def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, failure):
     mac, pc = Path.home(), tmp_path / "pc"
@@ -629,6 +883,7 @@ def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, fa
     relative = "backups/mac-plan-files"
     write(work_notes() / "mac.md", b"Mac plans")
     source = tmp_path / "mount"
+    (source / "main-build/worktrees/workspace/topic/.planning").mkdir(parents=True)
     write(source / "main-build/research/pc.md", b"pc notes")
     pc_data = encrypt(
         tmp_path / "original.age", recipient, packed(policy, source, "pc")
@@ -651,15 +906,9 @@ def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, fa
             visits.append("Drive")
         if failure == "expired":
             return 1, "invalid_grant", "private diagnostic"
-        with (core.state_dir() / "uploads.jsonl").open("a") as log:
-            for p in (mac / relative).glob("*.age"):
-                sha = core.sha256_file(p)
-                entry = {
-                    "plaintext_sha256": sha,
-                    "remote_sha256": sha,
-                    "remote_path": f"gdrive:Offload/mac/plans/{p.name}",
-                }
-                log.write(json.dumps(entry) + "\n")
+        for p in (mac / relative).glob("*.age"):
+            sha = core.sha256_file(p)
+            receipt(p, plaintext_sha256=sha, remote_sha256=sha)
         return 0, "{}", ""
 
     def transport(cmd, **options):
@@ -674,25 +923,22 @@ def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, fa
         assert args[:4] == ["/usr/local/bin/mise", "run", "-qr", "backup:plans"]
         send = options["stdin"].read()
         reply = io.BytesIO()
-        with monkeypatch.context() as guest:
+        with monkeypatch.context() as guest, (tmp_path / "wire").open("w+") as wire:
             guest.setenv("HOME", str(pc))
             guest.setenv("XDG_STATE_HOME", str(pc / "state"))
-            guest.setattr(
-                sys,
-                "stdin",
-                SimpleNamespace(
-                    buffer=io.BytesIO(send[:-1] if failure == "cut" else send)
-                ),
-            )
+            wire.buffer.write(send[:-1] if failure == "cut" else send)
+            wire.seek(0)
+            guest.setattr(sys, "stdin", wire)
             guest.setattr(sys, "stdout", SimpleNamespace(buffer=reply))
             if failure == "full":
-                original = shutil.copyfileobj
+                original = core._durable_sync
 
-                def full(src, dst):
-                    original(src, dst)
-                    raise OSError(errno.ENOSPC, "full")
+                def full(fd):
+                    if list((pc / relative).glob("pc-*.age")):
+                        raise OSError(errno.ENOSPC, "full")
+                    original(fd)
 
-                guest.setattr(shutil, "copyfileobj", full)
+                guest.setattr(core, "_durable_sync", full)
             plans.main(*args[4:])
         data = reply.getvalue()
         options["stdout"].write(data[:-1] if failure == "torn" else data)
@@ -701,13 +947,34 @@ def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, fa
     monkeypatch.setattr(plans, "run", transport)
     monkeypatch.setattr(plans, "pack", prepare)
     monkeypatch.setattr(core, "default_offload_runner", drive)
-    if failure == "catchup":
+    if failure in {"catchup", "damaged", "io"}:
         today = date.today()
+        corrupt = []
+        if failure in {"damaged", "io"}:
+            for home, origin in ((mac, "mac"), (pc, "pc")):
+                broken = archive(home, origin, today - timedelta(days=4))
+                broken.write_bytes(b"damaged")
+                corrupt.append(broken)
+        if failure == "io":
+            checksum = core.sha256_file
+
+            def read_error(path):
+                if path in corrupt:
+                    raise OSError(errno.EIO, "read error")
+                return checksum(path)
+
+            monkeypatch.setattr(core, "sha256_file", read_error)
         old_pc = archive(pc, "pc", today - timedelta(days=3))
         old_mac = archive(mac, "mac", today - timedelta(days=2))
         for _ in range(4):
             plans.main("scheduled")
         assert visits == ["ssh", "Drive"] * 3
+        for broken in corrupt:
+            assert plans.owned(broken) and broken.read_bytes() == b"damaged"
+            assert (
+                not (mac / relative / broken.name).exists()
+                or not (pc / relative / broken.name).exists()
+            )
         assert (mac / relative / old_pc.name).read_bytes() == old_pc.read_bytes()
         assert (pc / relative / old_mac.name).read_bytes() == old_mac.read_bytes()
         for host in [mac, pc]:

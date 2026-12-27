@@ -10,6 +10,9 @@ from .shared_defs import Summary
 type MacItem = Summary
 
 
+type MacOptionalItem = Summary
+
+
 type PcItem = Summary
 
 
@@ -20,9 +23,12 @@ class PlanBackup(BaseModel):
         frozen=True,
     )
     mac: Annotated[list[MacItem], Field(min_length=1)]
+    mac_optional: list[MacOptionalItem]
     pc: Annotated[list[PcItem], Field(min_length=1)]
     include: Annotated[StrictStr, Field(min_length=1)]
+    notes: Annotated[StrictStr, Field(min_length=1)]
     exclude: Annotated[StrictStr, Field(min_length=1)]
+    exclude_dirs: Annotated[StrictStr, Field(min_length=1)]
     max_bytes: Annotated[StrictInt, Field(ge=1, le=5000000)]
     days: Annotated[StrictInt, Field(ge=1)]
     months: Annotated[StrictInt, Field(ge=1)]

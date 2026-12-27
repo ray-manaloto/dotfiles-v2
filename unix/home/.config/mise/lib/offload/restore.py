@@ -1,6 +1,7 @@
 """Owner command, separate from the scheduled task. Never log subprocess output."""
 
 import binascii
+import ctypes
 import io
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import tempfile
 from contextlib import suppress
 from pathlib import Path
 
@@ -22,6 +24,18 @@ def identity(raw):
             if match := re.search(rb"AGE-SECRET-KEY-[A-Z0-9-]+", decode(raw.strip())):
                 return match[0] + b"\n"
     raise ValueError
+
+
+def publish(stage, destination):
+    # Plain rename may silently replace an existing empty directory.
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(stage), os.fsencode(destination)
+    if sys.platform == "darwin":
+        result = libc.renamex_np(src, dst, 4)  # RENAME_EXCL
+    else:
+        result = libc.renameat2(-100, src, -100, dst, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    if result:
+        raise OSError(ctypes.get_errno(), "cannot publish restore")
 
 
 def restore(mode, archive, *selection):
@@ -39,18 +53,29 @@ def restore(mode, archive, *selection):
     if read("age-keygen", "-y", key=key).strip() != recipient.encode():
         raise ValueError
     data = read("age", "-d", "-i", "-", "--", archive, key=key)
-    count = 0
     if selection:
-        Path(selection[1]).mkdir(mode=0o700)
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r|zst") as tar:
+        destination = Path(selection[1])
+        with tempfile.TemporaryDirectory(
+            dir=destination.parent, prefix=".restore-"
+        ) as stage:
+            count = extract(data, mode, selection[0], stage)
+            publish(stage, destination)
+    else:
+        count = extract(data, mode)
+    sys.stdout.write(f"{count} files OK\n")
+
+
+def extract(data, mode, member=None, stage=None):
+    count = 0
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r|zst", errorlevel=2) as tar:
         for item in tar:
             name = Path(item.name)
             if not item.isfile() or name.is_absolute() or ".." in name.parts:
                 raise ValueError
-            if selection and not name.is_relative_to(selection[0]):
+            if member is not None and not name.is_relative_to(member):
                 continue
-            if selection:
-                tar.extract(item, selection[1], filter="data")
+            if stage is not None:
+                tar.extract(item, stage, filter="data")
             elif mode == "list":
                 sys.stdout.write(json.dumps(item.name) + "\n")
             else:
@@ -60,7 +85,7 @@ def restore(mode, archive, *selection):
             count += 1
     if not count:
         raise ValueError
-    sys.stdout.write(f"{count} files OK\n")
+    return count
 
 
 if __name__ == "__main__":

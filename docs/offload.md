@@ -145,9 +145,17 @@ fnox --non-interactive -c ~/.config/fnox/config.toml -P gdrive --no-defaults exe
 ```
 
 **Plan archives (D368, D369, D372).** `mise run backup:plans` retries hourly from 06:00 on pc and 06:37 on the Mac through 23:59. Both keep 14 daily and six monthly copies per origin in `~/backups/mac-plan-files`.
-Only the Mac uploads `plans` and `first-plans` to `Offload/mac/plans/`. `mise run backup:plans check` flags missing or stale (48h) copies and expired sign-in. Disk backups continue.
+Only the Mac uploads `plans` and `first-plans` to `Offload/mac/plans/`. `mise run backup:plans check` checks both local copies within 48 hours. On the Mac it also checks sign-in and requires a matching Drive receipt from the last 48 hours for the latest copy from each origin. Disk backups continue when Drive fails.
+
+Each new snapshot reports coverage by source pattern on stderr. Both Mac plan patterns, `phase0-finish`, `work-lead` and both pc patterns are required on their respective hosts.
+Each pattern must match at least one readable directory. An empty match is reported separately. Only `session-sweep` and Claude memory are optional. A snapshot with no eligible files fails.
+Sources reached through symlinks are skipped and reported. Scratch and memory accept Markdown, plain text and TSV. Only `.planning` also accepts JSON, JSON Lines, YAML and TOML.
+The file filter checks whole credential names. Notes can still contain sensitive text, so every archive is encrypted.
+
+The pc receiver refuses terminal input, more than 1 GiB or 60 seconds without data. Both senders keep damaged pending archives and skip them when selecting the next day.
 
 Owner only, with Python 3.15, age and age-keygen. Use a local archive, an exact relative file or folder and a new destination.
+Recovery extracts into a private sibling directory and publishes it only after success, without replacing an existing destination. After a failed selection, retry with the same destination.
 `check` reports counts and a verdict. All modes decode Keychain hex and accept a key, key file, hex or base64 on stdin.
 Decrypt `.age` archives on the Mac using the Keychain `AGE_PRIVATE_KEY` (or via stdin from your
 backed-up Doppler `AGE_PRIVATE_KEY`):
