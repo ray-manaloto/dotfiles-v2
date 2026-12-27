@@ -451,6 +451,39 @@ def test_no_publish_after_storage_failure(local, monkeypatch, host, failure):
     assert [p for p in root.rglob("*") if p.is_file()] == [previous]
 
 
+@pytest.mark.parametrize("origin", ["mac", "pc"])
+def test_retry_when_disk_fills_after_private_link(local, monkeypatch, origin):
+    root, _ = local
+    private = root / ".owned"
+    incoming = write(private / "incoming", b"verified transfer")
+    stamp = f"{date.today():%Y%m%d}-{core.sha256_file(incoming)}"
+    link = Path.hardlink_to
+
+    def full(target, source):
+        if target.parent == root:
+            raise OSError(errno.ENOSPC, "full")
+        return link(target, source)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(Path, "hardlink_to", full)
+        with pytest.raises(OSError) as exc:
+            plans.publish(incoming, private, origin, stamp)
+        assert exc.value.errno == errno.ENOSPC
+    assert not list(root.glob("*.age"))
+    incoming.unlink()
+    retry = write(private / "retry", b"verified transfer")
+    marker = plans.publish(retry, private, origin, stamp)
+    assert plans.owned(marker)
+    assert (root / marker.name).read_bytes() == retry.read_bytes()
+    assert plans.publish(retry, private, origin, stamp) == marker
+    (root / marker.name).unlink()
+    marker.write_bytes(b"changed marker")
+    with pytest.raises(FileExistsError):
+        plans.publish(retry, private, origin, stamp)
+    assert not list(root.glob("*.age"))
+    assert marker.read_bytes() == b"changed marker"
+
+
 def test_checksum_failure_and_symlink_destination(local, tmp_path):
     root, _ = local
     tmp = write(tmp_path / "cut.age", b"cut")
@@ -499,6 +532,10 @@ def test_doctor_known_bad_and_recovery(policy, monkeypatch, host):
         plans.main("check")
     archive(home, "mac", date.today())
     with pytest.raises(SystemExit, match="no verified pc"):
+        plans.main("check")
+    # A newly received archive can contain data from before a long outage.
+    archive(home, "pc", date.today() - timedelta(days=3))
+    with pytest.raises(SystemExit, match="stale pc"):
         plans.main("check")
     peer = archive(home, "pc", date.today())
     stale = time.time() - 172801

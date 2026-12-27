@@ -61,10 +61,11 @@ def publish(tmp, directory, host, expected):
     if not tmp.stat().st_size or core.sha256_file(tmp) != sha:
         sys.exit("checksum mismatch")
     link = directory / f"{host}-{date.fromisoformat(stamp):%Y%m%d}-{sha}.tar.zst.age"
-    if link.exists() and owned(link) and core.sha256_file(link) == sha:
-        return link
-    link.hardlink_to(tmp)
-    (directory.parent / link.name).hardlink_to(tmp)
+    # An interrupted publish can leave only the private link.
+    if not link.is_file(follow_symlinks=False) or core.sha256_file(link) != sha:
+        link.hardlink_to(tmp)
+    if not owned(link):
+        (directory.parent / link.name).hardlink_to(link)
     return link
 
 
@@ -141,9 +142,10 @@ def main(mode="run", incoming="", since="00000000", *verified):
             files[side] = paths
             if paths and core.sha256_file(paths[0]) == digest(paths[0]):
                 age = time.time() - paths[0].stat().st_mtime
-                if key(paths[0])[:8] == today:
+                lag = (date.today() - date.fromisoformat(key(paths[0])[:8])).days
+                if lag == 0:
                     current[side] = paths[0]
-                if mode == "check" and not 0 <= age <= 172800:
+                if mode == "check" and not (0 <= age <= 172800 and 0 <= lag <= 2):
                     sys.exit(f"WARN stale {side} plan backup (48h limit)")
             elif mode == "check":
                 sys.exit(f"WARN no verified {side} plan backup")

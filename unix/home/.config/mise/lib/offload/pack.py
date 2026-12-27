@@ -10,7 +10,7 @@ import tarfile
 from pathlib import Path
 
 
-def sources(base, patterns, skip):
+def sources(base, patterns, skip, include):
     for spec in patterns:
         for match in glob.iglob(os.path.expandvars(spec), root_dir=base):
             root = base / match
@@ -24,7 +24,7 @@ def sources(base, patterns, skip):
                     continue
                 dirs[:] = [d for d in dirs if not skip(d)]
                 for name in files:
-                    if not skip(name):
+                    if include(name) and not skip(name):
                         yield Path(folder, name), fd
 
 
@@ -33,9 +33,7 @@ def pack(base, rules, host, output):
     include = re.compile(rules["include"], re.I).search
     count = 0
     with tarfile.open(fileobj=output, mode="w|zst") as tar:
-        for path, fd in sources(base, rules[host], skip):
-            if not include(path.name):
-                continue
+        for path, fd in sources(base, rules[host], skip, include):
             st = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
             regular = stat.S_ISREG(st.st_mode) and st.st_nlink == 1
             if not regular or st.st_size > rules["max_bytes"]:
