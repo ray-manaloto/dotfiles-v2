@@ -17,7 +17,10 @@ timeout = "60s"
 run = '''
 set -eu
 test -x unix/home/.gemini/config/hooks/agy-pwf-guard.py
-python3 -I -B unix/home/.gemini/config/hooks/agy-pwf-guard.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
+out="$(python3 -I -B unix/home/.gemini/config/hooks/agy-pwf-guard.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json)"
+printf '%s' "$out" | jq -e '.status == "ok" and (.verified_at | test("^[0-9]{8}T[0-9]{6}[.][0-9]{9}[+-][0-9]{4}$")) and
+  (["hooks_json_portable", "main_checkout_denied_docs_roadmap_bypass_allowed", "linked_worktree_issue_mapping_enforced",
+    "nanosecond_timestamp_format"] - .checks == [])' >/dev/null
 grep -q 'agy-pwf-guard.py.*--harness claude' unix/home/.config/mise/assets/claude/dcg-hooks.json
 grep -q 'agy-pwf-guard.py.*--harness codex' unix/home/.config/mise/assets/codex/dcg-hooks.json
 '''
@@ -68,7 +71,10 @@ hint = "Ensure unix/home/.gemini/config/hooks/agy-hc-send-guard.py is executable
 description = "Non-blocking heredoc-script-hint PreToolUse hook (interpreter heredocs, dynamic and home-truncating redirects, procsub) passes --self-check and is registered for Antigravity, Claude, and Codex"
 timeout = "60s"
 run = '''
-python3 -I -B unix/home/.gemini/config/hooks/heredoc-script-hint.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
+set -e
+# The hook exits 0 on an unknown flag, so read what it reports.
+out="$(python3 -I -B unix/home/.gemini/config/hooks/heredoc-script-hint.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json)"
+printf '%s' "$out" | jq -e '["hooks_json_registered", "home_truncate_redirects_hinted"] - .checks == []' >/dev/null
 grep -q 'heredoc-script-hint.py.*--harness claude' unix/home/.config/mise/assets/claude/dcg-hooks.json
 grep -q 'heredoc-script-hint.py.*--harness codex' unix/home/.config/mise/assets/codex/dcg-hooks.json
 grep -q 'heredoc-script-hint.py.*--harness codex --event post-tool-use' unix/home/.config/mise/assets/codex/dcg-hooks.json

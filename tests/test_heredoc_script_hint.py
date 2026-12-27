@@ -12,7 +12,6 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 ASSETS = REPO / "unix/home/.config/mise/assets"
 HOOK = REPO / "unix/home/.gemini/config/hooks/heredoc-script-hint.py"
-HOOKS_JSON = REPO / "unix/home/.gemini/config/hooks.json"
 
 HINTED = [
     ("python3 - <<'PY'\nimport os\nprint(os.getcwd())\nPY", "python3"),
@@ -252,22 +251,3 @@ def test_bad_flag_exits_zero_not_two() -> None:
         check=False,
     )
     assert proc.returncode == 0
-
-
-def test_self_check_and_agy_registration() -> None:
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-B",
-            str(HOOK),
-            "--self-check",
-            "--check-hooks-json",
-            str(HOOKS_JSON),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=True,
-    )
-    assert "hooks_json_registered" in json.loads(proc.stdout)["checks"]

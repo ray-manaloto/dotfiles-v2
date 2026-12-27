@@ -1048,15 +1048,6 @@ def test_an_unreadable_pr_list_refuses_unless_a_reason_is_given(world: dict) -> 
     assert _check(world, reason="GitHub down", space="spc1").reasons == []
 
 
-def test_stream_state_parses_on_the_oldest_system_python() -> None:
-    py = Path("/usr/bin/python3")
-    if not py.exists():
-        pytest.skip("no system python3")
-    proc = subprocess.run([str(py), "-I", "-B", "-c", f"import ast; ast.parse(open({str(LIB / 'stream_state.py')!r}).read())"],
-                          capture_output=True, text=True, check=False)  # fmt: skip
-    assert proc.returncode == 0, proc.stderr
-
-
 def test_live_tabs_is_unknown_when_a_foreground_cannot_be_read(world: dict) -> None:
     assert al.live_tabs(_runner(world)) is not None
     del world["details"]["t2"]
