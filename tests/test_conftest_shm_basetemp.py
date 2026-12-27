@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -300,7 +301,7 @@ def test_memory_and_shm_space_limits_fall_back_with_one_line(tmp_path: Path) -> 
     finally:
         cleanup()
 
-    # 4. Host MemAvailable below 4 GiB absolute on a small 8 GiB host (3 GiB = 37.5%).
+    # 4. The fixed memory budget protects smaller hosts even above 25% available.
     low_abs = _write_meminfo(tmp_path / "mem-low-abs", total_gib=8.0, avail_gib=3.0)
     parent, reason = conftest._select_gate_temp_parent(
         **{**opts, "meminfo_path": low_abs}
@@ -323,11 +324,35 @@ def test_memory_and_shm_space_limits_fall_back_with_one_line(tmp_path: Path) -> 
     assert reason is not None
     assert "available memory" in reason
 
-    # With 6 GiB of reclaimable inactive_file, 8 GiB (50%) is available -> usable.
-    (cg_dir / "memory.stat").write_text(f"inactive_file {6 * GIB}\n", encoding="utf-8")
+    # Reclaimable inactive files can restore enough headroom even under a finite limit.
+    (cg_dir / "memory.stat").write_text(f"inactive_file {9 * GIB}\n", encoding="utf-8")
     parent, reason = conftest._select_gate_temp_parent(**opts)
     assert parent == opts["shm_dir"]
     assert reason is None
+
+
+def test_concurrent_starts_need_space_for_the_whole_wave(tmp_path: Path) -> None:
+    conftest = _load_conftest()
+    opts = _make_linux_fixture(tmp_path)
+    # Each suite sees the same snapshot before any of them allocates its files.
+    for st, expected in (
+        (_fake_statvfs(avail_bytes=5 * GIB), "MiB free"),
+        (_fake_statvfs(favail=2_000_000), "inodes"),
+    ):
+        opts["statvfs_fn"] = lambda _p, st=st: st
+        parent, reason = conftest._select_gate_temp_parent(**opts)
+        assert parent is None and expected in reason
+
+    opts["statvfs_fn"] = lambda _p: _fake_statvfs()
+    # 50% free passes a percentage check but leaves less than 15% after a full wave.
+    cg = opts["cgroup_root"]
+    (cg / "memory.max").write_text(str(16 * GIB))
+    (cg / "memory.current").write_text(str(8 * GIB))
+    parent, reason = conftest._select_gate_temp_parent(**opts)
+    assert parent is None and "available memory" in reason
+    (cg / "memory.current").unlink()
+    parent, reason = conftest._select_gate_temp_parent(**opts)
+    assert parent is None and "memory" in reason
 
 
 def test_missing_or_unreadable_proc_fails_closed(tmp_path: Path) -> None:
@@ -436,6 +461,9 @@ def test_cleanup_removes_only_own_folder_including_readonly_and_guards_forks(
     ro_file = nested_locked / "secret.txt"
     ro_file.write_text("locked", encoding="utf-8")
     ro_file.chmod(0o400)
+    outside = tmp_path / "outside"
+    outside.hardlink_to(ro_file)
+    (nested_locked / "sibling").symlink_to(sibling, target_is_directory=True)
     nested_locked.chmod(0o000)
     ro_dir.chmod(0o500)
 
@@ -447,13 +475,62 @@ def test_cleanup_removes_only_own_folder_including_readonly_and_guards_forks(
     cleanup()
     assert not root.exists()
     assert sibling_marker.read_text(encoding="utf-8") == "other run"
+    assert outside.stat().st_mode & 0o777 == 0o400
+
+
+def test_next_run_reclaims_only_abandoned_gate_scratch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conftest = _load_conftest()
+    opts = _make_linux_fixture(tmp_path)
+    shm = opts["shm_dir"]
+    sibling = shm / "gate-unrelated"
+    sibling.mkdir(mode=0o700)
+    live, finish = conftest._create_gate_scratch(**opts)
+    try:
+        child = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """import conftest, os, signal, sys
+from pathlib import Path
+conftest._select_gate_temp_parent = lambda **kw: (Path(sys.argv[1]), None)
+root, cleanup = conftest._create_gate_scratch()
+(root / "pytest").mkdir()
+print(root, flush=True)
+os.kill(os.getpid(), signal.SIGKILL)
+""",
+                str(shm),
+            ],
+            cwd=CONFTEST_PATH.parent,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+        assert child.returncode == -signal.SIGKILL, child.stderr
+        abandoned = Path(child.stdout.strip())
+        assert abandoned.parent == shm and (abandoned / "pytest").is_dir()
+        other_uid = os.getuid() + 1
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "getuid", lambda: other_uid)
+            conftest._reap_gate_dirs(shm)
+        assert abandoned.is_dir()
+        (shm / "gate-link").symlink_to(live, target_is_directory=True)
+        current, cleanup = conftest._create_gate_scratch(**opts)
+        try:
+            assert not abandoned.exists()
+            assert current.is_dir() and live.is_dir() and sibling.is_dir()
+            assert (shm / "gate-link").is_symlink()
+        finally:
+            cleanup()
+    finally:
+        finish()
 
 
 def test_subprocess_pytest_basetemp_overrides_and_cleanup_after_failure(
     tmp_path: Path,
 ) -> None:
     """Real pytest runs obey explicit overrides, pick /dev/shm when eligible on Linux, and clean up after failure."""
-    conftest = _load_conftest()
     repo_root = CONFTEST_PATH.parents[1]
     suite = tmp_path / "suite"
     suite.mkdir()
@@ -489,7 +566,7 @@ def test_probe(tmp_path: Path) -> None:
     base_env = {
         k: v
         for k, v in os.environ.items()
-        if k not in ("CI", "TMPDIR", "PYTEST_DEBUG_TEMPROOT", "PYTEST_ADDOPTS")
+        if k not in ("TMPDIR", "PYTEST_DEBUG_TEMPROOT", "PYTEST_ADDOPTS")
     }
     base_env["DOTFILES_GATE_HELD"] = "s1:100"
 
@@ -520,18 +597,20 @@ def test_probe(tmp_path: Path) -> None:
         )
 
     # 1. Default gated run with a failing test + read-only subdir: cleans up its own gate-* dir.
-    expected_parent, _ = conftest._select_gate_temp_parent(env={})
     res = _run([], {"PROBE_FAIL": "1"})
     assert res.returncode == 1, res.stdout + res.stderr
     used = Path(record.read_text(encoding="utf-8"))
     # Path layout: <parent>/gate-XXXXXX/pytest/<testname>
     gate_dir = used.parents[1]
     assert gate_dir.name.startswith("gate-")
-    if sys.platform == "linux" and expected_parent == Path("/dev/shm"):
-        assert gate_dir.parent == Path("/dev/shm")
-    elif sys.platform == "darwin":
-        assert gate_dir.parent != Path("/dev/shm")
+    # Use this run's decision. Live memory may cross the threshold between two probes.
+    if sys.platform != "linux" or base_env.get("CI"):
+        assert gate_dir.parent != Path("/dev/shm").resolve()
         assert "falling back" not in res.stderr
+    elif gate_dir.parent == Path("/dev/shm").resolve():
+        assert "falling back" not in res.stderr
+    else:
+        assert res.stderr.count("pytest gate temp: falling back") == 1
     assert not gate_dir.exists()
 
     # 2. Explicit TMPDIR wins over /dev/shm silently.
