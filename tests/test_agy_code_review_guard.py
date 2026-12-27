@@ -1373,6 +1373,7 @@ def test_stage1_print_template_to_stdout_is_a_valid_block(repo: Path) -> None:
     data["research"] = _research()
     assert data["verification_altitude"] == {"result": "TODO", "note": "TODO"}
     data["verification_altitude"] = dict(ALTITUDE_)
+    assert data["reuse"] == {"result": "TODO"}
     data["reuse"] = dict(REUSE)
     assert guard._check_findings_block("t.md", json.dumps(data), head)["open"] == 0
     assert _cli(repo, "--print-template", "--head", "abc").returncode == 1

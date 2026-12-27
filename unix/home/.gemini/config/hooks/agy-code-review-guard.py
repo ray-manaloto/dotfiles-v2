@@ -847,7 +847,7 @@ STAGE1_REUSE_MIGRATION = (
     'hook, or uses mise or a jdx tool in a new way, `{"result": "new-code", "needed": "...", "shared": "...", '
     '"tools": "..."}` (docs/shipping/review-and-receipts.md, Reuse)'
 )
-# A branch whose first commit is older only gets a warning, so that no pull request in flight stops on the new item.
+# D412: a branch whose first commit is older only gets a warning, so that no pull request in flight stops on the item.
 STAGE1_REUSE_SINCE = datetime(2026, 12, 30, tzinfo=timezone.utc)
 STAGE1_LINE_SLACK = 20
 STAGE1_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@", re.MULTILINE)
@@ -886,8 +886,16 @@ def _started_before_reuse(repo_root: Path | None, head: str) -> bool:
     """True when the first commit of this branch is older than the `reuse` item; False when git cannot tell."""
     if repo_root is None:
         return False
+    base = _branch_base(repo_root, head)
+    if not base:
+        return False
     code, out = _git_output(
-        repo_root, "log", "--reverse", "--format=%at", f"origin/main..{head}"
+        repo_root,
+        "log",
+        "--no-show-signature",
+        "--reverse",
+        "--format=%at",
+        f"{base}..{head}",
     )
     first = out.split("\n", 1)[0].strip()
     return code == 0 and first.isdigit() and int(first) < STAGE1_REUSE_SINCE.timestamp()
