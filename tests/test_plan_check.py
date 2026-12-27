@@ -334,6 +334,19 @@ def test_missing_phase_and_unreadable_ledger_fail_closed(lane):
     assert PRIVATE not in result.stderr + result.stdout
 
 
+def test_untouched_template_variants_are_not_results(lane):
+    repo, folder, pkg = lane
+    analytics = "# Findings & Decisions\n## Data Sources\nDescribe the sources here.\n"
+    (pkg / "templates/analytics_findings.md").write_text(analytics)
+    quick = "# Findings & Decisions\n\n[Record constraints, decisions and sources.]\n"
+    for starter in (quick, analytics, "", "  \n-\n"):
+        (folder / "findings.md").write_text(starter)
+        result = repo.gate()
+        assert result.returncode == 1 and "findings.md" in result.stderr
+    (folder / "findings.md").write_text(analytics + POINTER)
+    assert repo.gate().returncode == 0
+
+
 def test_lead_only_and_named_list_confined_to_local_files(lane, tmp_path):
     repo, folder, _ = lane
     (folder / "findings.md").write_text(POINTER)

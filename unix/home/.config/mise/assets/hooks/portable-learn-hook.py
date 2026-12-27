@@ -467,6 +467,8 @@ def plan_gaps(root, folder, timeout=2):
     text = data.decode()
     gaps = []
     starter = (pkg / "templates/findings.md").read_text("utf-8").splitlines()
+    for variant in (pkg / "templates").glob("*_findings.md"):
+        starter.extend(variant.read_text("utf-8").splitlines())
     starter.append("[Record constraints, decisions and sources.]")
     findings = _contents(folder / "findings.md").decode().splitlines()
     if not any(s.strip() not in starter and re.search(r"\w", s) for s in findings):
