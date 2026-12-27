@@ -1,8 +1,8 @@
 # What apm installs on every machine (`mise run bootstrap:apm`, #1610). List only what no other installer writes: a
 # plugin that moves here leaves reviewer-plugins.json in the same pull request. ../apm.yml is the full catalog, which
 # nothing installs yet (#1075). Pin commits or our own release tags, because hooks run code. Without a line below, apm
-# removes that plugin at the next sync. The mise line also turns Claude's synced `mise` skill off, since the plugin brings
-# its own (assets/claude/env-common.json.tera reads this file).
+# removes that plugin at the next sync. The mise line (or catalog-live, which will bring the plugin) also turns Claude's
+# synced `mise` skill off, since the plugin has its own (assets/claude/env-common.json.tera reads this file).
 name: dotfiles-v2-live
 version: 1.0.0
 description: Plugins that apm alone installs on every dotfiles-v2 machine

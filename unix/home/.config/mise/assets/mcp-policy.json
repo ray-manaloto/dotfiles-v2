@@ -542,7 +542,7 @@
       "kind": "plugin",
       "harnesses": ["claude"],
       "decision": "keep",
-      "reason": "A skill and a SessionStart hook, no MCP server; owner decision D407 (#1610). apm installs it as mise@apm-u-<hash of the home path>.",
+      "reason": "A skill and a SessionStart hook, no MCP server; owner decision D407 (#1610). Documentation only: apm installs it as mise@apm-u-<hash of the home path>, which the mcp-policy check does not see.",
       "replacement": "mise skills sync and mise shims"
     },
     {

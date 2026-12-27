@@ -23,7 +23,7 @@ if [[ ${usage_check:-false} == true ]]; then
 		jq -en --argjson count "${count}" --slurpfile market "${HOME}/.agents/plugins/.claude-plugin/marketplace.json" \
 			--slurpfile settings "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json" \
 			'$market[0] as $m | [$m.plugins[].name + "@" + $m.name] | length == $count and all(.[]; $settings[0].enabledPlugins[.] == true)' \
-			>/dev/null || fail "Claude's settings do not enable every plugin that apm installed"
+			>/dev/null || fail "Claude's settings do not enable every plugin that apm installed; an install keeps a plugin that was switched off, so run 'claude plugin enable <name>@apm-u-...' (enabledPlugins in its settings.json)"
 	fi
 	echo "apm-plugins: OK, ${count:-0} plugin(s) installed as the manifest says"
 	exit 0
