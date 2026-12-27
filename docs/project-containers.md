@@ -255,16 +255,23 @@ host and the others inside the container or VM.
 | GitHub (`gh`, `git`) | one-hour GitHub App lease in the read-only secrets mount | automatic | nobody | `gh auth status` | D147, D151, cs:D155 |
 | Claude Code | `CLAUDE_CODE_OAUTH_TOKEN` from the secrets mount (a subscription `claude setup-token`) | automatic | nobody | `claude auth status` shows `oauth_token` | D54, cs:D155 |
 | Claude Remote Control | full `claude auth login`; `mise run container:rc` or `mise run vm:rc` prints the step when it is missing | once | owner | `env -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude auth status` shows a login | D98 |
-| Claude's coderabbit and graphify servers | `mise run container:auth --flow claude-mcp --server <name>`, or `claude mcp login "<name>" --no-browser` inside | once | owner, in a browser | project containers: `mise run doctor:guest-mcp-auth`; elsewhere `claude mcp get "<name>"` | D128 |
+| Claude's coderabbit and graphify servers | `mise run container:auth --flow claude-mcp --server <name>`, or `claude mcp login "<name>" --no-browser` inside | once | owner, in a browser | For one project container run `mise run doctor:guest-mcp-auth --guest proj-<repo>`. Elsewhere use `claude mcp get "<name>"`. | D128 |
 | Codex | `mise run container:auth --flow codex`, or `mise run bootstrap:codex-device-login` inside (both run `codex login --device-auth`); its `auth.json` is never copied | once | owner approves the code | `codex login status` | cs:D151, cs:D155 |
 | Antigravity (`agy`) | the owner's Google login, seeded from the secrets mount; agy then refreshes its own copy | automatic | nobody | `agy login --status` | D167, D324 |
 | OpenCode | no login: the default model is a free one | automatic | nobody | `jq -r .model ~/.config/opencode/opencode.json` ends in `-free` | cs:D154 |
-| OpenCode's graphify server | `mise run container:auth --flow opencode-graphify`, or `opencode mcp auth graphify` inside | once | owner, in a browser | `opencode auth list` | none |
+| OpenCode's graphify server | `mise run container:auth --flow opencode-graphify`, or `opencode mcp auth graphify` inside | once | owner, in a browser | Run `opencode mcp list` in the project directory and look for `graphify` with status `connected`. | none |
 | ZCode | project container: `mise run container:auth --flow zcode`; otherwise `mise run env:zcode-login --target <pc, mac or vm>` | once | owner, in a browser | the same command with `--status` | none |
 
-Checked on 2026-12-26 in the dotfiles-v2 container on pc: GitHub, Claude Code, Remote Control, Codex, agy, OpenCode and its
-graphify server. The other rows, and everything about the VM and project containers, come from the tasks, the docs and
-the cited decisions.
+OpenCode can list a stored Graphify credential in `opencode auth list` before the plugin registers
+the server. If `opencode mcp list` says `No MCP servers configured`, repeat it in the same directory
+after startup ([OpenCode #54192](https://github.com/anomalyco/opencode/issues/54192)). A list
+that stays empty leaves the connection unverified. OpenCode 2.6.7 prints `✓ graphify  connected`.
+The leading check mark can cause `container:auth` to report failure even when that row confirms
+the connection ([#1519](https://github.com/ray-manaloto/dotfiles-v2/issues/1519)).
+
+The 26 December check in the dotfiles-v2 container on pc covered GitHub, Claude Code, Remote Control,
+Codex, agy and OpenCode. It confirmed only a stored credential for Graphify. The remaining rows
+and the VM and project-container instructions come from the tasks, docs and cited decisions.
 
 ## GitHub and Claude logins in a project guest
 
