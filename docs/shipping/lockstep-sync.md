@@ -184,11 +184,14 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   a runner is live, because the doctors that run inside a sync would otherwise fail the sync that clears the lag). It warns when a target
   failed, when a target is held, or when a pending sync has no runner. `pr:land` prints the same lines before it triggers the next sync. It
   fails when the lock-step state directory exists but holds no successful all-target sync, and stays silent only where `sync:all` never ran (no state directory).
-- **Sudoers validation.** Inside the Tart guest, `vm:up` and `vm:sync` require noninteractive sudo. They set the mode of
-  the image's `admin-nopasswd` file to 0440 without rewriting it, then require a clean `visudo -c` before
-  installing `dotfiles-v2-set-home` from the macOS declaration. They validate the policy again after installation.
-  If validation fails, inspect `sudo -n visudo -c` inside the guest. Routine sync still leaves other system files,
-  services and launchd alone. On the Mac host, applying the declaration remains a one-time owner action.
+- **Sudoers validation.** Inside the Tart guest, `vm:up` and `vm:sync` require noninteractive sudo. They correct
+  [the image's 0640 mode](https://github.com/cirruslabs/macos-image-templates/issues/402) on `admin-nopasswd` to 0440
+  without rewriting it. They check the full policy with `visudo -c`, stage the declared HOME rule as root:wheel 0440
+  and check that file with `visudo -c -f` before renaming it to `/etc/sudoers.d/dotfiles-v2-set-home`. If the final
+  policy check fails, the same privileged process restores the previous file or removes the new one, then checks again.
+  Inspect `sudo -n visudo -c` in the guest on failure. If `/etc/sudoers.d/dotfiles-v2-set-home.lock` remains,
+  check for an active writer and inspect the adjacent staging directory for a previous policy before recovery.
+  Routine sync leaves other system files, services and launchd alone. The Mac host still needs the one-time owner apply.
 - **System files.** `pc:sync` runs `--only dotfiles,tools,task`. System files, services and the
   firewall change only through `pc:apply-system` (`--apply`, plus `--allow-runner-change` when runner content changes and every slot is idle).
   A pending one fails the pc target's `bootstrap-status` and `bootstrap-plan` doctor rows in the sync, and `mise run pc:apply-system` previews it.
