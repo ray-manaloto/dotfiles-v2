@@ -138,6 +138,32 @@ def test_lockstep_accepts_only_binds_of_an_earlier_stage():
         assert lockstep.image_inputs(head + f"RUN --mount={mount} true\n", "D") is None
 
 
+def test_an_inherited_instruction_is_an_unknown_input():
+    """#466: an ONBUILD COPY reads the context of the build that uses this stage as a base."""
+    images = load_module("image_inputs")
+    lockstep = load_module("lockstep_sync")
+    inherited = "FROM scratch AS base\nONBUILD COPY NOTES.md /notes.md\nFROM base\n"
+    for recipe in (inherited, inherited.replace("ONBUILD", "onbuild")):
+        assert images.copy_sources(recipe) is None
+        assert lockstep.image_inputs(recipe, "D") is None
+    # Deferred work that reads nothing from the context is still beyond this parser.
+    assert images.copy_sources("FROM base\nONBUILD RUN true\n") is None
+
+
+@pytest.mark.parametrize(
+    "body,expected",
+    [
+        ("  # comment \\\nONBUILD COPY NOTES.md /notes.md", None),
+        ("RUN echo end\\\\\nONBUILD COPY NOTES.md /notes.md", None),
+        ("RUN \\\n  # comment\n  --mount=type=bind,target=/src true", None),
+        ("RUN echo \\\nONBUILD is just text", ["tool.py"]),
+    ],
+)
+def test_continuations_cannot_hide_image_inputs(body, expected):
+    recipe = f"FROM scratch AS base\nCOPY tool.py /tool.py\n{body}\nFROM base\n"
+    assert ci.copy_sources(recipe) == expected
+
+
 def test_lockstep_covers_each_source_in_the_build_recipe():
     recipe = "docker/ubuntu/Dockerfile"
     lockstep = load_module("lockstep_sync")
@@ -252,6 +278,31 @@ def test_an_unreadable_dockerfile_fails_open(tmp_path):
     assert "cannot derive" in result["reason"]
 
 
+@pytest.mark.parametrize(
+    "recipe",
+    [
+        None,  # no recipe in the checkout
+        "FROM scratch\nCOPY *.md /notes/\n",  # a source the parser cannot turn into a prefix
+        "FROM scratch AS base\nONBUILD COPY NOTES.md /notes.md\nFROM base\n",  # #466
+    ],
+)
+@pytest.mark.parametrize(
+    "path", ["ROADMAP.md", "NOTES.md", f"{MISE}/tasks/codex/hook-probe"]
+)
+def test_unknown_image_inputs_run_everything_before_docs(tmp_path, recipe, path):
+    """Unknown inputs (#1207): a root *.md edit cannot be proven unread, so nothing is skipped and
+    the diff is not classified: a main push cannot reuse prior queue checks."""
+    if recipe is not None:
+        dockerfile = tmp_path / "docker/ubuntu/Dockerfile"
+        dockerfile.parent.mkdir(parents=True)
+        dockerfile.write_text(recipe, encoding="utf-8")
+    assert ci.classify([path], root=tmp_path) == {
+        "docs_only": False,
+        "image": True,
+        "reason": "cannot derive image inputs from docker/ubuntu/Dockerfile, running everything",
+    }
+
+
 def test_workflow_wires_the_gate():
     assert "tasks/py/ci_changes.py" in WORKFLOW
     for needle in ("needs.changes.outputs.docs_only", "needs.changes.outputs.image"):
@@ -343,6 +394,16 @@ def _init_repo(tmp_path: Path):
     git("init", "-q")
     git("config", "user.email", "a@b.c")
     git("config", "user.name", "t")
+    return git, env
+
+
+def _docs_repo(tmp_path: Path, roadmap: str):
+    """`_init_repo` plus the harmless recipe and a committed ROADMAP.md: the base of a docs edit."""
+    git, env = _init_repo(tmp_path)
+    _seed_recipe(tmp_path, UNRELATED_RECIPE)
+    (tmp_path / "ROADMAP.md").write_text(roadmap, encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
     return git, env
 
 
@@ -552,6 +613,7 @@ def test_changes_step_uses_base_classifier_for_light_docs_pr(tmp_path):
     (tmp_path / "tasks/py/ci_changes.py").write_text(CI_SCRIPT, encoding="utf-8")
     (tmp_path / "tasks/py/image_inputs.py").write_text(IMAGE_INPUTS, encoding="utf-8")
     (tmp_path / ".github/workflows/ci.yml").write_text(WORKFLOW, encoding="utf-8")
+    _seed_recipe(tmp_path, UNRELATED_RECIPE)
     (tmp_path / "ROADMAP.md").write_text("# Roadmap\n- [ ] task\n", encoding="utf-8")
     git("add", "-A")
     git("commit", "-qm", "base")
@@ -591,6 +653,116 @@ def test_merge_group_classifies_the_whole_batch_from_its_base(tmp_path):
     batch = _run_classify_step(tmp_path, env, "merge_group", base)
     assert batch["image"] == "true" and batch["classified"] == "true"
     assert _run_classify_step(tmp_path, env, "merge_group", "f" * 40)["image"] == "true"
+
+
+# A readable recipe whose only COPY source is not root Markdown. A fixture that means to exercise
+# a resolved path (docs-only, an added link, a deleted page) seeds it before its base commit:
+# without a recipe the classifier cannot derive the image inputs and runs everything instead.
+UNRELATED_RECIPE = "FROM scratch\nCOPY tool.py /tool.py\n"
+
+# The recipes of the fixtures that drive the real step. A checkout without a recipe, a source the
+# parser cannot turn into a prefix and an inherited ONBUILD are all unknown image inputs.
+STEP_RECIPES = {
+    "missing": None,
+    "wildcard": "FROM scratch\nCOPY *.md /notes/\n",
+    "inherited": "FROM scratch AS base\nONBUILD COPY NOTES.md /notes.md\nFROM base\n",
+    "literal": "FROM scratch\nCOPY NOTES.md /notes.md\n",
+    "unrelated": UNRELATED_RECIPE,
+}
+
+# One committed change on top of the base commit: a plain root Markdown edit, an added link, a
+# deleted root page, a code file only `unrelated` reads, and the root page `literal` copies.
+STEP_CHANGES = {
+    "edit": ("ROADMAP.md", "# Roadmap\n- [x] plain item\n"),
+    "add-link": (
+        "ROADMAP.md",
+        "# Roadmap\n- [ ] plain item\n- see [guide](docs/broken.md)\n",
+    ),
+    "delete-page": ("GUIDE.md", None),
+    "code": ("tool.py", "after\n"),
+    "notes": ("NOTES.md", "# Notes\nafter\n"),
+}
+
+
+def _seed_recipe(tmp_path: Path, recipe: str) -> None:
+    dockerfile = tmp_path / "docker/ubuntu/Dockerfile"
+    dockerfile.parent.mkdir(parents=True, exist_ok=True)
+    dockerfile.write_text(recipe, encoding="utf-8")
+
+
+def _step_repo(tmp_path: Path, recipe: str | None, change: str):
+    """The base's classifier and parser, a recipe and one committed change: (git, env, base sha)."""
+    git, env = _init_repo(tmp_path)
+    for rel, text in (
+        ("tasks/py/ci_changes.py", CI_SCRIPT),
+        ("tasks/py/image_inputs.py", IMAGE_INPUTS),
+        (".github/workflows/ci.yml", WORKFLOW),
+        ("ROADMAP.md", "# Roadmap\n- [ ] plain item\n"),
+        ("NOTES.md", "# Notes\nbefore\n"),
+        ("GUIDE.md", "# Guide\n"),
+        ("tool.py", "before\n"),
+    ):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    if recipe is not None:
+        _seed_recipe(tmp_path, recipe)
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base_sha = git("rev-parse", "HEAD")
+    path, text = STEP_CHANGES[change]
+    if text is None:
+        git("rm", "-q", path)
+    else:
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", change)
+    return git, env, base_sha
+
+
+@pytest.mark.parametrize(
+    "recipe,change",
+    [(r, c) for r in ("missing", "wildcard") for c in STEP_CHANGES]
+    + [("inherited", c) for c in ("notes", "edit", "code")],
+)
+def test_changes_step_runs_everything_for_unknown_image_inputs(
+    tmp_path, recipe, change
+):
+    """#466, #1207: the real step runs everything on a PR, a merge group and a push when the image
+    inputs are unknown. The added-link and deleted-page branches do not skip the image, and an
+    unclassified diff never reuses prior queue checks."""
+    _git, env, base_sha = _step_repo(tmp_path, STEP_RECIPES[recipe], change)
+    for event in ("pull_request", "merge_group", "push"):
+        out = _run_classify_step(tmp_path, env, event, base_sha)
+        assert out["docs_only"] == "false" and out["image"] == "true", (event, out)
+        assert out["reason"] == (
+            "cannot derive image inputs from docker/ubuntu/Dockerfile, running everything"
+        )
+        assert "classified" not in out, event
+
+
+@pytest.mark.parametrize(
+    "recipe,change,docs_only,image",
+    [
+        ("literal", "edit", "true", "false"),
+        ("literal", "notes", "false", "true"),
+        ("literal", "add-link", "false", "false"),
+        ("literal", "delete-page", "false", "false"),
+        ("literal", "code", "false", "false"),
+        ("unrelated", "edit", "true", "false"),
+        ("unrelated", "notes", "true", "false"),
+        ("unrelated", "code", "false", "true"),
+    ],
+)
+def test_changes_step_keeps_the_answers_for_known_image_inputs(
+    tmp_path, recipe, change, docs_only, image
+):
+    """A literal NOTES.md hit builds; a root edit the recipe does not read stays docs-only; an
+    added link or a deleted page runs lint without the image. Each is a classified diff."""
+    _git, env, base_sha = _step_repo(tmp_path, STEP_RECIPES[recipe], change)
+    out = _run_classify_step(tmp_path, env, "pull_request", base_sha)
+    assert out["docs_only"] == docs_only and out["image"] == image, out
+    assert out["classified"] == "true"
 
 
 def test_changes_step_fails_open_on_dispatch_and_zero_base(tmp_path):
@@ -741,13 +913,9 @@ def test_downstream_jobs_only_skip_when_changes_succeeded(gate):
 
 
 def test_root_markdown_plain_edit_stays_docs_only(tmp_path, monkeypatch):
-    git, _env = _init_repo(tmp_path)
-    (tmp_path / "ROADMAP.md").write_text(
-        "- [x] [#1](https://example.com/1)\n- [ ] plain item\n",
-        encoding="utf-8",
+    git, _env = _docs_repo(
+        tmp_path, "- [x] [#1](https://example.com/1)\n- [ ] plain item\n"
     )
-    git("add", "-A")
-    git("commit", "-qm", "base")
     (tmp_path / "ROADMAP.md").write_text(
         "- [x] [#1](https://example.com/1)\n- [x] plain item\n",
         encoding="utf-8",
@@ -763,14 +931,8 @@ def test_root_markdown_plain_edit_stays_docs_only(tmp_path, monkeypatch):
 
 
 def test_root_markdown_deleting_link_stays_docs_only(tmp_path, monkeypatch):
-    git, _env = _init_repo(tmp_path)
-    (tmp_path / "ROADMAP.md").write_text(
-        "# Roadmap\n- [old](docs/old.md)\n- plain\n",
-        encoding="utf-8",
-    )
-    git("add", "-A")
-    git("commit", "-qm", "base")
-    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n- plain\n", encoding="utf-8")
+    git, _env = _docs_repo(tmp_path, "# Roadmap\n- [old](docs/old.md)\n- plain\n")
+    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n- plain\n")
     git("commit", "-qam", "remove link")
 
     monkeypatch.chdir(tmp_path)
@@ -782,10 +944,7 @@ def test_root_markdown_deleting_link_stays_docs_only(tmp_path, monkeypatch):
 
 
 def test_root_markdown_diff_markers_in_prose_stay_docs_only(tmp_path, monkeypatch):
-    git, _env = _init_repo(tmp_path)
-    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
-    git("add", "-A")
-    git("commit", "-qm", "base")
+    git, _env = _docs_repo(tmp_path, "# Roadmap\n")
     (tmp_path / "ROADMAP.md").write_text(
         "# Roadmap\n+++ plain heading\n@@ plain note\n",
         encoding="utf-8",
@@ -820,10 +979,7 @@ def test_root_markdown_diff_markers_in_prose_stay_docs_only(tmp_path, monkeypatc
     ],
 )
 def test_root_markdown_added_link_or_url_runs_lint(tmp_path, monkeypatch, added_line):
-    git, _env = _init_repo(tmp_path)
-    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
-    git("add", "-A")
-    git("commit", "-qm", "base")
+    git, _env = _docs_repo(tmp_path, "# Roadmap\n")
     (tmp_path / "ROADMAP.md").write_text("# Roadmap\n" + added_line, encoding="utf-8")
     git("commit", "-qam", "add link")
 
@@ -836,10 +992,7 @@ def test_root_markdown_added_link_or_url_runs_lint(tmp_path, monkeypatch, added_
 
 
 def test_root_markdown_binary_diff_runs_lint(tmp_path, monkeypatch):
-    git, _env = _init_repo(tmp_path)
-    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
-    git("add", "-A")
-    git("commit", "-qm", "base")
+    git, _env = _docs_repo(tmp_path, "# Roadmap\n")
     (tmp_path / "ROADMAP.md").write_bytes(b"# Roadmap\nbad\x00bytes\n")
     git("commit", "-qam", "binary roadmap")
 
@@ -852,10 +1005,7 @@ def test_root_markdown_binary_diff_runs_lint(tmp_path, monkeypatch):
 
 
 def test_diff_adds_links_chunks_large_path_lists(tmp_path, monkeypatch):
-    git, _env = _init_repo(tmp_path)
-    (tmp_path / "ROADMAP.md").write_text("# Roadmap\n", encoding="utf-8")
-    git("add", "-A")
-    git("commit", "-qm", "base")
+    git, _env = _docs_repo(tmp_path, "# Roadmap\n")
     (tmp_path / "ROADMAP.md").write_text(
         "# Roadmap\n- [x](docs/broken.md)\n", encoding="utf-8"
     )
@@ -863,7 +1013,8 @@ def test_diff_adds_links_chunks_large_path_lists(tmp_path, monkeypatch):
 
     monkeypatch.chdir(tmp_path)
     many = [f"NOTE_{i:03d}.md" for i in range(250)] + ["ROADMAP.md"]
-    assert ci.classify(many, base="HEAD~1")["docs_only"] is False
+    result = ci.classify(many, base="HEAD~1")
+    assert result["docs_only"] is False and result["image"] is False
 
 
 def test_image_cache_only_exports_from_the_export_job():
@@ -916,12 +1067,9 @@ def test_push_runs_never_cancel_each_other():
 
 
 def test_root_markdown_multiline_destination_edit_runs_lint(tmp_path, monkeypatch):
-    git, _env = _init_repo(tmp_path)
-    (tmp_path / "ROADMAP.md").write_text(
-        "# Roadmap\n- [ ] item\n[guide](\n  docs/existing.md\n)\n", encoding="utf-8"
+    git, _env = _docs_repo(
+        tmp_path, "# Roadmap\n- [ ] item\n[guide](\n  docs/existing.md\n)\n"
     )
-    git("add", "-A")
-    git("commit", "-qm", "base")
     (tmp_path / "ROADMAP.md").write_text(
         "# Roadmap\n- [ ] item\n[guide](\n  docs/broken.md\n)\n", encoding="utf-8"
     )
@@ -931,17 +1079,15 @@ def test_root_markdown_multiline_destination_edit_runs_lint(tmp_path, monkeypatc
     out_file = tmp_path / "out.txt"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
     assert ci.main(["--event", "pull_request", "--base", "HEAD~1"]) == 0
-    assert "docs_only=false" in out_file.read_text(encoding="utf-8")
+    text = out_file.read_text(encoding="utf-8")
+    assert "docs_only=false" in text and "image=false" in text
 
 
 def test_root_markdown_checkbox_beside_multiline_link_stays_docs_only(
     tmp_path, monkeypatch
 ):
-    git, _env = _init_repo(tmp_path)
     body = "# Roadmap\n[guide](\n  docs/existing.md\n)\n- [ ] item\n"
-    (tmp_path / "ROADMAP.md").write_text(body, encoding="utf-8")
-    git("add", "-A")
-    git("commit", "-qm", "base")
+    git, _env = _docs_repo(tmp_path, body)
     (tmp_path / "ROADMAP.md").write_text(
         body.replace("- [ ] item", "- [x] item"), encoding="utf-8"
     )
@@ -978,12 +1124,9 @@ def test_changes_step_maps_base_ref_from_the_pull_request():
 
 
 def test_root_markdown_reference_destination_only_edit_runs_lint(tmp_path, monkeypatch):
-    git, _env = _init_repo(tmp_path)
-    (tmp_path / "ROADMAP.md").write_text(
-        "# Roadmap\n[r]:\n  docs/existing.md\n- [ ] item\n", encoding="utf-8"
+    git, _env = _docs_repo(
+        tmp_path, "# Roadmap\n[r]:\n  docs/existing.md\n- [ ] item\n"
     )
-    git("add", "-A")
-    git("commit", "-qm", "base")
     (tmp_path / "ROADMAP.md").write_text(
         "# Roadmap\n[r]:\n  docs/broken.md\n- [ ] item\n", encoding="utf-8"
     )
@@ -993,7 +1136,8 @@ def test_root_markdown_reference_destination_only_edit_runs_lint(tmp_path, monke
     out_file = tmp_path / "out.txt"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
     assert ci.main(["--event", "pull_request", "--base", "HEAD~1"]) == 0
-    assert "docs_only=false" in out_file.read_text(encoding="utf-8")
+    text = out_file.read_text(encoding="utf-8")
+    assert "docs_only=false" in text and "image=false" in text
 
 
 @pytest.mark.parametrize("name", ["ci_changes", "image_inputs"])

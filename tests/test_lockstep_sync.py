@@ -390,6 +390,64 @@ def test_skip_only_unchanged_image_inputs(lk: Env, change: str, rebuild: bool) -
 
 
 @pytest.mark.parametrize(
+    "instruction,change,rebuild",
+    [
+        ("ONBUILD COPY", "NOTES.md", True),
+        ("ONBUILD COPY", "notes/2026.md", True),
+        ("ONBUILD COPY", "README.md", True),
+        ("COPY", "README.md", False),
+    ],
+)
+def test_an_inherited_input_refuses_the_build_skip(
+    lk: Env, instruction: str, change: str, rebuild: bool
+) -> None:
+    """#466: a prior build can cover unrelated docs only when the inputs are known."""
+    recipe = lk.root / "docker/ubuntu/Dockerfile"
+    recipe.write_text(
+        recipe.read_text() + "FROM scratch AS base\n"
+        f"{instruction} NOTES.md /notes.md\n{instruction} notes /notes\nFROM base\n"
+    )
+    (lk.root / "NOTES.md").write_text("before")
+    (lk.root / "notes").mkdir()
+    (lk.root / "notes/2026.md").write_text("before")
+    git(lk.root, "add", "docker/ubuntu/Dockerfile", "NOTES.md", "notes/2026.md")
+    git(lk.root, "commit", "-qm", "inherited inputs")
+    # The old reader recorded builds for ONBUILD recipes. The new one cannot prove
+    # their inputs, so running it here would leave no prior record to check.
+    lk.record_build()
+    state = lk.state / "dotfiles-v2"
+    (state / "lockstep").mkdir()
+    sha = git(lk.root, "rev-parse", "HEAD")
+    for target in ("mac", "pc"):
+        metadata = json.loads(
+            (state / f"inventory/buildx-{target}.metadata.json").read_text()
+        )
+        record = {
+            "git_check_dirty": True,
+            "sha": sha,
+            "target": f"ctr-{target}",
+            "image_id": metadata["containerimage.digest"],
+            "metadata": metadata,
+            "up_failed": False,
+        }
+        (state / f"lockstep/build-ctr-{target}.json").write_text(json.dumps(record))
+
+    with (lk.root / change).open("a") as out:
+        out.write("# change\n")
+    git(lk.root, "add", change)
+    git(lk.root, "commit", "-qm", "new revision")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    targets = lk.last()["targets"]
+    assert set(targets) == {"ctr-mac", "ctr-pc"}
+    for result in targets.values():
+        assert result["up_ran"] is rebuild
+        labels = [step["name"] for step in result["steps"]]
+        assert "container:sync" in labels
+        assert any("build skipped" in label for label in labels) is (not rebuild)
+
+
+@pytest.mark.parametrize(
     "mirror_arg,rebuild",
     [
         ("pinned", False),  # the recipe's own digest-pinned apt mirror (G26)
