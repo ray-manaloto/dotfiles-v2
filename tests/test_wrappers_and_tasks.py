@@ -1879,7 +1879,9 @@ def test_mise_update_moves_the_machine_and_each_running_guest(tmp_path: Path) ->
     _make_stub(
         bin_stub,
         "docker",
-        """case "$1" in
+        """[ "$1 $2" = "--context desktop-linux" ] && [ -z "${DOCKER_HOST:-}" ] || exit 9
+shift 2
+case "$1" in
 ps) printf '%s\\n' 'dotfiles-v2|' 'pc-hub-caddy|' 'proj-a|x/a' 'proj-b|x/b' 'proj-none|' 'proj-a-candidate-1|x/a' ;;
 exec) [ "$3" = dotfiles-v2 ] || exit 1; export GUEST="$3"; shift 3; exec "$@" ;;
 inspect) case "$*" in *proj-b) echo running ;; *) echo exited ;; esac ;;
@@ -1889,7 +1891,12 @@ esac""",
     def run(**env: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["bash", str(tasks / "mise-update")],
-            env={"HOME": str(home), "PATH": f"{bin_stub}:/usr/bin:/bin", **env},
+            env={
+                "HOME": str(home),
+                "PATH": f"{bin_stub}:/usr/bin:/bin",
+                "DOCKER_HOST": "ssh://other-engine",
+                **env,
+            },
             capture_output=True,
             text=True,
             check=False,
