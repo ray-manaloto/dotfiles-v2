@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import runpy
@@ -1524,8 +1525,9 @@ def test_land_post_deps_handles_missing_mise_without_extra_attempt(
 ) -> None:
     """Missing mise on PATH produces bounded rc 124 warnings for both uv and bun and continues."""
     main, bin_dir, env = _prep_land_post_env(tmp_path, mise_body=None)
-    # Build a minimal PATH without `mise` while retaining bash, env, python3, and core utilities.
-    for tool in ("bash", "sh", "env", "python3", "readlink", "git"):
+    # Build a minimal PATH without `mise` while retaining real binaries (never a mise shim for python3).
+    (bin_dir / "python3").symlink_to(Path(sys.executable).resolve())
+    for tool in ("bash", "sh", "env", "readlink", "git"):
         resolved = shutil.which(tool)
         assert resolved, f"missing {tool}"
         (bin_dir / tool).symlink_to(resolved)
@@ -1554,12 +1556,13 @@ def test_land_post_deps_timeout_kills_term_resistant_child_after_leader_exits(
     """Explain timeout skips extra uv attempt; bun timeout SIGKILLs a TERM-resistant orphan holding stdout."""
     script = tmp_path / "land-post-fast"
     text = LAND_POST.read_text(encoding="utf-8")
+    for literal in ("timeout=300", "timeout=60", "grace=5.0"):
+        assert literal in text, f"missing expected literal {literal} in land-post"
     patched = (
-        text.replace("timeout=300", "timeout=0.5")
-        .replace("timeout=60", "timeout=0.5")
+        text.replace("timeout=300", "timeout=1.0")
+        .replace("timeout=60", "timeout=1.0")
         .replace("grace=5.0", "grace=0.3")
     )
-    assert patched != text
     script.write_text(patched, encoding="utf-8")
     script.chmod(0o755)
 
@@ -1572,34 +1575,46 @@ if [ "$1" = "deps" ]; then
     exec sleep 30
   fi
   if [ "$2" = "bun" ]; then
-    # Leader exits immediately while a TERM-resistant child keeps inherited stdout open.
-    sh -c 'trap "" TERM; printf "%s\\n" "$$" > "$1"; exec sleep 30' sh '{child_pid_file}' &
+    # Wait until the TERM-resistant child installs its trap and writes its PID atomically, then let the leader exit first.
+    sh -c 'trap "" TERM; printf "%s\\n" "$$" > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 30' sh '{child_pid_file}' &
+    i=0
+    while [ ! -f '{child_pid_file}' ] && [ "$i" -lt 40 ]; do
+      sleep 0.05
+      i=$((i + 1))
+    done
     exit 0
   fi
 fi
 exit 0
 """
     main, _, env = _prep_land_post_env(tmp_path, mise_body=mise_body)
-    started = time.monotonic()
-    proc = subprocess.run(
-        ["bash", str(script)],
-        cwd=main,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
-    )
-    elapsed = time.monotonic() - started
-    assert proc.returncode == 0, proc.stderr
-    assert elapsed < 10.0, f"unbounded wait: {elapsed:.2f}s"
-    calls = log.read_text(encoding="utf-8").splitlines()
-    # Explain timeout must not trigger a second `deps uv` call, and `deps bun` still runs.
-    assert calls == ["deps uv --explain", "deps bun"], calls
-    assert "'mise deps uv' failed (rc 124): did not complete:" in proc.stderr
-    assert "'mise deps bun' failed (rc 124): did not complete:" in proc.stderr
-    assert child_pid_file.is_file()
-    orphan_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
-    with pytest.raises(ProcessLookupError):
-        os.kill(orphan_pid, 0)
+    try:
+        started = time.monotonic()
+        proc = subprocess.run(
+            ["bash", str(script)],
+            cwd=main,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        elapsed = time.monotonic() - started
+        assert proc.returncode == 0, proc.stderr
+        assert elapsed < 10.0, f"unbounded wait: {elapsed:.2f}s"
+        calls = log.read_text(encoding="utf-8").splitlines()
+        # Explain timeout must not trigger a second `deps uv` call, and `deps bun` still runs.
+        assert calls == ["deps uv --explain", "deps bun"], calls
+        assert "'mise deps uv' failed (rc 124): did not complete:" in proc.stderr
+        assert "'mise deps bun' failed (rc 124): did not complete:" in proc.stderr
+        assert child_pid_file.is_file()
+        orphan_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+        with pytest.raises(ProcessLookupError):
+            os.kill(orphan_pid, 0)
+    finally:
+        if child_pid_file.is_file():
+            raw = child_pid_file.read_text(encoding="utf-8").strip()
+            if raw.isdigit():
+                with contextlib.suppress(OSError):
+                    os.kill(int(raw), 9)
