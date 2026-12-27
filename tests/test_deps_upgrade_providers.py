@@ -285,16 +285,16 @@ def test_macos_images_plan_and_apply_cover_tart_tag_digest_and_runner_label():
         )
         == []
     )
-    # Major bumps (27.3 -> 28.0 and macos-27 -> xcode-28) are marked breaking.
-    major = prov.macos_images_plan(
-        out, ("28.0", D1, "2027-10-01T00:00:00Z"), ("xcode-28", "2027-10-01T00:00:00Z")
+    # Point release on the same macOS 27 codename (non-breaking) + major runner bump (breaking).
+    next_up = prov.macos_images_plan(
+        out, ("27.4", D1, "2027-03-01T00:00:00Z"), ("xcode-28", "2027-10-01T00:00:00Z")
     )
-    assert [(c["to"], c["breaking"]) for c in major] == [
-        (f"28.0@{D1[:12]}", True),
+    assert [(c["to"], c["breaking"]) for c in next_up] == [
+        (f"27.4@{D1[:12]}", False),
         ("xcode-28", True),
     ]
-    out2 = prov.macos_images_apply(dict(out), major, lambda _repo, _tag: D1)
-    assert f'@sha256:{D1}" # tag: 28.0' in out2[prov.MACOS_VM_FILE]
+    out2 = prov.macos_images_apply(dict(out), next_up, lambda _repo, _tag: D1)
+    assert f'@sha256:{D1}" # tag: 27.4' in out2[prov.MACOS_VM_FILE]
     assert (
         "- runner: xcode-28\n            platform: macos-arm64"
         in out2[prov.MACOS_RUNNER_FILE]

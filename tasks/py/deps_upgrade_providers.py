@@ -535,6 +535,8 @@ MACOS_VM_FILE, MACOS_RUNNER_FILE = (
     "tasks/vm/up",
     ".github/workflows/webclaw-browser-release.yml",
 )
+# Cirrus publishes each macOS major under its codename package; this watches 27.x tags and monthly rebuilds,
+# while the companion actions/runner-images check alerts when a new major (e.g. xcode-28 / macos-28) ships.
 TART_REPO = "cirruslabs/macos-golden-gate-xcode"
 TART_VM_PATTERN = r'^(BASE_IMAGE="ghcr\.io/cirruslabs/macos-golden-gate-xcode@sha256:)([0-9a-f]{64})(" # tag: )(\d+(?:\.\d+)*)$'
 MACOS_RUNNER_PATTERN = (
