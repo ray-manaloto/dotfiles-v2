@@ -322,6 +322,18 @@ def test_claude_does_not_review_where_the_repository_has_its_own_settings(
     assert calls(tmp_path, A) == []  # not started
 
 
+def test_claude_does_not_review_without_rules_on_the_base(repo, tmp_path):
+    git(repo, "checkout", "-q", "main")
+    git(repo, "rm", "-q", "REVIEW.md")
+    git(repo, "commit", "-q", "-m", "no rules")
+    git(repo, "checkout", "-q", "-B", "wt/demo")
+    edit(repo, 4, CODEX_WROTE)
+    assert run(repo, *install(tmp_path)) == 0
+    assert asked(repo) == [(A, False), (X, True)]
+    assert "no REVIEW.md" in last(repo)["passes"][0]["reason"]
+    assert calls(tmp_path, A) == []  # not started
+
+
 @pytest.mark.parametrize("name", ["hk.pkl", "tasks/pr/\u00e9"])
 def test_a_risky_file_that_moves_or_has_an_odd_name_gets_two(repo, tmp_path, name):
     git(repo, "checkout", "-q", "main")
@@ -664,6 +676,21 @@ def test_git_has_a_time_limit_and_never_reads_as_empty(repo, tmp_path, monkeypat
     monkeypatch.setenv("PATH", f"{slow.parent}:{os.environ['PATH']}")
     with pytest.raises(pr.Unproven, match="timeout after 1s"):
         run(repo)
+
+
+@pytest.mark.parametrize("broken", ["status", "diff", "log"])
+def test_a_failed_git_call_never_reads_as_empty(repo, tmp_path, monkeypatch, broken):
+    args = install(tmp_path)
+    fake = tmp_path / "bin/git"
+    fake.parent.mkdir()
+    real = shutil.which("git")
+    fake.write_text(f'#!/bin/sh\n[ "$1" = {broken} ] && exit 128\nexec {real} "$@"\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    with pytest.raises(pr.Unproven, match=rf"git {broken} failed \(exit 128\)"):
+        run(repo, *args)
+    assert not calls(tmp_path, X) and not calls(tmp_path, A)
+    assert not (repo / ".git/prepush-review").exists()
 
 
 def test_the_proof_ignores_a_configured_diff_program(repo):

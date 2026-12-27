@@ -62,6 +62,14 @@ def say(text: str, err: bool = False) -> None:
 
 
 def git(root: Path, *args: str) -> str:
+    """A failed call ends the review step: read as "", it would mean a clean tree or an empty diff."""
+    code, out, _ = launch(["git", *args], root, GIT_TIMEOUT_S)
+    need(not code, f"git {args[0]} failed (exit {code})")
+    return out.strip()
+
+
+def git_or_empty(root: Path, *args: str) -> str:
+    """Only where a failed call is an answer too, such as a ref or a file that does not exist."""
     code, out, _ = launch(["git", *args], root, GIT_TIMEOUT_S)
     return "" if code else out.strip()
 
@@ -147,8 +155,10 @@ def finding(
     path = re.sub(r"^/.*", "", str(file or "").strip().removeprefix(f"{root}/"))
     shown = public(root, path) if path else ""
     # A tracked path is no home folder, whatever its directories are called.
-    if shown not in (path, WITHHELD) and git(root, "ls-files", "--", path) == path:
-        shown = path
+    if shown not in (path, WITHHELD):
+        # After a failed call the path stays masked, and the review still counts.
+        tracked = git_or_empty(root, "ls-files", "--", path)
+        shown = path if tracked == path else shown
     return {
         "priority": priority,
         "file": shown,
@@ -284,6 +294,9 @@ def run_claude(
     # Project settings are loaded below, and pr:ship runs in other repositories too: their hooks and permissions must not apply.
     own = root / ".claude/settings.json"
     need(not own.exists(), "the repository has a .claude/settings.json")
+    # Only REVIEW.md defines a blocker, and the branch may have weakened its own copy.
+    rules = git_or_empty(root, "show", f"{base}:REVIEW.md")
+    need(rules, "the base has no REVIEW.md")
     # The review runs as a subagent: pin its model too, over any user-level CLAUDE_CODE_SUBAGENT_MODEL.
     settings = json.dumps({"env": {"CLAUDE_CODE_SUBAGENT_MODEL": CLAUDE_MODEL}})
     prompt = f"/review {CLAUDE_LEVEL} {merge_base}..{git(root, 'rev-parse', 'HEAD')}"
@@ -314,8 +327,6 @@ def run_claude(
     # The Read tool puts a number and a tab before each line.
     shown = [re.sub(r"(?m)^ *\d+\t", "", str(b.get("content"))) for b in ran]
     need_patch(root, merge_base, shown)
-    # Only REVIEW.md defines a blocker, and the branch may have weakened its own copy.
-    rules = git(root, "show", f"{base}:REVIEW.md")
     need(any(rules in x for x in shown), "it did not read REVIEW.md")
     keys = ("total_cost_usd", "duration_ms", "modelUsage")
     return found, {"session": session} | {k: out[k] for k in keys if k in out}
@@ -482,7 +493,7 @@ def post(root: Path, branch: str, head: str, body: str) -> int:
     # Findings are model output: a zero-width space keeps an `@name` from notifying anybody.
     body = f"{mark}\n{body}\n".replace("@", "@\u200b")
     gh = os.environ.get("DOTFILES_DRAFT_GH") or "gh"
-    where = [branch, "-R", git(root, "remote", "get-url", "origin")]
+    where = [branch, "-R", git_or_empty(root, "remote", "get-url", "origin")]
 
     def call(*args: str) -> str:
         return subprocess.run(
@@ -586,7 +597,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.add_argument(f"--{ai}-bin", default=ai, help=f"{ai} executable (tests)")
     args = ap.parse_args(argv)
     root = Path(
-        git(Path(args.repo), "rev-parse", "--show-toplevel") or args.repo
+        git_or_empty(Path(args.repo), "rev-parse", "--show-toplevel") or args.repo
     ).resolve()
     if args.codex_settings:
         try:
@@ -598,9 +609,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     base = resolve_base(root, args.base)
     spec = ("rev-parse", "--verify", "--quiet")
-    base_sha = git(root, *spec, f"refs/remotes/origin/{base}^{{commit}}") or git(
-        root, *spec, f"refs/heads/{base}^{{commit}}"
-    )
+    base_sha = git_or_empty(
+        root, *spec, f"refs/remotes/origin/{base}^{{commit}}"
+    ) or git_or_empty(root, *spec, f"refs/heads/{base}^{{commit}}")
     head = args.comment or git(root, "rev-parse", "HEAD")
     tree = git(root, "rev-parse", f"{head}^{{tree}}")
     branch = git(root, "branch", "--show-current") or "detached"
@@ -608,7 +619,7 @@ def main(argv: list[str] | None = None) -> int:
     digest = hashlib.sha256(branch.encode()).hexdigest()[:12]
     path = Path(common) / "prepush-review" / f"{digest}.json"
     rounds = load_rounds(path)
-    merge_base = git(root, "merge-base", base_sha, head) if base_sha else ""
+    merge_base = git_or_empty(root, "merge-base", base_sha, head) if base_sha else ""
     key = f"{tree}:{merge_base or 'none'}"
     rnd = next((r for r in rounds[::-1] if r["key"] == key), None)
     if (rnd is None or rnd["status"] != "reviewed") and rounds and base == "main":
@@ -643,7 +654,7 @@ def main(argv: list[str] | None = None) -> int:
             err=True,
         )
         return 3
-    rules = git(root, *spec, f"{base_sha}:REVIEW.md")
+    rules = git_or_empty(root, *spec, f"{base_sha}:REVIEW.md")
     old = rnd if rnd and rnd["status"] == "reviewed" else None
     if rnd and not rnd["findings"]:
         rnd = old if old and old.get("rules") == rules else None

@@ -273,7 +273,7 @@ against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, 
   profile does not apply, Codex does not review and the PR says why. The doctor check `codex-prepush-profile` runs the same test.
 - **Claude:** the built-in `/code-review` through its `/review` alias (a user skill can replace the name, not the alias), with
   `CLAUDE_LEVEL` and `CLAUDE_MODEL`, 15 minutes. It gets reading commands only: other commands are refused, and no MCP server
-  and no user settings are loaded, and Claude does not review a repository that has a `.claude/settings.json` (#1274). It follows the repo-root `REVIEW.md` of origin's default branch, never the branch's own copy. An Important finding that
+  and no user settings are loaded, and Claude does not review a repository that has a `.claude/settings.json` (#1274) or no `REVIEW.md` on the base (#1565). It follows the repo-root `REVIEW.md` of origin's default branch, never the branch's own copy. An Important finding that
   starts with `BLOCKER:` is a blocker. Severities are shown as priorities: blocker P0, Important P1, Pre-existing P2, Nit P3.
 - **A review counts only when it is proven:** the program ended well, its result has the expected form, and its own log holds the patch
   header of a changed file (for Claude, `REVIEW.md` too). A review that is cut off, runs out of time or shows no proof does not count, none of its findings
