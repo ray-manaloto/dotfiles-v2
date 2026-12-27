@@ -2,7 +2,7 @@
 # ref: https://mise.jdx.dev/configuration.html
 # Docker copies this file for Phase 1b. Put runtime-only declarations in conf.d/dotfiles.toml.
 
-min_version = "2026.12.18"
+min_version = "2026.12.19"
 
 [tool_alias]
 chrome-headless-shell = "http:chrome-headless-shell"
