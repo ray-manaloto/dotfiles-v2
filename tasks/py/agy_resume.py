@@ -88,8 +88,10 @@ def stopped(row: dict, groups: set[str]) -> str:
 def admitted(tab: str) -> bool:
     probe = [sys.executable, "-I", "-B", str(launcher.GATE_SLOT)]
     if "/" in tab:
-        probe = ["hc", "exec", "--on", tab.split("/")[0], "--", "python3", "-I", "-B",
-                 "dev/github/ray-manaloto/dotfiles-v2/tasks/py/gate_slot.py"]  # fmt: skip
+        # As in lockstep_sync, locate the managed checkout on the remote host.
+        probe = ["hc", "exec", "--on", tab.split("/")[0], "--", "sh", "-c",
+                 'root=${DOTFILES_V2_ROOT:-$(git -C "$HOME/.config/mise" rev-parse --show-toplevel)} && '
+                 'exec python3 -I -B "${root:?}/tasks/py/gate_slot.py" "$@"', "gate:slot"]  # fmt: skip
     code, out = launcher.run([*probe, "--status", "--json"], timeout=15)
     return code == 0 and json.loads(out)["admit"] is True
 
@@ -99,9 +101,7 @@ def wake(groups: set[str], dry_run: bool, sleep) -> bool:
     try:
         rows = streams()
     except UNAVAILABLE as exc:
-        sys.stderr.write(
-            f"agy-resume: launch log or hc ls unavailable ({type(exc).__name__})\n"
-        )
+        sys.stderr.write(f"agy-resume: launch log or hc ls: {type(exc).__name__}\n")
         return False
     complete, delay = True, False
     for row in rows:
