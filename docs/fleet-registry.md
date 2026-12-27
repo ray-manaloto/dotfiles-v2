@@ -139,13 +139,17 @@ unit: at most once a week, from 02:00 to 05:00, under the Omarchy update lock, a
 One that could not run prints `DUE`, which `maintenance-last-run` repeats as a warning; after two weeks it fails the run. It also runs the read-only
 `gh:login-check` (owner `gh` login scopes and email probe, `docs/secrets.md`), so a narrowed or expired login fails the
 day's run. On the Mac host its `host:packages` step upgrades the declared Homebrew packages
-(`docs/mise-services.md`). The Mac/VM pitchfork cron and the pc systemd timer both fire **hourly**; the runner
+(`docs/mise-services.md`). Every fleet host also runs `codex:remote-plugins-check --scheduled`, which checks declared
+remote Codex plugins with `--force-remote` (40-minute per-target limit for the ~360 MB catalog) on the host and then on
+each running `dotfiles-v2`/`proj-*` container strictly one after the other, so account-side disablement or removal still
+surfaces even though routine syncs read local install records (#1302). The Mac/VM pitchfork cron and the pc systemd timer both fire **hourly**; the runner
 (`lib/maintenance_daily.py`) takes a lock and runs only when due: the last successful applying run is
-at least 20h old and older than the latest `DOTFILES_MAINTENANCE_HOUR` slot (`conf.d/dotfiles.toml` `[env]`,
-default `4` = 04:00 local). A Mac asleep at 04:00 therefore catches up on wake and drifts back to
+at least 20h old and older than the latest `DOTFILES_MAINTENANCE_HOUR` slot (`tasks/maintenance/daily`,
+staggered by default as `2` on pc, `4` on Mac, `5` on the VM so fleet hosts do not run remote catalog <!-- env-policy: ok staggered maintenance hours serialize fleet catalog downloads over one line -->
+reads concurrently; `DOTFILES_MAINTENANCE_HOUR` overrides). A Mac asleep at 04:00 therefore catches up on wake and drifts back to
 04:00 the next day, a failed run retries 6h later, and pc's duplicate trigger is a no-op. Every leaf
 runs even when an earlier one fails. The deadline for exit and output from descendants is 30 minutes,
-or two hours for `agentsview:maintenance`. After TERM the group has up to five seconds for cleanup,
+two hours for `agentsview:maintenance`, or three hours for `codex:remote-plugins-check`. After TERM the group has up to five seconds for cleanup,
 or five minutes for AgentsView hub recovery. A timeout records exit 124 and the next step runs.
 Each run (preview or apply) appends one record to
 `~/.local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl` with each step's exit code,

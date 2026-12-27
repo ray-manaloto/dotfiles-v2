@@ -48,13 +48,14 @@ def env(tmp_path: Path) -> dict:
     (hooks / "gh-flag-guard.py").symlink_to(GUARD)
     work = tmp_path / "work"
     work.mkdir()
-    (home / "notes.md").write_text("notes\n")
     (work / "hosts").write_text("decoy\n")
     (work / "body.md").write_text("hello\n")
     (work / "leak.md").symlink_to("/etc/passwd")
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     (scratch / "s.md").write_text("hi\n")
+    # Keep the tilde case in an allowed root even when pytest uses a private basetemp.
+    (home / "notes.md").symlink_to(scratch / "s.md")
     e = _Env({k: v for k, v in os.environ.items() if k != "DOTFILES_SCRATCH_ROOT"})
     e.update(HOME=str(home), DOTFILES_SCRATCH_ROOT=str(scratch), WORK=str(work))
     return e

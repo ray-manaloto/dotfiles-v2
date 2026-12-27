@@ -181,10 +181,14 @@ moved under mise one group at a time.
 
 ## Codex catalog warmer (Mac host and VM)
 
-`dev.mise.codex-catalog-warmer` is declared in `config.macos.toml`. Codex caches the ~120 MB `openai-curated-remote`
-plugin catalog (`~/.codex/cache/remote_plugin_catalog/*.json`, `fetched_at` field) for 3 hours, and
-`codex plugin list -m openai-curated-remote` refetches it synchronously when it is older: about 140 s, longer than the
-lock-step `bootstrap:reviewer-plugins` bound, and a killed fetch writes nothing. Codex has no flag to force a refresh, so
+`dev.mise.codex-catalog-warmer` is declared in `config.macos.toml`. Codex caches the ~360 MB (measured 357–359 MB on
+2026-12-27; grew from ~120 MB in Codex 0.174) `openai-curated-remote` plugin catalog
+(`~/.codex/cache/remote_plugin_catalog/*.json`, `fetched_at` field) for 3 hours, and
+`codex plugin list -m openai-curated-remote` refetches it synchronously when it is older: several minutes on a busy or
+slow line, longer than the 180 s `bootstrap:reviewer-plugins` bound, and a killed fetch writes nothing. Routine syncs
+and checks (`reviewer_plugins.py`) now verify declared remote plugins from local install records when valid, while
+`maintenance:daily` runs the full remote check (`codex:remote-plugins-check`) sequentially across hosts and running
+containers. Codex has no flag to force a refresh, so
 every 10 minutes the agent runs `mise run codex:catalog-warm`, which calls Codex (15 minute bound) only once the cache is
 181 minutes old (just past the TTL; the run then fetches and writes the cache, so the stale window is at most ~13 minutes), takes a lock so runs never overlap, runs no login shell and touches no credentials (Codex reads its own).
 `fetched_at` is read by streaming the top-level keys of the file (read in 1 MiB chunks, never loaded whole), so it is found wherever

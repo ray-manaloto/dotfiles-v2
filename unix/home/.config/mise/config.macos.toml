@@ -224,9 +224,9 @@ environment = { HOME = "{{ env.HOME }}", MISE_YES = "1", PATH = "{{ env.HOME }}/
 stdout_path = "~/Library/Logs/dev.mise.agents-secrets.log"
 stderr_path = "~/Library/Logs/dev.mise.agents-secrets.log"
 
-# Codex remote plugin catalog warmer (Mac host and Tart VM). Codex caches the ~120 MB `openai-curated-remote` catalog for
-# 3 hours and refetches it synchronously (~140 s, longer than the lock-step `bootstrap:reviewer-plugins` bound; a killed fetch
-# writes nothing). This agent pays the fetch in the background: every 10 minutes `codex:catalog-warm` calls
+# Codex remote plugin catalog warmer (Mac host and Tart VM). Codex caches the ~360 MB (357-359 MB as of 2026-12-27;
+# grew from ~120 MB) `openai-curated-remote` catalog for 3 hours and refetches it synchronously (several minutes, longer
+# than the 180 s `bootstrap:reviewer-plugins` bound; a killed fetch writes nothing). This agent pays the fetch in the background: every 10 minutes `codex:catalog-warm` calls
 # `codex plugin list -m openai-curated-remote` (15 minute bound) only once the cache has outlived its TTL (181 minutes),
 # under a lock so runs never overlap. No login shell, no credentials (Codex reads its own); log and lock:
 # ~/.local/state/dotfiles-v2/codex-catalog-warm/. Doctor: `codex-catalog-warmer` (declaration) and `codex-catalog-cache` (age).
