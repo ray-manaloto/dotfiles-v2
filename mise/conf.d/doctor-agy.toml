@@ -98,6 +98,7 @@ trap 'rm -rf "$tmp"' EXIT
 if [ -x /usr/bin/jq ]; then jq_bin=/usr/bin/jq; else jq_bin=$(mise which jq 2>/dev/null || command -v jq || echo /usr/bin/jq); fi
 JQ_BIN="$jq_bin" TMP="$tmp" python3 -I -B - <<'PY'
 import json, os, platform, re, resource, shutil, statistics, subprocess, sys, time, tomllib
+from datetime import datetime, timezone
 from pathlib import Path
 
 root = Path.cwd()
@@ -216,6 +217,7 @@ if os.path.realpath(cship_bin).endswith("/mise"):
 BUDGET_JQ_LAUNCHES = 2.0
 WALL_MS = 100.0
 env = {"HOME": str(tmp), "XDG_CACHE_HOME": str(tmp / "cache"), "TERM": "xterm-256color", "COLORTERM": "truecolor", "PATH": "/usr/bin:/bin"}
+now_s = int(time.time())
 payload = json.dumps({
     "product": "antigravity",
     "conversation_id": "12345678-abcd-ef01-2345-6789abcdef01",
@@ -224,8 +226,16 @@ payload = json.dumps({
     "agent_state": "working",
     "context_window": {"context_window_size": 1048576, "used_percentage": 91, "current_usage": {"input_tokens": 460000}},
     "quota": {
-        "gemini-5h": {"remaining_fraction": 0.65, "reset_time": "2026-12-28T00:59:07Z", "reset_in_seconds": 7200},
-        "gemini-weekly": {"remaining_fraction": 0.08, "reset_time": "2027-01-03T06:08:12Z", "reset_in_seconds": 86400},
+        "gemini-5h": {
+            "remaining_fraction": 0.65,
+            "reset_time": datetime.fromtimestamp(now_s + 7200, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "reset_in_seconds": 7200,
+        },
+        "gemini-weekly": {
+            "remaining_fraction": 0.08,
+            "reset_time": datetime.fromtimestamp(now_s + 86400, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "reset_in_seconds": 86400,
+        },
     },
 })
 
