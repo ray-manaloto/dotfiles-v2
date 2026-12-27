@@ -139,9 +139,7 @@ def test_lockstep_accepts_only_binds_of_an_earlier_stage():
 
 
 def test_an_inherited_instruction_is_an_unknown_input():
-    """#466: ONBUILD defers an instruction to every descendant build, and its COPY reads that
-    build's context. The parser cannot list such a source, so both readers take the unknown
-    result (build) instead of a set that silently omits it."""
+    """#466: an ONBUILD COPY reads the context of the build that uses this stage as a base."""
     images = load_module("image_inputs")
     lockstep = load_module("lockstep_sync")
     inherited = "FROM scratch AS base\nONBUILD COPY NOTES.md /notes.md\nFROM base\n"
@@ -150,6 +148,20 @@ def test_an_inherited_instruction_is_an_unknown_input():
         assert lockstep.image_inputs(recipe, "D") is None
     # Deferred work that reads nothing from the context is still beyond this parser.
     assert images.copy_sources("FROM base\nONBUILD RUN true\n") is None
+
+
+@pytest.mark.parametrize(
+    "body,expected",
+    [
+        ("  # comment \\\nONBUILD COPY NOTES.md /notes.md", None),
+        ("RUN echo end\\\\\nONBUILD COPY NOTES.md /notes.md", None),
+        ("RUN \\\n  # comment\n  --mount=type=bind,target=/src true", None),
+        ("RUN echo \\\nONBUILD is just text", ["tool.py"]),
+    ],
+)
+def test_continuations_cannot_hide_image_inputs(body, expected):
+    recipe = f"FROM scratch AS base\nCOPY tool.py /tool.py\n{body}\nFROM base\n"
+    assert ci.copy_sources(recipe) == expected
 
 
 def test_lockstep_covers_each_source_in_the_build_recipe():
