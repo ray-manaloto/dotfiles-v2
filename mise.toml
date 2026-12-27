@@ -84,6 +84,11 @@ files = [
 plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" images plan'
 apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" images apply'
 
+[deps.macos-images.upgrade]
+files = ["tasks/vm/up", ".github/workflows/webclaw-browser-release.yml"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" macos-images plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" macos-images apply'
+
 [deps.codex-marketplaces.upgrade]
 files = ["unix/home/.config/mise/assets/reviewer-plugins.json"]
 plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" codex-marketplaces plan'
@@ -220,6 +225,12 @@ breaking = "separate"
 
 [upgrade_prs.groups.images]
 images = ["*"]
+breaking = "separate"
+
+# Tart macOS VM base image digest (tasks/vm/up) and newest GitHub macos-arm64 runner label
+# (.github/workflows/webclaw-browser-release.yml); never auto-merged.
+[upgrade_prs.groups.macos-images]
+macos-images = ["*"]
 breaking = "separate"
 
 # Monthly (the workflow's monthly cron): every bump re-prompts Codex hook approval.

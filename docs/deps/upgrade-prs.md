@@ -27,6 +27,7 @@ without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommen
 | `apt` | the image's Ubuntu pins and `APT::Snapshot`, then the digest of their mirror ([Daily update](apt-pins.md)) | daily (`APT_EVERY_DAYS`), not while its pull request is open | yes (D287), when only pins, the snapshot and the mirror digest change |
 | `gha-runner` | the pc runner image pins (`RUNNER_VERSION@digest`, `SCCACHE_VERSION`, `UV_VERSION`) | scheduled | no: the CI runner's image waits for a yes (D198); a major opens its own pull request |
 | `images` | the scrutiny unit and the mac-agent compose image (tag and digest) | scheduled | no: service files wait for a yes (D198); a major opens its own pull request |
+| `macos-images` | the Tart macOS VM image digest in `tasks/vm/up` (`ghcr.io/cirruslabs/macos-golden-gate-xcode`) and the newest GitHub `macos-arm64` runner label in `.github/workflows/webclaw-browser-release.yml` | scheduled | no: Tart VM and macOS runner bumps need live verification on the Mac and workflow; a major opens its own pull request |
 | `codex-marketplaces` | the three commit-pinned Codex marketplaces in `reviewer-plugins.json` | monthly (every run on the 1st) | no: every bump re-prompts Codex hook approval |
 | `apm-catalog` | the `ray-manaloto/skills/catalog` semver tag in `unix/home/.config/mise/assets/apm/apm.yml` (own repo, no cooldown) | scheduled | no: the catalog brings plugins with hooks and MCP servers, which wait for a yes (D198); a major opens its own pull request (`breaking = "separate"`) |
 
@@ -36,7 +37,7 @@ by dispatching the workflow with `group` set to its name (a glob also works).
 ## Custom providers
 
 `tasks/py/deps_upgrade_providers.py` holds the `[deps.<name>.upgrade]` providers for the pins no built-in provider
-reads: `bootstrap-pins`, `gha-runner`, `images`, `codex-marketplaces`, `hk-config`, `herdr-mods` and `apm-catalog`. Everything else is a mise
+reads: `bootstrap-pins`, `gha-runner`, `images`, `macos-images`, `codex-marketplaces`, `hk-config`, `herdr-mods` and `apm-catalog`. Everything else is a mise
 tool or a built-in provider (`npm`, `github-actions`, `docker`), except `uv-lock`, which runs one uv command (below),
 and `apt`, which runs `deps:apt-pin`.
 
