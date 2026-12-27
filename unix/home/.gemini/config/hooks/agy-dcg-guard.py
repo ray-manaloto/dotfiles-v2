@@ -76,8 +76,6 @@ def _resolve_dcg_bin() -> str | None:
 
 def main() -> int:
     raw = sys.stdin.read()
-    if not raw.strip():
-        return _allow()
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -114,19 +112,24 @@ def main() -> int:
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return _deny(f"Blocked by agy-dcg-guard: dcg invocation failed ({exc})")
+        return _recovery_or_deny(
+            cmd, f"Blocked by agy-dcg-guard: dcg invocation failed ({exc})"
+        )
 
     parsed: dict[str, Any] = {}
     out_text = proc.stdout.strip()
     if out_text:
         try:
             loaded = json.loads(out_text.splitlines()[-1])
-            if isinstance(loaded, dict):
-                parsed = loaded
         except json.JSONDecodeError as exc:
-            if proc.returncode != 0:
-                return _deny(f"Blocked by dcg (malformed guard output: {exc})")
-            return _allow()
+            return _recovery_or_deny(
+                cmd, f"Blocked by agy-dcg-guard: malformed dcg output ({exc})"
+            )
+        if not isinstance(loaded, dict):
+            return _recovery_or_deny(
+                cmd, "Blocked by agy-dcg-guard: dcg output is not a JSON object"
+            )
+        parsed = loaded
 
     hook = parsed.get("hookSpecificOutput")
     hook_dict = hook if isinstance(hook, dict) else {}

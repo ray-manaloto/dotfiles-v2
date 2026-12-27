@@ -17,6 +17,8 @@ So:
   denies more than Claude's exact form, never less.
 - deny, hidden-execution lines: every Claude gh deny also renders as one whitespace-free raw-line regex
   (`command(regex:.*\bgh\s+secret.*)`, word-bounded so prose such as "through secret" in a heredoc does not match), so `echo $(gh secret list)` is denied too.
+- The AGY_ONLY_DENY prefixes (git push, doppler, fnox, ...) render as raw-line regexes too, except those in
+  PROSE_OR_READ.
 - A Claude deny with an inner wildcard (`gh api*git/refs* -X*`), a leading flag (`gh -R o/r secret set`) or an
   environment prefix (`GH_HOST=x gh ...`) has no plain-line agy form, and neither has a prefix that ends in `=`
   (`export GH_HOST=*`), because agy compares whole tokens. Those rules are listed by this task (also under
@@ -76,6 +78,9 @@ AGY_ONLY_DENY = (
     "command(fnox list --values)",
     "command(fnox env)",
 )
+
+# No raw-line form: "sudo" is a word of ordinary text, and `$(gh -R o/r pr view 5)` is an ordinary read.
+PROSE_OR_READ = ("command(sudo)", "command(gh -R)", "command(gh --repo)")
 
 # Declared from the Mac host's live agy settings (2026-12-20): read-only commands and MCP tools.
 AGY_ONLY_ALLOW = (
@@ -192,7 +197,12 @@ def render() -> tuple[list[str], list[str], list[str]]:
         prefix = agy_prefix(rule)
         if prefix is not None and f"command({prefix})" not in deny:
             deny.append(f"command({prefix})")
-    for rule in gh["deny"]:
+    hidden = [
+        f"Bash({r[len('command(') : -1]}*)"
+        for r in AGY_ONLY_DENY
+        if r not in PROSE_OR_READ
+    ]
+    for rule in hidden + gh["deny"]:
         regex = raw_line_regex(rule)
         if regex is not None and regex not in deny:
             deny.append(regex)

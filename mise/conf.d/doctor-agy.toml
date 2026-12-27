@@ -200,8 +200,7 @@ run = '''
 set -eu
 test -x unix/home/.gemini/config/hooks/gh-flag-guard.py
 jq -e '.["gh-flag-guard"].PreToolUse[] | select(.matcher == "run_command") | .hooks[] | select(.command == "/usr/bin/python3 -I -B ./hooks/gh-flag-guard.py --harness agy")' unix/home/.gemini/config/hooks.json >/dev/null
-py=python3
-if [ -x /usr/bin/python3 ]; then py=/usr/bin/python3; fi
+py=/usr/bin/python3  # what hooks.json runs; without it every hook fails open
 deny_out=$(printf '{"toolCall":{"name":"run_command","args":{"CommandLine":"gh pr close 1 -d"}},"cwd":"/tmp"}' | "$py" -I -B unix/home/.gemini/config/hooks/gh-flag-guard.py --harness agy)
 printf '%s' "$deny_out" | jq -e '.decision == "deny"' >/dev/null
 allow_out=$(printf '{"toolCall":{"name":"run_command","args":{"CommandLine":"gh issue create -t hi -b ok"}},"cwd":"/tmp"}' | "$py" -I -B unix/home/.gemini/config/hooks/gh-flag-guard.py --harness agy)
@@ -217,13 +216,13 @@ set -eu
 guard=unix/home/.gemini/config/hooks/agy-autonomy-guard.py
 test -x "$guard"
 jq -e '.["agy-autonomy-guard"].PreToolUse[] | select(.hooks[0].command == "/usr/bin/python3 -I -B ./hooks/agy-autonomy-guard.py") | .matcher == "*"' unix/home/.gemini/config/hooks.json >/dev/null
-py=python3
-if [ -x /usr/bin/python3 ]; then py=/usr/bin/python3; fi
+py=/usr/bin/python3  # what hooks.json runs; without it every hook fails open
 verdict() { printf '{"toolCall":{"name":"%s","args":{"%s":"%s"}},"cwd":"/tmp"}' "$1" "$2" "$3" | "$py" -I -B "$guard" | jq -r .decision; }
 test "$(verdict run_command CommandLine 'git -C /x push origin y')" = deny
 test "$(verdict run_command CommandLine 'gh api repos/o/r/issues -f title=x')" = deny
 test "$(verdict read_file Path '~/.config/fnox/age.txt')" = deny
 test "$(verdict grep_search SearchPath '~/.config/fnox')" = deny
+test "$(verdict write_to_file TargetFile '~/.gemini/config/hooks.json')" = deny
 test "$(verdict run_command CommandLine 'git status')" = allow
 '''
 hint = "Register `/usr/bin/python3 -I -B ./hooks/agy-autonomy-guard.py` in unix/home/.gemini/config/hooks.json with the matcher '*', next to gh-flag-guard.py, whose shell lexer it loads. Cases: tests/test_agy_autonomy_guard.py."

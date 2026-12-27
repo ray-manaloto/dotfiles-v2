@@ -65,6 +65,11 @@ def test_render_skips_carved_out_allows_and_lists_inner_wildcard_denies(
     # Hidden-execution lines (`echo $(gh secret list)`) are matched whole against a whitespace-free regex.
     assert r"command(regex:.*\bgh\s+secret.*)" in deny
     assert r"command(regex:.*\bgh\s+api.*git/refs.*\s+-X.*)" in deny
+    # The same second layer for agy's own prefixes, but not for ordinary words and reads.
+    assert r"command(regex:.*\bgit\s+push.*)" in deny
+    assert r"command(regex:.*\bfnox\s+get.*)" in deny
+    assert not [r for r in deny if "sudo" in r and "regex:" in r]
+    assert not [r for r in deny if r.endswith(r"\bgh\s+-R.*)")]
     # A Claude ask is a deny here, because nobody answers.
     assert "command(claude mcp add)" in deny
     # agy compares whole tokens, so a prefix ending in `=` would never match.
