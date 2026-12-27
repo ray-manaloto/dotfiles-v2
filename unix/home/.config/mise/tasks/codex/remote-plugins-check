@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+#MISE description="Run the full remote Codex plugin check on this machine and its running containers one after the other"
+#USAGE flag "--dry-run" help="Preview the targets that would be checked without contacting the remote Codex catalog"
+#USAGE flag "--scheduled" help="The maintenance:daily step: check this host and its running dotfiles-v2/proj-* containers sequentially"
+#USAGE flag "--timeout <seconds>" help="Per-target remote catalog read timeout in seconds (default: DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S or 2400)"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+lib="$(cd "${script_dir}/../.." && pwd -P)/lib/reviewer_plugins.py"
+dry_run="${usage_dry_run:-false}"
+scheduled="${usage_scheduled:-false}"
+timeout_s="${usage_timeout:-${DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S:-2400}}"
+
+# Systemd units (pc's dev.mise.maintenance-daily) run with a minimal PATH without ~/.local/bin,
+# where native Codex is installed; prepend it so codex is always found on scheduled runs.
+case ":${PATH}:" in
+*":${HOME}/.local/bin:"*) ;;
+*) PATH="${HOME}/.local/bin:${PATH}" ;;
+esac
+export PATH
+
+if [[ ! ${timeout_s} =~ ^[1-9][0-9]*$ ]] || ((${#timeout_s} > 5 || 10#${timeout_s} > 86400)); then
+	echo "codex:remote-plugins-check: invalid timeout '${timeout_s}' (want 1..86400)" >&2
+	exit 2
+fi
+
+# Identify whether this machine is a Docker-capable fleet host (pc or Mac host), VM, or container.
+# Matches maintenance:daily's fleet_target() and host:reclaim.
+host_role() {
+	case "$(uname -s)" in
+	Darwin)
+		local vmm
+		if ! vmm="$(sysctl -n kern.hv_vmm_present 2>/dev/null)"; then
+			echo "codex:remote-plugins-check: kern.hv_vmm_present probe failed; refusing to guess host identity" >&2
+			return 1
+		fi
+		case "${vmm}" in
+		0) echo mac ;;
+		1)
+			if [[ -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]]; then
+				echo vm
+			else
+				echo macos-other
+			fi
+			;;
+		*)
+			echo "codex:remote-plugins-check: unexpected kern.hv_vmm_present='${vmm}'" >&2
+			return 1
+			;;
+		esac
+		;;
+	Linux)
+		if [[ -e /.dockerenv || -e /run/.containerenv || ${container:-} == "docker" ]]; then
+			echo container
+		elif [[ -f "${HOME}/.config/dotfiles-v2/pc-env.sh" ]]; then
+			echo pc
+		else
+			echo linux-other
+		fi
+		;;
+	*)
+		echo other
+		;;
+	esac
+}
+
+role="$(host_role)" || exit 1
+if [[ ${scheduled} == "true" && ${role} != "mac" && ${role} != "vm" && ${role} != "pc" ]]; then
+	echo "SKIP: codex:remote-plugins-check --scheduled (not a fleet host: ${role})"
+	exit 0
+fi
+
+failed=0
+run_host_check() {
+	if [[ ${dry_run} == "true" ]]; then
+		echo "DRY-RUN: would run full remote Codex plugin check on ${role} (timeout ${timeout_s}s)"
+		return 0
+	fi
+	if ! command -v codex >/dev/null 2>&1; then
+		echo "FAIL: codex:remote-plugins-check [${role}]: codex CLI not found on PATH (${HOME}/.local/bin checked)" >&2
+		failed=1
+		return 0
+	fi
+	echo "=== codex:remote-plugins-check [${role}] (timeout ${timeout_s}s) ==="
+	if ! DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S="${timeout_s}" python3 -I -B "${lib}" check --plugins-only --force-remote </dev/null; then
+		echo "FAIL: codex:remote-plugins-check [${role}]" >&2
+		failed=1
+	fi
+}
+
+run_bounded() {
+	local limit="$1"
+	shift
+	if command -v timeout >/dev/null 2>&1; then
+		timeout --kill-after=30 "${limit}" "$@"
+	elif command -v gtimeout >/dev/null 2>&1; then
+		gtimeout --kill-after=30 "${limit}" "$@"
+	else
+		python3 -I -B -c '
+import subprocess, sys
+limit = int(sys.argv[1])
+try:
+    sys.exit(subprocess.run(sys.argv[2:], check=False, timeout=limit).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+' "${limit}" "$@"
+	fi
+}
+
+run_local_docker() {
+	local limit="$1"
+	shift
+	local ctx="default"
+	if [[ ${role} == "mac" ]]; then
+		ctx="desktop-linux"
+	fi
+	run_bounded "${limit}" \
+		env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_CONFIG \
+		docker --context "${ctx}" "$@"
+}
+
+run_container_checks() {
+	[[ ${role} == "pc" || ${role} == "mac" ]] || return 0
+	if ! command -v docker >/dev/null 2>&1; then
+		if [[ ${role} == "pc" ]]; then
+			echo "FAIL: codex:remote-plugins-check: docker not found on pc" >&2
+			failed=1
+		else
+			echo "SKIP: codex:remote-plugins-check: docker not installed on ${role}"
+		fi
+		return 0
+	fi
+	local list_out
+	if ! list_out="$(run_local_docker 60 ps --filter status=running --format '{{.Names}}|{{.Label "io.dotfiles-v2.project"}}' </dev/null 2>&1)"; then
+		if [[ ${role} == "mac" ]]; then
+			echo "SKIP: codex:remote-plugins-check: Docker Desktop not reachable on mac (${list_out})"
+		else
+			echo "FAIL: codex:remote-plugins-check: cannot list running containers on pc (${list_out})" >&2
+			failed=1
+		fi
+		return 0
+	fi
+	local -a containers=()
+	local cname proj_label
+	while IFS='|' read -r cname proj_label; do
+		[[ -n ${cname} ]] || continue
+		if [[ ${cname} == "dotfiles-v2" ]]; then
+			containers+=("${cname}")
+		elif [[ ${cname} == proj-* && ${cname} != *-candidate-* && ${cname} != *-failed-* && -n ${proj_label} ]]; then
+			containers+=("${cname}")
+		fi
+	done < <(printf '%s\n' "${list_out}" | LC_ALL=C sort)
+
+	if ((${#containers[@]} == 0)); then
+		echo "codex:remote-plugins-check: no running dotfiles-v2 or proj-* containers on ${role}"
+		return 0
+	fi
+
+	# Strictly sequential: one container after the other so ~360 MB catalog downloads never compete.
+	local exec_limit=$((10#${timeout_s} + 600))
+	for cname in "${containers[@]}"; do
+		if [[ ${dry_run} == "true" ]]; then
+			echo "DRY-RUN: would run full remote Codex plugin check in container ${cname} (timeout ${timeout_s}s)"
+			continue
+		fi
+		echo "=== codex:remote-plugins-check [container:${cname}] (timeout ${timeout_s}s) ==="
+		local rc=0
+		run_local_docker "${exec_limit}" exec -e "DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S=${timeout_s}" "${cname}" \
+			python3 -I -B /home/dev/.config/mise/lib/reviewer_plugins.py check --plugins-only --force-remote </dev/null || rc=$?
+		if ((rc != 0)); then
+			local inspect_out inspect_rc=0
+			inspect_out="$(run_local_docker 60 inspect --format '{{.State.Running}}' "${cname}" </dev/null 2>&1)" || inspect_rc=$?
+			if ((inspect_rc == 0)) && [[ ${inspect_out} == "false" ]]; then
+				echo "SKIP: codex:remote-plugins-check [container:${cname}] stopped before check finished"
+			elif ((inspect_rc != 0)) && [[ ${inspect_out} == *"No such container"* || ${inspect_out} == *"No such object"* ]]; then
+				echo "SKIP: codex:remote-plugins-check [container:${cname}] removed before check finished"
+			elif ((inspect_rc != 0)); then
+				echo "FAIL: codex:remote-plugins-check [container:${cname}] (rc=${rc}; docker inspect failed rc=${inspect_rc}: ${inspect_out})" >&2
+				failed=1
+			else
+				echo "FAIL: codex:remote-plugins-check [container:${cname}] (rc=${rc})" >&2
+				failed=1
+			fi
+		fi
+	done
+}
+
+run_host_check
+run_container_checks
+exit "${failed}"

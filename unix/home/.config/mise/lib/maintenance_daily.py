@@ -91,6 +91,14 @@ STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
         None,
         "run `mise run host:packages --apply` and follow its message; the way back is in docs/mise-services.md",
     ),
+    (
+        # Full remote Codex plugin check (local records cannot detect account-side disablement or removal, #1302).
+        # Runs host then running containers strictly sequentially with a slow-line per-target timeout.
+        "codex:remote-plugins-check",
+        "--scheduled",
+        "--dry-run",
+        "run `mise run codex:remote-plugins-check` and re-enable or reinstall any missing remote Codex plugin",
+    ),
 )
 
 RECLAIM_FIX = (
@@ -228,8 +236,14 @@ def _run_step(task: str, flag: str | None) -> tuple[int, list[str], float]:
     tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
     started = time.monotonic()
     # AgentsView allows 10m for prune, 1h for compaction and 5m for hub recovery.
+    # codex:remote-plugins-check checks host + running containers sequentially (40m per target on a slow line).
     hub = task == "agentsview:maintenance"
-    timeout = 2 * 60 * 60 if hub else STEP_TIMEOUT
+    if hub:
+        timeout = 2 * 60 * 60
+    elif task == "codex:remote-plugins-check":
+        timeout = 3 * 60 * 60
+    else:
+        timeout = STEP_TIMEOUT
     deadline = started + timeout
     try:
         proc = subprocess.Popen(

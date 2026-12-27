@@ -7159,7 +7159,7 @@ def check_codex_catalog_cache(
 ) -> tuple[list[str], str]:
     """Warn-only: the Codex remote plugin catalog cache is missing or older than its TTL plus slack.
 
-    A stale cache makes `codex plugin list -m openai-curated-remote` refetch ~120 MB synchronously (~140 s on the
+    A stale cache makes `codex plugin list -m openai-curated-remote` refetch ~360 MB synchronously (several minutes on the
     Mac and VM), longer than the lock-step `bootstrap:reviewer-plugins` bound. The `codex-catalog-warmer` LaunchAgent
     keeps it fresh in the background (docs/mise-services.md)."""
     if platform.system() != "Darwin":
@@ -7196,7 +7196,7 @@ def check_codex_catalog_cache(
     if age_h > CODEX_CATALOG_WARN_HOURS:
         return [
             f"codex-catalog-cache: catalog cache is {age_h:.1f}h old (TTL {CODEX_CATALOG_TTL_HOURS:.0f}h, warn after "
-            f"{CODEX_CATALOG_WARN_HOURS}h); the next `codex plugin list -m openai-curated-remote` refetches it for ~140 s. "
+            f"{CODEX_CATALOG_WARN_HOURS}h); the next `codex plugin list -m openai-curated-remote` refetches the ~360 MB catalog. "
             f"codex-catalog-warmer is not keeping it fresh{tail} ({fix})"
         ], ""
     return (
@@ -7225,7 +7225,7 @@ def check_codex_catalog_warmer(repo_root: Path) -> list[str]:
     if not isinstance(agent, dict):
         return [
             f"{label}: [bootstrap.macos.launchd.agents.{CODEX_CATALOG_WARMER_AGENT}] not declared in "
-            f"{path.name}; the Codex catalog cache goes stale and lock-step sync pays a ~140 s refetch"
+            f"{path.name}; the Codex catalog cache goes stale and a remote catalog read pays a multi-minute refetch"
         ]
     errors: list[str] = []
     args = agent.get("args")
