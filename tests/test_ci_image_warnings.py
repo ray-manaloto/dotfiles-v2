@@ -10,10 +10,11 @@ from tasks_py_loader import load_module
 warnings = load_module("ci_warnings")
 doctor = load_module("doctor_checks")
 
+_OUTPUTS = "${{ env.IMAGE_CACHE_EXPORT == 'true' && 'type=image,push=false' || 'type=cacheonly' }}"
 _STEP = (
     "jobs:\n  b:\n    steps:\n"
     "      - name: Build\n        uses: docker/build-push-action@x\n        with:\n"
-    "          outputs: type=image,push=false\n"
+    f"          outputs: {_OUTPUTS}\n"
     "      - name: Cmd\n"
 )
 _INSTALL = (
@@ -331,6 +332,25 @@ def test_every_build_push_action_step_needs_its_own_exporter(tmp_path):
     )
     errors = doctor.check_ci_image_warnings(root)
     assert len(errors) == 1 and "Second" in errors[0], errors
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "type=image,push=false",
+        "type=cacheonly",
+        _OUTPUTS.replace("==", "!="),
+        _OUTPUTS.replace("push=false", "push=true"),
+        _OUTPUTS.replace("type=cacheonly", ""),
+        _OUTPUTS + "\n          outputs: type=cacheonly",
+    ],
+)
+def test_exporter_must_distinguish_reader_and_writer(tmp_path, output):
+    root = _tree(tmp_path, "", GOOD_DOCKERFILE)
+    ci = root / ".github/workflows/ci.yml"
+    ci.write_text(_STEP.replace(_OUTPUTS, output), encoding="utf-8")
+    errors = doctor.check_ci_image_warnings(root)
+    assert len(errors) == 1 and "outputs:" in errors[0], errors
 
 
 def test_no_build_push_action_step_is_an_error(tmp_path):

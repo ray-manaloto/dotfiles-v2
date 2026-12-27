@@ -508,6 +508,9 @@ jobs:
       - name: Set up Docker Buildx
         id: buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Arbitre treats conditional outputs as a possible push. Hosted runners already have Buildx.
+          cache-binary: false
 
       # Readers need no login once the package is public; a failed reader login only costs the cache.
       - name: Log in to GHCR for the layer cache
@@ -607,9 +610,8 @@ jobs:
           no-cache: ${{ github.event_name == 'workflow_dispatch' && (inputs.block_snapshot || inputs.cold_image_build) }}
           file: docker/ubuntu/Dockerfile
           platforms: ${{ matrix.platform }}
-          # An explicit exporter (the image stays in the build cache, digest still in the metadata) keeps buildx
-          # from warning "No output specified with docker-container driver".
-          outputs: type=image,push=false
+          # Readers validate the build without packing an unused image. The cache writer keeps its image and digest.
+          outputs: ${{ env.IMAGE_CACHE_EXPORT == 'true' && 'type=image,push=false' || 'type=cacheonly' }}
           push: false
           tags: dotfiles-v2:ci
           cache-from: type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}
@@ -742,7 +744,7 @@ jobs:
             --run-attempt "${GITHUB_RUN_ATTEMPT}" \
             --platform "${IMAGE_PLATFORM}" \
             --runner "${IMAGE_RUNNER}" \
-            --image-export-configured true \
+            --image-export-configured "${CACHE_EXPORT_CONFIGURED}" \
             --cache-export-configured "${CACHE_EXPORT_CONFIGURED}" \
             --cache-import-configured true
 
