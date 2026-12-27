@@ -21,7 +21,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `release:tag --repo <key> --tag <vX.Y.Z>` (allowlisted repository), each started as
    `~/.local/bin/dotfiles-sanctioned [--slot] <task> <flags>` (see "Pinned sanctioned tasks" below). The `mcp-policy` check
    (claude-permission-corpus) and `claude-permission-drift` keep this true.
-   **Receipt gates** (run by `tasks/pr/ship` through `tasks/py/pr_ship_receipts.py` before `shipkit pr ship`; `--skip-local-gates` does not skip them; they only judge a `wt/*` branch that already has a receipt, otherwise the pre-push `review-receipts` step refuses as before):
+   **Receipt gates** run through `tasks/py/pr_ship_receipts.py` before `shipkit pr ship`. These apply to `wt/*` branches even with `--skip-local-gates`. The plan check runs even without a receipt. The pre-push `review-receipts` step still requires one.
    - For the standing agy reviewer, write `<slug>-<sha8>.json` in `$HOME/dev/tmp/agy-review-queue/`.
      Include `worktree`, full `sha`, `base`, `plan_id`, `requester_tab` and `brief`. All Codex pre-push
      reviews go to the two standing agy tabs. Each handles up to three requests concurrently. Discover
@@ -46,7 +46,15 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
      Promotion binds the accepted quota result's SHA-256 digest to the Stage 1 receipt. The same result
      must still be present at merge, including when a different harness finishes the PR.
    - *Main moved*: ship a mergeable branch as it stands. A `BEHIND` status alone requires no merge or local gate run. The merge queue tests the result on current main. For a conflict or a required change from main, merge only what is necessary and follow [Receipt reuse after a main merge](review-and-receipts.md#receipt-reuse-after-a-main-merge). Leave the original reports, queue results and receipt SHAs intact.
-   - *Empty Errors table*: refuses when `.planning/<PLAN_ID>/task_plan.md` has no data row under `## Errors Encountered` and either the recorded `stage1-findings` JSON lists a critical/high/medium finding in any round, or the branch has more than 3 non-merge commits after its first. The message names the file and says to add a row; a clean first-round review with an empty table passes. Only the JSON block is read, never the prose.
+   - *Plan files* (#126). In a repository with `.mode`, shipping checks the active plan even after a Stop reminder. It checks whether entries exist. People still judge their quality.
+     Record results or file pointers in `findings.md` and checkpoints in `progress.md`. Add a row to `## Errors Encountered` in `task_plan.md` when the progress error table or a worker ledger records a failure.
+     Keep the plan within the plugin's prompt preview. Update the current phase with `- **Status:** in_progress`. A plan last edited over a day before the latest commit counts as stale.
+     After verifying intentional edits run `sh ~/.local/share/agy-pwf/current/.agents/skills/planning-with-files/scripts/attest-plan.sh --target "$PLAN_ID"` at the checkout root.
+     Leads who name a decision list in the plan or `requests.md` include each ID in the first column of a request row. Several IDs or a range can share a row.
+     Claude, Codex and Antigravity ask once after changed files, a new commit or five new progress lines. Set `PLANNING_DISABLED=1` for one-shot jobs.
+     Claude and Codex show gaps before compaction. Codex restores them afterwards. Antigravity has no compaction event, so it shows changed gaps before a model call.
+     Hook errors log a warning and let the session continue. Shipping requires a successful check.
+   - *Empty Errors table*: also refuses when `.planning/<PLAN_ID>/task_plan.md` has no data row under `## Errors Encountered` and either the recorded `stage1-findings` JSON lists a critical/high/medium finding in any round, or the branch has more than 3 non-merge commits after its first. Only the JSON block is read, never the prose.
    - *PR head lag after a push* (fixed; learn proposal `prop-1ee41ada06cc`): GitHub can still report the old PR head right after a push, which used to refuse with `#N head is X, expected Y`. `shipkit` 0.1.2 converges the head event-driven (`--head-wait`, accepts 1-600 s, default 60 s) and logs the wait; `tasks/pr/ship` passes `--head-wait 300` (override with `--head-wait <seconds>`) and refuses a `shipkit` that lacks the flag. A genuinely moved head (someone else pushed) still exits 3 after the wait. `pr:finish` and `pr:land` do not call `shipkit pr ship` and need no wait.
 
 4. **Wait** (inside `pr:ship`): a directly gated `~/.local/bin/dotfiles-sanctioned --slot pr:ship` releases its lane when the push
