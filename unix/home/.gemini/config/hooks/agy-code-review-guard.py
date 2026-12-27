@@ -1599,7 +1599,7 @@ def _validate_review_report(
     if len(raw) > STAGE1_MAX_REPORT_BYTES:
         msg = f"--review-report {rel} is larger than {STAGE1_MAX_REPORT_BYTES} bytes"
         raise RuntimeError(msg)
-    text = raw.decode("utf-8", errors="replace")
+    text = raw.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
     sibling = rel.with_name(f"{rel.stem}.json{rel.suffix or '.md'}")
     block = _extract_findings_block(str(rel), text, commit_sha, str(sibling))
     metadata = _check_findings_block(str(rel), block, commit_sha, repo_root.resolve())

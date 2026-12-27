@@ -928,17 +928,17 @@ def _record(guard: ModuleType, repo: Path, text: str) -> dict[str, Any]:
 
 def test_stage1_hashes_the_validated_bytes(repo: Path, monkeypatch) -> None:
     guard = _load_guard()
-    validate = guard._check_findings_block
-    original = _report(_block(_head(repo), [])).replace("\n", "\r\n")
+    cr = _report(_block(_head(repo), [])).replace("\n", "\r")
+    with pytest.raises(RuntimeError, match="has 2"):
+        _record(guard, repo, cr.replace("\r", "\r\n") + cr)
 
-    def replace_after_validation(rel, block, sha, root):
+    def swap_after_check(rel, block, sha, root, validate=guard._check_findings_block):
         result = validate(rel, block, sha, root)
         (repo / rel).write_text(_report(_block(sha, [_finding(disposition="open")])))
         return result
 
-    monkeypatch.setattr(guard, "_check_findings_block", replace_after_validation)
-    digest = _record(guard, repo, original)["sha256"]
-    assert digest == hashlib.sha256(original.encode()).hexdigest()
+    monkeypatch.setattr(guard, "_check_findings_block", swap_after_check)
+    assert _record(guard, repo, cr)["sha256"] == hashlib.sha256(cr.encode()).hexdigest()
 
 
 @pytest.mark.parametrize(
