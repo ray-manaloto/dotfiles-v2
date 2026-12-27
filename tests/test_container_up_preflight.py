@@ -253,6 +253,7 @@ case "$*" in
   *agents:register*) printf '%s' "$KEYS" ;;
   *'printf "%s" "$HOME"'*) printf '/tmp/pc-home' ;;
   *'test -s'*) exit 0 ;;
+  *'checkout -q -B'*dddddddd*) exit 0 ;; # recovery still works after a checkout error
   *'checkout -q -B'*) [ "${CHECKOUT_FAIL:-false}" != true ] || exit 128 ;;
   *symbolic-ref*) printf 'dddddddddddddddddddddddddddddddddddddddd|main' ;;
   *FETCH_HEAD*) echo eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee ;;
@@ -270,6 +271,7 @@ exit 0
 if [ "${{1:-}}" = -C ] && [ "${{2:-}}" = "$HOME/dev/containers/dotfiles-v2" ]; then
   case "$*" in *'checkout -q'*) printf 'git %s\\n' "$*" >>"$CHECKOUT_LOG" ;; esac
   case "$*" in
+    *'checkout -q -B'*dddddddd*) exit 0 ;;
     *'checkout -q -B'*) [ "${{CHECKOUT_FAIL:-false}}" != true ] || exit 128 ;;
     *rev-parse*FETCH_HEAD*) echo {"e" * 40} ;;
     *'rev-parse -q --verify HEAD'*) echo {"d" * 40} ;;
@@ -740,6 +742,7 @@ def test_a_failed_checkout_keeps_the_old_guest(tmp_path: Path, target: str) -> N
 
     assert result.returncode != 0
     assert "kept the existing" in result.stderr
+    assert "d" * 40 in Path(env["CHECKOUT_LOG"]).read_text()  # Lost reply.
     assert not any("rm -f" in args for _, args in _records(log))
 
 

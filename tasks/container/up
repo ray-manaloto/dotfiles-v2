@@ -422,9 +422,7 @@ finish_project() {
 	if [[ -n ${previous_id} ]]; then
 		"${pc_docker[@]}" rename "${previous_id}" "${name}" || recovered=false
 	fi
-	if [[ ${checkout_moved:-false} == true && ${recovered} == true ]]; then
-		run_rollback || recovered=false
-	fi
+	if [[ ${checkout_moved:-false} == true && ${recovered} == true ]]; then run_rollback || recovered=false; fi
 	if [[ -n ${workspace_before} && ${recovered} == true ]]; then
 		restore_workspace || {
 			echo "could not restore workspace at ${workspace_before}; previous guest left stopped" >&2
@@ -888,10 +886,9 @@ prepare_replacement() {
 	old_id=${container_id}
 	[[ ${expected##*|} != true ]] || stopped_guest_id=${old_id}
 	stop_paused_guest "${old_id}" "${dcmd[@]}" || return 1
+	checkout_moved=true # SSH can fail after the checkout has already moved.
 	run_pre_remove || return 1
-	checkout_moved=true
-	launch=(create)
-	launch_name="${name}-candidate-${profile_tmp_dir##*.}"
+	launch=(create) launch_name="${name}-candidate-${profile_tmp_dir##*.}"
 }
 
 promote_candidate() {
