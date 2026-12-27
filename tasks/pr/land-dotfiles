@@ -79,63 +79,70 @@ try:
     cfg = os.path.realpath(os.path.join(home, ".config", "mise"))
     if cfg != main_root and not cfg.startswith(main_root + os.sep):
         skip("~/.config/mise does not resolve into the main checkout")
-    def legacy_oc_symlink(home_dir, root_dir):
-        oc_path = os.path.join(home_dir, ".config", "opencode", "opencode.json")
-        if not os.path.islink(oc_path):
-            return None, ""
-        raw = os.readlink(oc_path)
-        if not os.path.isabs(raw):
-            raw = os.path.join(os.path.dirname(oc_path), raw)
-        norm = os.path.normpath(raw)
-        expected = os.path.normpath(os.path.join(root_dir, "unix", "home", ".config", "opencode", "opencode.json"))
-        expected_real = os.path.normpath(os.path.join(os.path.realpath(root_dir), "unix", "home", ".config", "opencode", "opencode.json"))
-        if norm in (expected, expected_real) or os.path.realpath(norm) == expected_real:
-            return oc_path, norm
-        return None, ""
-    def has_oc_merge(entries_list):
-        return any(
-            e.get("path") == "~/.config/opencode/opencode.json" and e.get("edit")
-            for e in entries_list
-        )
+    LEGACY_MERGE_TARGETS = (
+        ("~/.config/opencode/opencode.json", (".config", "opencode", "opencode.json")),
+        ("~/.zcode/cli/setting.json", (".zcode", "cli", "setting.json")),
+    )
+    def legacy_symlinks(home_dir, root_dir, entries_list):
+        found = []
+        for tilde_path, rel_parts in LEGACY_MERGE_TARGETS:
+            has_merge = any(
+                e.get("path") == tilde_path and e.get("edit")
+                for e in entries_list
+            )
+            if not has_merge:
+                continue
+            live_path = os.path.join(home_dir, *rel_parts)
+            if not os.path.islink(live_path):
+                continue
+            raw = os.readlink(live_path)
+            if not os.path.isabs(raw):
+                raw = os.path.join(os.path.dirname(live_path), raw)
+            norm = os.path.normpath(raw)
+            expected = os.path.normpath(os.path.join(root_dir, "unix", "home", *rel_parts))
+            expected_real = os.path.normpath(os.path.join(os.path.realpath(root_dir), "unix", "home", *rel_parts))
+            if norm in (expected, expected_real) or os.path.realpath(norm) == expected_real:
+                found.append((tilde_path, live_path, norm))
+        return found
     es = entries()
     for w in sorted("%s=%s" % (label(e), e.get("state")) for e in es if e.get("state") == "source_missing"):
         print("WARN dotfile source missing (dot apply cannot fix it): %s" % w)
     before = named(es, FAIL_STATES)
-    oc_link, oc_norm = legacy_oc_symlink(home, main_root) if has_oc_merge(es) else (None, "")
-    if oc_link is not None:
-        before = sorted(set(before) | {"~/.config/opencode/opencode.json=legacy_symlink"})
+    links = legacy_symlinks(home, main_root, es)
+    if links:
+        before = sorted(set(before) | {"%s=legacy_symlink" % t for t, _, _ in links})
     if not before:
         print("OK dotfiles already match the rendered sources")
         sys.exit(0)
     if not apply:
         print("FAIL dotfiles differ from the rendered sources: %s%s" % (", ".join(before), hint(before)))
         sys.exit(1)
-    # Mac sync skips [bootstrap.hooks.pre-dotfiles]: transition a legacy checkout symlink before merge=true applies.
-    if oc_link is not None:
-        if os.path.isfile(oc_link):
+    # Mac sync skips [bootstrap.hooks.pre-dotfiles]: transition legacy checkout symlinks before merge=true applies.
+    for _tilde, link_path, link_norm in links:
+        if os.path.isfile(link_path):
             import tempfile
-            fd, tmp_oc = tempfile.mkstemp(prefix="opencode.json.", dir=os.path.dirname(oc_link))
+            fd, tmp_file = tempfile.mkstemp(prefix=os.path.basename(link_path) + ".", dir=os.path.dirname(link_path))
             try:
-                with open(oc_link, "rb") as src, os.fdopen(fd, "wb") as dst:
+                with open(link_path, "rb") as src, os.fdopen(fd, "wb") as dst:
                     dst.write(src.read())
-                os.chmod(tmp_oc, 0o600)
-                os.replace(tmp_oc, oc_link)
+                os.chmod(tmp_file, 0o600)
+                os.replace(tmp_file, link_path)
             except BaseException:
-                os.unlink(tmp_oc)
+                os.unlink(tmp_file)
                 raise
-        elif not os.path.exists(oc_link):
-            os.unlink(oc_link)
+        elif not os.path.exists(link_path):
+            os.unlink(link_path)
         else:
-            raise RuntimeError("legacy symlink %s points to a non-regular file (%s)" % (oc_link, oc_norm))
+            raise RuntimeError("legacy symlink %s points to a non-regular file (%s)" % (link_path, link_norm))
     p = sh("mise", "-C", home, "dot", "apply")
     if p.returncode:
         print("FAIL dot apply failed (rc %d): %s" % (p.returncode, (p.stderr or p.stdout).strip()[-300:]))
         sys.exit(1)
     after_es = entries()
     after = named(after_es, FAIL_STATES)
-    still_link, _ = legacy_oc_symlink(home, main_root) if has_oc_merge(after_es) else (None, "")
-    if still_link is not None:
-        after = sorted(set(after) | {"~/.config/opencode/opencode.json=legacy_symlink"})
+    still_links = legacy_symlinks(home, main_root, after_es)
+    if still_links:
+        after = sorted(set(after) | {"%s=legacy_symlink" % t for t, _, _ in still_links})
     if after:
         print("FAIL still differ after dot apply: %s%s" % (", ".join(after), hint(after)))
         sys.exit(1)

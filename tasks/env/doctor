@@ -418,7 +418,9 @@ test "${ocpath}" = "/home/dev/.opencode/bin/opencode"
 ocver="$(opencode --version </dev/null | awk '{print $NF}')"
 [[ "${ocver}" == v2.* || "${ocver}" == 2.* ]]
 test -w /home/dev/.zcode
-test "$(readlink -f /home/dev/.zcode/cli/setting.json)" = "/workspace/unix/home/.zcode/cli/setting.json"
+test -f /home/dev/.zcode/cli/setting.json
+test ! -L /home/dev/.zcode/cli/setting.json
+test -x /home/dev/.zcode/cli/pretool-guard.py
 grep -Fq "## ZCode-Specific Instructions" /home/dev/.zcode/AGENTS.md
 zpath="$(command -v zcode)"
 test "${zpath}" = "/opt/mise/shims/zcode"
@@ -613,9 +615,9 @@ ocpath="$(/bin/bash -lc 'command -v opencode')"
 test "${ocpath}" = "${HOME}/.opencode/bin/opencode"
 ocver="$(/bin/bash -lc 'opencode --version </dev/null' | awk '{print $NF}')"
 [[ "${ocver}" == v2.* || "${ocver}" == 2.* ]]
-link_zc="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/.zcode/cli/setting.json")"
-want_zc="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.zcode/cli/setting.json")"
-test "${link_zc}" = "${want_zc}"
+test -f "${HOME}/.zcode/cli/setting.json"
+test ! -L "${HOME}/.zcode/cli/setting.json"
+test -x "${HOME}/.zcode/cli/pretool-guard.py"
 grep -Fq "## ZCode-Specific Instructions" "${HOME}/.zcode/AGENTS.md"
 grep -Fq "## Codex-Specific Instructions" "${HOME}/.codex/AGENTS.md"
 zpath="$(/bin/bash -lc 'command -v zcode')"

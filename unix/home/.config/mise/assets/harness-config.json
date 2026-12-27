@@ -62,6 +62,13 @@
       "format": "json",
       "govern": "all",
       "reason": "OpenCode user settings moved from a repo symlink to a merge=true fragment (assets/opencode/common.json); every live key must come from a declared fragment so unmanaged edits cannot persist."
+    },
+    {
+      "harness": "zcode",
+      "file": "~/.zcode/cli/setting.json",
+      "format": "json",
+      "govern": "all",
+      "reason": "ZCode CLI user settings moved from a repo symlink to a merge=true fragment (assets/zcode/setting.json); every live key must come from a declared fragment so unmanaged edits cannot persist."
     }
   ],
   "allowlist": [

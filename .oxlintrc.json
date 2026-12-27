@@ -4,6 +4,11 @@
   "overrides": [
     { "files": ["**/*.mjs"], "env": { "node": true } },
     {
+      // OpenCode v2 loads JS plugins under Node.js (canonical `dcg install --opencode` template).
+      "files": ["unix/home/.config/opencode/plugins/*.js"],
+      "env": { "node": true }
+    },
+    {
       // Claude Code runs these scripts with its own global functions; no other file has them.
       "files": [".claude/workflows/*.js", "tasks/doctor/research-routes.block.js"],
       "globals": {

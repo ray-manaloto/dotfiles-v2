@@ -8310,7 +8310,7 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
         (".config/mise/assets/opencode/common.json", "opencode"),
         (".gemini/config/mcp_config.json", "agy"),
         (".claude.json", "claude"),
-        (".zcode/cli/setting.json", "zcode"),
+        (".config/mise/assets/zcode/setting.json", "zcode"),
     ):
         path = managed_home / rel
         if harness not in {"agy", "claude", "zcode"} or path.exists():
