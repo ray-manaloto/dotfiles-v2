@@ -2466,6 +2466,10 @@ def test_cpp_cert_build_pins_builder_and_platform_from_daemon(tmp_path: Path) ->
         "--platform" in bcmd_loc
         and bcmd_loc[bcmd_loc.index("--platform") + 1] == "linux/amd64"
     )
+    for build in (bcmd_pc, bcmd_mac, bcmd_loc):
+        assert "--output=type=docker,compression=zstd" in build
+        assert "--sbom=false" in build
+        assert "--provenance=mode=max" in build
 
     # 4. Unsupported host architecture fails closed before invoking buildx build.
     proc_bad, log_bad, _jsonl_bad = _run_build(target="local", host_arch="riscv64")

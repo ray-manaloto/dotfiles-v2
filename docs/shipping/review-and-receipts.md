@@ -81,7 +81,9 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
       The hk pytest step and an unfiltered `py:test` run from the repository root share a per-worktree full-suite receipt
       for a clean commit. Targeted runs such as `mise run py:test tests/test_gate_slot.py` execute independently of the receipt, inside a shared gate:slot lane (never a bare `uv run pytest -n auto`).
       During shipping, shipkit captures the commit before invoking the local gates. Reuse of a matching combined
-      receipt checks the current worktree, hk plan and effective file exclusions again. An ignored local hk
+      receipt checks the current worktree, hk plan and effective file exclusions again. The plan must list
+      pytest exactly once. Only file selection and false conditions can explain a skipped step.
+      If the plan is empty or unreadable, inspect it with `hk check --all --plan --json` in the worktree. An ignored local hk
       override or a user configuration that disables required checks invalidates the receipt.
       Pre-push reuses pytest when every outgoing head matches the receipt. Other pushes run the ordinary pre-push
       pytest check in the current worktree. The separate review-receipts step checks each pushed stack commit.
