@@ -20,6 +20,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -121,7 +122,9 @@ CONTAINER_TARGETS = {
 }
 
 
-def upgrade_container(label: str, docker: list[str]) -> tuple[str, bool]:
+def upgrade_container(
+    label: str, docker: list[str], tool: str | None = None
+) -> tuple[str, bool]:
     """Run `bootstrap:upgrade` in place inside one running container; never recreates it. Returns (message, failed)."""
     try:
         probe = subprocess.run(
@@ -158,7 +161,8 @@ def upgrade_container(label: str, docker: list[str]) -> tuple[str, bool]:
                 CONTAINER,
                 "bash",
                 "-lc",
-                "MISE_YES=1 mise run bootstrap:upgrade",
+                "MISE_YES=1 mise run bootstrap:upgrade"
+                + (f" --tool {shlex.quote(tool)}" if tool else ""),
             ],
             stdin=subprocess.DEVNULL,
             timeout=CONTAINER_TIMEOUT_S,
@@ -288,9 +292,11 @@ def main(argv: list[str] | None = None) -> int:
                     f"{CONTAINER_TARGETS[name][0]}: would upgrade in place\n"
                 )
                 continue
-            msg, failed = upgrade_container(*CONTAINER_TARGETS[name])
-            sys.stdout.write(msg + "\n")
-            failed_any = failed_any or failed
+            # The mise task accepts one selector per invocation.
+            for tool in args.tool or [None]:
+                msg, failed = upgrade_container(*CONTAINER_TARGETS[name], tool)
+                sys.stdout.write(msg + "\n")
+                failed_any = failed_any or failed
     return 1 if failed_any else 0
 
 
