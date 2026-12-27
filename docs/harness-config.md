@@ -50,7 +50,9 @@ The image keeps the shims first on `PATH`. In a project that pins another python
 mise's own [Claude Code hook](https://mise.jdx.dev/agents/shells.html#claude-code) loads a project's tools through
 `CLAUDE_ENV_FILE`. Claude Code reads that file before Bash commands only, so it does not reach hooks.
 
-The doctor check `hooks-skip-shims` runs the hooks and fails when any of them starts mise, whichever folder led there.
+The doctor check `hooks-skip-shims` runs the PreToolUse and pre-skill hooks, `agy-dcg-guard.py` and both status lines,
+and fails when any of them starts mise, whichever folder led there. The other hooks (SessionStart, Stop,
+UserPromptSubmit, PostToolUse) are checked by their text only, because running them has side effects.
 Remove the links and the check when a shim start on pc costs under 20 ms, or when a harness can load `mise env` for its
 hooks.
 

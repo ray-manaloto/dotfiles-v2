@@ -119,6 +119,14 @@ def test_broken_dcg_fails_closed(
 
 
 @pytest.mark.parametrize(("path", "event"), HOOKS, ids=lambda v: str(v)[-30:])
+def test_empty_dcg_file_fails_closed(tmp_path: Path, path: Path, event: str) -> None:
+    """sh runs a zero-byte executable (full disk, cut-off write) as an empty script: exit 0, no output."""
+    _fake_dcg(tmp_path, "", GLOBAL_DCG)
+    (tmp_path / ".local/share/mise" / GLOBAL_DCG).write_text("")
+    assert _run(_hook_command(path, event), tmp_path, "ls").returncode == 2
+
+
+@pytest.mark.parametrize(("path", "event"), HOOKS, ids=lambda v: str(v)[-30:])
 def test_dangling_dcg_link_uses_the_shim(
     tmp_path: Path, path: Path, event: str
 ) -> None:

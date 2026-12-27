@@ -21,7 +21,7 @@
 set -uo pipefail
 
 # The mise shim costs 0.2 to 0.5 s per call on pc; installs/jq/global is the version the global config selects (#1606).
-JQ=${HOME}/.local/share/mise/installs/jq/global/jq
+JQ=${HOME:-}/.local/share/mise/installs/jq/global/jq
 [[ -x $JQ ]] && jq() { "$JQ" "$@"; }
 
 jq -c '
