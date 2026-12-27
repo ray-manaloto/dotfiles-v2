@@ -243,7 +243,7 @@ def test_schedules_split_the_groups_and_dispatch_reaches_held_ones():
     ("branch", "body", "verdict"),
     [
         ("mise/upgrade-tools", TOOLS_BODY, "arm"),
-        ("mise/upgrade-mise", "", "hold: a new mise release"),
+        ("mise/upgrade-mise", "", "arm"),
         ("mise/upgrade-held-hk", "", "hold: knowledge-base-v2"),
         (
             "mise/upgrade-actions--github-actions/actions-checkout",
@@ -369,16 +369,10 @@ def test_check_names_each_drift(tmp_path, monkeypatch):
     workflow = tmp_path / "w.yml"
     workflow.write_text("run: mise upgrade --pr\n")
     monkeypatch.setattr(policy, "HELD", [*policy.HELD, "held-hk"])
-    monkeypatch.setattr(
-        policy,
-        "NO_AUTOMERGE",
-        {k: v for k, v in policy.NO_AUTOMERGE.items() if k != "mise"},
-    )
     problems = policy.check(toml, workflow)
     assert "extra: in mise.toml but in no schedule list" in problems
     assert "held-hk: listed 2 times" in problems
     assert "deps.orphan: custom provider in no upgrade group" in problems
-    assert any(p.startswith("mise: auto-merged") for p in problems)
     assert any("does not call mise_upgrade_policy.py automerge" in p for p in problems)
 
 

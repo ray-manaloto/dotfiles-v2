@@ -53,8 +53,6 @@ HELD = ["held-hk", "held-agentsview", "held-hk-config", "held-herdr-mods", "llvm
 # Opened and kept current, merged by a person after the proof the reason names. Ported from the Renovate rules
 # that set `automerge: false` (.github/renovate.json5 before the migration).
 NO_AUTOMERGE = {
-    "mise": "a new mise release reaches every host's bootstrap; merge after a live proof on every environment "
-    "(#858)",
     "ollama": "pinned only on pc; CI never installs it, so the pc proves it",
     "llvm": "the toolchain of every C++ guest; merge after the image build and cpp:cert",
     "codex-marketplaces": "third-party HEAD code that runs Codex hooks; every bump needs hook re-approval",
@@ -400,10 +398,6 @@ def check(mise_toml, workflow=None):
         for name in providers
         if not any(isinstance(g, dict) and name in g for g in groups.values())
     ]
-    if "mise" not in NO_AUTOMERGE:
-        problems.append(
-            "mise: auto-merged, but a new mise release needs a live proof on every environment first (#858)"
-        )
     if workflow is not None:
         with open(workflow, encoding="utf-8") as handle:
             text = handle.read()

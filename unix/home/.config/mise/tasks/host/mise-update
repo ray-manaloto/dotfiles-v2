@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+#MISE description="Move mise itself to its newest release on this machine and in its running containers (host:mise-install, never a downgrade)"
+#USAGE flag "--apply" help="Update (default: only name the versions and containers)"
+# D407: mise updates itself on each machine. mise's own self_update.auto cannot: it needs a person's terminal and a
+# user-writable folder, and /usr/local/bin is root-only (doctor row mise-sanctioned-path), so it fails without a message.
+set -euo pipefail
+
+install="$(cd "$(dirname "$0")" && pwd -P)/mise-install"
+# An empty cache: mise keeps its release list for a day. The answer respects the global minimum_release_age.
+cache="$(mktemp -d "${TMPDIR:-/tmp}/host-mise-update.XXXXXX")"
+trap 'rm -rf "${cache}"' EXIT
+latest="$(MISE_CACHE_DIR="${cache}" mise -C ~ version --json </dev/null | sed -n 's/^ *"latest": "\([^"]*\)".*/\1/p')" || true
+if [[ ! ${latest} =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]]; then
+	echo "host:mise-update: mise did not name its newest release (is this machine offline?)" >&2
+	exit 1
+fi
+
+# update <name> <command that runs the install script from stdin...>
+failed=0
+update() {
+	local name="$1"
+	shift
+	if [[ ${usage_apply:-false} != true ]]; then
+		echo "host:mise-update: would move ${name} to mise ${latest} unless it is already there"
+		return
+	fi
+	echo "host:mise-update: ${name}"
+	"$@" bash -s -- "${latest}" <"${install}" && return
+	# A container that was stopped, paused or removed meanwhile gets its turn at the next run.
+	if [[ $1 == docker && "$(docker inspect --format '{{.State.Status}}' "${name}" 2>&1 </dev/null)" =~ ^(exited|paused|removing)$|No\ such ]]; then
+		echo "SKIP: host:mise-update: ${name} stopped during the update"
+		return
+	fi
+	echo "host:mise-update: ${name} did not reach mise ${latest}" >&2
+	failed=1
+}
+
+update "this machine" env
+
+unset DOCKER_HOST DOCKER_CONTEXT
+if command -v docker >/dev/null 2>&1; then
+	if guests="$(docker ps --filter status=running --format '{{.Names}}|{{.Label "io.dotfiles-v2.project"}}' </dev/null)"; then
+		guests="$(sed -nE '/-(candidate|failed)-/d; s/^(dotfiles-v2)\|.*/\1/p; s/^(proj-[a-z0-9._-]+)\|.+/\1/p' <<<"${guests}")"
+		for guest in ${guests}; do
+			update "${guest}" docker exec -i "${guest}"
+		done
+	elif [[ "$(uname -s)" == Darwin ]]; then
+		echo "SKIP: host:mise-update: no containers, Docker Desktop is not running"
+	else
+		echo "host:mise-update: cannot list the running containers" >&2
+		failed=1
+	fi
+fi
+exit "${failed}"
