@@ -993,6 +993,7 @@ def _repeat_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, up_ran: bool)
     }
     targets = dict.fromkeys(mod.TARGETS, target)
     last = mod.make_receipt("run", sha, "main", "land", 10_100_000_000, targets, "slot")
+    last["ci_gate"] = f"verified: ci run 1 concluded success at {sha[:12]}"
     last["finished_unix_ns"] = 12_800_000_000
     for name in ("last.json", "last-success.json"):
         mod.write_json(state / name, last)
