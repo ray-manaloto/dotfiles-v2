@@ -58,8 +58,80 @@ project_helper_image() {
 	return 1
 }
 
+project_workspace_helper=""
+project_workspace_helper_name=""
+
+start_project_workspace_helper() {
+	local image="$1" helper_name="${2:-}" ttl="${DOTFILES_WORKSPACE_HELPER_TTL:-1800}" id
+	local -a name_args=()
+	[[ ${ttl} =~ ^[1-9][0-9]*$ ]] || ttl=1800
+	project_workspace_helper=""
+	project_workspace_helper_name=""
+	if [[ -n ${helper_name} ]]; then
+		name_args=(--name "${helper_name}")
+		project_workspace_helper_name="${helper_name}"
+	fi
+	# A git-only helper, not a development guest: it keeps Docker's default isolation and only
+	# mounts the workspace volume (a missing volume fails closed). Bounded sleep ensures an
+	# abandoned helper after a hard kill or permanent SSH loss exits on its own instead of
+	# holding the volume forever; --init reaps children and exits promptly on `docker stop`.
+	# pc-docker.sh selects the endpoint in the caller.
+	# shellcheck disable=SC2154
+	id="$("${pc_docker[@]}" run -d --init -e container=docker --ipc private \
+		${name_args[@]+"${name_args[@]}"} \
+		--mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}" -w /workspace \
+		"${image}" /bin/sleep "${ttl}" </dev/null)" || return 1
+	if [[ ! ${id} =~ ^[0-9a-f]{64}$ ]]; then
+		echo "project guest: invalid workspace helper ID" >&2
+		return 1
+	fi
+	project_workspace_helper="${id}"
+	project_workspace_helper_name=""
+}
+
+stop_project_workspace_helper() {
+	local id="${project_workspace_helper:-}" pending="${project_workspace_helper_name:-}"
+	local err="" inspect_rc=0 stop_err="" stop_rc=0 rm_err="" rm_rc=0
+	if [[ -z ${id} && -n ${pending} ]]; then
+		# docker run -d failed before returning an immutable ID; check whether the daemon created it.
+		# shellcheck disable=SC2154
+		err="$("${pc_docker[@]}" container inspect --format '{{.Id}}' "${pending}" 2>&1 </dev/null)" || inspect_rc=$?
+		if ((inspect_rc == 0)) && [[ ${err} =~ ^[0-9a-f]{64}$ ]]; then
+			id="${err}"
+			project_workspace_helper="${id}"
+			project_workspace_helper_name=""
+		elif ((inspect_rc != 0)) && [[ ${err} == *"No such container"* || ${err} == *"No such object"* ]]; then
+			project_workspace_helper_name=""
+			return 0
+		else
+			echo "project guest: could not inspect pending workspace helper ${pending}: ${err:-exit ${inspect_rc}}" >&2
+			return 1
+		fi
+	fi
+	[[ -n ${id} ]] || return 0
+	# Stop the helper (ending any lingering exec process in its private PID namespace), then
+	# remove it without --force: non-forced `docker rm` succeeds only when the daemon confirms
+	# the container is stopped and removed.
+	# shellcheck disable=SC2154
+	stop_err="$("${pc_docker[@]}" stop -t 5 "${id}" 2>&1 >/dev/null </dev/null)" || stop_rc=$?
+	rm_err="$("${pc_docker[@]}" rm "${id}" 2>&1 >/dev/null </dev/null)" || rm_rc=$?
+	if ((rm_rc != 0)); then
+		[[ -z ${stop_err} ]] || echo "project guest: workspace helper stop failed (${stop_rc}): ${stop_err}" >&2
+		echo "project guest: could not remove workspace helper ${id}${rm_err:+: ${rm_err}}" >&2
+		return 1
+	fi
+	project_workspace_helper=""
+	project_workspace_helper_name=""
+}
+
 project_workspace_git() {
-	project_workspace_git_helper run "$@"
+	if [[ -n ${project_workspace_helper:-} ]]; then
+		# shellcheck disable=SC2154
+		"${pc_docker[@]}" exec -w /workspace "${project_workspace_helper}" \
+			git -c core.hooksPath=/dev/null "$@" </dev/null
+	else
+		project_workspace_git_helper run "$@"
+	fi
 }
 
 project_workspace_git_helper() {
@@ -81,6 +153,30 @@ workspace_target_tip() {
 
 remember_workspace() {
 	rollback_image="$1"
+	if [[ -n ${project_workspace_helper:-} && -n ${workspace_sha:-} ]]; then
+		local snap
+		# Read HEAD, target tip, commit sha and porcelain status in one docker exec (runs while guest is paused).
+		# shellcheck disable=SC2016,SC2154
+		snap="$("${pc_docker[@]}" exec -w /workspace "${project_workspace_helper}" /bin/bash -euo pipefail -c '
+			g() { git -c core.hooksPath=/dev/null "$@"; }
+			branch="$(g rev-parse --symbolic-full-name HEAD)"
+			tip="$(g for-each-ref --format="%(refname) %(objectname) %(symref)" "refs/heads/$1" |
+				awk -v target="refs/heads/$1" "\$1 == target {if (NF != 2) exit 1; print \$2}")"
+			before="$(g rev-parse --verify "HEAD^{commit}")"
+			status="$(g --no-optional-locks status --porcelain --untracked-files=all)"
+			printf "%s\n%s\n%s\n%s\nEND" "${branch}" "${tip}" "${before}" "${status}"
+		' bash "${ref:?}" </dev/null)" || return 1
+		[[ ${snap} == *$'\n'*$'\n'*$'\n'*$'\nEND' ]] || return 1
+		snap="${snap%$'\nEND'}"
+		workspace_branch="${snap%%$'\n'*}"
+		snap="${snap#*$'\n'}"
+		workspace_target_before="${snap%%$'\n'*}"
+		snap="${snap#*$'\n'}"
+		workspace_before="${snap%%$'\n'*}"
+		workspace_status_before="${snap#*$'\n'}"
+		[[ ${workspace_before} =~ ^[0-9a-f]{40}$ ]]
+		return
+	fi
 	workspace_branch="$(project_workspace_git rev-parse --symbolic-full-name HEAD)" || return 1
 	# An empty result means this exact branch did not exist before the upgrade.
 	workspace_target_before="$(workspace_target_tip)" || return 1
@@ -134,13 +230,22 @@ restore_workspace() {
 sync_project_workspace() {
 	local mode="$1" image="$2"
 	shift 2
-	# A git-only helper, not a development guest: it keeps Docker's default isolation.
-	local -a run=("$@" run --rm --init -e container=docker --ipc private --mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}")
-	# The new volume mounts root-owned: hand only its top folder to dev, as root with a system PATH.
+	local -a exec_cmd=()
+	if [[ -n ${project_workspace_helper:-} ]]; then
+		# Reuse the caller's running workspace helper (same image, isolation and workspace-only volume mount).
+		# shellcheck disable=SC2016
+		[[ ${mode} == check ]] || "$@" exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${project_workspace_helper}" /bin/sh -euc '[ "$(/usr/bin/stat -c %U /workspace)" = dev ] || /usr/bin/chown dev:dev /workspace' </dev/null
+		exec_cmd=("$@" exec -w /workspace "${project_workspace_helper}")
+	else
+		# A git-only helper, not a development guest: it keeps Docker's default isolation.
+		local -a run=("$@" run --rm --init -e container=docker --ipc private --mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}")
+		# The new volume mounts root-owned: hand only its top folder to dev, as root with a system PATH.
+		# shellcheck disable=SC2016
+		[[ ${mode} == check ]] || "${run[@]}" -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${image}" /bin/sh -euc '[ "$(/usr/bin/stat -c %U /workspace)" = dev ] || /usr/bin/chown dev:dev /workspace' </dev/null
+		exec_cmd=("${run[@]}" "${image}")
+	fi
 	# shellcheck disable=SC2016
-	[[ ${mode} == check ]] || "${run[@]}" -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${image}" /bin/sh -euc '[ "$(/usr/bin/stat -c %U /workspace)" = dev ] || /usr/bin/chown dev:dev /workspace' </dev/null
-	# shellcheck disable=SC2016
-	"${run[@]}" "${image}" /bin/bash -euo pipefail -c '
+	"${exec_cmd[@]}" /bin/bash -euo pipefail -c '
 		g() { git -c core.hooksPath=/dev/null "$@"; }
 		if [ -d /workspace/.git ]; then
 			# Phase 2 must read exactly the verified commit: refuse local edits and local mise overrides.

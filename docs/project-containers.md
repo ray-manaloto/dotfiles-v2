@@ -166,8 +166,13 @@ cannot accidentally change the host checkout used by dotfiles-v2 sync.
 To update a running project guest in place, run
 `mise run container:sync --project ray-manaloto/<repo> --ref main`. An optional `--sha`
 pins a commit reachable from that ref. Sync checks the guest identity, mounts, runtime policy
-and leased checkout at `/project`, pauses the guest while updating its workspace volume,
-then resumes it and applies bootstrap. Schedule this brief pause with the guest's users.
+and leased checkout at `/project`, starts one git-only helper container (`dotfiles-sync-helper-proj-<repo>-<owner>`,
+with Docker's default isolation, a bounded `/bin/sleep` TTL, and only the existing workspace volume
+mounted via `dotfiles-v2.require-existing=true`) so every Git command runs via `docker exec` using
+the image's Git with `core.hooksPath=/dev/null`, pauses the guest while checking and moving its
+workspace volume, stops and removes that helper without `--force` before `unpause` (proving no
+helper process can still change files), then resumes the guest and applies bootstrap. Each step logs
+its elapsed seconds (`container:sync: step <name> <N>s`). Schedule this brief pause with the guest's users.
 After bootstrap, sync runs `tasks/lib/project-checkout-ff.sh` inside the guest: `git fetch origin main` (by name, so a branch the remote deleted is never served from a stale tracking ref), then <!-- env-policy: ok the in-guest fast-forward is the sync mechanism, not a rule -->
 `git merge --ff-only <fetched origin/main commit>` only when `/project` is on `main`, has no merge, rebase, cherry-pick,
 revert or bisect in progress, has no modified or untracked files (including edits hidden by `assume-unchanged` or `skip-worktree`), and is 0 ahead and at least 1 behind.
