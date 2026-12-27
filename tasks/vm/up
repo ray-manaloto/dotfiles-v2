@@ -198,13 +198,14 @@ if [[ -e "${HOME}/.config/mise" && ! -L "${HOME}/.config/mise" ]]; then
 fi
 touch "${HOME}/.zshenv" "${HOME}/.zprofile" "${HOME}/.zshrc" "${HOME}/.bash_profile" "${HOME}/.bashrc"
 export PATH="${HOME}/.local/share/mise/shims:${HOME}/.opencode/bin:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"
-export MISE_TRUSTED_CONFIG_PATHS="${HOME}/dev/dotfiles-v2:${HOME}/.config/mise"
+co="${HOME}/dev/dotfiles-v2"
+export MISE_TRUSTED_CONFIG_PATHS="${co}:${HOME}/.config/mise"
 export MISE_LOCKED=1
 export MISE_YES=1
-/bin/bash "${HOME}/dev/dotfiles-v2/unix/home/.config/mise/assets/vm/sudoers.sh" </dev/null
+/bin/bash "${co}/unix/home/.config/mise/assets/vm/sudoers.sh" </dev/null
 /usr/local/bin/mise -E macos,vm bootstrap \
   --from "${REPO_URL}" \
-  --from-dir "${HOME}/dev/dotfiles-v2" \
+  --from-dir "${co}" \
   --config-dir unix/home/.config/mise \
   --force-dotfiles --yes
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune --apply --allow-prune-skip
@@ -214,7 +215,7 @@ export MISE_YES=1
 # Trust managed pinned Codex plugin hooks and the repo-declared user hooks (D37, D103); leave every other modified/untrusted hook for explicit review.
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null ||
 	echo "vm:up: WARN codex:hook-trust --repair --managed-plugins-only failed; the codex-hook-trust check will report it" >&2
-/usr/local/bin/mise -C "${HOME}/dev/dotfiles-v2" deps
+/usr/local/bin/mise -C "${co}" deps
 GUEST
 
 # Wait for non-root launchd tailscaled socket (no sudo, no --operator needed).
