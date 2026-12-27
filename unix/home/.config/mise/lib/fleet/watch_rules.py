@@ -65,6 +65,34 @@ _STOP = re.compile(
 )
 
 
+def codex_limits(tail: list[str]) -> list[Signal]:
+    """Report a usage limit that is still the last thing Codex said, and its menu."""
+    limits: list[Signal] = []
+    notice = max(
+        (i for i, s in enumerate(tail) if _CODEX_LIMIT.fullmatch(s)), default=-1
+    )
+    after = tail[notice + 1 :]
+    # Codex marks its output with a bullet, except that a failed hook can still
+    # report after the turn ended. One row with a caret is the composer or a
+    # menu choice. A second one is a message that the user sent since.
+    resumed = (
+        any(
+            s.startswith(("■ ", "• ", "◦ ")) and not HOOK_FAILURE.match(s)
+            for s in after
+        )
+        or sum(s.startswith("›") for s in after) > 1
+    )
+    if notice >= 0 and not resumed:
+        limits.append((Kind.USAGE_LIMIT, "Codex usage limit reached"))
+    if (
+        tail
+        and tail[-1].startswith("enter select")
+        and any(_CODEX_MODEL_MENU.fullmatch(s) for s in tail)
+    ):
+        limits.append((Kind.QUOTA_MENU, "Codex model menu open"))
+    return limits
+
+
 def dialogs(agent: str, status: str | None, screen: str) -> list[Signal]:
     """Use the live tail for dialogs. Never copy a command, file or free-form label."""
     tail = [
@@ -82,12 +110,16 @@ def dialogs(agent: str, status: str | None, screen: str) -> list[Signal]:
         ):
             return [(Kind.QUOTA_MENU, "Antigravity limit menu open")]
         # Herdr can still call this tab working or failed after a quota message.
-        if tail and _AGY_PROMPT_KEYS.fullmatch(tail[-1]):
-            question = next(
-                (s for s in reversed(tail) if _QUESTION.fullmatch(s)),
-                "Requesting permission",
-            )
-            return [(Kind.PERMISSION_REQUEST, question)]
+        # Its footer can wrap or lack a context value, so allow a few rows below.
+        for i in range(len(tail) - 1, max(-1, len(tail) - 7), -1):
+            if tail[i].startswith(("●", "○", ">", "┃")):
+                break
+            if _AGY_PROMPT_KEYS.fullmatch(tail[i]):
+                question = next(
+                    (s for s in reversed(tail[:i]) if _QUESTION.fullmatch(s)),
+                    "Requesting permission",
+                )
+                return [(Kind.PERMISSION_REQUEST, question)]
         control = "┃ ctrl+k approve · alt+j manage"
         for i, line in enumerate(tail):
             if line == control and all(
@@ -96,25 +128,10 @@ def dialogs(agent: str, status: str | None, screen: str) -> list[Signal]:
                 for header in reversed(tail[:i]):
                     if request := _APPROVAL.fullmatch(header):
                         return [(Kind.PERMISSION_REQUEST, request[1])]
+    if agent == "codex" and (limits := codex_limits(tail)):
+        return limits
     if agent == "codex" and _STOP.search("\n".join(tail)):
         return [(Kind.CONTENT_CHECK_STOP, "OpenAI content check stopped the request")]
-    if agent == "codex":
-        limits: list[Signal] = []
-        # Codex marks its output with a bullet. Newer output means it resumed,
-        # except for the notice of a hook that ran when the turn ended.
-        marked = [
-            s for s in tail if s.startswith(("■ ", "• ")) and not HOOK_FAILURE.match(s)
-        ]
-        if marked and _CODEX_LIMIT.fullmatch(marked[-1]):
-            limits.append((Kind.USAGE_LIMIT, "Codex usage limit reached"))
-        if (
-            tail
-            and tail[-1].startswith("enter select")
-            and any(_CODEX_MODEL_MENU.fullmatch(s) for s in tail)
-        ):
-            limits.append((Kind.QUOTA_MENU, "Codex model menu open"))
-        if limits:
-            return limits
     if status == "blocked":
         for line in reversed(tail):
             if _QUESTION.fullmatch(line):

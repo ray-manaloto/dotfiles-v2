@@ -38,6 +38,7 @@ CODEX_MENU = """  Approaching rate limits
 › 1. Switch to gpt-6-luna                   Fast and affordable model for easier tasks.
   2. Keep current model
   enter select · esc back"""
+FLAGGED = "■ Your request was flagged for possible cybersecurity risk."
 STATUS = """⚠ Statusline Error
   ⎿  ⚠ Statusline error:
      command failed: signal: killed (stderr: )"""
@@ -126,6 +127,10 @@ def test_permission_wait_has_only_the_question(agent):
         ("codex", CODEX_LIMIT + "\n• Hook failed", ["USAGE-LIMIT"]),
         ("codex", CODEX_LIMIT + "\n" + CODEX_MENU, ["USAGE-LIMIT", "QUOTA-MENU"]),
         ("codex", CODEX_MENU, ["QUOTA-MENU"]),
+        ("codex", FLAGGED + "\n" + CODEX_LIMIT, ["USAGE-LIMIT"]),
+        ("codex", CODEX_LIMIT + "\n" + FLAGGED, ["CONTENT-CHECK-STOP"]),
+        ("antigravity", RUN + "\nplan:wrapped-footer", ["PERMISSION-REQUEST"]),
+        ("antigravity", RUN + "\n" + STATUS, ["PERMISSION-REQUEST"]),
     ],
 )
 def test_stopped_session(agent, screen, expected, status):
@@ -138,6 +143,8 @@ def test_stopped_session(agent, screen, expected, status):
         ("antigravity", RUN + "\n● Ran the command"),
         ("claude-code", RUN),
         ("codex", CODEX_LIMIT + "\n• Working (3s)"),
+        ("codex", CODEX_LIMIT + "\n› continue\n◦ Working (3s)"),
+        ("codex", CODEX_LIMIT + "\n› continue\n› Ask Codex"),
         ("codex", CODEX_MENU + "\n• Working (3s)"),
         ("claude-code", CODEX_LIMIT),
         ("claude-code", PLUGIN),
@@ -163,6 +170,12 @@ def test_stopped_session(agent, screen, expected, status):
 )
 def test_conversation_or_stale_dialog(agent, screen):
     assert not findings(screen, agent)
+
+
+def test_old_limit_never_hides_a_live_approval():
+    ask = "Would you like to run the following command?"
+    screen = f"{CODEX_LIMIT}\n› continue\n{ask}\n› 1. Yes\n  2. No"
+    assert findings(screen, "codex", "blocked") == {"PERMISSION-REQUEST": ask}
 
 
 def test_recent_output_never_reopens_a_dialog_or_stop():
