@@ -31,6 +31,45 @@ CONTAINER_DOWN = REPO_ROOT / "tasks/container/down"
 FAKE_TOKEN = "ghs" + "_" + "not-a-real-one"
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux guest doctor")
+@pytest.mark.parametrize("mode", ["port", "state", "binds", "ignored"])
+def test_guest_check_distinguishes_missing_from_empty_lists(tmp_path: Path, mode: str):
+    assets = tmp_path / "docker/ubuntu"
+    assets.mkdir(parents=True)
+    for name in ("guest-state.jq", "guest-ports.jq"):
+        (assets / name).symlink_to(REPO_ROOT / "docker/ubuntu" / name)
+    _write_executable(tmp_path / "findmnt", '#!/bin/bash\necho "${@: -1}"\n')
+    _write_executable(tmp_path / "mise", "#!/bin/bash\necho '[]'\n")
+    script = (REPO_ROOT / "unix/home/.config/mise/lib/guest-state-check.sh").read_text()
+    check = script.replace("/etc/dotfiles-v2-guest/env.sh", "./env.sh")
+    cmd = ["bash", "-c", check, "_", mode]
+    env = {"DOTFILES_V2_ROOT": ".", "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    ports = {"guest": "proj-x", "udp": 2345, "proxy": 3456}
+    state = {"guest": "proj-x"}
+    jq = "jq --arg guest proj-x --arg home /host -f guest-state.jq guest-state.json"
+    (assets / "guest-state.json").write_text(json.dumps([state]))
+    deployed = json.loads(subprocess.check_output(jq.split(), cwd=assets))["env"]
+    directory = deployed["DOTFILES_GUEST_STATE_DIR"]
+    (tmp_path / "env.sh").write_text(
+        f"export DOTFILES_GUEST_NAME=proj-x DOTFILES_GUEST_STATE_DIR={directory}\n"
+    )
+
+    def probe():
+        (assets / "guest-ports.json").write_text(json.dumps([ports]))
+        (assets / "guest-state.json").write_text(json.dumps([state]))
+        return subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True)
+
+    assert probe().returncode == 0
+    if mode == "port":
+        ports["tcp"] = {"PORT": 1234}
+    elif mode == "state":
+        state["state_dirs"] = {"DATA": "db"}
+    else:
+        state["home_binds"] = ["store"]
+    stale = probe()
+    assert stale.returncode == 1 and b"container:project-up" in stale.stderr
+
+
 @pytest.mark.parametrize("field", ["guest", "udp", "proxy"])
 def test_guest_port_doctor_rejects_collisions(field: str) -> None:
     assets = REPO_ROOT / "docker/ubuntu"
