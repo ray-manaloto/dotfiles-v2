@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh -c 'DCG=\"${HOME}/.local/share/mise/shims/dcg\"; [ -x \"$DCG\" ] || DCG=\"/opt/mise/shims/dcg\"; [ -x \"$DCG\" ] || DCG=\"$(command -v dcg 2>/dev/null || true)\"; if [ -n \"$DCG\" ] && \"$DCG\" --version >/dev/null 2>&1; then exec \"$DCG\" --agent codex; fi; in=$(cat); case \"$in\" in *\\\"command\\\":\\\"mise\\ install\\\"*|*\\\"command\\\":\\\"mise\\ install\\ *|*\\\"command\\\":\\ \\\"mise\\ install\\\"*|*\\\"command\\\":\\ \\\"mise\\ install\\ *|*\\\"command\\\":\\\"mise\\ doctor\\\"*|*\\\"command\\\":\\\"mise\\ doctor\\ *|*\\\"command\\\":\\ \\\"mise\\ doctor\\\"*|*\\\"command\\\":\\ \\\"mise\\ doctor\\ *) case \"$in\" in *[\\;\\&\\|\\`\\<\\>]*|*\\$\\(*|*\\\\n*|*\\\\r*|*\\\\u*|*\\\"command\\\"*\\\"command\\\"*) ;; *) exit 0;; esac;; esac; echo \"dcg unavailable: guard fails closed; only mise install/doctor may run (or fix it from a human terminal)\" >&2; exit 2'",
+            "command": "/bin/sh -c 'DCG=\"${HOME}/.local/share/mise/installs/github-dicklesworthstone-destructive-command-guard/global/dcg\"; [ -x \"$DCG\" ] || DCG=\"${HOME}/.local/share/mise/shims/dcg\"; [ -x \"$DCG\" ] || DCG=\"/opt/mise/shims/dcg\"; [ -x \"$DCG\" ] || DCG=\"$(command -v dcg 2>/dev/null || true)\"; in=$(cat); if [ -n \"$DCG\" ]; then OUT=$(printf %s \"$in\" | \"$DCG\" --agent codex); RC=$?; case \"$RC\" in 0|2) [ -z \"$OUT\" ] || printf \"%s\\n\" \"$OUT\"; exit \"$RC\";; esac; fi; case \"$in\" in *\\\"command\\\":\\\"mise\\ install\\\"*|*\\\"command\\\":\\\"mise\\ install\\ *|*\\\"command\\\":\\ \\\"mise\\ install\\\"*|*\\\"command\\\":\\ \\\"mise\\ install\\ *|*\\\"command\\\":\\\"mise\\ doctor\\\"*|*\\\"command\\\":\\\"mise\\ doctor\\ *|*\\\"command\\\":\\ \\\"mise\\ doctor\\\"*|*\\\"command\\\":\\ \\\"mise\\ doctor\\ *) case \"$in\" in *[\\;\\&\\|\\`\\<\\>]*|*\\$\\(*|*\\\\n*|*\\\\r*|*\\\\u*|*\\\"command\\\"*\\\"command\\\"*) ;; *) exit 0;; esac;; esac; echo \"dcg unavailable: guard fails closed; only mise install/doctor may run (or fix it from a human terminal)\" >&2; exit 2'",
             "timeout": 10
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/heredoc-script-hint.py\"; [ -f \"$HOOK\" ] || { echo \"{}\"; exit 0; }; command -v python3 >/dev/null 2>&1 && PY=python3 || PY=/usr/bin/python3; exec \"$PY\" -I -B \"$HOOK\" --harness codex'",
+            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/heredoc-script-hint.py\"; [ -f \"$HOOK\" ] || { echo \"{}\"; exit 0; }; exec /usr/bin/python3 -I -B \"$HOOK\" --harness codex'",
             "timeout": 10
           }
         ]
@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/agy-pwf-guard.py\"; DENY=\"{\\\"hookSpecificOutput\\\":{\\\"hookEventName\\\":\\\"PreToolUse\\\",\\\"permissionDecision\\\":\\\"deny\\\",\\\"permissionDecisionReason\\\":\\\"PWF guard unavailable or failed: installed guard script, interpreter, or guard process failed; fix the installation (mise bootstrap/host sync) before editing.\\\"}}\"; [ -f \"$HOOK\" ] || { printf \"%s\\n\" \"$DENY\"; exit 0; }; command -v python3 >/dev/null 2>&1 && PY=python3 || PY=/usr/bin/python3; if [ \"$PY\" != python3 ] && [ ! -x \"$PY\" ]; then printf \"%s\\n\" \"$DENY\"; exit 0; fi; OUT=\"$(\"$PY\" -I -B \"$HOOK\" --harness codex 2>/dev/null)\" || { printf \"%s\\n\" \"$DENY\"; exit 0; }; printf '%s' \"$OUT\" | \"$PY\" -I -B -c \"import json,sys; d=json.load(sys.stdin); o=d.get(\\\"hookSpecificOutput\\\",{}) if isinstance(d,dict) else {}; sys.exit(0 if d=={} or (o.get(\\\"hookEventName\\\")==\\\"PreToolUse\\\" and o.get(\\\"permissionDecision\\\")==\\\"deny\\\") else 1)\" || { printf \"%s\\n\" \"$DENY\"; exit 0; }; printf \"%s\\n\" \"$OUT\"'",
+            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/agy-pwf-guard.py\"; DENY=\"{\\\"hookSpecificOutput\\\":{\\\"hookEventName\\\":\\\"PreToolUse\\\",\\\"permissionDecision\\\":\\\"deny\\\",\\\"permissionDecisionReason\\\":\\\"PWF guard unavailable or failed: installed guard script, interpreter, or guard process failed; fix the installation (mise bootstrap/host sync) before editing.\\\"}}\"; [ -f \"$HOOK\" ] || { printf \"%s\\n\" \"$DENY\"; exit 0; }; OUT=\"$(/usr/bin/python3 -I -B \"$HOOK\" --harness codex 2>/dev/null)\" || { printf \"%s\\n\" \"$DENY\"; exit 0; }; printf '%s' \"$OUT\" | /usr/bin/python3 -I -B -c \"import json,sys; d=json.load(sys.stdin); o=d.get(\\\"hookSpecificOutput\\\",{}) if isinstance(d,dict) else {}; sys.exit(0 if d=={} or (o.get(\\\"hookEventName\\\")==\\\"PreToolUse\\\" and o.get(\\\"permissionDecision\\\")==\\\"deny\\\") else 1)\" || { printf \"%s\\n\" \"$DENY\"; exit 0; }; printf \"%s\\n\" \"$OUT\"'",
             "timeout": 10
           }
         ]
@@ -38,7 +38,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/heredoc-script-hint.py\"; [ -f \"$HOOK\" ] || { echo \"{}\"; exit 0; }; command -v python3 >/dev/null 2>&1 && PY=python3 || PY=/usr/bin/python3; exec \"$PY\" -I -B \"$HOOK\" --harness codex --event post-tool-use'",
+            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/heredoc-script-hint.py\"; [ -f \"$HOOK\" ] || { echo \"{}\"; exit 0; }; exec /usr/bin/python3 -I -B \"$HOOK\" --harness codex --event post-tool-use'",
             "timeout": 10
           }
         ]
