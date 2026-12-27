@@ -144,7 +144,10 @@ day's run. On the Mac host its `host:packages` step upgrades the declared Homebr
 at least 20h old and older than the latest `DOTFILES_MAINTENANCE_HOUR` slot (`conf.d/dotfiles.toml` `[env]`,
 default `4` = 04:00 local). A Mac asleep at 04:00 therefore catches up on wake and drifts back to
 04:00 the next day, a failed run retries 6h later, and pc's duplicate trigger is a no-op. Every leaf
-runs even when an earlier one fails, and each run (preview or apply) appends one record to
+runs even when an earlier one fails. Each step has 30 minutes, except `agentsview:maintenance`,
+which has two hours for pruning, compaction and hub recovery. The limit covers both process exit
+and output from descendants. A timeout records exit 124 and the next step runs.
+Each run (preview or apply) appends one record to
 `~/.local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl` with each step's exit code,
 last output lines and fix; `host:reclaim` keeps its own record in `fleet/host-reclaim.log.jsonl`.
 The doctor row `maintenance-last-run` fails on a fleet host when this host's last applying run of
