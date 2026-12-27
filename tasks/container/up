@@ -837,8 +837,7 @@ run_pre_remove() {
 	return 1
 }
 
-# Restore the mounted checkout before restarting a kept guest.
-checkout_moved=false
+checkout_moved=false # Restore the checkout before restarting a kept guest.
 rollback_cmd=()
 # Prints a shell command restoring <dir> to <head> on <branch> (detached when no branch); prints nothing
 # without a head (a fresh clone has nothing to go back to).
@@ -1219,8 +1218,7 @@ apply_local_checkout() {
 up_mac() {
 	pending_key="mac"
 	local old_id=none launch_name="${name}" launch=(run -d)
-	# Share the candidate promotion and EXIT recovery with pc, on the Desktop daemon.
-	pc_docker=(env -u DOCKER_HOST docker --context desktop-linux)
+	pc_docker=(env -u DOCKER_HOST docker --context desktop-linux) # Also used for promotion and recovery.
 	local guest_id local_dir keys want_image ts_hostname="${name}-mac" meta_file iid_tmp existing_snapshot
 	local -a guest_flags=()
 	guest_run_flags mac "${ts_hostname}" || return 1

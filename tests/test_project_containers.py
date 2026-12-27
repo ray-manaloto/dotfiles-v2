@@ -1685,7 +1685,7 @@ printf '%s\\n' "$*" >>"$CALLS"
 
     # The wiring: the project trap restarts it, the ID is recorded before `docker stop`, and it is
     # cleared only once the old guest has been removed.
-    up = CONTAINER_UP.read_text(encoding="utf-8")
+    up = _function_source("up_pc")
     assert "trap finish_project EXIT" in up
     assert up.index('stopped_guest_id="${old_id}"') < up.index(
         'stop_paused_guest "${old_id}"'
