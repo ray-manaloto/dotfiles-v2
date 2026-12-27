@@ -313,8 +313,8 @@ require_workspace_origin() {
 		# One docker exec instead of two (runs while the guest is paused too).
 		# shellcheck disable=SC2016
 		"${pc_docker[@]}" exec -w /workspace "${project_workspace_helper}" /bin/bash -euo pipefail -c '
-			top="$(git -c core.hooksPath=/dev/null rev-parse --show-toplevel)" &&
-				origin="$(git -c core.hooksPath=/dev/null config --local --get-all remote.origin.url)" &&
+			top="$(git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false rev-parse --show-toplevel)" &&
+				origin="$(git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false config --local --get-all remote.origin.url)" &&
 				[[ ${top} == /workspace && ${origin} == "$1" ]]
 		' bash "${repo_url}" </dev/null || {
 			echo "container:sync: /workspace must be the dotfiles-v2 checkout with its expected local origin" >&2
@@ -394,13 +394,13 @@ sync_project() {
 	sync_step_log helper-start
 	require_workspace_origin
 	fetch_ref="refs/dotfiles-sync/${project_lock_owner:?}"
-	project_workspace_git fetch -q --no-tags --no-write-fetch-head "${repo_url}" "${ref}:${fetch_ref}"
+	project_workspace_git fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance "${repo_url}" "${ref}:${fetch_ref}"
 	# Keep refs/remotes/origin/<ref> at the tip: the repo-scoped doctor checks that compare with origin/main
 	# (dev-root-literals) read it, and a guest that never fetches by remote name leaves it frozen. It tracks the branch
 	# tip even when --sha pins an older commit; the doctor's drift row already retries that case. A separate, non-fatal
 	# fetch: a stale ref that blocks the name (refs/remotes/origin/<ref>/x) must not abort the sync before checkout; the
 	# check then fails loudly on the old base, and the warning names the cause.
-	project_workspace_git fetch -q --no-tags --no-write-fetch-head "${repo_url}" "+${ref}:refs/remotes/origin/${ref}" ||
+	project_workspace_git fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance "${repo_url}" "+${ref}:refs/remotes/origin/${ref}" ||
 		echo "container:sync: WARN could not update refs/remotes/origin/${ref} in the guest; dev-root-literals compares with the old ref" >&2
 	fetch_done=true
 	fetched="$(project_workspace_git rev-parse --verify "${fetch_ref}^{commit}")"

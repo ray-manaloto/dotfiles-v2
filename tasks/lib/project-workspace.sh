@@ -165,9 +165,11 @@ stop_project_workspace_helper() {
 
 project_workspace_git() {
 	if [[ -n ${project_workspace_helper:-} ]]; then
+		# Disable background auto-gc/maintenance so a fetch cannot fork a daemonized git gc child
+		# inside the long-lived helper (which would outlive the exec and bypass ExecIDs draining).
 		# shellcheck disable=SC2154
 		"${pc_docker[@]}" exec -w /workspace "${project_workspace_helper}" \
-			git -c core.hooksPath=/dev/null "$@" </dev/null
+			git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false "$@" </dev/null
 	else
 		project_workspace_git_helper run "$@"
 	fi
@@ -197,7 +199,7 @@ remember_workspace() {
 		# Read HEAD, target tip, commit sha and porcelain status in one docker exec (runs while guest is paused).
 		# shellcheck disable=SC2016,SC2154
 		snap="$("${pc_docker[@]}" exec -w /workspace "${project_workspace_helper}" /bin/bash -euo pipefail -c '
-			g() { git -c core.hooksPath=/dev/null "$@"; }
+			g() { git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false "$@"; }
 			branch="$(g rev-parse --symbolic-full-name HEAD)"
 			tip="$(g for-each-ref --format="%(refname) %(objectname) %(symref)" "refs/heads/$1" |
 				awk -v target="refs/heads/$1" "\$1 == target {if (NF != 2) exit 1; print \$2}")"
@@ -285,7 +287,7 @@ sync_project_workspace() {
 	fi
 	# shellcheck disable=SC2016
 	"${exec_cmd[@]}" /bin/bash -euo pipefail -c '
-		g() { git -c core.hooksPath=/dev/null "$@"; }
+		g() { git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false "$@"; }
 		if [ -d /workspace/.git ]; then
 			# Phase 2 must read exactly the verified commit: refuse local edits and local mise overrides.
 			if [ "$4" != true ]; then
@@ -303,7 +305,7 @@ sync_project_workspace() {
 				fi
 			fi
 			# Fetch from the expected repository, never from whatever origin the guest configured.
-			if [ "$6" != true ]; then g -C /workspace fetch -q "$1" "$2"; fi
+			if [ "$6" != true ]; then g -C /workspace fetch -q --no-auto-maintenance "$1" "$2"; fi
 			target="${3:-$(g -C /workspace rev-parse FETCH_HEAD)}"
 			# checkout -B would move the branch: refuse when HEAD or the branch holds commits the target
 			# lacks (they would survive only in the reflog).

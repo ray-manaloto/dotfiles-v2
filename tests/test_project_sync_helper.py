@@ -191,7 +191,7 @@ run_workspace_cmd() {
 			fi
 			;;
 		esac
-		if [[ ${cmd[3]:-} == rev-parse && ${cmd[4]:-} == --show-toplevel ]]; then
+		if [[ " ${cmd[*]} " == *" rev-parse --show-toplevel "* ]]; then
 			local real_top
 			real_top="$(cd "${FAKE_WS}" && "${REAL_GIT}" -c core.hooksPath=/dev/null rev-parse --show-toplevel)" || exit $?
 			[[ ${real_top} == "${FAKE_WS}" ]] || exit 1
@@ -844,6 +844,26 @@ def test_sync_starts_one_helper_and_removes_it_before_unpause(tmp_path: Path) ->
     assert not any(
         c.startswith(("run ", "create ")) for c in calls[pause_idx:unpause_idx]
     )
+    # Every git exec inside the persistent helper disables auto-gc/maintenance so fetch never
+    # forks a daemonized git gc child that outlives its exec.
+    helper_git_execs = [
+        c
+        for c in calls
+        if c.startswith("exec -w /workspace ")
+        and f" {GUEST_ID} " not in c
+        and " git " in c
+    ]
+    assert helper_git_execs, calls
+    for call in helper_git_execs:
+        assert (
+            "-c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false" in call
+        ), call
+    fetch_calls = [
+        c for c in helper_git_execs if "/bin/bash" not in c and " fetch " in c
+    ]
+    assert len(fetch_calls) == 2 and all(
+        "--no-auto-maintenance" in c for c in fetch_calls
+    ), fetch_calls
 
     # Per-step timing lines in the target log.
     for step in (
