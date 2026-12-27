@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -51,6 +52,7 @@ TOOLS_BODY = """Upgrades tools.
             "hold: cannot read the list of changed files",
         ),
         ("tip", "success", {"FILES": ""}, "hold: the list of changed files is empty"),
+        ("tip", "success", {"PR_MOVED": "yes"}, "arm"),
         (
             "tip",
             "success",
@@ -71,9 +73,12 @@ def test_arming_reports_its_final_decision(tmp_path, before, outcome, changes, v
     fake_gh = r"""
     gh() {
         case "$1 $2" in
-            "pr list") printf '1085\tmise/upgrade-python\tfalse\ttip\t%s\tCg==\n' "$DRAFT" ;;
-            "pr diff") return 0 ;;
-            "api repos/example/project/compare/main...tip") [[ "$FILES" != error ]] && printf '%s' "$FILES" ;;
+            "pr list") printf '1085\tmise/upgrade-python\tfalse\ttip\t%s\t%s\tCg==\n' "$DRAFT" "$COUNT" ;;
+            "api -H") [[ "$3" == "Accept: application/vnd.github.diff" && "$4" == "repos/example/project/compare/main...tip" ]] ;;
+            "pr diff") [[ "$PR_MOVED" != yes ]] ;;
+            "api repos/example/project/compare/main...tip")
+                [[ "$FILES" != error ]] && jq -n '{commits:[{sha:"tip"}],
+                    files:(env.FILES | split("\n") | map({filename:., status:"modified"}))}' ;;
             "api repos/example/project/commits/tip") [[ "$OWNED" != error ]] && echo "$OWNED" ;;
             "pr merge") echo "$*" ;;
             *) exit 2 ;;
@@ -92,6 +97,7 @@ def test_arming_reports_its_final_decision(tmp_path, before, outcome, changes, v
             "OWNED": "true",
             "DRAFT": "false",
             "FILES": "uv.lock",
+            "COUNT": str(len(changes.get("FILES", "uv.lock").splitlines())),
         }
         | changes,
         check=True,
@@ -102,6 +108,51 @@ def test_arming_reports_its_final_decision(tmp_path, before, outcome, changes, v
     if verdict == "arm":
         expected.append("pr merge --auto --merge --match-head-commit tip 1085")
     assert result.stdout.splitlines() == expected
+
+
+@pytest.mark.parametrize("failure", ["policy", "arm", "disarm"])
+def test_arming_continues_after_an_error_and_fails_the_step(tmp_path, failure):
+    """The first PR fails, but a later independent PR must still get its own decision."""
+    (tmp_path / "heads.tsv").touch()
+    fakes = r"""
+    gh() {
+        case "$1 $2" in
+            "pr list")
+                armed=false; draft=false
+                if [[ "$FAILURE" == disarm ]]; then armed=true; draft=true; fi
+                printf '1\tmise/upgrade-python\t%s\tfirst\t%s\t1\tCg==\n' "$armed" "$draft"
+                printf '2\tmise/upgrade-python\tfalse\tsecond\tfalse\t1\tCg==\n' ;;
+            "api -H") return 0 ;;
+            "api repos/example/project/compare/"*)
+                jq -n --arg sha "${2##*.}" '{commits:[{sha:$sha}],files:[{filename:"uv.lock",status:"modified"}]}' ;;
+            "api repos/example/project/commits/"*) echo true ;;
+            "pr merge") echo "$*"; [[ "${!#}" == 2 || "$FAILURE" == policy ]] ;;
+            "pr diff") return 0 ;;
+            *) exit 2 ;;
+        esac
+    }
+    python3() {
+        if [[ "$FAILURE" == policy && "$*" == *" first 1" ]]; then return 1; fi
+        command python3 "$@"
+    }
+    """
+    run = _upgrade_step(
+        tmp_path,
+        "mise-upgrade.yml",
+        "upgrade",
+        "Arm or disarm auto-merge",
+        fakes,
+        UPGRADE="success",
+        FAILURE=failure,
+    )
+    assert run.returncode == 1
+    if failure == "policy":
+        assert "hold: cannot evaluate the merge policy" in run.stdout
+    elif failure == "disarm":
+        assert "pr merge --disable-auto 1" in run.stdout
+    else:
+        assert "pr merge --auto --merge --match-head-commit first 1" in run.stdout
+    assert "pr merge --auto --merge --match-head-commit second 2" in run.stdout
 
 
 BOX = "- [{}] <!-- mise rebase --> Tick to have mise redo this pull request\n"
@@ -445,3 +496,350 @@ def test_the_snapshot_age_is_read_from_its_file(tmp_path):
     conf.write_text("nothing\n")
     with pytest.raises(ValueError, match="no APT::Snapshot"):
         policy.snapshot_days(tmp_path)
+
+
+def _upgrade_step(tmp_path, workflow, job, step_id, fakes, **env):
+    root = Path(__file__).resolve().parents[1]
+    steps = yaml.safe_load((root / ".github/workflows" / workflow).read_text())["jobs"][
+        job
+    ]["steps"]
+    script = next(
+        step["run"] for step in steps if step_id in (step.get("id"), step["name"])
+    )
+    return subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", fakes + script],
+        cwd=root if job == "upgrade" else tmp_path,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "CLAUDE_CONFIG_DIR": str(tmp_path / "claude"),
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
+            "GITHUB_REPOSITORY": "example/project",
+            "APP_LOGIN": "app/upgrade",
+        }
+        | env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+_HEAD = "a" * 40
+_APT_PR = {
+    "number": 7,
+    "headRefName": "mise/upgrade-apt",
+    "headRefOid": _HEAD,
+    "baseRefName": "main",
+    "author": {"login": "app/upgrade"},
+    "isCrossRepository": False,
+    "isDraft": False,
+    "changedFiles": 1,
+}
+_SNAPSHOT = {"filename": policy.APT_SNAPSHOT, "status": "modified"}
+
+
+def test_comparison_binds_the_file_count_and_tip_before_expanding_renames():
+    files = [{"filename": f"p{i}", "status": "modified"} for i in range(299)]
+    files[0] = dict(_SNAPSHOT, status="renamed", previous_filename="outside")
+    comparison = {"commits": [{"sha": _HEAD}], "files": files}
+    paths = policy.compare_paths(comparison, _HEAD, "299")
+    assert len(paths) == 300 and paths[:2] == [policy.APT_SNAPSHOT, "outside"]
+    with pytest.raises(ValueError, match="selected head"):
+        policy.compare_paths(comparison, "b" * 40, "299")
+    files.append({"filename": "last", "status": "added"})
+    with pytest.raises(ValueError, match="incomplete"):
+        policy.compare_paths(comparison, _HEAD, "300")
+
+
+_CAPTURE = r"""
+gh() {
+    case "$1 $2" in
+        "pr list")
+            if [[ -n "$SEARCH_LAG" && "$*" == *" --app "* ]]; then
+                echo '[]' | jq -r "${!#}"
+                return
+            fi
+            local response=before
+            if [[ -f "$RUNNER_TEMP/listed" ]]; then response=after; fi
+            touch "$RUNNER_TEMP/listed"
+            # gh limits results before it runs the client's jq filter.
+            [[ "$*" =~ --limit[[:space:]]+([0-9]+) ]] || return 2
+            jq -r ".[:${BASH_REMATCH[1]}] | (${!#})" "$RUNNER_TEMP/$response" ;;
+        "api repos/example/project/compare/main...$HEAD")
+            cat "$RUNNER_TEMP/compare" ;;
+        *) exit 2 ;;
+    esac
+}
+git() {
+    case "$1" in
+        fetch) [[ "${!#}" == "$HEAD" ]] ;;
+        show) case "$2" in
+            "$HEAD:"*apt-snapshot.conf) echo 'APT::Snapshot "20261225T052747Z";' ;;
+            "$HEAD:docker/ubuntu/Dockerfile") echo "ARG APT_MIRROR_IMAGE=example:20261201T192657Z@sha256:old" ;;
+            *) exit 2 ;;
+        esac ;;
+        log) printf 'Mise-Upgrade-Branch: mise/upgrade-apt\nMise-Upgrade-Tree: tree\n' ;;
+        cat-file) printf 'tree tree\nparent other\n\n' ;;
+        rev-parse) echo tree ;;
+        grep) return 1 ;;
+        *) exit 2 ;;
+    esac
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("files", "pr", "after", "eligible"),
+    [
+        ([_SNAPSHOT], {}, {}, True),
+        (
+            [{"filename": "tasks/other", "status": "added"}, _SNAPSHOT],
+            {"changedFiles": 2},
+            {},
+            False,
+        ),
+        ([dict(_SNAPSHOT, status="renamed", previous_filename="other")], {}, {}, False),
+        ([dict(_SNAPSHOT, status="renamed")], {}, {}, "error"),
+        ([_SNAPSHOT], {}, {"headRefOid": "b" * 40}, False),
+        ([_SNAPSHOT], {}, {"number": 8}, False),
+        ([_SNAPSHOT], {"isDraft": True}, {}, False),
+        ([_SNAPSHOT], {"baseRefName": "other"}, {}, False),
+        ([_SNAPSHOT], {"isCrossRepository": True}, {}, False),
+        ([_SNAPSHOT], {"author": {"login": "other"}}, {}, False),
+        ([_SNAPSHOT], {"headRefName": "mise/upgrade-tools"}, {}, False),
+        ([_SNAPSHOT], {"headRefOid": "not-a-sha"}, {}, False),
+        ([_SNAPSHOT], {"isDraft": None}, {}, False),
+        ([_SNAPSHOT], {"changedFiles": 2}, {}, "error"),
+        ([_SNAPSHOT] * 300, {"changedFiles": 300}, {}, "error"),
+        ([_SNAPSHOT] * 2, {"changedFiles": 2}, {}, "error"),
+        ([{"status": "modified"}], {}, {}, "error"),
+        ([dict(_SNAPSHOT, filename=policy.APT_SNAPSHOT + "\n")], {}, {}, "error"),
+        (
+            [_SNAPSHOT, dict(_SNAPSHOT, filename=policy.APT_DOCKERFILE)],
+            {"changedFiles": 2},
+            {},
+            False,
+        ),
+        ([], {"changedFiles": 0}, {}, False),
+        (None, {}, {}, "error"),
+    ],
+    ids=[
+        "clean",
+        "earlier-path",
+        "rename",
+        "missing-old-name",
+        "moved",
+        "replaced",
+        "draft",
+        "base",
+        "fork",
+        "author",
+        "branch",
+        "invalid-sha",
+        "missing-draft",
+        "partial",
+        "limit",
+        "duplicate",
+        "missing-name",
+        "newline",
+        "early-dockerfile",
+        "empty",
+        "failed",
+    ],
+)
+def test_apt_capture_checks_the_whole_pr_before_emitting_a_ref(
+    tmp_path, files, pr, after, eligible
+):
+    (tmp_path / "before").write_text(json.dumps([_APT_PR | pr]))
+    (tmp_path / "after").write_text(json.dumps([_APT_PR | pr | after]))
+    if files is not None:
+        (tmp_path / "compare").write_text(
+            json.dumps({"commits": [{"sha": "c" * 40}, {"sha": _HEAD}], "files": files})
+        )
+    output = tmp_path / "output"
+    output.touch()
+    run = _upgrade_step(
+        tmp_path, "mise-upgrade.yml", "upgrade", "apt", _CAPTURE, HEAD=_HEAD
+    )
+    assert run.returncode == (1 if eligible == "error" else 0), run.stderr
+    assert output.read_text() == (f"ref={_HEAD}\n" if eligible is True else "")
+    if eligible is not True:
+        assert "hold:" in run.stdout + run.stderr
+
+
+@pytest.mark.parametrize(
+    ("forks", "count", "expected"),
+    [
+        (0, 0, "hold"),
+        (0, 1, "capture"),
+        (0, 2, "error"),
+        (1, 1, "capture"),
+        (2, 1, "capture"),
+        (2, 0, "hold"),
+        (98, 1, "capture"),
+        (99, 1, "error"),
+        (100, 1, "error"),
+    ],
+)
+def test_apt_capture_needs_a_unique_live_pr_even_before_search_indexes_it(
+    tmp_path, forks, count, expected
+):
+    other_prs = [
+        dict(_APT_PR, number=10 + i, isCrossRepository=True, author={"login": "other"})
+        for i in range(forks)
+    ]
+    for file in ("before", "after"):
+        (tmp_path / file).write_text(json.dumps(other_prs + [_APT_PR] * count))
+    (tmp_path / "compare").write_text(
+        json.dumps({"commits": [{"sha": _HEAD}], "files": [_SNAPSHOT]})
+    )
+    (tmp_path / "output").touch()
+    run = _upgrade_step(
+        tmp_path,
+        "mise-upgrade.yml",
+        "upgrade",
+        "apt",
+        _CAPTURE,
+        HEAD=_HEAD,
+        SEARCH_LAG="1",
+    )
+    assert run.returncode == (1 if expected == "error" else 0), run.stderr
+    assert (tmp_path / "output").read_text() == (
+        f"ref={_HEAD}\n" if expected == "capture" else ""
+    )
+
+
+_REPORT = r"""
+gh() {
+    case "$1 $2" in
+        "pr list")
+            if [[ "$*" == *"--json mergeable "* ]]; then echo MERGEABLE
+            elif [[ -f alerts ]]; then cat alerts; fi ;;
+        "run list") cat runs ;;
+        "run view") jq -r "${!#}" "$3.json" ;;
+        "issue list") if [[ -z "$NEW_ISSUE" ]]; then echo 7; fi ;;
+        "issue view") jq -Rs '{body:.}' previous | jq -r "${!#}" ;;
+        "issue edit"|"issue create") cat body.md ;;
+        "issue close") echo closed ;;
+        *) exit 2 ;;
+    esac
+}
+"""
+
+_UPGRADE = "Open mise upgrade pull requests"
+_MIRROR = "Publish the apt mirror"
+_ARM = _MIRROR + " / Capture (arm64)"
+_AMD = _MIRROR + " / Capture (amd64)"
+_PUBLISH = _MIRROR + " / Publish"
+_DIGEST = "Commit the mirror digest"
+_PUBLISHED = dict.fromkeys((_UPGRADE, _ARM, _AMD, _PUBLISH, _DIGEST), "success")
+_IDLE = {_UPGRADE: "success", _MIRROR: "skipped", _DIGEST: "skipped"}
+_INTERRUPTED = _PUBLISHED | {_ARM: "cancelled", _PUBLISH: "skipped", _DIGEST: "skipped"}
+
+
+def _jobs(tmp_path, number, results):
+    jobs = [
+        {
+            "name": name,
+            "status": "completed",
+            "conclusion": value,
+            "url": f"https://example.com/runs/{number}/job/{i}",
+        }
+        for i, (name, value) in enumerate(results.items())
+    ]
+    conclusion = (
+        "cancelled" if not jobs or "cancelled" in results.values() else "success"
+    )
+    (tmp_path / f"{number}.json").write_text(
+        json.dumps({"conclusion": conclusion, "jobs": jobs})
+    )
+    return jobs
+
+
+@pytest.mark.parametrize(
+    ("latest", "expected"),
+    [
+        (_INTERRUPTED, _ARM),
+        (_PUBLISHED | {_DIGEST: "timed_out"}, _DIGEST),
+        (_PUBLISHED | {_DIGEST: "cancelled"}, _DIGEST),
+        (_INTERRUPTED | {_UPGRADE: "cancelled"}, _ARM),
+        (_INTERRUPTED | {_ARM: "action_required"}, _ARM),
+        (_INTERRUPTED | {_ARM: "failure"}, _ARM),
+        (_IDLE | {_UPGRADE: "skipped", "Cadence": "timed_out"}, "Cadence"),
+        (_IDLE | {_UPGRADE: "skipped", "Cadence": "cancelled"}, "Cadence"),
+        (_IDLE | {_UPGRADE: "skipped", "Cadence": "action_required"}, "Cadence"),
+        (_IDLE | {_UPGRADE: "skipped", "Cadence": "skipped"}, "previous"),
+        (_IDLE | {"Cadence": "success"}, "closed"),
+        (_IDLE | {_UPGRADE: "skipped"}, "previous"),
+        (_IDLE | {_UPGRADE: "cancelled"}, "previous"),
+        (_IDLE, "closed"),
+        (_PUBLISHED, "closed"),
+        (_INTERRUPTED | {_AMD: None}, "unknown"),
+        (_PUBLISHED | {_DIGEST: ""}, "unknown"),
+        ({_UPGRADE: "success", _ARM: "success", _DIGEST: "success"}, "unknown"),
+        ({k: v for k, v in _PUBLISHED.items() if k != _PUBLISH}, "unknown"),
+        ({k: v for k, v in _PUBLISHED.items() if k != _DIGEST}, "unknown"),
+        (_PUBLISHED | {_DIGEST: "skipped"}, "unknown"),
+        ({}, "previous"),
+    ],
+)
+def test_apt_report_preserves_the_decisive_job(tmp_path, latest, expected):
+    (tmp_path / "runs").write_text("2\n1\n")
+    jobs = _jobs(tmp_path, 2, latest)
+    previous = _jobs(tmp_path, 1, _INTERRUPTED)
+    run = _upgrade_step(
+        tmp_path, "mise-upgrade-report.yml", "report-failures", None, _REPORT
+    )
+    if expected == "unknown":
+        assert run.returncode == 1
+        assert "incomplete" in run.stdout + run.stderr
+        assert "closed" not in run.stdout and not (tmp_path / "body.md").exists()
+        return
+    assert run.returncode == 0, run.stderr
+    if expected == "closed":
+        assert run.stdout.strip() == "closed"
+        return
+    if expected == "previous":
+        jobs, expected = previous, _ARM
+    job = next(j for j in jobs if j["name"] == expected)
+    assert (
+        f"- {expected} ended {job['conclusion']} ({job['url']})"
+        in run.stdout.splitlines()
+    )
+
+
+@pytest.mark.parametrize("new_issue", [False, True])
+def test_apt_report_keeps_old_evidence_and_known_pr_alerts_when_jobs_are_missing(
+    tmp_path, new_issue
+):
+    (tmp_path / "runs").write_text("1\n")
+    _jobs(tmp_path, 1, {_UPGRADE: "success"})
+    (tmp_path / "alerts").write_text("- #45 tools failed\n")
+    old = "Previous capture failed (https://example.com/job/3)"
+    (tmp_path / "previous").write_text(old + "\n")
+    for attempt in range(2):
+        run = _upgrade_step(
+            tmp_path,
+            "mise-upgrade-report.yml",
+            "report-failures",
+            None,
+            _REPORT,
+            NEW_ISSUE="1" if new_issue and not attempt else "",
+        )
+        assert run.returncode == 1
+        body = (tmp_path / "body.md").read_text()
+        assert body in run.stdout and "closed" not in run.stdout
+        assert (old in body) == (not new_issue)
+        assert body.count("#45 tools failed") == 1 and "incomplete" in body
+        (tmp_path / "previous").write_text(body)
+
+
+def test_apt_report_all_cadence_skips_leave_the_issue_open(tmp_path):
+    (tmp_path / "runs").write_text("1\n")
+    _jobs(tmp_path, 1, _IDLE | {_UPGRADE: "skipped"})
+    run = _upgrade_step(
+        tmp_path, "mise-upgrade-report.yml", "report-failures", None, _REPORT
+    )
+    assert run.returncode == 0 and "closed" not in run.stdout
+    assert not (tmp_path / "body.md").exists()
