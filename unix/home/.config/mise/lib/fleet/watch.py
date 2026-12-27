@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from functools import cache
 from pathlib import Path
@@ -27,9 +28,10 @@ from dotfiles_py.generated.fleet_watch_snapshot_schema import (
     WatchTab,
 )
 from dotfiles_py.time_ns import now_ns_pair
+from fleet.tab_health import HARNESSES, context
+from fleet.watch_queues import guest_queues
 from fleet.watch_rules import (
     LANDING,
-    context,
     elapsed_screen,
     green,
     queue_signals,
@@ -40,6 +42,17 @@ from herdr_roll.graph import build_terminal
 from herdr_roll.herdr import LiveClient, hc_read, inspect_agy_cli_log
 
 PR_FIELDS = "number,headRefName,headRefOid,state,mergeStateStatus,isDraft,statusCheckRollup,isCrossRepository"
+WATCHED = HARNESSES.keys() | {"opencode", "zcode"}
+
+
+def tab_status(row, info):
+    """Resolve both the flat hc ls row and the latest hc get status."""
+    status = info.get("status") or row.get("status")
+    agent = row.get("agent")
+    if isinstance(status, dict):
+        agent = status.get("app") or status.get("agent") or agent
+        status = status.get("state")
+    return agent, status
 
 
 def output(*args: str, cwd: str | None = None) -> str:
@@ -115,6 +128,7 @@ class Sources:
         self.live = live if live is not None else LiveClient()
         self.command = cache(output)
         self.screens: dict[str, str] = {}
+        self.recent: dict[str, str] = {}
         self.terminal = cache(lambda address: build_terminal(self.live, address, None))
         self.claude_name = cache(self._claude_name)
 
@@ -127,6 +141,17 @@ class Sources:
         if address not in self.screens:
             self.screens[address] = hc_read(address)
         return self.screens[address]
+
+    def read_screens(self, selected):
+        """Bound concurrent readers as in LiveClient. Keep both views of each tab separate."""
+
+        def read(address):
+            screen = self.screen(address)
+            if screen and selected[address][0] in {"codex", "antigravity"}:
+                self.recent[address] = hc_read(address, lines=160)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(read, selected))
 
 
 def collect(
@@ -281,14 +306,27 @@ def collect(
             error(f"Git object lookup unavailable for {value} in {directory}")
             return None
 
-    reviewers = 0
+    selected = {}
     for address, row in live.terminals.items():
         if changed is not None and address not in changed:
             continue
-        agent = row.get("agent")
-        if agent not in {"codex", "antigravity", "claude-code", "claude"}:
+        agent, status = tab_status(row, live.info.get(address, {}))
+        if not isinstance(agent, str) or agent not in WATCHED:
             continue
-        name = row.get("where", "").rsplit(" / ", 1)[-1]
+        if status is not None and not isinstance(status, str):
+            error(f"Malformed status for {address}")
+            status = None
+        selected[address] = agent, status
+    if changed is None:
+        sources.read_screens(selected)
+
+    reviewers = 0
+    for address, (agent, status) in selected.items():
+        row = live.terminals[address]
+        info = live.info.get(address, {})
+        name = row.get("name") or info.get("name")
+        if not isinstance(name, str) or not name:
+            name = row.get("where", "").rsplit(" / ", 1)[-1]
         reviewers += int(
             agent == "antigravity" and name.startswith("agy-prepush-reviewer")
         )
@@ -302,14 +340,18 @@ def collect(
         if exists is False:
             emit(Kind.CWD_GONE, address, "Working directory disappeared")
         screen = sources.screen(address)
-        status = row.get("status")
         key = (address, session, status)
         if screen:
             active.add(key)
+            if changed is None and sources.recent.get(address) == "":
+                error(f"Recent output unavailable for {address}")
         else:
             error(f"Screen unavailable for {address}")
         age = elapsed_screen(history, key, screen, time.monotonic()) if screen else 0
-        since = live.info.get(address, {}).get("status_ms")
+        since = info.get("status_ms")
+        if since is not None and (type(since) is not int or since < 0):
+            error(f"Invalid status time for {address}")
+            since = None
         status_age = max(0, now - since / 1000) if since else age
         head = branch = local_repo = None
         ours = False
@@ -418,6 +460,7 @@ def collect(
             inputs,
             commit_exists,
             pr_state if ours else lambda _: None,
+            recent=sources.recent.get(address),
         ):
             emit(kind, address, detail)
         tabs.append(
@@ -456,6 +499,7 @@ def collect(
                 emit(kind, "reviewers", detail)
         except OSError as exc:
             error(f"Review queue unavailable: {exc}")
+        guest_queues(now, emit, error)
         inbox = Path.home() / ".local/state/dotfiles-v2/agent-inbox"
         for path in sorted(inbox.glob("*/*.md")):
             emit(Kind.DELIVERY_DEFERRED, path.parent.name, path.name)

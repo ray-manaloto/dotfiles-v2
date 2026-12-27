@@ -8,18 +8,20 @@ from collections.abc import Callable
 from pathlib import Path
 
 from dotfiles_py.generated.fleet_watch_event_schema import WatchEventKind as Kind
+from fleet.tab_health import (
+    AGY_WATCHER_CONTEXT_USED,
+    CODEX_CONTEXT_LEFT,
+    HOOK_FAILURE,
+    context,
+)
 
 Signal = tuple[Kind, str]
 _UUID = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.I)
 _UUID_TAIL = re.compile(r"-[0-9a-f]{12}\b", re.I)
 _DIGEST = re.compile(r"\b(?:sha-?256|digest|checksum)\b", re.I)
-_FOOTER = re.compile(r"window ·|^\s*(?:Context \d+% left|GPT-\S+\s+·)", re.I)
-_CONTEXT = {
-    "codex": re.compile(r"\bContext\s+(\d{1,3})%\s+left\b", re.I),
-    "antigravity": re.compile(
-        r"\bctx\s+(?:[\d.]+k/~?[\d.]+k\s*\()?([0-9]{1,3})%", re.I
-    ),
-}
+_FOOTER = re.compile(
+    r"window ·|^\s*(?:Context \d+% left|GPT-\S+\s+·)|\| ctx \d|[▓░]{8} \d+%", re.I
+)
 MERGED = re.compile(
     r"^[ \t]*(?:[•●][ \t]*)?(?:PR[ \t]+)?#(\d+)[ \t]+(?:has[ \t]+)?"
     r"merged(?:[ \t]+and[ \t]+landed)?[.!]?[ \t]*$",
@@ -29,14 +31,107 @@ LANDING = re.compile(
     r"(?:[•●]\s*)?(?:PR\s+)?(?:#(\d+)\s+)?merged and landed[.!]?", re.I
 )
 BACKGROUND = re.compile(
-    r"waiting for background (?:terminal|task)|watching (?:CI|checks)", re.I
+    r"^[ \t]*(?:[•●⎿✻][ \t]*)?(?:waiting for background (?:terminal|task)|"
+    r"watching (?:CI|checks)|running (?:mise run (?:py:test|pr:ship-gates)|pytest|ctest|hk check))\b",
+    re.M | re.I,
+)
+_QUESTION = re.compile(
+    r"(?:Do you want to (?:proceed|allow this (?:command|action|edit|tool))|"
+    r"Would you like to run the following command|Accept this file edit|"
+    r"Do you trust (?:the contents of this project|this (?:project|folder|workspace))|"
+    r"Allow this (?:command|action|edit|tool))\?"
+)
+_ALLOW = re.compile(
+    r"(?:[❯>]\s*)?(?:\d+\.\s*)?(?:Allow once|Yes, allow once|Requesting permission)"
+)
+_APPROVAL = re.compile(
+    r"┃ [\w-]+: .{1,120} (needs approval for (?:Read|Write|Edit|Bash|Shell))"
+)
+_LIMIT = re.compile(r"(?:Out of AI credits|Quota limit reached) +\([^)]+\)")
+_CLOSE = re.compile(r"Keyboard: ↑/↓ Navigate +enter Select +esc Close")
+_GUARD = re.compile(r"(?:[└⎿⚠] *)?dcg unavailable: guard fails closed(?:;|$)")
+_TRUST = "└ plugin contents changed; hook approval required"
+_DEPRECATED = re.compile(
+    r"^[ \t]*(?:⚠ *)?`?-c/--config`? is deprecated for `?model_reasoning_effort\b", re.M
+)
+_STOP = re.compile(
+    r"^[ \t]*■ (?:Your|This|The) request (?:was|has been) flagged for (?:possible |potential )?"
+    r"(?:cybersecurity risk|violating (?:our |OpenAI['']s )?usage polic(?:y|ies))\b",
+    re.M | re.I,
 )
 
 
-def context(agent: str, screen: str) -> int | None:
-    pattern = _CONTEXT.get(agent)
-    matches = pattern.findall(screen) if pattern else []
-    return int(matches[-1]) if matches and int(matches[-1]) <= 100 else None
+def dialogs(agent: str, status: str | None, screen: str) -> list[Signal]:
+    """Use the live tail for dialogs. Never copy a command, file or free-form label."""
+    tail = [s for line in screen.splitlines() if (s := line.strip())][-28:]
+    if agent == "antigravity" and tail:
+        if context(agent, tail[-1]) is not None:
+            tail.pop()
+        if (
+            tail
+            and _CLOSE.fullmatch(tail[-1])
+            and any(_LIMIT.fullmatch(s) for s in tail)
+        ):
+            return [(Kind.QUOTA_MENU, "Antigravity limit menu open")]
+        control = "┃ ctrl+k approve · alt+j manage"
+        for i, line in enumerate(tail):
+            if line == control and all(
+                s.startswith(("┃", "─", "● ", "> Auto mode")) for s in tail[i + 1 :]
+            ):
+                for header in reversed(tail[:i]):
+                    if request := _APPROVAL.fullmatch(header):
+                        return [(Kind.PERMISSION_REQUEST, request[1])]
+    if agent == "codex" and _STOP.search("\n".join(tail)):
+        return [(Kind.CONTENT_CHECK_STOP, "OpenAI content check stopped the request")]
+    if status == "blocked":
+        for line in reversed(tail):
+            if _QUESTION.fullmatch(line):
+                return [(Kind.PERMISSION_REQUEST, line)]
+        if any(_ALLOW.fullmatch(s) for s in tail):
+            return [(Kind.PERMISSION_REQUEST, "Requesting permission")]
+        return [(Kind.WAITING_ON_DECISION, "Waiting for input")]
+    return []
+
+
+def diagnostics(agent: str, recent: str) -> list[Signal]:
+    """Recognize harness reports in recent output, once per kind and tab."""
+    found: dict[Kind, str] = {}
+    if agent == "codex" and _DEPRECATED.search(recent):
+        found[Kind.CODEX_CONFIG_DEPRECATED] = (
+            "-c/--config is deprecated for model_reasoning_effort"
+        )
+    if agent == "antigravity" and re.search(
+        r"^[ \t]*⚠ Statusline [Ee]error:?[ \t]*$", recent, re.M
+    ):
+        found[Kind.STATUSLINE_ERROR] = "Statusline error"
+    claude = agent in {"claude", "claude-code"}
+    rows = [s.strip() for s in recent.splitlines()]
+    for i, row in enumerate(rows):
+        # Claude transcripts sometimes reproduce the entire output of another tool.
+        if claude and not row.startswith("⎿"):
+            continue
+        if _GUARD.match(row):
+            found[Kind.GUARD_UNAVAILABLE] = "dcg unavailable: guard fails closed"
+        elif row == _TRUST and agent == "codex":
+            found[Kind.HOOK_APPROVAL_REQUIRED] = (
+                "Plugin contents changed, hook approval required"
+            )
+        elif re.fullmatch(r"└ hook exited with code [1-9]\d*", row):
+            found[Kind.HOOK_FAILED] = "Hook failed"
+        elif (hook := HOOK_FAILURE.match(row)) and (
+            hook[0] == row or row.startswith(hook[0] + ":")
+        ):
+            detail = (
+                rows[i + 1] if i + 1 < len(rows) and rows[i + 1].startswith("└") else ""
+            )
+            if detail == _TRUST or _GUARD.match(detail):
+                # The detail row names the specific action, suppress the generic alert.
+                continue
+            if re.search(r"\bos error 2\b", row + " " + detail, re.I):
+                found[Kind.HOOK_FAILED_ERR2] = "Hook failed with os error 2"
+            elif hook[0] != "Hook failed" or detail:
+                found[Kind.HOOK_FAILED] = "Hook failed"
+    return list(found.items())
 
 
 def elapsed_screen(history: dict, key: tuple, screen: str, now: float) -> float:
@@ -58,23 +153,27 @@ def screen_signals(
     inputs: str | None,
     commit_exists: Callable[[str], bool | None],
     pr_state: Callable[[int], str | None],
+    recent: str | None = None,
 ) -> list[Signal]:
-    signals: list[Signal] = []
-    if re.search(r"\bHook failed\b[\s\S]{0,160}?\bos error 2\b", screen, re.I):
-        signals.append((Kind.HOOK_FAILED_ERR2, "Hook failed with os error 2"))
-    if status == "working" and age >= 1200 and not BACKGROUND.search(screen):
-        signals.append((Kind.STALL, "Working screen unchanged for 20 minutes"))
+    signals = dialogs(agent, status, screen)
+    signals.extend(diagnostics(agent, recent + "\n" + screen if recent else screen))
     if (
-        status == "done"
-        and status_age > 600
-        and any(line.rstrip().endswith("?") for line in screen.splitlines())
+        status == "working"
+        and age >= 1200
+        and not BACKGROUND.search("\n".join(screen.rstrip().splitlines()[-6:]))
     ):
-        signals.append(
-            (Kind.WAITING_ON_DECISION, "Done over 10 minutes with a question")
-        )
+        signals.append((Kind.STALL, "Working screen unchanged for 20 minutes"))
+    if status == "done" and status_age > 600:
+        if any(line.rstrip().endswith("?") for line in screen.splitlines()):
+            signals.append(
+                (Kind.WAITING_ON_DECISION, "Done over 10 minutes with a question")
+            )
+        else:
+            signals.append((Kind.RESULT_UNCOLLECTED, "Done over 10 minutes"))
     pct = context(agent, screen)
     if pct is not None and (
-        (agent == "codex" and pct <= 15) or (agent == "antigravity" and pct >= 85)
+        (agent == "codex" and pct <= CODEX_CONTEXT_LEFT)
+        or (agent != "codex" and pct >= AGY_WATCHER_CONTEXT_USED)
     ):
         signals.append((Kind.CONTEXT_HIGH, "Context threshold reached"))
     if agent == "antigravity" and inputs:
@@ -134,10 +233,17 @@ def queue_entries(queue: Path) -> dict[str, tuple[int, int]]:
 def queue_signals(queue: Path, reviewers: int, now: float) -> list[Signal]:
     if not queue.is_dir():
         raise FileNotFoundError(queue)
+    return read_queue(lambda: queue_entries(queue), reviewers, now)
+
+
+def read_queue(
+    read: Callable[[], dict[str, tuple[int, int]]], reviewers: int | None, now: float
+) -> list[Signal]:
+    """Claims rename entries. Compare two listings of this queue before reporting."""
     for _attempt in range(3):
         try:
-            files = queue_entries(queue)
-            if files == queue_entries(queue):
+            files = read()
+            if files == read():
                 break
         except FileNotFoundError:
             continue
@@ -162,15 +268,19 @@ def queue_signals(queue: Path, reviewers: int, now: float) -> list[Signal]:
         if not who:
             oldest = max(oldest, age)
             requests.append((Kind.NEW_REVIEW_REQUEST, base))
+            if age >= 1800:
+                requests.append((Kind.REVIEW_UNCLAIMED, base))
         (claimed if who else unclaimed).append(f"{name[:-5]} {int(age // 60)}m")
     signals = [
         (
             Kind.REVIEW_QUEUE,
-            f"unclaimed={unclaimed} claimed={claimed} reviewers={reviewers} results/hour={recent}",
+            f"unclaimed={unclaimed} claimed={claimed} reviewers={reviewers if reviewers is not None else 'unknown'} results/hour={recent}",
         )
     ]
     signals.extend(requests)
-    if oldest >= 1800 or len(unclaimed) + len(claimed) > 3 * reviewers:
+    if oldest >= 1800 or (
+        reviewers is not None and len(unclaimed) + len(claimed) > 3 * reviewers
+    ):
         signals.append(
             (Kind.REVIEW_QUEUE_SLO_BREACH, "Review queue exceeds age or depth target")
         )

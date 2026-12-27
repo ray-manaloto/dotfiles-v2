@@ -12,7 +12,7 @@ Leave it running to detect a working screen that stays unchanged for 20 minutes.
 Each tab has a Herdr address and name, harness status, session identifier,
 context percentage, seconds since its reported status changed, and local
 worktree and PR heads when available. The Codex percentage is context left.
-The Antigravity percentage is context used. Remote filesystem fields are null.
+The Antigravity and Claude percentages are context used. Remote filesystem fields are null.
 Claude sessions launched with `claude --name <tab-name>` appear under that name
 in `ListAgents`. Codex and Antigravity expose conversation identifiers.
 
@@ -21,13 +21,53 @@ PR against the listed worktrees before asking the lead to merge. Check the
 snapshot's `errors` for unavailable sources. A partial snapshot exits with code 2.
 Follow mode reports these errors on stderr. A landing requires a standalone
 landing report and a merged PR whose head matches the worktree.
-The watcher only reads local state, agent screens and GitHub metadata.
+The watcher reads local state, agent screens, GitHub metadata and review queues.
+It never sends input to a tab, closes a menu or restarts a session.
+
+## What the watcher reports
+
+The watcher follows Claude Code, Codex, Antigravity, OpenCode and ZCode.
+It reads live dialogs and progress from the visible screen. At each full
+snapshot it also checks up to 160 lines of recent Codex and Antigravity
+output for diagnostics. It keeps that text in memory for the current
+interval. An old menu, context bar or PR claim in history cannot trigger
+a live finding.
+
+| Event | Evidence |
+| --- | --- |
+| `QUOTA-MENU` | Antigravity's limit or credit menu and its close control, even when the tab says working |
+| `PERMISSION-REQUEST` | An Antigravity approval panel with its controls or a recognized question or choice in a blocked tab |
+| `CODEX-CONFIG-DEPRECATED` | Codex reports its deprecated reasoning option |
+| `HOOK-APPROVAL-REQUIRED`, `HOOK-FAILED`, `HOOK-FAILED-ERR2` | Changed plugin trust, a hook failure or a missing executable |
+| `GUARD-UNAVAILABLE` | The command guard reports it has failed closed |
+| `STATUSLINE-ERROR` | Antigravity reports a status line error |
+| `CONTEXT-HIGH` | At most 15% left in Codex or at least 85% used in Antigravity or Claude |
+| `STALL` | A working screen stays unchanged for 20 minutes without evidence of an active background test or wait |
+| `RESULT-UNCOLLECTED` | Herdr reports done for over 10 minutes. A question instead produces `WAITING-ON-DECISION`, as does a blocked tab without a recognized permission prompt |
+| `CONTENT-CHECK-STOP` | A visible Codex notice says a content check stopped the request |
+| `REVIEW-UNCLAIMED` | An outstanding request has waited at least 30 minutes for a reader |
+
+The done time is a cue to check for a result. Herdr cannot tell whether the
+lead already read it. Permission events include only a recognized question
+or action, omitting command arguments and paths.
+
+## Review queues
 
 An outstanding unclaimed request emits `NEW-REVIEW-REQUEST` with its queue name.
 Concurrent claims trigger a fresh queue read. Conflicting claims produce a partial snapshot.
 The review queue lists ages in minutes and completed results in the past hour.
 The oldest unclaimed request should be under 30 minutes. The pool needs
 another reviewer when depth exceeds three times the live reviewer count.
+That depth check applies to the local pool. Each guest has its own age
+check, with an unknown reviewer count. A matching result closes a request
+only in that queue.
+
+The Mac checks running `dotfiles-v2` containers on Docker Desktop and pc,
+and the project containers on pc. On pc it checks local containers. A guest
+checks its own queue. The watcher verifies the project label and reads
+filenames, inodes and modification times as `dev` using the full container
+ID. A new guest can have no queue yet. A failed inventory or read produces
+a partial snapshot with results from the other queues.
 
 When `agent:send` encounters an owner dialog (exit 9), it copies the requested
 message file into `~/.local/state/dotfiles-v2/agent-inbox/<target>/<timestamp>.md`
