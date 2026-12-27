@@ -70,6 +70,8 @@ def test_claude_mirror_preflight_matches_apply(tmp_path: Path) -> None:
 
     applied = _claude_mirrors(tmp_path, "apply")
     assert applied.returncode == 0, applied.stderr
+    # apply reports what it changed in preflight's format (the Mac sync logs it, #1283 item 3).
+    assert json.loads(applied.stdout) == json.loads(preview.stdout)
     assert sorted(p.name for p in target.iterdir()) == [
         "handoff",
         "openwiki",
@@ -86,6 +88,97 @@ def test_claude_mirror_preflight_matches_apply(tmp_path: Path) -> None:
         "add": [],
         "remove": [],
     }
+
+
+def _links(root: Path) -> dict[str, str]:
+    return {
+        str(p.relative_to(root)): os.readlink(p)
+        for p in sorted(root.rglob("*"))
+        if p.is_symlink()
+    }
+
+
+def test_claude_mirror_keeps_a_shared_alias_that_resolves_through_claude(
+    tmp_path: Path,
+) -> None:
+    """#1283 item 2: removing the built-in `usage` mirror would orphan `jdx-usage`."""
+    shared = tmp_path / ".agents/skills"
+    (shared / "usage").mkdir(parents=True)
+    (shared / "usage/SKILL.md").write_text("---\nname: usage\n---\n")
+    target = tmp_path / ".claude/skills"
+    target.mkdir(parents=True)
+    (target / "usage").symlink_to("../../.agents/skills/usage")
+    alias = shared / "jdx-usage"
+    alias.symlink_to("../../.claude/skills/usage")
+    before = _links(tmp_path)
+    assert (alias / "SKILL.md").is_file()
+    for mode in ("preflight", "apply", "check"):
+        result = _claude_mirrors(tmp_path, mode)
+        assert result.returncode != 0, (mode, result.stdout)
+        assert (
+            "shared skill jdx-usage resolves through skills/usage; refusing to remove it"
+            in result.stderr
+        ), (mode, result.stderr)
+    assert (alias / "SKILL.md").is_file()
+    assert _links(tmp_path) == before
+
+    # The state the old writer left behind: the mirror is gone and the alias dangles.
+    (target / "usage").unlink()
+    for mode in ("check", "preflight", "apply"):
+        result = _claude_mirrors(tmp_path, mode)
+        assert result.returncode != 0, (mode, result.stdout)
+        assert (
+            "shared skill jdx-usage no longer resolves through ~/.claude/skills"
+            in result.stderr
+        ), (mode, result.stderr)
+
+    # Control: an alias that resolves inside the shared tree is mirrored as usual.
+    alias.unlink()
+    alias.symlink_to("usage")
+    (target / "usage").symlink_to("../../.agents/skills/usage")
+    applied = _claude_mirrors(tmp_path, "apply")
+    assert applied.returncode == 0, applied.stderr
+    assert json.loads(applied.stdout) == {
+        "add": ["skills/jdx-usage"],
+        "remove": ["skills/usage"],
+    }
+    assert (target / "jdx-usage/SKILL.md").is_file()
+
+    # Same destination, different link text. It is not the managed mirror.
+    (target / "usage").symlink_to(shared / "usage")
+    before = _links(tmp_path)
+    assert "shadows /usage" in _claude_mirrors(tmp_path, "apply").stderr
+    assert _links(tmp_path) == before
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_claude_mirror_preserves_an_indirect_skill_file(
+    tmp_path: Path, legacy: bool
+) -> None:
+    from claude_mirrors import reconcile
+
+    shared = tmp_path / ".agents/skills"
+    (shared / "usage").mkdir(parents=True)
+    (shared / "usage/SKILL.md").touch()
+    (shared / "custom").mkdir()
+    target = tmp_path / ".claude/skills"
+    target.parent.mkdir()
+    if legacy:
+        target.symlink_to("../.agents/skills")
+    else:
+        target.mkdir()
+        (target / "usage").symlink_to("../../.agents/skills/usage")
+    (tmp_path / "via").symlink_to(target / "usage")
+    entry = shared / "custom/SKILL.md"
+    entry.symlink_to("../../../via/SKILL.md")
+    before = _links(tmp_path)
+    for mode in ("preflight", "apply"):
+        with pytest.raises(
+            ValueError, match="shared skill custom resolves through skills"
+        ):
+            reconcile(tmp_path, mode)
+        assert _links(tmp_path) == before
+        assert entry.is_file()
 
 
 def test_claude_mirror_preflight_reports_legacy_root(tmp_path: Path) -> None:

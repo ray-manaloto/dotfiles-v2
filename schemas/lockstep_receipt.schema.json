@@ -35,6 +35,16 @@
       "description": "ok, failed, not-run (an earlier rollout step failed, so health never ran), or held.",
       "enum": ["ok", "failed", "not-run", "held"]
     },
+    "ClaudeMirrorChanges": {
+      "type": "object",
+      "description": "Links changed by the Mac claude-mirrors step, relative to the Claude config directory.",
+      "additionalProperties": false,
+      "required": ["add", "remove"],
+      "properties": {
+        "add": { "type": "array", "items": { "type": "string" } },
+        "remove": { "type": "array", "items": { "type": "string" } }
+      }
+    },
     "LockstepVerdict": {
       "type": "object",
       "description": "One of a target's two verdicts.",
@@ -50,6 +60,18 @@
           "type": "array",
           "description": "Names of this verdict's steps that failed.",
           "items": { "type": "string" }
+        },
+        "claude_mirrors": { "$ref": "#/$defs/ClaudeMirrorChanges" },
+        "reason": {
+          "type": "string",
+          "description": "Rollout only. Why the Mac mirror step failed."
+        },
+        "not_run": {
+          "type": "array",
+          "description": "Rollout only, on a failed sync step: the sync steps after it, which never ran.",
+          "items": {
+            "type": "string"
+          }
         },
         "failed_checks": {
           "type": "array",

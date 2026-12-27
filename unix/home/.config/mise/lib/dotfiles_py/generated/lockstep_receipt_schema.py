@@ -63,6 +63,20 @@ class LockstepVerdictStatus(StrEnum):
     HELD = "held"
 
 
+class ClaudeMirrorChanges(BaseModel):
+    """
+    Links changed by the Mac claude-mirrors step, relative to the Claude config directory.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    add: list[StrictStr]
+    remove: list[StrictStr]
+
+
 class LockstepVerdict(BaseModel):
     """
     One of a target's two verdicts.
@@ -81,6 +95,15 @@ class LockstepVerdict(BaseModel):
     failed_steps: list[StrictStr]
     """
     Names of this verdict's steps that failed.
+    """
+    claude_mirrors: ClaudeMirrorChanges | None = None
+    reason: StrictStr | None = None
+    """
+    Rollout only. Why the Mac mirror step failed.
+    """
+    not_run: list[StrictStr] | None = None
+    """
+    Rollout only, on a failed sync step: the sync steps after it, which never ran.
     """
     failed_checks: list[StrictStr] | None = None
     """

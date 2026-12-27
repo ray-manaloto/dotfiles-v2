@@ -188,6 +188,15 @@ class Env:
             "import os, pathlib\npathlib.Path(os.environ['FAKE_DIR'], 'plugins').touch()\n",
             encoding="utf-8",
         )
+        # Run the real Mac mirror helper from the fake main checkout.
+        for rel in (
+            "lib/claude_mirrors.py",
+            "lib/plugin_manifest.py",
+            "assets/claude/builtin-commands.txt",
+        ):
+            dest = plugins.parent.parent / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes((REPO / dest.relative_to(self.root)).read_bytes())
         (self.root / "docker/ubuntu").mkdir(parents=True)
         # The mac leaf runs the real land-dotfiles helper against a scratch HOME linked into this fake main.
         prune = self.root / "unix/home/.config/mise/tasks/host/prune"
@@ -203,6 +212,7 @@ class Env:
             **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
             "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(self.home),
+            "CLAUDE_CONFIG_DIR": str(self.home / ".claude"),
             "XDG_STATE_HOME": str(self.state),
             "FAKE_DIR": str(self.fake),
             "FAKE_ROOT": str(self.root),
@@ -606,6 +616,149 @@ def test_mac_sync_fails_while_a_declared_dotfile_is_still_missing(lk: Env) -> No
     assert proc.returncode == 1
     result = lk.last()["targets"]["mac"]
     assert result["status"] != "ok" and result["rc"] != 0
+
+
+def test_a_refused_mirror_step_names_its_reason_and_the_steps_it_skipped(
+    lk: Env,
+) -> None:
+    shared = lk.home / ".agents/skills"
+    (shared / "usage").mkdir(parents=True)
+    (shared / "usage/SKILL.md").touch()
+    target = lk.home / ".claude/skills"
+    target.mkdir(parents=True)
+    (target / "usage").symlink_to("../../.agents/skills/usage")
+    (shared / "jdx-usage").symlink_to(target / "usage")
+    assert lk.run("run", "--targets", "mac").returncode == 1
+    assert (shared / "jdx-usage/SKILL.md").is_file()
+    assert not (target / "jdx-usage").exists()
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    result = receipt["targets"]["mac"]
+    assert result["rollout"] == {
+        "status": "failed",
+        "rc": 1,
+        "failed_steps": ["claude-mirrors"],
+        "reason": "Claude skills: shared skill jdx-usage resolves through skills/usage; "
+        "refusing to remove it",
+        "not_run": [
+            "skills",
+            "zsh-completions",
+            "pitchfork-supervisor",
+            "codex-hook-trust",
+        ],
+    }
+    assert result["steps"][-1]["name"] == "claude-mirrors"
+    log = Path(result["log"]).read_text(encoding="utf-8")
+    skipped = "not run: " + ", ".join(result["rollout"]["not_run"])
+    assert skipped in log
+    status = lk.run("status").stdout
+    assert result["rollout"]["reason"] in status
+    assert skipped in status
+    assert not any("host:pitchfork-refresh" in c for c in lk.calls())
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "",
+        "{}",
+        '{"add": "skills/new", "remove": []}',
+        '{"add": [], "remove": ["/elsewhere"]}',
+        '{"add": ["skills/.."], "remove": []}',
+    ],
+)
+def test_mac_mirror_step_requires_a_change_report(tmp_path: Path, output: str) -> None:
+    mirror = tmp_path / "mirror.py"
+    mirror.write_text(f"import sys\nsys.stdout.write({output!r})\n")
+    result = {}
+    with (tmp_path / "log").open("w") as log:
+        assert (
+            _load_lockstep().run_mirrors(
+                [sys.executable, "-I", "-B", str(mirror)], log, tmp_path, result
+            )
+            == 1
+        )
+    assert "no valid add/remove report" in result["reason"]
+
+
+def test_mac_sync_reports_legacy_root_replacement(lk: Env) -> None:
+    shared = lk.home / ".agents/skills/example"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").touch()
+    target = lk.home / ".claude/skills"
+    target.parent.mkdir()
+    target.symlink_to("../.agents/skills")
+    assert lk.run("run", "--targets", "mac").returncode == 0
+    assert not target.is_symlink() and (target / "example").samefile(shared)
+    assert lk.last()["targets"]["mac"]["rollout"]["claude_mirrors"] == {
+        "add": ["skills/example"],
+        "remove": ["skills"],
+    }
+
+
+def test_mac_sync_reconciles_a_stale_mirror_with_the_real_helper(lk: Env) -> None:
+    """#1283: stale usage plus a new skill. Check the actual plan twice."""
+    helper = lk.root / "unix/home/.config/mise/lib/claude_mirrors.py"
+    for name in ("foo", "new", "usage"):
+        (lk.home / ".agents/skills" / name).mkdir(parents=True)
+        (lk.home / ".agents/skills" / name / "SKILL.md").touch()
+    target = lk.home / ".claude/skills"
+    target.mkdir(parents=True)
+    (target / "personal").mkdir()
+    (target / "personal/SKILL.md").write_text("mine")
+    (target / "custom").symlink_to("../personal-target")
+    for name in ("foo", "usage"):
+        (target / name).symlink_to(f"../../.agents/skills/{name}")
+
+    def rows() -> list[int]:
+        # claude-skill-shadow runs shadow. skills-6harness-parity calls reconcile in check mode.
+        return [
+            subprocess.run(
+                [sys.executable, "-I", "-B", str(helper), mode],
+                env={"HOME": str(lk.home)},
+                capture_output=True,
+                timeout=30,
+            ).returncode
+            for mode in ("shadow", "check")
+        ]
+
+    assert rows() == [1, 1]
+    assert lk.run("run", "--targets", "mac").returncode == 0
+    assert rows() == [0, 0]
+    assert sorted(p.name for p in target.iterdir()) == [
+        "custom",
+        "foo",
+        "new",
+        "personal",
+    ]
+    assert (target / "personal/SKILL.md").read_text() == "mine"
+    assert os.readlink(target / "custom") == "../personal-target"
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    result = receipt["targets"]["mac"]
+    steps = [s["name"] for s in result["steps"]]
+    assert steps[steps.index("dotfiles") : steps.index("codex-hook-trust") + 1] == [
+        "dotfiles",
+        "claude-mirrors",
+        "skills",
+        "zsh-completions",
+        "pitchfork-supervisor",
+        "codex-hook-trust",
+    ]
+    assert result["rollout"]["claude_mirrors"] == {
+        "add": ["skills/new"],
+        "remove": ["skills/usage"],
+    }
+    log = Path(result["log"]).read_text(encoding="utf-8")
+    assert '{"add": ["skills/new"], "remove": ["skills/usage"]}' in log
+    assert "keeping personal Claude directory skills/personal" in log
+    links = {p.name: p.lstat().st_ino for p in target.iterdir()}
+    assert lk.run("run", "--targets", "mac").returncode == 0
+    assert {p.name: p.lstat().st_ino for p in target.iterdir()} == links
+    assert lk.last()["targets"]["mac"]["rollout"]["claude_mirrors"] == {
+        "add": [],
+        "remove": [],
+    }
 
 
 def test_lost_leaf_is_a_failure(lk: Env) -> None:
@@ -1808,6 +1961,9 @@ def test_mac_sync_from_a_worktree_verifies_the_main_checkout(
 ) -> None:
     wt = tmp_path / "wt"
     git(lk.root, "worktree", "add", "-q", "-b", "wt/x", str(wt))
+    (wt / "unix/home/.config/mise/lib/claude_mirrors.py").write_text(
+        "raise SystemExit(7)\n"
+    )
     _declare_missing_dotfile(lk)
     env = {**lk.env}
     proc = subprocess.run(
