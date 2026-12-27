@@ -46,6 +46,10 @@ def policy(tmp_path, monkeypatch):
     return core.load_policy()
 
 
+def work_notes():
+    return Path(os.environ["DOTFILES_SCRATCH_ROOT"]) / "work-lead"
+
+
 def write(path, data=b"note"):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
@@ -70,9 +74,10 @@ def packed(policy, base, host):
 
 def test_mac_selection(policy, tmp_path):
     home = Path.home()
+    repos = Path(os.environ["DOTFILES_REPOS_ROOT"]).relative_to(home)
     folders = [
         "dev/worktrees.noindex/repo/a b/.planning",
-        "dev/github/ray-manaloto/project/.planning",
+        f"{repos}/ray-manaloto/project/.planning",
         ".claude/projects/-local-ray-manaloto-dotfiles-v2/memory",
         "dev/tmp/phase0-finish",
         "dev/tmp/session-sweep",
@@ -170,7 +175,7 @@ def test_owner_tty_decodes_hex_without_key_arguments(
 ):
     keyfile, recipient = disposable()
     script = recovery_cli(tmp_path, recipient)
-    write(Path.home() / "dev/tmp/work-lead/owner.md")
+    write(work_notes() / "owner.md")
     archive = encrypt(
         tmp_path / "notes.age", recipient, packed(policy, Path.home(), "mac")
     )
@@ -199,7 +204,7 @@ def test_owner_tty_decodes_hex_without_key_arguments(
 
 
 def test_edit_during_read_invalidates_archive(policy, monkeypatch):
-    note = write(Path.home() / "dev/tmp/work-lead/status.md", b"x" * 25000)
+    note = write(work_notes() / "status.md", b"x" * 25000)
     original = tarfile.TarFile.addfile
 
     def race(archive, info, fileobj=None):
@@ -341,7 +346,7 @@ def local(policy, monkeypatch):
     monkeypatch.setattr(
         core, "detect_offload_host", lambda runner: core.OffloadHost.MAC
     )
-    write(Path.home() / "dev/tmp/work-lead/plans.md", b"local note")
+    write(work_notes() / "plans.md", b"local note")
     return Path.home() / "backups/mac-plan-files", key
 
 
@@ -622,7 +627,7 @@ def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, fa
         ),
     )
     relative = "backups/mac-plan-files"
-    write(mac / "dev/tmp/work-lead/mac.md", b"Mac plans")
+    write(work_notes() / "mac.md", b"Mac plans")
     source = tmp_path / "mount"
     write(source / "main-build/research/pc.md", b"pc notes")
     pc_data = encrypt(
