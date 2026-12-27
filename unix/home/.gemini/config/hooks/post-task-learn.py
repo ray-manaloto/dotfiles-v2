@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -4669,6 +4670,14 @@ def main() -> int:
     except (json.JSONDecodeError, OSError, ValueError):
         raw_payload = None
     try:
+        try:
+            hook = Path.home() / ".config/mise/assets/hooks/portable-learn-hook.py"
+            payload = raw_payload if isinstance(raw_payload, dict) else {}
+            event = payload.get("hookEventName")
+            note = runpy.run_path(str(hook))["plan_note"](payload, "agy", event)
+        except Exception as exc:
+            sys.stderr.write(f"Plan check skipped ({type(exc).__name__}), continuing\n")
+            note = ""
         if args.session_start:
             result = _run_session_start(
                 raw_payload if isinstance(raw_payload, dict) else {}
@@ -4676,6 +4685,12 @@ def main() -> int:
             sys.stdout.write(json.dumps(result) + "\n")
             return 0
         result = _run_hook(raw_payload) if isinstance(raw_payload, dict) else {}
+        if note and event == "PreInvocation":
+            result = {"injectSteps": [{"systemMessage": {"systemMessage": note}}]}
+        elif note:
+            result.update(
+                decision="continue", reason=note + "\n" + result.get("reason", "")
+            )
         sys.stdout.write(json.dumps(result) + "\n")
         return 0
     except Exception as exc:
