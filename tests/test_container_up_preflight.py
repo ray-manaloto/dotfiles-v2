@@ -272,6 +272,7 @@ if [ "${{1:-}}" = -C ] && {{ [ "$2" = "$HOME/dev/containers/dotfiles-v2" ] || [ 
   case "$*" in
     *'checkout -q -B'*dddddddd*) exit 0 ;;
     *'checkout -q -B'*) [ "${{CHECKOUT_FAIL:-false}}" != true ] || exit 128 ;;
+    *'rev-list -1 HEAD --not '*) [ "$7" = {"e" * 40} ] || echo {"e" * 40} ;; # guest at fetched tip
     *rev-parse*FETCH_HEAD*) echo {"e" * 40} ;;
     *'rev-parse -q --verify HEAD'*) echo {"d" * 40} ;;
     *symbolic-ref*) echo main ;;
@@ -470,6 +471,8 @@ def test_queued_mac_build_refuses_a_moved_checkout(tmp_path: Path, moved: bool) 
     assert any("buildx build" in cmd for _, cmd in _records(log)) is not moved
     if moved:
         assert result.returncode != 0
+    pin = env["DOTFILES_LOCKSTEP_EXPECTED_SHA"]
+    assert moved or Path(env["CHECKOUT_LOG"]).read_text().endswith(pin + "\n")
 
 
 def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(

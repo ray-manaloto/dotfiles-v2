@@ -846,14 +846,10 @@ run_pre_remove() {
 
 checkout_moved=false # Restore the checkout before restarting a kept guest.
 rollback_cmd=()
-move_checkout() {
+remote_checkout() {
 	[[ -n $3 ]] || return 0 # fresh clone
-	if [[ ${pending_key} == mac ]]; then
-		shared_checkout "$@"
-	else
-		printf '%s\n' "$(declare -f shared_checkout)" 'shared_checkout "$@"' |
-			ssh -o BatchMode=yes "${host}" "bash -se -- $(printf '%q ' "$@")"
-	fi
+	printf '%s\n' "$(declare -f shared_checkout)" 'shared_checkout "$@"' |
+		ssh -o BatchMode=yes "${host}" "bash -se -- $(printf '%q ' "$@")"
 }
 run_rollback() {
 	((${#rollback_cmd[@]})) || return 0
@@ -1068,9 +1064,8 @@ up_pc() {
 		# recreate never moves the running guest's checkout (#1051). FETCH_HEAD is pinned to its commit here.
 		local remote_target
 		remote_target="$(ssh -o BatchMode=yes "${host}" \
-			"mkdir -p '${remote_home}/dev/containers' && if [ -d '${remote_dir}/.git' ]; then git -C '${remote_dir}' -c core.hooksPath=/dev/null fetch -q origin '${ref}' && git -C '${remote_dir}' rev-parse --verify 'FETCH_HEAD^{commit}'; else git -c core.hooksPath=/dev/null clone -q -b '${ref}' '${repo_url}' '${remote_dir}'; fi")"
-		remote_target="${workspace_sha:-${remote_target}}"
-		pre_remove_cmd=(move_checkout "${remote_dir}" "${ref}" "${remote_target}")
+			"mkdir -p '${remote_home}/dev/containers' && if [ -d '${remote_dir}/.git' ]; then git -C '${remote_dir}' -c core.hooksPath=/dev/null fetch -q origin '${ref}' && git -C '${remote_dir}' rev-parse --verify 'FETCH_HEAD^{commit}'; else git -c core.hooksPath=/dev/null clone -q -b '${ref}' '${repo_url}' '${remote_dir}' && { [ -z '${workspace_sha}' ] || git -C '${remote_dir}' rev-parse --verify HEAD; }; fi")"
+		pre_remove_cmd=(remote_checkout "${remote_dir}" "${ref}" "${workspace_sha:-${remote_target}}" "${remote_target}")
 		project_args+=(-v "${remote_dir}:/workspace")
 	fi
 
@@ -1104,7 +1099,7 @@ up_pc() {
 			local remote_state remote_head remote_branch
 			remote_state="$(ssh -o BatchMode=yes "${host}" "printf '%s|%s' \"\$(git -C '${remote_dir}' rev-parse -q --verify HEAD)\" \"\$(git -C '${remote_dir}' symbolic-ref -q --short HEAD)\"")" || remote_state=""
 			IFS='|' read -r remote_head remote_branch <<<"${remote_state}"
-			[[ ! ${remote_head} =~ ^[0-9a-f]{40}$ ]] || rollback_cmd=(move_checkout "${remote_dir}" "${remote_branch}" "${remote_head}" "${remote_target}")
+			[[ ! ${remote_head} =~ ^[0-9a-f]{40}$ ]] || rollback_cmd=(remote_checkout "${remote_dir}" "${remote_branch}" "${remote_head}" "${remote_target}")
 			prepare_replacement "${existing_snapshot}" "${pc_docker[@]}" || {
 				[[ $? -eq 10 ]] && return 0
 				return 1
@@ -1219,6 +1214,12 @@ require_lockstep_checkout() {
 	fi
 }
 
+# Move the Mac guest checkout to the fetched commit; an empty target keeps a fresh clone where it is.
+apply_local_checkout() {
+	[[ -n $2 ]] || return 0
+	shared_checkout "$1" "${ref}" "${workspace_sha:-$2}" "$2"
+}
+
 up_mac() {
 	pending_key="mac"
 	local old_id=none launch_name="${name}" launch=(run -d)
@@ -1263,8 +1264,8 @@ up_mac() {
 		checkout_target="$(git -C "${local_dir}" rev-parse --verify 'FETCH_HEAD^{commit}')"
 	else
 		git -c core.hooksPath=/dev/null clone -q -b "${ref}" "${repo_url}" "${local_dir}"
+		[[ -z ${workspace_sha} ]] || checkout_target="$(git -C "${local_dir}" rev-parse --verify HEAD)"
 	fi
-	[[ -z ${workspace_sha} ]] || checkout_target="${workspace_sha}"
 
 	mkdir -p "${inventory_state_dir}"
 	meta_file="${inventory_state_dir}/buildx-mac.metadata.json"
@@ -1302,8 +1303,8 @@ up_mac() {
 		local local_head local_branch
 		local_head="$(git -C "${local_dir}" rev-parse -q --verify HEAD)" || local_head=""
 		local_branch="$(git -C "${local_dir}" symbolic-ref -q --short HEAD)" || local_branch=""
-		[[ ! ${local_head} =~ ^[0-9a-f]{40}$ ]] || rollback_cmd=(move_checkout "${local_dir}" "${local_branch}" "${local_head}" "${checkout_target}")
-		pre_remove_cmd=(move_checkout "${local_dir}" "${ref}" "${checkout_target}")
+		[[ ! ${local_head} =~ ^[0-9a-f]{40}$ ]] || rollback_cmd=(shared_checkout "${local_dir}" "${local_branch}" "${local_head}" "${checkout_target}")
+		pre_remove_cmd=(apply_local_checkout "${local_dir}" "${checkout_target}")
 		trap finish_project EXIT
 		prepare_replacement "${existing_snapshot}" "${pc_docker[@]}" || {
 			[[ $? -eq 10 ]] && return 0
@@ -1334,7 +1335,7 @@ up_mac() {
 		fi
 	else
 		# Same image: its mise already meets this tree's floor, so the running guest can take the new checkout.
-		move_checkout "${local_dir}" "${ref}" "${checkout_target}" || return 1
+		apply_local_checkout "${local_dir}" "${checkout_target}" || return 1
 		start_existing_container "${existing_snapshot}" env -u DOCKER_HOST docker --context desktop-linux || return 1
 	fi
 
