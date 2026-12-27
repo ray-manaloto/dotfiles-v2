@@ -291,6 +291,16 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       done
       """#
   }
+  ["mise-lock-cacheable"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/mise.lock",
+        "unix/home/.config/mise/mise.*.lock",
+        "docker/ubuntu/*/mise.lock",
+        "mise/conf.d/doctor-mise.toml",
+      )
+    check = "MISE_YES=1 mise run -q doctor:explain mise-lock-cacheable </dev/null"
+  }
   ["mise-lock-integrity"] = new Step {
     glob =
       List(
@@ -1089,6 +1099,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["ty"] = fastSteps["ty"]
   ["agnix"] = fastSteps["agnix"]
   ["mise-config-load"] = fastSteps["mise-config-load"]
+  ["mise-lock-cacheable"] = fastSteps["mise-lock-cacheable"]
   ["mise-lock-integrity"] = fastSteps["mise-lock-integrity"]
   ["config-hygiene"] = fastSteps["config-hygiene"]
   ["container-apt-pins"] = fastSteps["container-apt-pins"]
