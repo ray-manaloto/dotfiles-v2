@@ -344,3 +344,28 @@ def test_agy_guard_recovery_path(
     )
     out = json.loads(proc.stdout.strip().splitlines()[-1])
     assert out["decision"] == decision, out
+
+
+def test_agy_guard_denies_a_slow_dcg_before_its_own_hook_timeout(
+    tmp_path: Path,
+) -> None:
+    """agy runs the command when the hook times out, so the adapter must answer clearly earlier (#1112)."""
+    hooks = json.loads((AGY_GUARD.parents[1] / "hooks.json").read_text())
+    limit = hooks["dcg-guard"]["PreToolUse"][0]["hooks"][0]["timeout"]
+    _fake_dcg(tmp_path, "exec sleep 30\n")
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(AGY_GUARD)],
+        input=json.dumps(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}}
+        ),
+        text=True,
+        capture_output=True,
+        env={
+            "HOME": str(tmp_path),
+            "PATH": "/usr/bin:/bin",
+            "DCG_BIN": str(tmp_path / ".local/share/mise/shims/dcg"),
+        },
+        timeout=limit - 2,
+        check=False,
+    )
+    assert json.loads(proc.stdout)["decision"] == "deny"

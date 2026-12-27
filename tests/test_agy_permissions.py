@@ -38,8 +38,16 @@ def test_render_skips_carved_out_allows_and_lists_inner_wildcard_denies(
                         "Bash(gh api repos/*)",
                         "Bash(git status *)",
                     ],
-                    "ask": ["Bash(gh api * -X*)"],
-                    "deny": ["Bash(gh secret*)", "Bash(gh api*git/refs* -X*)"],
+                    "ask": [
+                        "Bash(gh api * -X*)",
+                        "Bash(claude mcp add *)",
+                        "Edit(~/.claude/plugins/**)",
+                    ],
+                    "deny": [
+                        "Bash(gh secret*)",
+                        "Bash(gh api*git/refs* -X*)",
+                        "Bash(export GH_HOST=*)",
+                    ],
                 }
             }
         ),
@@ -48,13 +56,17 @@ def test_render_skips_carved_out_allows_and_lists_inner_wildcard_denies(
     monkeypatch.setattr(mod, "CLAUDE", claude)
     allow, deny, unexpressed = mod.render()
     assert "command(gh pr view)" in allow
-    # An empty ask list for a publishing command does not give agy a file guard.
-    assert "command(gh issue comment)" not in allow
-    assert "command(gh discussion)" not in allow
+    # gh-flag-guard.py --harness agy checks the files of the publishing verbs.
+    assert "command(gh issue comment)" in allow
+    assert "command(gh discussion)" in allow
     # `gh api * -X*` would carve writes out of `gh api repos/*`, which agy cannot express.
     assert "command(gh api repos/)" not in allow
     assert "command(gh secret)" in deny
     # Hidden-execution lines (`echo $(gh secret list)`) are matched whole against a whitespace-free regex.
     assert r"command(regex:.*\bgh\s+secret.*)" in deny
     assert r"command(regex:.*\bgh\s+api.*git/refs.*\s+-X.*)" in deny
-    assert unexpressed == ["Bash(gh api*git/refs* -X*)"]
+    # A Claude ask is a deny here, because nobody answers.
+    assert "command(claude mcp add)" in deny
+    # agy compares whole tokens, so a prefix ending in `=` would never match.
+    assert "command(export GH_HOST=)" not in deny
+    assert unexpressed == ["Bash(gh api*git/refs* -X*)", "Bash(export GH_HOST=*)"]
