@@ -43,6 +43,8 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   `container:up` between the pause and the stop leaves the guest paused (`docker unpause <id>`). While paused the
   guest is briefly off the tailnet; `docker stop` of a paused guest is not delayed (measured: about 1s).
   Pass `--allow-active-sessions` to kill live sessions on purpose (no pause, no count).
+  The kernel frees the lock when the pc SSH session or Mac lock descriptor closes. A live candidate still using
+  the build volume blocks another launch. Both `up` and `sync` check for unpublished commits before moving /workspace.
   Exit is fail-closed: a target that left no result counts as failed.
 - **Rollout and health verdicts (owner decision 2026-12-19, "option 1"):** each target's result in `<target>.json` and
   the receipt carries two verdicts (see GLOSSARY.md).

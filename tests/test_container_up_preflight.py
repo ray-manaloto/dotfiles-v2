@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
@@ -247,14 +248,12 @@ exit 0
     _write_executable(
         tools / "ssh",
         """#!/bin/sh
-case "$*" in *'checkout -q'*) printf 'ssh %s\\n' "$*" >>"$CHECKOUT_LOG" ;; esac
 case "$*" in
-  *project-locks*) echo LOCKED; cat >/dev/null ;;
+  *project-locks*) echo "${LOCK_REPLY:-LOCKED}"; cat >/dev/null ;;
   *agents:register*) printf '%s' "$KEYS" ;;
   *'printf "%s" "$HOME"'*) printf '/tmp/pc-home' ;;
   *'test -s'*) exit 0 ;;
-  *'checkout -q -B'*dddddddd*) exit 0 ;; # recovery still works after a checkout error
-  *'checkout -q -B'*) [ "${CHECKOUT_FAIL:-false}" != true ] || exit 128 ;;
+  *'bash -se -- '*) exec /bin/bash -c "$4" ;;
   *symbolic-ref*) printf 'dddddddddddddddddddddddddddddddddddddddd|main' ;;
   *FETCH_HEAD*) echo eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee ;;
 esac
@@ -268,7 +267,7 @@ exit 0
     _write_executable(
         tools / "git",
         f"""#!/bin/sh
-if [ "${{1:-}}" = -C ] && [ "${{2:-}}" = "$HOME/dev/containers/dotfiles-v2" ]; then
+if [ "${{1:-}}" = -C ] && {{ [ "$2" = "$HOME/dev/containers/dotfiles-v2" ] || [ "$2" = /tmp/pc-home/dev/containers/dotfiles-v2 ]; }}; then
   case "$*" in *'checkout -q'*) printf 'git %s\\n' "$*" >>"$CHECKOUT_LOG" ;; esac
   case "$*" in
     *'checkout -q -B'*dddddddd*) exit 0 ;;
@@ -452,6 +451,7 @@ def test_queued_mac_build_refuses_a_moved_checkout(tmp_path: Path, moved: bool) 
         "tasks/lib/pc-docker.sh",
         "tasks/lib/project-lock.sh",
         "tasks/lib/project-workspace.sh",
+        "tasks/lib/shared-checkout.sh",
         "tasks/py/gate_slot.py",
         "tasks/py/mac_build_guard.py",
     ):
@@ -846,8 +846,7 @@ def test_a_failed_replacement_puts_the_checkout_back_before_the_old_guest_resume
     moves = Path(env["CHECKOUT_LOG"]).read_text(encoding="utf-8").splitlines()
     assert len(moves) == 2, (moves, result.stderr)
     assert "d" * 40 not in moves[0], moves
-    # pc's command is shell-quoted for ssh, mac's runs through bash -c.
-    assert moves[1].replace("'", "").endswith(f"checkout -q -B main {'d' * 40}"), moves
+    assert moves[1].endswith(f"checkout -q -B main --no-overwrite-ignore {'d' * 40}")
 
 
 def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) -> None:
@@ -1154,6 +1153,27 @@ def test_a_guest_left_paused_by_an_earlier_run_is_refused_with_a_hint(
     assert not any("rm -f" in args for _, args in _records(log))
 
 
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_contending_up_never_unpauses_a_peer(tmp_path: Path, target: str) -> None:
+    env, log = _harness(tmp_path)
+    env.update(SIMULATE_EXISTING="true", LOCK_REPLY="BUSY peer")
+    paused = Path(env["PAUSED_STATE"])
+    paused.touch()
+    with (tmp_path / "dev/containers/dotfiles-v2.flock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = _run(target, env)
+    assert result.returncode and paused.exists() and "unpause" not in _verbs(log)
+
+
+def test_failed_deferral_is_not_success(tmp_path: Path) -> None:
+    env, _ = _harness(tmp_path)
+    _write_executable(tmp_path / "bin/mv", "#!/bin/sh\nexit 2\n")
+    env.update(SIMULATE_EXISTING="true", ACTIVE_EXECS="true")
+    result = _run("pc", env)
+    assert result.returncode and "cannot save deferral" in result.stderr
+    assert "recreate deferred" not in result.stderr
+
+
 def test_a_failed_unpause_still_records_the_deferral(tmp_path: Path) -> None:
     env, log = _harness(tmp_path)
     result = _run(
@@ -1166,7 +1186,7 @@ def test_a_failed_unpause_still_records_the_deferral(tmp_path: Path) -> None:
         },
     )
 
-    assert "could not unpause" in result.stderr
+    assert result.returncode and "could not unpause" in result.stderr
     assert _pending(env, "pc").exists()
     assert not any("rm -f" in args for _, args in _records(log))
 

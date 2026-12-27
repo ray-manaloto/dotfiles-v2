@@ -342,8 +342,7 @@ def test_default_run_is_still_the_dotfiles_v2_container(tmp_path: Path) -> None:
         "agents:register 'dotfiles-v2' 'ray-manaloto/dotfiles-v2'"
         in ssh_log.read_text(encoding="utf-8")
     )
-    # No project lock (or its EXIT trap, which would clobber --target all's shared cleanup).
-    assert "project-locks" not in ssh_log.read_text(encoding="utf-8")
+    assert "project-locks/fixture-daemon/dotfiles-v2.flock" in ssh_log.read_text()
     state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
     assert not (state / "buildx-pc.metadata.json").exists()
 
@@ -1509,6 +1508,7 @@ def test_project_reuse_keeps_rollback_through_setup(
 ) -> None:
     functions = (
         "up_pc",
+        "check_candidate",
         "start_existing_container",
         "finish_project",
         "restart_stopped_guest",
