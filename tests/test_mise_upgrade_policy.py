@@ -327,7 +327,11 @@ FROM = f"FROM ghcr.io/jdx/mise:2026.12.18@sha256:{'a' * 64} AS mise"
             [f"        - 'a/b@{'b' * 40}'", "        ref: 'v1.3.0'"],
         ),
         (IMAGE, [FROM], [FROM.replace("12.18", "12.20").replace("a" * 64, "b" * 64)]),
-        (RUNNER, ["ARG SCCACHE_VERSION=0.22.0"], ["ARG SCCACHE_VERSION=0.23.0"]),
+        (
+            RUNNER,
+            [f"ARG MISE_VERSION=2026.12.18@sha256:{'a' * 64}"],
+            [f"ARG MISE_VERSION=2026.12.20@sha256:{'b' * 64}"],
+        ),
     ],
 )
 def test_a_ci_file_in_which_only_pins_move_arms(path, old, new):
@@ -354,7 +358,6 @@ def test_a_ci_file_in_which_only_pins_move_arms(path, old, new):
         (CI, ["  contents: read"], ["  contents: write"]),
         (IMAGE, [FROM], [FROM.replace("ghcr.io/jdx", "ghcr.io/other")]),
         (IMAGE, [FROM], ["FROM ghcr.io/jdx/mise:2026.12.20 AS mise"]),
-        (IMAGE, ["ARG A_VERSION=1.2.3"], ["ARG B_VERSION=1.2.4"]),
         ("hk.pkl", ["  version: 1.2.3"], ["  version: 1.2.4"]),
     ],
 )
@@ -374,9 +377,42 @@ def test_any_other_change_in_a_ci_file_waits(
     assert capsys.readouterr().out == f"hold: needs a person's yes (D198): {path}\n"
 
 
+@pytest.mark.parametrize(
+    ("group", "path", "old", "new"),
+    [
+        (
+            "docker",
+            IMAGE,
+            f"FROM ubuntu:26.10@sha256:{'a' * 64} AS development",
+            f"FROM ubuntu:26.10@sha256:{'b' * 64} AS development",
+        ),
+        (
+            "gha-runner",
+            RUNNER,
+            f"ARG RUNNER_VERSION=2.339.1@sha256:{'a' * 64}",
+            f"ARG RUNNER_VERSION=2.339.2@sha256:{'b' * 64}",
+        ),
+        ("gha-runner", RUNNER, "ARG UV_VERSION=0.14.0", "ARG UV_VERSION=0.14.1"),
+    ],
+)
+def test_other_image_pins_wait_alone_and_next_to_a_ci_pin(group, path, old, new):
+    hold = f"hold: needs a person's yes (D198): {path}"
+    diff = _ci_diff(path, [old], [new])
+    assert policy.automerge(f"mise/upgrade-{group}", "", diff, [path]) == hold
+    both = _ci_diff(CI, [USES], [USES_NEW]) + diff
+    assert policy.automerge("mise/upgrade-mise", "", both, [CI, path]) == hold
+
+
+def test_a_ci_pin_next_to_a_version_file_waits():
+    diff = _ci_diff(CI, [USES], [USES_NEW])
+    assert policy.automerge("mise/upgrade-actions", "", diff, [CI, "uv.lock"]) == (
+        f"hold: needs a person's yes (D198): {CI}"
+    )
+
+
 def test_a_ci_pin_update_waits_for_a_major_or_a_changed_file_mode():
     major = _ci_diff(CI, [USES], [USES_NEW.replace("v5.7.1", "v6.0.0")])
-    assert policy.automerge("mise/upgrade-docker", "", major, [CI]) == (
+    assert policy.automerge("mise/upgrade-actions", "", major, [CI]) == (
         f"hold: major update {CI} v5.7.0 -> v6.0.0"
     )
     mode = _ci_diff(CI, [USES], [USES_NEW], "old mode 100644\nnew mode 100755")

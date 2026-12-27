@@ -66,9 +66,9 @@ NO_AUTOMERGE = {
 
 # D198 (owner, 2026-12-21): permissions and harness settings, guards and hooks, secrets, PR workflow and CI files,
 # and the machine sync wait for a person's yes. So a pull request may merge itself only when every changed path is one
-# of these version pins and lockfiles, or a CI file in which only pins moved (CI_PIN_LINES); any other path, a new one
-# included, holds it. `*` also matches `/`. Left out on purpose: apm.yml (its catalog tag brings plugins with hooks and
-# MCP servers).
+# of these version pins and lockfiles, or when it only moves pins in CI files (CI_PIN_LINES); any other path, a new one
+# included, holds it. `*` also matches `/`. Left out on purpose: Dockerfiles (they build the CI runner and the guest that
+# runs the gates) and apm.yml (its catalog tag brings plugins with hooks and MCP servers).
 VERSION_FILES = [
     "unix/home/.config/mise/config.toml",
     "unix/home/.config/mise/config.*.toml",
@@ -80,15 +80,17 @@ VERSION_FILES = [
     "uv.lock",
 ]
 
-# D411 (owner, 2026-12-27) narrows D198 for exactly one case: in these files, a line may change when only its version,
-# commit or digest moves. A pattern is a whole line, and everything outside its groups (the action, image or tool, the
-# indent, the build stage) must stay as it was. `min_version` is a floor, not a pin, so it is left out on purpose.
+# D411 (owner, 2026-12-27) narrows D198 for exactly one case: a pull request that changes nothing but pins in CI files,
+# the bot's own for mise included. In these files a line may change when only its version, commit or digest moves. A
+# pattern is a whole line, and everything outside its groups (the action or tool, the indent) must stay as it was.
+# `min_version` is a floor, not a pin, so it is left out. A Dockerfile is no CI file: only its mise image pin counts, so
+# the docker and gha-runner groups still wait.
 _V = r"(?P<version>v?\d+(?:\.\d+)+)"
 _COMMIT_PIN = r"(?P<pin>[0-9a-f]{40})"
 _DIGEST_PIN = r"(?P<pin>[0-9a-f]{64})"
-_IMAGE_PIN_LINES = [
-    rf"FROM [\w./-]+:{_V}@sha256:{_DIGEST_PIN}(?: AS [\w-]+)?",
-    rf"ARG \w+_VERSION={_V}(?:@sha256:{_DIGEST_PIN})?",
+_MISE_IMAGE_LINES = [
+    rf"FROM ghcr\.io/jdx/mise:{_V}@sha256:{_DIGEST_PIN} AS mise",
+    rf"ARG MISE_VERSION={_V}@sha256:{_DIGEST_PIN}",
 ]
 CI_PIN_LINES = {
     ".github/workflows/*.yml": [
@@ -100,9 +102,9 @@ CI_PIN_LINES = {
         rf" +ref: '{_V}'",
         rf" +commit: 'sha1-{_COMMIT_PIN}'",
     ],
-    "docker/ubuntu/Dockerfile": _IMAGE_PIN_LINES,
-    "docker/apt-mirror/Dockerfile": _IMAGE_PIN_LINES,
-    "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile": _IMAGE_PIN_LINES,
+    "docker/ubuntu/Dockerfile": _MISE_IMAGE_LINES,
+    "docker/apt-mirror/Dockerfile": _MISE_IMAGE_LINES,
+    "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile": _MISE_IMAGE_LINES,
 }
 
 # The other exception to VERSION_FILES (owner, D287): an `apt` pull request also changes the snapshot date and the
@@ -425,7 +427,9 @@ def automerge(branch, body, diff, paths):
     if group == "apt":
         return apt_verdict(diff, paths)
     moves = {path: ci_pin_moves(path, diff) for path in needs_yes(paths)}
-    held = [path for path, moved in moves.items() if moved is None]
+    # CI pins next to any other file are not the case of D411: then every one of these paths waits.
+    mixed = len(moves) < len(paths)
+    held = [path for path, moved in moves.items() if mixed or moved is None]
     if held:
         more = f" and {len(held) - 3} more" if len(held) > 3 else ""
         return f"hold: needs a person's yes (D198): {', '.join(held[:3])}{more}"

@@ -21,11 +21,11 @@ without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommen
 | `python` | `uv.lock` (`uv lock --upgrade`, `uv-lock` provider) | scheduled | yes, unless a package's major version moves in `uv.lock` |
 | `npm` | `tasks/doctor/.deps` | scheduled | yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
 | `actions` | GitHub Actions commit pins and [the workflow lockfile](#workflow-lockfile) in the same pull request | scheduled | yes, when only pins move (D411); a major opens its own pull request, never auto-merged |
-| `docker` | literal `FROM` images in Dockerfiles and workflows (`tests/` excluded) | scheduled | yes, when only pins move (D411), unless a major version moves |
+| `docker` | literal `FROM` images in Dockerfiles and workflows (`tests/` excluded) | scheduled | no: CI and image build files wait for a yes (D198) |
 | `llvm` | `docker/ubuntu/llvm/mise.toml` and `mise.lock`: the LLVM release tarballs and source within the `"23"` request | scheduled | no: merge after the image build and `cpp:cert` |
 | `llvm-major` | the same, raising the `"23"` request | dispatch only | no: the Dockerfile's `/usr/lib/llvm-<major>` paths move by hand |
 | `apt` | the image's Ubuntu pins and `APT::Snapshot`, then the digest of their mirror ([Daily update](apt-pins.md)) | daily (`APT_EVERY_DAYS`), not while its pull request is open | yes (D287), when only pins, the snapshot and the mirror digest change |
-| `gha-runner` | the pc runner image pins (`RUNNER_VERSION@digest`, `SCCACHE_VERSION`, `UV_VERSION`) | scheduled | yes, when only pins move (D411); a major opens its own pull request, never auto-merged |
+| `gha-runner` | the pc runner image pins (`RUNNER_VERSION@digest`, `SCCACHE_VERSION`, `UV_VERSION`) | scheduled | no: the CI runner's image waits for a yes (D198); a major opens its own pull request |
 | `images` | the scrutiny unit and the mac-agent compose image (tag and digest) | scheduled | no: service files wait for a yes (D198); a major opens its own pull request |
 | `codex-marketplaces` | the three commit-pinned Codex marketplaces in `reviewer-plugins.json` | monthly (every run on the 1st) | no: every bump re-prompts Codex hook approval |
 | `apm-catalog` | the `ray-manaloto/skills/catalog` semver tag in `unix/home/.config/mise/assets/apm/apm.yml` (own repo, no cooldown) | scheduled | no: the catalog brings plugins with hooks and MCP servers, which wait for a yes (D198); a major opens its own pull request (`breaking = "separate"`) |
@@ -146,12 +146,13 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   the tip being mise's own commit. mise may also write a tool's signer fields (`identity_prefix`, `issuer`) into the
   config, as it does for `packslip`; those merge with the version. A draft is never armed; mark it ready and the next
   run decides it again.
-- **Pins in CI files (D411).** One case no longer waits for that yes: a CI file in which every changed line only
-  moves the version, commit or digest of an action, tool or image that was already there. `CI_PIN_LINES` in the same
-  file lists the files and the line shapes: the workflows, `actions.lock`, `docker/ubuntu/Dockerfile`,
-  `docker/apt-mirror/Dockerfile` and the pc runner's `gha-runner.Dockerfile` (the last three hold the mise image pin).
-  The diff decides, not the title or the branch. A new, removed or moved line, another action or image, a `min_version`
-  floor, a new file mode and a major version still wait. A release named after its year, as mise's, has no major. The
+- **Pins in CI files (D411).** One case no longer waits for that yes: a pull request in which every changed line only
+  moves the version, commit or digest of an action or tool that was already there, in the workflows and `actions.lock`.
+  The mise image pin counts too, because the pull requests for mise itself change it: in `docker/ubuntu/Dockerfile`,
+  `docker/apt-mirror/Dockerfile` and the pc runner's `gha-runner.Dockerfile`. `CI_PIN_LINES` in the same file lists the
+  files and the line shapes. The diff decides, not the title or the branch. Any other line in these files (so the
+  `docker` and `gha-runner` groups), any other file next to them, a new, removed or moved line, a `min_version` floor, a
+  new file mode and a major version still wait. A release named after its year, as mise's, has no major. The
   required checks build only `docker/ubuntu/Dockerfile` and run `ci.yml`: a bad pin in the other two Dockerfiles, or in
   a workflow that a pull request does not start (`mise-upgrade`, `apt-mirror`, `health`, `webclaw-browser-release`),
   shows only after the merge.
