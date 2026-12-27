@@ -219,3 +219,187 @@ def test_lines_backwards_reads_across_chunks(tmp_path: Path) -> None:
     assert [b.decode() for b in md._lines_backwards(path, chunk=7)] == [
         f"line{i}" for i in reversed(range(50))
     ]
+
+
+def _fake_mise(tmp_path: Path, body: str) -> Path:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    mise = bin_dir / "mise"
+    mise.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    mise.chmod(0o755)
+    return bin_dir
+
+
+def test_run_keeps_host_prune_failed_lines_past_mise_footer(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    bin_dir = _fake_mise(
+        tmp_path,
+        """if [ "$2" = "host:prune" ]; then
+  echo "MODE: APPLY (executing host prune and cleanup)"
+  echo "ERROR mise prune: exit 1"
+  echo "SKIP  staging-dir prune: staging-dir-check-failed: ps failed"
+  echo "KEEP  installation: foo/1.0 (referenced by x)"
+  echo "WARN  mise cache prune: Permission denied (os error 13)"
+  echo "FAILED mise prune: exit 1" >&2
+  echo "FAILED staging prune: reference or removal errors (see above)" >&2
+  echo "host:prune: 2 step(s) failed; every other section ran" >&2
+  echo "mise ERROR Failed to run task host:prune:" >&2
+  echo "mise ERROR    0: task failed" >&2
+  echo "mise ERROR    1: script exited with status 1" >&2
+  echo "mise ERROR Location:" >&2
+  echo "mise ERROR    src/task/task_script_parser.rs:123" >&2
+  echo "mise ERROR Version:" >&2
+  echo "mise ERROR    2026.12.18 macos-arm64 (2026-12-18)" >&2
+  echo "mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information" >&2
+  exit 1
+fi
+exit 0
+""",
+    )
+    monkeypatch.setenv("PATH", f"{bin_dir}:{md.os.environ.get('PATH', '')}")
+    log = tmp_path / "maintenance-daily.log.jsonl"
+    reclaim = _write(
+        tmp_path / "r.jsonl",
+        _reclaim_line(md.time.time_ns(), "mac", []),
+    )
+
+    assert md.run("apply", False, 4, log) == 1
+    capsys.readouterr()
+    record = md.read_records(log)[-1]
+    prune_step = record["steps"][0]
+    tail = prune_step["tail"]
+    assert "ERROR mise prune: exit 1" in tail
+    assert "SKIP  staging-dir prune: staging-dir-check-failed: ps failed" in tail
+    assert "FAILED mise prune: exit 1" in tail
+    assert "FAILED staging prune: reference or removal errors (see above)" in tail
+    # Chronological order preserved with no duplicates.
+    assert tail.index("ERROR mise prune: exit 1") < tail.index(
+        "FAILED mise prune: exit 1"
+    )
+    assert len(tail) == len(set(tail))
+    assert "WARN  mise cache prune: Permission denied (os error 13)" not in tail
+
+    err_msg = record["errors"][0]["message"]
+    assert "FAILED mise prune: exit 1" in err_msg
+    assert "staging-dir-check-failed: ps failed" in err_msg
+    assert "Run with --verbose" not in err_msg
+
+    assert md.check(log, reclaim, "mac", now_ns=record["timestamp_unix_ns"]) == 1
+    err = capsys.readouterr().err
+    assert "FAILED mise prune: exit 1" in err
+    assert "Run with --verbose" not in err
+
+
+def test_run_bounds_large_error_flood_and_keeps_first_and_last_failures(
+    tmp_path: Path, monkeypatch
+) -> None:
+    bin_dir = _fake_mise(
+        tmp_path,
+        """if [ "$2" = "host:prune" ]; then
+  i=1
+  while [ "$i" -le 120 ]; do
+    echo "ERROR noisy failure $i"
+    i=$((i + 1))
+  done
+  echo "FAILED final prune summary" >&2
+  echo "mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information" >&2
+  exit 1
+fi
+exit 0
+""",
+    )
+    monkeypatch.setenv("PATH", f"{bin_dir}:{md.os.environ.get('PATH', '')}")
+    log = tmp_path / "maintenance-daily.log.jsonl"
+
+    assert md.run("apply", False, 4, log) == 1
+    record = md.read_records(log)[-1]
+    tail = record["steps"][0]["tail"]
+    assert len(tail) <= md.FAILURE_HEAD + md.FAILURE_TAIL + md.TAIL_LINES
+    assert "ERROR noisy failure 1" in tail
+    assert "FAILED final prune summary" in tail
+    assert record["errors"][0]["message"] == "FAILED final prune summary"
+
+
+def test_run_keeps_passing_tail_compact_and_preserves_due_lines(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    bin_dir = _fake_mise(
+        tmp_path,
+        """if [ "$2" = "agentsview:maintenance" ]; then
+  echo "DUE: the weekly agentsview clean-up did not run: outside window"
+  for i in 1 2 3 4 5 6 7; do
+    echo "KEEP trailing info $i"
+  done
+fi
+exit 0
+""",
+    )
+    monkeypatch.setenv("PATH", f"{bin_dir}:{md.os.environ.get('PATH', '')}")
+    log = tmp_path / "maintenance-daily.log.jsonl"
+    reclaim = _write(
+        tmp_path / "r.jsonl",
+        _reclaim_line(md.time.time_ns(), "pc", []),
+    )
+
+    assert md.run("apply", False, 4, log) == 0
+    capsys.readouterr()
+    record = md.read_records(log)[-1]
+    av_step = next(s for s in record["steps"] if s["name"] == "agentsview:maintenance")
+    assert av_step["tail"][0].startswith("DUE: the weekly agentsview clean-up")
+    assert len(av_step["tail"]) == md.TAIL_LINES + 1
+    assert md.check(log, reclaim, "pc", now_ns=record["timestamp_unix_ns"]) == 0
+    assert (
+        "WARN  maintenance-last-run: agentsview:maintenance: DUE: the weekly agentsview clean-up"
+        in capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize(
+    ("tail", "expected"),
+    [
+        (
+            [
+                "gh-scopes: login lacks read:user (have: repo)",
+                "gh-email-readable: primary email verified=true",
+                "mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information",
+            ],
+            "gh-scopes: login lacks read:user (have: repo)",
+        ),
+        (
+            [
+                "agentsview: database is locked",
+                "the hub runs again",
+                "mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information",
+            ],
+            "agentsview: database is locked",
+        ),
+        (
+            [
+                "host:packages: monit restart pending; retry with mise run host:packages --apply",
+                "host:packages: not everything was upgraded; the last plan was:",
+                "pour git/2.99.0 (requested)",
+            ],
+            "host:packages: monit restart pending; retry with mise run host:packages --apply",
+        ),
+        (
+            [
+                "host:lock-reap: lock-reap: FAILED /tmp/x.lock: unlink failed",
+                "host:lock-reap: lock-reap: KEPT /tmp/y.lock: active",
+            ],
+            "host:lock-reap: lock-reap: FAILED /tmp/x.lock: unlink failed",
+        ),
+        (
+            [
+                "BLOCKED native tool prune: invalid mise ls --prunable response",
+                "host:prune: mise prune is blocked; fix the cause above",
+                "mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information",
+            ],
+            "BLOCKED native tool prune: invalid mise ls --prunable response",
+        ),
+    ],
+)
+def test_failure_summary_prefers_real_failure_over_trailing_noise(
+    tail: list[str], expected: str
+) -> None:
+    assert md._failure_summary(tail, 1) == expected

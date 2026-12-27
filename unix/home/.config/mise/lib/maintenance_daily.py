@@ -45,6 +45,44 @@ MIN_AGE_HOURS = 20
 RETRY_AFTER_HOURS = 6
 MAX_AGE_HOURS = 26
 TAIL_LINES = 5
+FAILURE_HEAD = 10
+FAILURE_TAIL = 10
+DUE_LIMIT = 5
+LINE_MAX_CHARS = 300
+
+_NOISE_LINE = re.compile(
+    r"(?:"
+    r"Run with --verbose|MISE_VERBOSE=1"
+    r"|^(?:mise ERROR\s+)?(?:Location|Version):$"
+    r"|^mise ERROR\s+(?:Failed to run task\b|task failed\b|script exited with status\b"
+    r"|\d+:\s*(?:task failed|script exited with status)\b|src/|\d{4}\.\d+\.\d+\b)"
+    r"|^host:prune:\s+(?:\d+ step\(s\) failed;|mise prune is blocked;)"
+    r"|^HINT(?:\s|:)"
+    r"|^the hub runs again$"
+    r"|^gh-email-readable:\s+primary email verified=true$"
+    r")"
+)
+_STRONG_FAILURE = re.compile(
+    r"^(?:FAILED|BLOCKED)(?:\s|:)|^host:lock-reap:\s+lock-reap:\s+FAILED\b"
+)
+_FAILURE_LINE = re.compile(
+    r"^(?:FAILED|BLOCKED|ERROR|FAIL|REPAIR)(?:\s|:)"
+    r"|^mise ERROR\b"
+    r"|\bstaging-dir-check-failed:"
+    r"|^host:lock-reap:\s+lock-reap:\s+(?:failed:|FAILED\b|leases:\s+sweep failed"
+    r"|.*:\s+(?:skipped,\s+cannot\b|cannot (?:stat|list)\b)"
+    r"|leases:\s+.*:\s+skipped:|leases:\s+sweep:.*\b[1-9]\d* not killed)"
+    r"|^agentsview:maintenance:"
+    r"|^agentsview:\s+not installed\b"
+    r"|^mirrors:\s+(?:could not|gio is unavailable)\b"
+    r"|^(?:gh:login-check|gh-scopes|gh-email-readable):"
+    r"|^(?:host:packages|brew-packages-current):"
+    r"|Permission denied|os error \d+|Traceback \(most recent call last\)|(?<![A-Za-z])Error:"
+)
+_BENIGN_PREFIX = re.compile(
+    r"^(?:WARN|KEEP|SKIP|REMOVED|CLEANED|UNINSTALLED|UNTRACKED|BACKED UP|DRY-RUN|MODE|OK)(?:\s|:)"
+    r"|^host:packages:\s+every declared package is current$"
+)
 
 # (task, apply flag, preview flag, one-line fix shown by the doctor row on failure)
 STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
@@ -215,11 +253,79 @@ def gate(
     )
 
 
+def _clean_line(raw: str) -> str:
+    cleaned = _ANSI.sub("", raw.rstrip())
+    if len(cleaned) > LINE_MAX_CHARS:
+        return cleaned[: LINE_MAX_CHARS - 3] + "..."
+    return cleaned
+
+
+def _is_noise_line(line: str) -> bool:
+    return bool(_NOISE_LINE.search(line))
+
+
+def _is_failure_line(line: str) -> bool:
+    if _is_noise_line(line):
+        return False
+    # staging-dir-check-failed uses a `SKIP  ` prefix even though it causes host:prune to fail.
+    if "staging-dir-check-failed:" in line:
+        return True
+    if _BENIGN_PREFIX.match(line):
+        return False
+    return bool(_FAILURE_LINE.search(line))
+
+
+def _merge_lines(*groups: Sequence[tuple[int, str]]) -> list[str]:
+    by_index: dict[int, str] = {}
+    for group in groups:
+        for idx, text in group:
+            by_index.setdefault(idx, text)
+    return [by_index[idx] for idx in sorted(by_index)]
+
+
+def _failure_summary(tail: Sequence[str], rc: int | None) -> str:
+    lines = [_ANSI.sub("", str(line)).strip() for line in tail if str(line).strip()]
+    if not lines:
+        return f"exit {rc}"
+    strong = list(
+        dict.fromkeys(
+            line
+            for line in lines
+            if _STRONG_FAILURE.search(line) and not _is_noise_line(line)
+        )
+    )
+    if strong:
+        chosen = list(strong[:3])
+        if any("(see above)" in item for item in chosen):
+            detail = next(
+                (line for line in lines if "staging-dir-check-failed:" in line),
+                None,
+            )
+            if detail and detail not in chosen:
+                chosen.append(detail)
+        joined = "; ".join(chosen)
+        if len(joined) > LINE_MAX_CHARS:
+            return joined[: LINE_MAX_CHARS - 3] + "..."
+        return joined
+    for line in lines:
+        if _is_failure_line(line):
+            return line
+    for line in reversed(lines):
+        if not _is_noise_line(line):
+            return line
+    return lines[-1]
+
+
 def _run_step(task: str, flag: str | None) -> tuple[int, list[str], float]:
     argv = ["mise", "run", task]
     if flag is not None:
         argv.append(flag)
-    tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
+    tail: collections.deque[tuple[int, str]] = collections.deque(maxlen=TAIL_LINES)
+    due: list[tuple[int, str]] = []
+    fail_head: list[tuple[int, str]] = []
+    fail_tail: collections.deque[tuple[int, str]] = collections.deque(
+        maxlen=FAILURE_TAIL
+    )
     started = time.monotonic()
     try:
         proc = subprocess.Popen(
@@ -233,13 +339,31 @@ def _run_step(task: str, flag: str | None) -> tuple[int, list[str], float]:
     except OSError as exc:
         return 127, [f"{task}: {exc}"], time.monotonic() - started
     assert proc.stdout is not None
+    line_no = 0
     for line in proc.stdout:
         sys.stdout.write(line)
         sys.stdout.flush()
-        if line.strip():
-            tail.append(_ANSI.sub("", line.rstrip()))
+        if not line.strip():
+            continue
+        cleaned = _clean_line(line)
+        if not cleaned.strip():
+            continue
+        entry = (line_no, cleaned)
+        line_no += 1
+        tail.append(entry)
+        if cleaned.startswith("DUE:") and len(due) < DUE_LIMIT:
+            due.append(entry)
+        if _is_failure_line(cleaned):
+            if len(fail_head) < FAILURE_HEAD:
+                fail_head.append(entry)
+            else:
+                fail_tail.append(entry)
     rc = proc.wait()
-    return rc, list(tail), time.monotonic() - started
+    if rc == 0:
+        kept = _merge_lines(due, tail)
+    else:
+        kept = _merge_lines(fail_head, fail_tail, tail)
+    return rc, kept, time.monotonic() - started
 
 
 def run(mode: str, scheduled: bool, preferred_hour: int, log: Path) -> int:
@@ -277,7 +401,7 @@ def run(mode: str, scheduled: bool, preferred_hour: int, log: Path) -> int:
                 {
                     "code": "STEP_FAILED",
                     "step": task,
-                    "message": tail[-1] if tail else f"exit {rc}",
+                    "message": _failure_summary(tail, rc),
                 }
             )
         steps.append(
@@ -333,7 +457,7 @@ def _maintenance_problems(log: Path, now_ns: int, max_age_hours: int) -> list[st
             {"name": "maintenance:daily", "rc": last.get("rc"), "tail": [], "fix": None}
         ]:
             tail = step.get("tail") or []
-            detail = tail[-1] if tail else f"exit {step.get('rc')}"
+            detail = _failure_summary(tail, step.get("rc"))
             fix = (
                 step.get("fix")
                 or "run `mise run maintenance:daily --apply` and read its output"
