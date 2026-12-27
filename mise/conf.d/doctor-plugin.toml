@@ -59,17 +59,21 @@ data = json.loads(cfg_path.read_text(encoding="utf-8"))
 assert data.get("permission", {}).get("mode") == "guarded", f"Expected ZCode permission.mode == 'guarded', got {data.get('permission', {}).get('mode')!r}"
 assert data.get("hooks", {}).get("enabled") is True, "ZCode hooks.enabled must be true"
 pretool = data.get("hooks", {}).get("events", {}).get("PreToolUse", [])
-matchers = "|".join(str(entry.get("matcher") or "") for entry in pretool if isinstance(entry, dict))
-for req_tool in ("Bash", "Read", "Edit", "Write", "MultiEdit", "ApplyPatch", "NotebookEdit", "Grep", "Glob"):
-    assert req_tool in matchers.split("|"), f"ZCode PreToolUse matcher missing {req_tool}: {matchers!r}"
-guard_hooks = [
-    h
+guard_entries = [
+    entry
     for entry in pretool
     if isinstance(entry, dict)
-    for h in (entry.get("hooks") or [])
-    if isinstance(h, dict) and "pretool-guard.py" in str(h.get("command") or "") and h.get("onError") == "deny"
+    and any(
+        isinstance(h, dict)
+        and "pretool-guard.py" in str(h.get("command") or "")
+        and h.get("onError") == "deny"
+        for h in (entry.get("hooks") or [])
+    )
 ]
-assert guard_hooks, f"ZCode PreToolUse must declare a fail-closed (onError='deny') pretool-guard.py hook: {pretool!r}"
+assert guard_entries, f"ZCode PreToolUse must declare a fail-closed (onError='deny') pretool-guard.py hook: {pretool!r}"
+matchers = "|".join(str(entry.get("matcher") or "") for entry in guard_entries)
+for req_tool in ("Bash", "Read", "Edit", "Write", "MultiEdit", "ApplyPatch", "NotebookEdit", "Grep", "Glob"):
+    assert req_tool in matchers.split("|"), f"ZCode PreToolUse fail-closed matcher missing {req_tool}: {matchers!r}"
 mise_dir = Path("unix/home/.config/mise")
 if not (mise_dir / "config.toml").is_file():
     sys.exit("missing required unix/home/.config/mise/config.toml")
@@ -98,7 +102,7 @@ if shutil.which("zcode"):
     assert zcfg.get("diagnostics") == [], zcfg
 PY
 '''
-hint = "Keep unix/home/.config/mise/assets/zcode/setting.json valid (mode=guarded, hooks enabled covering Bash/Read/Edit/Write/MultiEdit/ApplyPatch/Grep/Glob), unix/home/.zcode/cli/pretool-guard.py executable, shared harness_pretool_guard.py + OpenCode plugins registered in global [dotfiles], and passing zcode doctor --json. Details: `mise run doctor:explain zcode-config`."
+hint = "Keep unix/home/.config/mise/assets/zcode/setting.json valid (mode=guarded, hooks enabled covering Bash/Read/Edit/Write/MultiEdit/ApplyPatch/NotebookEdit/Grep/Glob), unix/home/.zcode/cli/pretool-guard.py executable, shared harness_pretool_guard.py + OpenCode plugins registered in global [dotfiles], and passing zcode doctor --json. Details: `mise run doctor:explain zcode-config`."
 
 [doctor.checks.plugin-drift]
 description = "Warn-only: tracked plugins (planning-with-files) trail their latest upstream release"

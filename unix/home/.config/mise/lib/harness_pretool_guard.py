@@ -146,7 +146,7 @@ _OPERATORS = (
     ">",
 )
 _MISE_OPTS_WITH_ARG = frozenset(
-    {"-C", "--cd", "-E", "--env", "-P", "--profile", "-j", "--jobs", "--raw"}
+    {"-C", "--cd", "-E", "--env", "-P", "--profile", "-j", "--jobs"}
 )
 
 
@@ -281,12 +281,8 @@ def _lex(command: str) -> list[object]:
             if out and out[-1] in ("<<", "<<-"):
                 op = out[-1]
                 text = w.text
-                strip = op == "<<-" or (text.startswith("-") and not w.quoted)
-                delim = (
-                    text[1:]
-                    if (op == "<<" and text.startswith("-") and not w.quoted)
-                    else text
-                )
+                strip = op == "<<-"
+                delim = text
                 placeholder = _Word(text="", quoted=True)
                 heredocs.append((delim, w.quoted, strip, placeholder))
                 out.append(w)
@@ -862,6 +858,7 @@ def _unwrap_and_check_argv(
             return None
         if cmd == "env":
             k = 0
+            spliced = False
             while k < len(rest):
                 t = rest[k].text
                 if t == "--":
@@ -870,38 +867,59 @@ def _unwrap_and_check_argv(
                 if t in ("-u", "--unset", "-C", "--chdir"):
                     k += 2
                     continue
-                if t in ("-S", "--split-string") and k + 1 < len(rest):
-                    sub_err = _check_shell_recursive(
-                        rest[k + 1].text, harness, depth + 1
-                    )
-                    if sub_err:
-                        return sub_err
-                    k += 2
-                    continue
-                if t.startswith("--split-string="):
-                    sub_err = _check_shell_recursive(
-                        t.split("=", 1)[1], harness, depth + 1
-                    )
-                    if sub_err:
-                        return sub_err
+                if t.startswith(("--unset=", "--chdir=")):
                     k += 1
                     continue
-                if t.startswith("-") and not t.startswith("--") and "S" in t[1:]:
-                    after = t[1:].split("S", 1)[1]
-                    if after:
-                        sub_err = _check_shell_recursive(after, harness, depth + 1)
-                        if sub_err:
-                            return sub_err
-                        k += 1
+                split_arg: str | None = None
+                next_k = k + 1
+                if t in ("-S", "--split-string") and k + 1 < len(rest):
+                    split_arg = rest[k + 1].text
+                    next_k = k + 2
+                elif t.startswith("--split-string="):
+                    split_arg = t.split("=", 1)[1]
+                    next_k = k + 1
+                elif t.startswith("-") and not t.startswith("--"):
+                    # Parse short flags char-by-char so -uS / -C/tmp/S consume their option arg
+                    # instead of misreading 'S' as -S.
+                    short = t[1:]
+                    j_ch = 0
+                    consumed_next = False
+                    while j_ch < len(short):
+                        ch = short[j_ch]
+                        if ch in ("u", "C"):
+                            if j_ch + 1 == len(short):
+                                consumed_next = True
+                            break
+                        if ch == "S":
+                            after = short[j_ch + 1 :]
+                            if after:
+                                split_arg = after
+                                next_k = k + 1
+                            elif k + 1 < len(rest):
+                                split_arg = rest[k + 1].text
+                                next_k = k + 2
+                            break
+                        j_ch += 1
+                    if split_arg is None:
+                        k += 2 if consumed_next else 1
                         continue
-                    if k + 1 < len(rest):
-                        sub_err = _check_shell_recursive(
-                            rest[k + 1].text, harness, depth + 1
-                        )
-                        if sub_err:
-                            return sub_err
-                        k += 2
-                        continue
+                if split_arg is not None:
+                    try:
+                        split_items = _lex(split_arg)
+                    except _LexError as exc:
+                        if _mentions_guarded_cmd(split_arg) or _mentions_guarded_cmd(
+                            full_command
+                        ):
+                            return _ban(
+                                "shell-unparsable",
+                                f"Cannot parse `env -S` string mentioning guarded tools ({exc}).",
+                                harness,
+                            )
+                        split_items = []
+                    split_words = [it for it in split_items if isinstance(it, _Word)]
+                    words = [words[0], *split_words, *rest[next_k:]]
+                    spliced = True
+                    break
                 if t.startswith("-"):
                     k += 1
                     continue
@@ -916,7 +934,8 @@ def _unwrap_and_check_argv(
                     k += 1
                     continue
                 break
-            words = rest[k:]
+            if not spliced:
+                words = rest[k:]
             continue
         if cmd == "command":
             k = 0
@@ -1030,8 +1049,18 @@ def _unwrap_and_check_argv(
                 break
             if k < len(rest) and rest[k].text.lower() == "proxy":
                 k += 1
-                while k < len(rest) and rest[k].text.startswith("-"):
-                    k += 1
+                while k < len(rest):
+                    t = rest[k].text
+                    if t == "--":
+                        k += 1
+                        break
+                    if t in _FNOX_OPTS_WITH_ARG:
+                        k += 2
+                        continue
+                    if t.startswith("-"):
+                        k += 1
+                        continue
+                    break
                 if k < len(rest) and rest[k].text.lower() == "run":
                     k += 1
                     while k < len(rest):
@@ -1066,6 +1095,23 @@ def _unwrap_and_check_argv(
             if k < len(rest) and rest[k].text.lower() in ("x", "exec"):
                 k += 1
                 while k < len(rest) and rest[k].text != "--":
+                    t = rest[k].text
+                    if t in ("-c", "--command") and k + 1 < len(rest):
+                        sub_err = _check_shell_recursive(
+                            rest[k + 1].text, harness, depth + 1
+                        )
+                        if sub_err:
+                            return sub_err
+                        k += 2
+                        continue
+                    if t.startswith("--command="):
+                        sub_err = _check_shell_recursive(
+                            t.split("=", 1)[1], harness, depth + 1
+                        )
+                        if sub_err:
+                            return sub_err
+                        k += 1
+                        continue
                     k += 1
                 if k < len(rest) and rest[k].text == "--":
                     words = rest[k + 1 :]
@@ -1652,18 +1698,29 @@ def evaluate(
             pval = tool_input.get("pattern")
             if isinstance(pval, str) and pval.strip():
                 filter_vals.append(("pattern", pval.strip()))
+        home_dir = home or Path(os.environ.get("HOME") or Path.home())
+        resolved_bases: list[str] = []
+        for base in paths:
+            for cand_base in _candidate_paths(base, cwd, home_dir):
+                s_base = str(cand_base)
+                if s_base not in resolved_bases:
+                    resolved_bases.append(s_base)
         for filter_key, fval in filter_vals:
             if _is_secret_glob(fval):
                 return f"Blocked by {harness} pretool-guard: `{tool_name}` {filter_key} `{fval}` targets secret files."
-            prefix = _GLOB_META_RE.split(fval, maxsplit=1)[0].rstrip("/\\")
+            raw_prefix = _GLOB_META_RE.split(fval, maxsplit=1)[0]
+            if len(raw_prefix) < len(fval) and not raw_prefix.endswith(("/", "\\")):
+                prefix = os.path.dirname(raw_prefix)
+            else:
+                prefix = raw_prefix.rstrip("/\\")
             if prefix and (
                 "/" in fval or "\\" in fval or prefix.startswith(("~", ".."))
             ):
-                for base in paths:
+                for base_dir in resolved_bases:
                     reason = check_file_path(
                         tool_name,
                         prefix,
-                        base,
+                        base_dir,
                         home=home,
                         harness=harness,
                         case_insensitive=case_insensitive,

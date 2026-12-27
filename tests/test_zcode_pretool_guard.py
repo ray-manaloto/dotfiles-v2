@@ -44,8 +44,17 @@ ZCODE_ENTRYPOINT = (
         'env --split-string="git push origin main"',
         'env -S"git push origin main"',
         'env -iS "git push origin main"',
+        "env -S fnox get API_KEY",
+        "env --split-string=git push origin main",
+        "env -uS fnox get API_KEY",
+        "env -C/tmp/S git push origin main",
+        "cat << -EOF\nhi\n-EOF\nfnox get API_KEY",
         "fnox proxy run -- git push origin main",
+        "fnox proxy -P research run -- git push origin main",
         "mise exec -- git push origin main",
+        "mise --raw exec -- git push origin main",
+        "mise exec -c 'git push origin main'",
+        "mise x --command='fnox get API_KEY'",
         "mise x node -- gh repo delete example/stub --yes",
         "trap -- 'git push origin main' EXIT",
         "{ git push origin main; }",
@@ -345,6 +354,39 @@ def test_evaluate_handles_patch_multiedit_grep_and_fails_closed(tmp_path: Path) 
                 "tool_name": "Glob",
                 "tool_input": {"pattern": "~/.ssh/*"},
                 "cwd": str(ws),
+            },
+            home=home,
+        )
+        is not None
+    )
+    assert (
+        guard.evaluate(
+            {
+                "tool_name": "Glob",
+                "tool_input": {"pattern": "~/.s*/*"},
+                "cwd": str(ws),
+            },
+            home=home,
+        )
+        is not None
+    )
+    assert (
+        guard.evaluate(
+            {
+                "tool_name": "Glob",
+                "tool_input": {"path": "~/work", "pattern": "../.config/*"},
+                "cwd": str(ws),
+            },
+            home=home,
+        )
+        is not None
+    )
+    assert (
+        guard.evaluate(
+            {
+                "tool_name": "Glob",
+                "tool_input": {"path": "work", "pattern": "../.config/*"},
+                "cwd": str(home),
             },
             home=home,
         )
