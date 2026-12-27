@@ -97,11 +97,11 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   `origin/main` and `last.json` and `last-success.json` record the same successful run with no held or explicitly
   selected targets. When CI is required, both the watcher and the runner also require `ci_gate` to record a
   successful push or merge queue run for that commit. A manual, bypassed or missing verdict sends the request
-  through the CI gate. If only CI proof is missing, the runner checks once. Red CI produces a skipped receipt.
-  Pending, cancelled or unreadable CI leaves the prior rollout intact and releases the merge gate until fallback.
-  The next verified full success covers repeats, including when it carries an export warning.
-  A forced request, a pending Mac or pc container recreate, or a failed fetch or sync keeps the
-  normal run and CI checks. Newer lands coalesce into one run against the latest `main`. When the checkout has `gate:slot`, only
+  through the CI gate. When rechecking such a success at the same tip, the runner checks CI once, even with
+  a hold, pending recreate or later skipped or targeted run. Pending, cancelled or unreadable CI releases the
+  merge gate until fallback. Red CI records a skip. Green CI runs the rollout, including any catch-up work.
+  The next verified full success covers repeats even with an export warning. New or forced work and failed
+  fetches keep the normal wait. Newer lands coalesce into one run against the latest `main`. When the checkout has `gate:slot`, only
   the triggered `ctr-mac` target takes a lane, and only for `container:up`. Other targets can finish even
   if admission fails. If a Mac image builds but setup fails, lockstep retains its verified build metadata
   and retries setup with the same immutable image while its inputs still match.

@@ -1128,15 +1128,18 @@ def test_receipt_records_how_main_ci_was_handled(lk: Env) -> None:
 @pytest.mark.parametrize("prior", ["manual", "bypassed"])
 def test_repeat_requires_ci_after_unchecked_success(lk: Env, prior: str) -> None:
     sha = git(lk.root, "rev-parse", "origin/main")
-    (lk.fake / "ci-state").write_text("red")
-    if prior == "manual":
-        assert lk.run("run").returncode == 0
-    else:
-        assert (
-            lk.run("trigger", "--sha", sha, DOTFILES_LOCKSTEP_REQUIRE_CI="0").returncode
-            == 0
-        )
+
+    def retry(state: str) -> None:
+        (lk.fake / "ci-state").write_text(state)
+        proc = lk.run("trigger", "--sha", sha)
+        assert proc.returncode == 0, proc.stderr
         lk.idle()
+
+    if prior == "manual":
+        assert lk.run("run", DOTFILES_LOCKSTEP_HOLD="vm").returncode == 0
+    else:
+        lk.env["DOTFILES_LOCKSTEP_REQUIRE_CI"] = "0"
+        retry("red")
     first = lk.last("last-success")
     assert first["sha"] == sha and prior in first["ci_gate"]
     assert not (lk.fake / "gh_calls").exists()
@@ -1144,24 +1147,26 @@ def test_repeat_requires_ci_after_unchecked_success(lk: Env, prior: str) -> None
     # A watcher retry must not keep the merge gate busy while CI is pending.
     lk.env.update(DOTFILES_LOCKSTEP_REQUIRE_CI="1", DOTFILES_LOCKSTEP_CI_TIMEOUT="1")
     for checks, state in enumerate(("running", "cancelled", "unreadable"), 1):
-        (lk.fake / "ci-state").write_text(state)
-        proc = lk.run("trigger", "--sha", sha)
-        assert proc.returncode == 0, proc.stderr
-        lk.idle()
+        retry(state)
         assert lk.last() == first
         assert (lk.fake / "gh_calls").read_text().count("event=push") == checks
 
-    (lk.fake / "ci-state").write_text("red")
-    assert lk.run("trigger", "--sha", sha).returncode == 0
-    lk.idle()
+    pending = lk.state / "dotfiles-v2/lockstep/pending-recreate-mac.json"
+    pending.write_text('{"key":"mac"}')
+    retry("running")
+    assert lk.last() == first
+    pending.unlink()
+    retry("red")
     assert lk.last()["status"] == "skipped"
+    retry("running")
     assert "main CI red" in lk.last()["skipped"]
+    assert lk.run("run", "--targets", "mac").returncode == 0
+    retry("running")
+    assert lk.last()["explicit_targets"]
     assert _syncs(lk) == 1
 
-    (lk.fake / "ci-state").write_text("success")
     for _ in range(2):
-        assert lk.run("trigger", "--sha", sha).returncode == 0
-        lk.idle()
+        retry("success")
         assert _syncs(lk) == 2
 
 
