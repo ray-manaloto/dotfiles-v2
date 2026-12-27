@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from types import ModuleType
 from typing import Any
-from unittest.mock import Mock
+from unittest import mock
 
 import pytest
 from stage1_research import ALTITUDE as ALTITUDE_
@@ -295,6 +295,10 @@ def test_full_code_review_and_post_review_verification_gate() -> None:
         stop_block = guard._run_hook(stop_payload, event="stop")
         assert stop_block.get("decision") == "continue"
         assert guard._run_hook(stop_payload, event="stop") == {}
+        with mock.patch.object(guard, "_receipt_path", return_value=transcript):
+            bad = dict(stop_payload, artifactDirectoryPath=str(root / "damaged"))
+            reason = guard._run_hook(bad, event="stop")["reason"]
+            assert "receipt store" in reason and "edited in this turn" in reason
 
         guard._record_receipt(repo, "HEAD", "reviewed stop-check commit")
         guard._verify_receipt(
@@ -927,11 +931,9 @@ def test_stage1_hashes_the_validated_bytes(repo: Path, monkeypatch) -> None:
     validate = guard._check_findings_block
     original = _report(_block(_head(repo), [])).replace("\n", "\r\n")
 
-    def replace_after_validation(rel, *args):
-        result = validate(rel, *args)
-        (repo / rel).write_text(
-            _report(_block(_head(repo), [_finding(disposition="open")]))
-        )
+    def replace_after_validation(rel, block, sha, root):
+        result = validate(rel, block, sha, root)
+        (repo / rel).write_text(_report(_block(sha, [_finding(disposition="open")])))
         return result
 
     monkeypatch.setattr(guard, "_check_findings_block", replace_after_validation)
@@ -949,7 +951,7 @@ def test_record_preserves_unreadable_store(repo: Path, monkeypatch, data) -> Non
     if data is None:
         guard._record_receipt(repo, "HEAD^", "other worktree")
         data = path.read_bytes()
-        monkeypatch.setattr(Path, "read_text", Mock(side_effect=PermissionError))
+        monkeypatch.setattr(Path, "read_text", mock.Mock(side_effect=PermissionError))
     else:
         path.write_bytes(data)
     with pytest.raises(RuntimeError, match="receipt store"):
@@ -1926,9 +1928,10 @@ def test_stage2_refuses_commands_that_cannot_fail(repo: Path, command: str) -> N
         "bash good.sh",
         "bash viaexit.sh",
         "test -f f.txt",
-        "test -f f.txt || false",
+        "test -f f.txt || \\\n  false",
         'test -f f.txt || exit "$?"',
-        "test -f f.txt || exit 1",
+        "test -f f.txt || (exit 1)",
+        "test -f absent || test -f f.txt || exit 1",
         "grep -q . f.txt",
         "set -o pipefail; test -f f.txt | tail -1",
     ],

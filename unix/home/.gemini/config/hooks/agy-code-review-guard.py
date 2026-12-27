@@ -567,6 +567,10 @@ def _receipt_lock(
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
+class _ReceiptStoreError(RuntimeError):
+    """A damaged store must not discard other Stop reasons."""
+
+
 def _load_receipts(
     common_dir: Path, *, locked: bool = True
 ) -> dict[str, dict[str, Any]]:
@@ -583,20 +587,23 @@ def _load_receipts(
         )
     except FileNotFoundError as exc:
         if locked or path.is_symlink():
-            raise RuntimeError(error) from exc
+            raise _ReceiptStoreError(error) from exc
         return {}
     except (OSError, ValueError, RecursionError) as exc:
-        raise RuntimeError(error) from exc
-    receipts = raw.get("receipts") if isinstance(raw, dict) else None
+        raise _ReceiptStoreError(error) from exc
+    if not isinstance(raw, dict):
+        raise _ReceiptStoreError(error)
+    receipts = raw.get("receipts")
     if not isinstance(receipts, dict):
-        raise RuntimeError(error)
+        raise _ReceiptStoreError(error)
     out: dict[str, dict[str, Any]] = {}
     for k, v in receipts.items():
-        if k and isinstance(v, dict):
+        if isinstance(k, str) and isinstance(v, dict):
             commit_sha = v.get("commit_sha")
             tree_sha = v.get("tree_sha")
-            if k == commit_sha and isinstance(tree_sha, str) and tree_sha:
+            if k and k == commit_sha and isinstance(tree_sha, str) and tree_sha:
                 entry: dict[str, Any] = {
+                    **v,
                     "commit_sha": commit_sha,
                     "tree_sha": tree_sha,
                     "recorded_at": str(v.get("recorded_at", "")),
@@ -605,12 +612,19 @@ def _load_receipts(
                 rec_ns = v.get("recorded_at_unix_ns")
                 if isinstance(rec_ns, int) and not isinstance(rec_ns, bool):
                     entry["recorded_at_unix_ns"] = rec_ns
-                for key in ("verification", "merged_verification", "review_report"):
-                    if key in v and not isinstance(v[key], dict):
-                        raise RuntimeError(error)
-                out[k] = {**v, **entry}
+                for key in ("verification", "merged_verification"):
+                    if isinstance(v.get(key), dict):
+                        entry[key] = v[key]
+                    elif key in v:
+                        raise _ReceiptStoreError(error)
+                review_report = v.get("review_report")
+                if isinstance(review_report, dict):
+                    entry["review_report"] = review_report
+                elif "review_report" in v:
+                    raise _ReceiptStoreError(error)
+                out[k] = entry
     if len(out) != len(receipts):
-        raise RuntimeError(error)
+        raise _ReceiptStoreError(error)
     return out
 
 
@@ -1789,12 +1803,10 @@ def _stage2_mask(command: str) -> str:
             else:
                 out.append("_" if ch != "\n" else ch)
         elif ch == "\\" and i + 1 < len(command):
-            out.append("__")
+            out.append("" if command[i + 1] == "\n" else "__")
             i += 1
         elif ch in "'\"":
-            # Keep literal exit codes and the previous command's status distinguishable.
-            status = re.match(r"""("\$\?"|"[0-9]+"|'[0-9]+')""", command[i:])
-            if status:
+            if status := re.match(r"""("\$\?"|"[0-9]+"|'[0-9]+')""", command[i:]):
                 out.append(status[0][1:-1])
                 i += len(status[0])
                 continue
@@ -1823,14 +1835,19 @@ def _stage2_command_class(repo_root: Path, command: str) -> tuple[str, str]:
             "its last statement (`true`, `:`, `exit 0`, `echo`) always succeeds, so the check's status is lost; "
             "end with the check itself or `exit $rc`"
         )
-    for rhs in last_stmt.split("||")[1:]:
+    for m in re.finditer(r"\|\|", last_stmt):
+        rhs = last_stmt[m.end() :]
+        alt, more, _ = rhs.partition("||")
+        if more and _stage2_program(_stage2_words(alt))[0] in STAGE2_VERIFIERS:
+            continue
         fallback = re.fullmatch(
             r"false|(?:exit|return)(?:[ \t]+(?:\$\?|([1-9][0-9]{0,2})))?",
-            rhs.partition("&&")[0].rstrip(" \t)").lstrip(),
+            alt.partition("&&")[0].strip(" \t)").removeprefix("(").lstrip(),
         )
         if not fallback or (fallback[1] and int(fallback[1]) > 255):
             return "reject", (
-                "the `||` fallback may hide the check's status. Use `|| exit 1` or drop it"
+                "a `||` fallback that does not fail (`|| true`, `|| echo ...`) hides the check's status; "
+                "use `|| exit 1` or drop it"
             )
     if re.search(r"(?<![&])&\s*(?:;|$|wait\b)", last_stmt):
         return "reject", "a backgrounded command's status is not the check's"
@@ -3602,7 +3619,9 @@ def _run_stop_hook(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         sha, tree_sha = target
         changed = _changed_files(r_root, sha)
-        if changed and not all(_is_doc_path(p) for p in changed):
+        if not changed or all(_is_doc_path(p) for p in changed):
+            continue
+        try:
             source = _review_source(r_root, common_dir, sha)
             if source != sha:
                 reasons.extend(_push_ref_problems(r_root, common_dir, source, sha))
@@ -3615,6 +3634,8 @@ def _run_stop_hook(payload: dict[str, Any]) -> dict[str, Any]:
                 reasons.append(
                     f"Unpushed commit {sha[:7]} in {r_root} lacks Stage 2 post-review `--verify --run ... --proof ...` receipt."
                 )
+        except _ReceiptStoreError as exc:
+            reasons.append(str(exc))
 
     if not _has_observed_proof_cues(last_resp_text):
         reasons.append(
