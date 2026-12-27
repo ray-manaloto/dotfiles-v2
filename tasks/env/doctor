@@ -410,6 +410,8 @@ claude doctor </dev/null 2>&1 | grep -Fq "Running: native"
 test -w /home/dev/.local/share/opencode
 test -f /home/dev/.config/opencode/opencode.json
 test ! -L /home/dev/.config/opencode/opencode.json
+test -f /home/dev/.config/opencode/plugins/dcg-guard.js
+test -f /home/dev/.config/opencode/plugins/dotfiles-guard.js
 test "$(readlink -f /home/dev/.config/opencode/AGENTS.md)" = "/workspace/unix/home/.config/opencode/AGENTS.md"
 test "$(readlink -f /home/dev/.claude/CLAUDE.md)" = "/workspace/unix/home/.claude/CLAUDE.md"
 grep -Fq "## Codex-Specific Instructions" /home/dev/.codex/AGENTS.md
@@ -418,7 +420,9 @@ test "${ocpath}" = "/home/dev/.opencode/bin/opencode"
 ocver="$(opencode --version </dev/null | awk '{print $NF}')"
 [[ "${ocver}" == v2.* || "${ocver}" == 2.* ]]
 test -w /home/dev/.zcode
-test "$(readlink -f /home/dev/.zcode/cli/setting.json)" = "/workspace/unix/home/.zcode/cli/setting.json"
+test -f /home/dev/.zcode/cli/setting.json
+test ! -L /home/dev/.zcode/cli/setting.json
+test -x /home/dev/.zcode/cli/pretool-guard.py
 grep -Fq "## ZCode-Specific Instructions" /home/dev/.zcode/AGENTS.md
 zpath="$(command -v zcode)"
 test "${zpath}" = "/opt/mise/shims/zcode"
@@ -586,6 +590,8 @@ want="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys
 test "${link}" = "${want}"
 test -f "${HOME}/.config/opencode/opencode.json"
 test ! -L "${HOME}/.config/opencode/opencode.json"
+test -f "${HOME}/.config/opencode/plugins/dcg-guard.js"
+test -f "${HOME}/.config/opencode/plugins/dotfiles-guard.js"
 link_oc_agents="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/.config/opencode/AGENTS.md")"
 want_oc_agents="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.config/opencode/AGENTS.md")"
 test "${link_oc_agents}" = "${want_oc_agents}"
@@ -612,9 +618,9 @@ ocpath="$(/bin/bash -lc 'command -v opencode')"
 test "${ocpath}" = "${HOME}/.opencode/bin/opencode"
 ocver="$(/bin/bash -lc 'opencode --version </dev/null' | awk '{print $NF}')"
 [[ "${ocver}" == v2.* || "${ocver}" == 2.* ]]
-link_zc="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/.zcode/cli/setting.json")"
-want_zc="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.zcode/cli/setting.json")"
-test "${link_zc}" = "${want_zc}"
+test -f "${HOME}/.zcode/cli/setting.json"
+test ! -L "${HOME}/.zcode/cli/setting.json"
+test -x "${HOME}/.zcode/cli/pretool-guard.py"
 grep -Fq "## ZCode-Specific Instructions" "${HOME}/.zcode/AGENTS.md"
 grep -Fq "## Codex-Specific Instructions" "${HOME}/.codex/AGENTS.md"
 zpath="$(/bin/bash -lc 'command -v zcode')"

@@ -126,6 +126,8 @@ exclude = ["*"]
 "~/.config/opencode/AGENTS.md" = { main_checkout = true }
 "~/.config/opencode/agents/verification-altitude-reviewer.md" = { main_checkout = true }
 "~/.config/opencode/opencode.json/common" = { source = "{{ mise_config_dir }}/assets/opencode/common.json", merge = true, permissions = "0600" }
+"~/.config/opencode/plugins/dcg-guard.js" = { main_checkout = true }
+"~/.config/opencode/plugins/dotfiles-guard.js" = { main_checkout = true }
 # Retired with the Savant review step (D250): plain `dot apply` leaves the link of a deleted entry dangling. The Claude
 # mirror is listed too because the Mac sync did not run `bootstrap:skills` then (#1283). Delete all three once every target synced.
 "~/.agents/skills/opencode-savant-review" = { mode = "absent" }
@@ -248,7 +250,8 @@ exclude = ["*"]
 "~/.zcode/AGENTS.md" = { source = "{{ mise_config_dir }}/assets/agents/zcode-AGENTS.md.tera", mode = "template", depends = [
   "~/.agents/AGENTS.md",
 ] }
-"~/.zcode/cli/setting.json" = { main_checkout = true }
+"~/.zcode/cli/pretool-guard.py" = { main_checkout = true }
+"~/.zcode/cli/setting.json/common" = { source = "{{ mise_config_dir }}/assets/zcode/setting.json", merge = true, permissions = "0600" }
 "~/.zshenv" = { main_checkout = true }
 
 # After `mise bootstrap` installs tools (the pc, VM and container lock-step syncs run `--only dotfiles,tools,task`),
@@ -350,28 +353,33 @@ if [ -f "${_cl_set}" ] && [ ! -L "${_cl_set}" ] && command -v jq >/dev/null 2>&1
     jq "${_cl_jq}" "${_cl_set}" >"${_cl_new}" &&
     mv "${_cl_new}" "${_cl_set}" || rm -f "${_cl_new:-}"
 fi
-# Transition ~/.config/opencode/opencode.json from a legacy checkout symlink to a regular 0600 file
-# before mise dot apply merges fragments into it (prevents apm from writing into dotfiles-v2).
-# Normalize the link target (containers link via .../unix/home/.config/mise/../../.config/opencode/opencode.json),
-# unlink only genuinely dangling legacy links, and fail closed on any error or non-file target.
-if [ -L ~/.config/opencode/opencode.json ]; then
-  _oc_path="${HOME}/.config/opencode/opencode.json"
-  _oc_norm="$(python3 -c 'import os,sys; p=sys.argv[1]; t=os.readlink(p); t=t if os.path.isabs(t) else os.path.join(os.path.dirname(p),t); print(os.path.normpath(t))' "${_oc_path}")" || exit 1
-  case "${_oc_norm}" in
-    */unix/home/.config/opencode/opencode.json)
-      if [ -f "${_oc_path}" ]; then
-        _oc_tmp="$(mktemp "${_oc_path}.XXXXXX")" || exit 1
-        cp -L "${_oc_path}" "${_oc_tmp}" &&
-          chmod 0600 "${_oc_tmp}" &&
-          mv "${_oc_tmp}" "${_oc_path}" || { rm -f "${_oc_tmp:-}"; exit 1; }
-      elif [ ! -e "${_oc_path}" ]; then
-        rm -f "${_oc_path}" || exit 1
+# Transition legacy checkout symlinks (~/.config/opencode/opencode.json, ~/.zcode/cli/setting.json)
+# to regular 0600 files before mise dot apply merges fragments into them (prevents runtime tools
+# from writing into dotfiles-v2). Normalize the link target (containers link via
+# .../unix/home/.config/mise/../../...), unlink only genuinely dangling legacy links, and fail
+# closed on any error or non-file target.
+for _mig_spec in \
+  "${HOME}/.config/opencode/opencode.json|unix/home/.config/opencode/opencode.json" \
+  "${HOME}/.zcode/cli/setting.json|unix/home/.zcode/cli/setting.json"; do
+  _mig_path="${_mig_spec%%|*}"
+  _mig_suffix="${_mig_spec#*|}"
+  if [ -L "${_mig_path}" ]; then
+    _mig_norm="$(python3 -c 'import os,sys; p,suf=sys.argv[1],sys.argv[2]; t=os.readlink(p); t=t if os.path.isabs(t) else os.path.join(os.path.dirname(p),t); n,r=os.path.normpath(t),os.path.realpath(t); s="/"+suf; print(r if (n.endswith(s) or r.endswith(s)) else "")' "${_mig_path}" "${_mig_suffix}")" || exit 1
+    if [ -n "${_mig_norm}" ]; then
+      if [ -f "${_mig_path}" ]; then
+        _mig_tmp="$(mktemp "${_mig_path}.XXXXXX")" || exit 1
+        cp -L "${_mig_path}" "${_mig_tmp}" &&
+          chmod 0600 "${_mig_tmp}" &&
+          mv "${_mig_tmp}" "${_mig_path}" || { rm -f "${_mig_tmp:-}"; exit 1; }
+      elif [ ! -e "${_mig_path}" ]; then
+        rm -f "${_mig_path}" || exit 1
       else
-        echo "ERROR: ${_oc_path} is a legacy symlink pointing to a non-regular file (${_oc_norm}); fix manually" >&2
+        echo "ERROR: ${_mig_path} is a legacy symlink pointing to a non-regular file (${_mig_norm}); fix manually" >&2
         exit 1
-      fi ;;
-  esac
-fi
+      fi
+    fi
+  fi
+done
 '''
 
 [bootstrap.directories."~/.claude"]
@@ -419,6 +427,9 @@ os = "macos"
 [bootstrap.directories."~/.local/state/vercel-board"]
 mode = "0700"
 os = "linux"
+
+[bootstrap.directories."~/.config/opencode/plugins"]
+mode = "0755"
 
 [bootstrap.directories."~/.opencode/bin"]
 mode = "0755"

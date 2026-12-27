@@ -8,6 +8,6 @@
 - Keep `~/.zcode/cli/setting.json` managed by `dotfiles-v2`; its
   `skills.roots` already include `~/.agents/skills`, so never create
   `~/.zcode/skills/` mirrors.
-- Pass explicit `--model` and `--effort` on headless runs (for example
-  `zcode --prompt "..." --model account:zai-start-plan/GLM-5.3-Flash --effort low --json </dev/null`)
-  and treat provider codes `1113`/`1005` as quota exhaustion, not failures.
+- Pass explicit `--mode guarded`, `--model`, and `--effort` on headless runs (for example
+  `zcode --mode guarded --prompt "..." --model account:zai-start-plan/GLM-5.3-Flash --effort low --json </dev/null`)
+  because `--prompt` defaults to `yolo` when `--mode` is omitted; treat provider codes `1113`/`1005` as quota exhaustion, not failures.

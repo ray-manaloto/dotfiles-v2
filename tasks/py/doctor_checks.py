@@ -8214,10 +8214,10 @@ def check_mcp_policy(repo_root: Path) -> tuple[list[str], str]:
         (".config/mise/assets/opencode/common.json", "opencode"),
         (".gemini/config/mcp_config.json", "agy"),
         (".claude.json", "claude"),
-        (".zcode/cli/setting.json", "zcode"),
+        (".config/mise/assets/zcode/setting.json", "zcode"),
     ):
         path = managed_home / rel
-        if harness not in {"agy", "claude", "zcode"} or path.exists():
+        if harness not in {"agy", "claude"} or path.exists():
             scan(path, path.relative_to(repo_root).as_posix(), harness)
     manifest = assets / "reviewer-plugins.json"
     for harness in sorted(_MCP_POLICY_HARNESSES):

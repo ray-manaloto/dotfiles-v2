@@ -179,7 +179,7 @@ if command -v zcode >/dev/null 2>&1; then
 	zcode_err="$(mktemp)"
 	zcode_out=""
 	zcode_rc=0
-	zcode_out="$(ZCODE_CLI_SETTINGS_FILE="${repo_root}/unix/home/.zcode/cli/setting.json" zcode doctor --json </dev/null 2>"${zcode_err}")" || zcode_rc=$?
+	zcode_out="$(ZCODE_CLI_SETTINGS_FILE="${repo_root}/unix/home/.config/mise/assets/zcode/setting.json" zcode doctor --json </dev/null 2>"${zcode_err}")" || zcode_rc=$?
 	if [[ ${verbose} == "true" && -n ${zcode_out} ]]; then
 		printf '%s\n' "${zcode_out}"
 	fi

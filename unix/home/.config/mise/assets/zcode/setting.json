@@ -3,7 +3,7 @@
     "idleTimeoutMs": 60000
   },
   "permission": {
-    "mode": "build",
+    "mode": "guarded",
     "allowedTools": [],
     "disallowedTools": [],
     "autoApproveHighRisk": false,
@@ -81,13 +81,25 @@
     "maxBudgetWarningsPerTurn": 3
   },
   "hooks": {
-    "enabled": false,
+    "enabled": true,
     "timeoutMs": 60000,
     "maxOutputBytes": 32768,
     "events": {
       "SessionStart": [],
       "UserPromptSubmit": [],
-      "PreToolUse": [],
+      "PreToolUse": [
+        {
+          "matcher": "Bash|Read|Edit|Write|MultiEdit|ApplyPatch|NotebookEdit|Grep|Glob",
+          "hooks": [
+            {
+              "type": "command",
+              "command": "/bin/sh -c 'HOOK=\"$HOME/.zcode/cli/pretool-guard.py\"; DENY=\"{\\\"hookSpecificOutput\\\":{\\\"hookEventName\\\":\\\"PreToolUse\\\",\\\"permissionDecision\\\":\\\"deny\\\",\\\"permissionDecisionReason\\\":\\\"zcode pretool-guard unavailable or failed: run mise dot apply\\\"}}\"; [ -f \"$HOOK\" ] || { printf \"%s\\n\" \"$DENY\"; exit 0; }; command -v python3 >/dev/null 2>&1 && PY=python3 || PY=/usr/bin/python3; exec \"$PY\" -I -B \"$HOOK\"'",
+              "timeoutMs": 10000,
+              "onError": "deny"
+            }
+          ]
+        }
+      ],
       "PermissionRequest": [],
       "PostToolUse": [],
       "PostToolUseFailure": [],

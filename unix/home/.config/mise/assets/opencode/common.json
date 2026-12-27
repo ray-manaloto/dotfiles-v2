@@ -78,6 +78,374 @@
     }
   },
   "instructions": ["~/.agents/AGENTS.md", "~/.config/opencode/AGENTS.md"],
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "allow" },
+    { "action": "read", "resource": "*.env", "effect": "deny" },
+    { "action": "read", "resource": "*.env.*", "effect": "deny" },
+    { "action": "read", "resource": "*.env.example", "effect": "allow" },
+    { "action": "read", "resource": "~/.config/fnox/age.txt", "effect": "deny" },
+    {
+      "action": "read",
+      "resource": "~/.config/fnox/age-key*",
+      "effect": "deny"
+    },
+    { "action": "read", "resource": "~/.config/fnox/*.age", "effect": "deny" },
+    {
+      "action": "read",
+      "resource": "~/.config/fnox/**/*.age",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "~/.config/agentsview/server-token",
+      "effect": "deny"
+    },
+    { "action": "read", "resource": "~/.ssh/id_*", "effect": "deny" },
+    { "action": "read", "resource": "~/.ssh/*_key", "effect": "deny" },
+    { "action": "read", "resource": "~/.ssh/*.pem", "effect": "deny" },
+    { "action": "read", "resource": "~/.ssh/*.key", "effect": "deny" },
+    { "action": "read", "resource": "~/.ssh/id_*.pub", "effect": "allow" },
+    { "action": "edit", "resource": "*.env", "effect": "deny" },
+    { "action": "edit", "resource": "*.env.*", "effect": "deny" },
+    { "action": "edit", "resource": "*.env.example", "effect": "allow" },
+    { "action": "edit", "resource": "~/.config/fnox/age.txt", "effect": "deny" },
+    {
+      "action": "edit",
+      "resource": "~/.config/fnox/age-key*",
+      "effect": "deny"
+    },
+    { "action": "edit", "resource": "~/.config/fnox/*.age", "effect": "deny" },
+    {
+      "action": "edit",
+      "resource": "~/.config/fnox/**/*.age",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.config/agentsview/server-token",
+      "effect": "deny"
+    },
+    { "action": "edit", "resource": "~/.ssh/id_*", "effect": "deny" },
+    { "action": "edit", "resource": "~/.ssh/*_key", "effect": "deny" },
+    { "action": "edit", "resource": "~/.ssh/*.pem", "effect": "deny" },
+    { "action": "edit", "resource": "~/.ssh/*.key", "effect": "deny" },
+    {
+      "action": "edit",
+      "resource": "~/.local/bin/dotfiles-sanctioned",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.local/share/dotfiles-v2/trusted/*",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.config/opencode/opencode.json",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.config/opencode/plugins/*",
+      "effect": "deny"
+    },
+    { "action": "edit", "resource": "~/.config/dcg/*", "effect": "deny" },
+    { "action": "edit", "resource": "~/.config/dcg/**/*", "effect": "deny" },
+    {
+      "action": "edit",
+      "resource": "~/.config/mise/lib/harness_pretool_guard.py",
+      "effect": "deny"
+    },
+    { "action": "shell", "resource": "git push", "effect": "deny" },
+    { "action": "shell", "resource": "git push *", "effect": "deny" },
+    { "action": "shell", "resource": "*/git push", "effect": "deny" },
+    { "action": "shell", "resource": "*/git push *", "effect": "deny" },
+    { "action": "shell", "resource": "git send-pack *", "effect": "deny" },
+    { "action": "shell", "resource": "git http-push *", "effect": "deny" },
+    { "action": "shell", "resource": "git-send-pack *", "effect": "deny" },
+    { "action": "shell", "resource": "git-http-push *", "effect": "deny" },
+    { "action": "shell", "resource": "git subtree push *", "effect": "deny" },
+    { "action": "shell", "resource": "gh repo delete *", "effect": "deny" },
+    { "action": "shell", "resource": "gh repo edit *", "effect": "deny" },
+    { "action": "shell", "resource": "gh secret *", "effect": "deny" },
+    { "action": "shell", "resource": "gh release create *", "effect": "deny" },
+    { "action": "shell", "resource": "gh release upload *", "effect": "deny" },
+    { "action": "shell", "resource": "gh release edit *", "effect": "deny" },
+    { "action": "shell", "resource": "gh release delete *", "effect": "deny" },
+    { "action": "shell", "resource": "gh pr merge *--admin*", "effect": "deny" },
+    {
+      "action": "shell",
+      "resource": "gh pr close *--delete-branch*",
+      "effect": "deny"
+    },
+    { "action": "shell", "resource": "gh workflow run *", "effect": "deny" },
+    { "action": "shell", "resource": "GH_HOST=*", "effect": "deny" },
+    { "action": "shell", "resource": "gh api *--hostname*", "effect": "deny" },
+    { "action": "shell", "resource": "fnox get *", "effect": "deny" },
+    { "action": "shell", "resource": "fnox export", "effect": "deny" },
+    { "action": "shell", "resource": "fnox export *", "effect": "deny" },
+    { "action": "shell", "resource": "fnox exec *", "effect": "deny" },
+    { "action": "shell", "resource": "fnox edit", "effect": "deny" },
+    { "action": "shell", "resource": "fnox edit *", "effect": "deny" },
+    { "action": "shell", "resource": "fnox tui", "effect": "deny" },
+    { "action": "shell", "resource": "fnox tui *", "effect": "deny" },
+    { "action": "shell", "resource": "fnox mcp", "effect": "deny" },
+    { "action": "shell", "resource": "fnox mcp *", "effect": "deny" },
+    { "action": "shell", "resource": "fnox push *", "effect": "deny" },
+    { "action": "shell", "resource": "fnox env", "effect": "deny" },
+    { "action": "shell", "resource": "fnox env *", "effect": "deny" },
+    { "action": "shell", "resource": "fnox list *--values*", "effect": "deny" },
+    { "action": "shell", "resource": "doppler secrets", "effect": "deny" },
+    { "action": "shell", "resource": "doppler secrets *", "effect": "deny" },
+    { "action": "shell", "resource": "doppler run *", "effect": "deny" }
+  ],
+  "policies": [
+    { "action": "tool.use", "resource": "read:*.env", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*.env.*", "effect": "deny" },
+    { "action": "tool.use", "resource": "read:*.env.example", "effect": "allow" },
+    {
+      "action": "tool.use",
+      "resource": "read:*/.config/fnox/age.txt",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:*/.config/fnox/age-key*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:*/.config/fnox/*.age",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:*/.config/fnox/*/*.age",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:*/.config/agentsview/server-token",
+      "effect": "deny"
+    },
+    { "action": "tool.use", "resource": "read:*/.ssh/id_*", "effect": "deny" },
+    {
+      "action": "tool.use",
+      "resource": "read:*/.ssh/*_key",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:*/.ssh/*.pem",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:*/.ssh/*.key",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:*/.ssh/id_*.pub",
+      "effect": "allow"
+    },
+    { "action": "tool.use", "resource": "edit:*.env", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:*.env.*", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:*.env.example", "effect": "allow" },
+    {
+      "action": "tool.use",
+      "resource": "edit:*/.config/fnox/age.txt",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:*/.config/fnox/age-key*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:*/.config/fnox/*.age",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:*/.config/fnox/*/*.age",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:*/.config/agentsview/server-token",
+      "effect": "deny"
+    },
+    { "action": "tool.use", "resource": "edit:*/.ssh/id_*", "effect": "deny" },
+    {
+      "action": "tool.use",
+      "resource": "edit:*/.ssh/*_key",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:*/.ssh/*.pem",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:*/.ssh/*.key",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:*/.local/bin/dotfiles-sanctioned",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:*/.local/share/dotfiles-v2/trusted/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:*/.config/opencode/opencode.json",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:*/.config/opencode/plugins/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:*/.config/dcg/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "edit:*/.config/mise/lib/harness_pretool_guard.py",
+      "effect": "deny"
+    },
+    { "action": "tool.use", "resource": "shell:git push", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git push *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:*/git push", "effect": "deny" },
+    {
+      "action": "tool.use",
+      "resource": "shell:*/git push *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:git send-pack *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:git http-push *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:git-send-pack *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:git-http-push *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:git subtree push *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:gh repo delete *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:gh repo edit *",
+      "effect": "deny"
+    },
+    { "action": "tool.use", "resource": "shell:gh secret *", "effect": "deny" },
+    {
+      "action": "tool.use",
+      "resource": "shell:gh release create *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:gh release upload *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:gh release edit *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:gh release delete *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:gh pr merge *--admin*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:gh pr close *--delete-branch*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:gh workflow run *",
+      "effect": "deny"
+    },
+    { "action": "tool.use", "resource": "shell:GH_HOST=*", "effect": "deny" },
+    {
+      "action": "tool.use",
+      "resource": "shell:gh api *--hostname*",
+      "effect": "deny"
+    },
+    { "action": "tool.use", "resource": "shell:fnox get *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:fnox export", "effect": "deny" },
+    {
+      "action": "tool.use",
+      "resource": "shell:fnox export *",
+      "effect": "deny"
+    },
+    { "action": "tool.use", "resource": "shell:fnox exec *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:fnox edit", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:fnox edit *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:fnox tui", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:fnox tui *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:fnox mcp", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:fnox mcp *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:fnox push *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:fnox env", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:fnox env *", "effect": "deny" },
+    {
+      "action": "tool.use",
+      "resource": "shell:fnox list *--values*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:doppler secrets",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:doppler secrets *",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:doppler run *",
+      "effect": "deny"
+    }
+  ],
   "compaction": {
     "background": false
   },
