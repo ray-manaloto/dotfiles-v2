@@ -9,7 +9,9 @@ import shlex
 import subprocess
 import sys
 import time
+import venv
 from pathlib import Path
+from unittest.mock import Mock
 
 import psutil
 import pytest
@@ -34,18 +36,46 @@ def linked(tmp_path: Path) -> Path:
     return tree
 
 
+def check_worktree(path: Path) -> tuple[Path, Path, Path]:
+    with contextlib.ExitStack() as lock:
+        root, git_dir, common, _ = agent.check_worktree(path, lock)
+    return root, git_dir, common
+
+
 def test_only_a_clean_linked_worktree_root_is_accepted(linked: Path) -> None:
-    root, git_dir, common = agent.check_worktree(linked)
+    root, git_dir, common = check_worktree(linked)
     assert root == linked.resolve()
     assert git_dir == common / "worktrees/tree"
     assert common == (linked.parent / "main/.git").resolve()
     (linked / "sub").mkdir()
     for wrong in (linked.parent / "main", linked / "sub", linked.parent, linked / "no"):
         with pytest.raises(RunnerError):
-            agent.check_worktree(wrong)
+            check_worktree(wrong)
     (linked / "new.txt").write_text("x")
     with pytest.raises(RunnerError, match="uncommitted"):
-        agent.check_worktree(linked)
+        check_worktree(linked)
+
+
+def test_untracked_files_are_checked_even_when_git_hides_them(linked: Path) -> None:
+    git("-C", linked, "config", "status.showUntrackedFiles", "no")
+    (linked / "new.txt").write_text("x")
+    with pytest.raises(RunnerError, match="uncommitted"):
+        check_worktree(linked)
+
+
+def test_untracked_files_are_reported_even_when_git_hides_them(linked: Path) -> None:
+    git("-C", linked, "config", "status.showUntrackedFiles", "no")
+    root, git_dir, _ = check_worktree(linked)
+    (root / "new.txt").write_text("x")
+    assert agent.changes(root, {}, [], git_dir=git_dir) == ["?? new.txt"]
+
+
+@pytest.mark.parametrize("flag", ["--skip-worktree", "--assume-unchanged"])
+def test_worktree_with_marked_files_is_refused(linked: Path, flag: str) -> None:
+    git("-C", linked, "update-index", flag, "a.txt")
+    (linked / "a.txt").write_text("changed\n")
+    with pytest.raises(RunnerError, match="skip-worktree or assume-unchanged"):
+        check_worktree(linked)
 
 
 def step(cost: object, reason: str = "tool-calls") -> dict:
@@ -67,7 +97,15 @@ def test_meter_stops_before_the_step_that_would_pass_the_budget() -> None:
     assert usage is not None and (usage.total_cost_usd, usage.num_turns) == (0.9, 1)
 
 
-@pytest.mark.parametrize("cost", [0, None, "1", -1, float("nan")])
+def test_meter_accepts_a_total_exactly_at_the_decimal_budget() -> None:
+    meter = agent.Meter(0.3)
+    assert meter.feed(step(0.1)) is None
+    assert meter.feed(step(0.2, "stop")) is None
+    usage = meter.usage(5)
+    assert usage is not None and usage.total_cost_usd == 0.3
+
+
+@pytest.mark.parametrize("cost", [0, None, "1", True, -1, float("nan"), float("inf")])
 def test_meter_refuses_a_step_without_a_cost(cost: object) -> None:
     problem = agent.Meter(1.0).feed(step(cost))
     assert problem is not None and problem.code.value == "ERR_MODEL_ERROR"
@@ -120,9 +158,19 @@ def test_a_timeout_ends_the_whole_process_tree(tmp_path: Path) -> None:
     assert not alive
 
 
+def test_the_time_limit_remains_after_stdout_closes(tmp_path: Path) -> None:
+    result = run_stub(
+        tmp_path,
+        [step(0.1, "stop")],
+        "import os; os.close(1); time.sleep(3)",
+        timeout=1,
+    )
+    assert [err.code.value for err in result.guard_errors] == ["ERR_TIMEOUT"]
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="the sandbox is macOS only")
 def test_sandbox_confines_files_and_network(linked: Path, tmp_path: Path) -> None:
-    root, git_dir, common = agent.check_worktree(linked)
+    root, git_dir, common = check_worktree(linked)
     box = tmp_path / "box"
     run_dir = box / "tmp"
     run_dir.mkdir(parents=True)
@@ -259,7 +307,7 @@ def test_the_openai_pool_takes_only_public_repositories(tmp_path: Path, origin: 
 
 
 def test_a_replaced_git_folder_is_not_trusted_after_the_run(linked: Path) -> None:
-    root, git_dir, _ = agent.check_worktree(linked)
+    root, git_dir, _ = check_worktree(linked)
     marker = linked.parent / "ran"
     (root / ".git").unlink()
     git("init", "-q", root)
@@ -278,7 +326,7 @@ def test_git_after_the_run_gives_a_script_of_the_repository_no_power(
     linked: Path,
 ) -> None:
     """The repository's own filter can be a script in the worktree, which the agent may have changed."""
-    root, git_dir, common = agent.check_worktree(linked)
+    root, git_dir, common = check_worktree(linked)
     marker = linked.parent / "ran"
     git("-C", root, "config", "filter.x.clean", "sh filter.sh")
     git("-C", root, "config", "filter.x.required", "true")
@@ -308,13 +356,13 @@ def test_git_runs_no_hook_and_ignores_an_inherited_repository(linked: Path, monk
     git("-C", linked, "config", "core.hooksPath", hooks)
     os.utime(linked / "a.txt", (1, 1))
     monkeypatch.setenv("GIT_DIR", str(linked.parent / "nowhere"))
-    root, git_dir, _ = agent.check_worktree(linked)
+    root, git_dir, _ = check_worktree(linked)
     assert agent.changes(root, {}, [], git_dir=git_dir) == []
     assert not marker.exists()
 
 
 def test_a_git_folder_planted_by_the_agent_is_reported(linked: Path) -> None:
-    root, git_dir, _ = agent.check_worktree(linked)
+    root, git_dir, _ = check_worktree(linked)
     (root / "sub").mkdir()
     (root / "sub/b.txt").write_text("b")
     git("-C", root, "add", "sub/b.txt")
@@ -354,7 +402,7 @@ def test_a_repository_with_submodules_is_refused(linked: Path) -> None:
     )
     (linked / "mod").mkdir(exist_ok=True)
     with pytest.raises(RunnerError, match="submodules"):
-        agent.check_worktree(linked)
+        check_worktree(linked)
 
 
 def test_the_agents_variables_are_not_arguments_and_leave_no_file(
@@ -387,6 +435,146 @@ def test_the_time_limit_also_ends_an_orphan_that_holds_the_output(
     result = agent.run_opencode(argv, {"PATH": "/usr/bin:/bin"}, tmp_path, "x", 1.0, 1, tmp_path / "err.log", reap)  # fmt: skip
     assert result.guard_errors[0].code.value == "ERR_TIMEOUT"
     assert time.monotonic() - start < 10
+
+
+@pytest.fixture
+def agent_args(linked: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    prompt = linked.parent / "prompt.txt"
+    prompt.write_text("task")
+    monkeypatch.setattr(agent, "resolve_claude_bin", lambda: "/usr/bin/true")
+    monkeypatch.setattr(agent, "report_cost", lambda *_: None)
+    monkeypatch.setattr(agent, "end_leftovers", lambda *_: None)
+    return ["--pool", "anthropic", "--worktree", str(linked), "--prompt-file", str(prompt), "--state-dir", str(linked.parent / "state"), "--json"]  # fmt: skip
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the sandbox is macOS only")
+@pytest.mark.parametrize("ignore_directory", [False, True], ids=["self", "parent"])
+def test_venv_runs_but_private_ignored_files_stay_closed(
+    linked: Path,
+    agent_args: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    ignore_directory: bool,
+) -> None:
+    root = linked.resolve()
+    venv.EnvBuilder(symlinks=True, scm_ignore_files={"git"}).create(root / ".venv")
+    (root / ".venv/private").write_text("private")
+    (root / "private").write_text("private")
+    common = root.parent / "main/.git"
+    (common / "info/exclude").write_text("/private\n" + ("/.venv/\n" if ignore_directory else ""))  # fmt: skip
+    if not ignore_directory:
+        assert ".venv/pyvenv.cfg" in agent.ignored_files(root)
+
+    profiles = []
+
+    def capture(_profile: str, rules: str, _env_file: Path) -> list[str]:
+        profiles.append(rules)
+        return []
+
+    monkeypatch.setattr(agent, "wrapper", capture)
+    monkeypatch.setattr(agent, "run", lambda *a, **kw: agent.ApiRunnerRunResult(guard_errors=[]))  # fmt: skip
+    assert agent.main(agent_args) == 0
+    (rules,) = profiles
+    command = ["/usr/bin/sandbox-exec", "-D", "PROXY=localhost:1", "-p", rules]
+
+    def allowed(*args: str) -> bool:
+        return (
+            subprocess.run(
+                [*command, *args],
+                cwd=root,
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True,
+                timeout=20,
+            ).returncode
+            == 0
+        )
+
+    assert allowed(
+        ".venv/bin/python",
+        "-I",
+        "-B",
+        "-c",
+        "import sys; assert sys.prefix != sys.base_prefix",
+    )
+    assert allowed("/bin/cat", ".venv/pyvenv.cfg")
+    assert not allowed("/bin/cat", "private")
+    assert not allowed("/bin/cat", ".venv/private")
+    assert not allowed("/usr/bin/touch", ".venv/pyvenv.cfg")
+    assert not allowed("/usr/bin/touch", str(common / "worktrees/tree/lock"))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the sandbox is macOS only")
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_checks_status_only_with_filters_off_in_the_sandbox(
+    linked: Path, agent_args: list[str], monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    marker = linked.parent / "ran"
+    (linked / "filter.sh").write_text(f"touch {shlex.quote(str(marker))}\ncat\n")
+    (linked.parent / "main/.git/info/attributes").write_text("a.txt filter=x\n")
+    git("-C", linked, "add", "filter.sh")
+    git("-C", linked, "commit", "-qm", "install a local test filter")
+    git("-C", linked, "config", "filter.x.clean", "sh filter.sh")
+    git("-C", linked, "config", "filter.x.required", "true")
+    os.utime(linked / "a.txt", (1, 1))
+    git("-C", linked, "--no-optional-locks", "status", "--porcelain")
+    marker.unlink()  # The control must have run the filter.
+    checked = Mock(wraps=agent.git)
+    monkeypatch.setattr(agent, "git", checked)
+    monkeypatch.setattr(agent, "run", lambda *_args, **_kwargs: agent.ApiRunnerRunResult(guard_errors=[]))  # fmt: skip
+    assert agent.main([*agent_args, "--dry-run"] if dry_run else agent_args) == 0
+    assert not marker.exists()
+    statuses = [
+        call.kwargs for call in checked.call_args_list if call.args[1] == "status"
+    ]
+    assert len(statuses) == (1 if dry_run else 2)
+    for settings in statuses:
+        assert settings["wrap"][0] == "/usr/bin/sandbox-exec"
+        assert {"filter.x.clean=", "filter.x.process=", "filter.x.required=false"} <= set(settings["extra"])  # fmt: skip
+
+
+def test_a_second_run_cannot_enter_the_same_worktree(
+    linked: Path, agent_args: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:  # fmt: skip
+    def run(*_args: object, **_kwargs: object) -> agent.ApiRunnerRunResult:
+        second = list(agent_args)
+        second[second.index("--state-dir") + 1] = str(linked.parent / "other-state")
+        assert agent.main([*second, "--dry-run"]) == 2
+        refusal = json.loads(capsys.readouterr().out)
+        assert "already running in this worktree" in refusal["errors"][0]["message"]
+        return agent.ApiRunnerRunResult(guard_errors=[])
+
+    monkeypatch.setattr(agent, "run", run)
+    assert agent.main(agent_args) == 0
+    assert agent.main([*agent_args, "--dry-run"]) == 0
+
+
+@pytest.mark.parametrize("error", [RuntimeError, OSError, ValueError])
+def test_an_unexpected_run_error_still_reports_edits(
+    linked: Path, agent_args: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    error: type[Exception],
+) -> None:  # fmt: skip
+    def broken(*_args: object, **_kwargs: object) -> None:
+        (linked / "new.txt").write_text("x")
+        raise error("private message")
+
+    monkeypatch.setattr(agent, "run", broken)
+    assert agent.main(agent_args) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["changed_files"] == ["?? new.txt"]
+    assert result["errors"][0]["code"] == "ERR_COMMAND_FAILED"
+    assert "private message" not in str(result)
+
+
+def test_a_signal_handler_unknown_to_python_is_left_alone(
+    agent_args: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    number = agent.signal.SIGHUP
+    get = agent.signal.getsignal
+    change = Mock(wraps=agent.signal.signal)
+    monkeypatch.setattr(agent.signal, "getsignal", lambda signum: None if signum == number else get(signum))  # fmt: skip
+    monkeypatch.setattr(agent.signal, "signal", change)
+    monkeypatch.setattr(agent, "run", lambda *_args, **_kwargs: agent.ApiRunnerRunResult(guard_errors=[]))  # fmt: skip
+    assert agent.main(agent_args) == 0
+    assert all(call.args[0] != number for call in change.call_args_list)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="the sandbox is macOS only")
@@ -423,4 +611,4 @@ def test_a_paid_run_keeps_its_answer_when_its_changes_cannot_be_listed(linked: P
     (base / "extra").write_text("[core]\n")
     git("-C", linked, "config", "include.path", base / "extra")
     assert agent.main([*argv, "--dry-run"]) == 2
-    assert "git status failed" in capsys.readouterr().out
+    assert "git ls-files failed" in capsys.readouterr().out
