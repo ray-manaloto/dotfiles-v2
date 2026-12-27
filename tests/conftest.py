@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import time
 import types
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -183,7 +184,12 @@ def hk_config_fetched() -> None:
     """Fetch the committed hk.pkl's imports once per run, with retries; a failure fails, never skips."""
     if shutil.which("hk") is None:
         return
-    with FileLock(Path(os.environ["HK_CACHE_DIR"]) / "fetch.lock"):
+    # Session fixtures run once per worker. Share only a successful fetch in this run's cache.
+    directory = Path(os.environ["HK_CACHE_DIR"])
+    fetched = directory / "baseline-ok"
+    with FileLock(directory / "fetch.lock"):
+        if fetched.is_file():
+            return
         for wait in (2, 5, 10, 0):
             try:
                 subprocess.run(
@@ -194,6 +200,7 @@ def hk_config_fetched() -> None:
                     cwd=REPO_ROOT,
                     timeout=30,
                 )
+                fetched.touch()
                 return
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
                 error = f"{exc}\n{exc.stderr or ''}"
@@ -248,6 +255,9 @@ _SCRUBBED_ENV = (launcher_pinned_env() - _KEPT_LAUNCHER_ENV) | {
     # DOTFILES_DOCTOR_SCOPE=repo belongs on the `mise doctor project` command line only. Inherited from a shell
     # that exported it, it flips host-scope assertions and failed 14 tests (#332).
     "DOTFILES_DOCTOR_SCOPE",
+    # Synthetic receipts must opt into the Codex review route themselves.
+    "CODEX_THREAD_ID",
+    "CODEX_SESSION_ID",
 }
 
 
@@ -312,7 +322,6 @@ _PLATFORM_REF = re.compile(
     r"sys\.platform|platform\.system|platform\.uname|os\.uname|\bdarwin\b|Darwin|IN_GUEST|\bIS_MAC\b"
 )
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_PLATFORM_CACHE: dict[object, bool] = {}
 
 
 def _source_of(func: object) -> str:
@@ -322,12 +331,16 @@ def _source_of(func: object) -> str:
         return ""
 
 
+# Fixtures and parametrized tests share functions, but traversal depends on the namespace and cycles.
+_function_source = cache(_source_of)
+
+
 def _refs_platform(func: object, namespace: dict, seen: set[int]) -> bool:
     """True when `func`, or a function it names in `namespace` (transitively, same file only), mentions the platform."""
     if id(func) in seen:
         return False
     seen.add(id(func))
-    source = _source_of(func)
+    source = _function_source(func) if inspect.isfunction(func) else _source_of(func)
     if _PLATFORM_REF.search(source):
         return True
     home = getattr(func, "__code__", None)
@@ -366,3 +379,4 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                     break
         if found:
             item.add_marker(pytest.mark.macos_host)
+    _function_source.cache_clear()
