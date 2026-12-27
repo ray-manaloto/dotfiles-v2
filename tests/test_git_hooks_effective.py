@@ -159,3 +159,24 @@ def test_settings_diagnostic_shows_one_cause_without_home_paths(tmp_path: Path):
     assert "cannot load hk settings: Import not found: ~/missing.pkl" in result.stderr
     assert str(tmp_path) not in result.stderr
     assert "trace omitted" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("home", "prefix", "shown"),
+    [
+        ("/home/group/member", "/home/group/member", "~"),
+        ("/home/member name", "/home/member name", "~"),
+        ("", "/opt/tools", "/opt/tools"),
+        ("/", "/opt/tools", "/opt/tools"),
+    ],
+)
+def test_settings_diagnostic_shortens_the_exact_home_first(
+    tmp_path: Path, home: str, prefix: str, shown: str
+):
+    error = f"Import not found: {prefix}/missing.pkl from /home/other/hk.pkl"
+    result = doctor(tmp_path, [ACTIVE], HOME=home, SETTINGS_ERROR=error)
+    assert result.returncode == 1, result
+    assert (
+        f"{tmp_path}: cannot load hk settings: Import not found: "
+        f"{shown}/missing.pkl from ~/hk.pkl"
+    ) in result.stderr

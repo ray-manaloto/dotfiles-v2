@@ -58,9 +58,17 @@ checkouts() {
 # supply their hk.pkl hooks, even when the file defines no hooks at all.
 fail_from=20270115
 today=$(date +%Y%m%d)
+
+shorten_home() {
+	local text=$1
+	if [[ -n ${HOME:-} && $HOME != / ]]; then
+		text=${text//"$HOME"/\~}
+	fi
+	printf '%s\n' "$text"
+}
+
 fail() {
-	local message="FAIL git-hooks-effective: $dir: $*"
-	printf '%s\n' "${message//"${HOME:-}"/\~}" >&2
+	shorten_home "FAIL git-hooks-effective: $dir: $*" >&2
 	failed=1
 }
 
@@ -143,7 +151,9 @@ check_checkout() {
 	# hk chooses the effective file (including hk.local.pkl) separately in each
 	# checkout. The planner still lists hooks suppressed through skip_hooks.
 	if ! skipped=$(skip_hooks 2>&1); then
-		detail=$(settings_error <<<"$skipped")
+		# The generic home pattern would only match part of a nested or spaced name.
+		detail=$(shorten_home "$skipped")
+		detail=$(settings_error <<<"$detail")
 		fail "cannot load hk settings${detail:+: $detail} (run hk validate in this checkout)"
 		return
 	fi
