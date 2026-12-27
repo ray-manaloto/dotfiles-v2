@@ -397,9 +397,58 @@ exit 0
             ],
             "BLOCKED native tool prune: invalid mise ls --prunable response",
         ),
+        (
+            [
+                "agentsview: database is locked",
+                "the hub runs again",
+                "[agentsview:maintenance] ERROR task failed",
+                "mise ERROR error running host/prune: exited with code 1",
+                "mise ERROR 1 task failed",
+                "mise ERROR Version: 2026.12.18 macos-arm64 (2026-12-25)",
+                "mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information",
+            ],
+            "agentsview: database is locked",
+        ),
+        (
+            ["agentsview: database is locked", "\x1b[0m"],
+            "agentsview: database is locked",
+        ),
+        (
+            ["\x1b[0m", "\x1b[?25h"],
+            "exit 1",
+        ),
     ],
 )
 def test_failure_summary_prefers_real_failure_over_trailing_noise(
     tail: list[str], expected: str
 ) -> None:
     assert md._failure_summary(tail, 1) == expected
+
+
+def test_run_handles_indented_failures_and_ignores_indented_warnings(
+    tmp_path: Path, monkeypatch
+) -> None:
+    bin_dir = _fake_mise(
+        tmp_path,
+        """if [ "$2" = "host:prune" ]; then
+  echo "  WARN  mise cache prune: Permission denied (os error 13)"
+  echo "  FAILED indented failure cause" >&2
+  for i in 1 2 3 4 5 6; do
+    echo "KEEP trailing $i"
+  done
+  echo "[host:prune] ERROR task failed" >&2
+  echo "mise ERROR Version: 2026.12.18 macos-arm64 (2026-12-25)" >&2
+  exit 1
+fi
+exit 0
+""",
+    )
+    monkeypatch.setenv("PATH", f"{bin_dir}:{md.os.environ.get('PATH', '')}")
+    log = tmp_path / "maintenance-daily.log.jsonl"
+
+    assert md.run("apply", False, 4, log) == 1
+    record = md.read_records(log)[-1]
+    tail = record["steps"][0]["tail"]
+    assert "  FAILED indented failure cause" in tail
+    assert "  WARN  mise cache prune: Permission denied (os error 13)" not in tail
+    assert record["errors"][0]["message"] == "FAILED indented failure cause"

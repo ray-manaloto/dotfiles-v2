@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 
 NS_PER_HOUR = 3600 * 10**9
-_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 MIN_AGE_HOURS = 20
 RETRY_AFTER_HOURS = 6
 MAX_AGE_HOURS = 26
@@ -53,9 +53,14 @@ LINE_MAX_CHARS = 300
 _NOISE_LINE = re.compile(
     r"(?:"
     r"Run with --verbose|MISE_VERBOSE=1"
-    r"|^(?:mise ERROR\s+)?(?:Location|Version):$"
-    r"|^mise ERROR\s+(?:Failed to run task\b|task failed\b|script exited with status\b"
-    r"|\d+:\s*(?:task failed|script exited with status)\b|src/|\d{4}\.\d+\.\d+\b)"
+    r"|^(?:mise ERROR\s+)?(?:Location|Version):(?:\s|$)"
+    r"|^\[[^\]]+\]\s+ERROR\s+(?:task failed\b|script\b.*exited with (?:code|status)\b"
+    r"|error running\b.*exited with (?:code|status)\b)"
+    r"|^mise ERROR\s+(?:Failed to run task\b|(?:\d+\s+)?task(?:\(s\))?\s+failed\b"
+    r"|script\b.*exited with (?:code|status)\b|error running\b.*exited with (?:code|status)\b"
+    r"|Command exited with\b|\d+:\s*(?:task failed|script exited with status)\b"
+    r"|src/|\d{4}\.\d+\.\d+\b)"
+    r"|^src/task/"
     r"|^host:prune:\s+(?:\d+ step\(s\) failed;|mise prune is blocked;)"
     r"|^HINT(?:\s|:)"
     r"|^the hub runs again$"
@@ -261,18 +266,19 @@ def _clean_line(raw: str) -> str:
 
 
 def _is_noise_line(line: str) -> bool:
-    return bool(_NOISE_LINE.search(line))
+    return bool(_NOISE_LINE.search(line.lstrip()))
 
 
 def _is_failure_line(line: str) -> bool:
-    if _is_noise_line(line):
+    stripped = line.lstrip()
+    if not stripped or _is_noise_line(stripped):
         return False
     # staging-dir-check-failed uses a `SKIP  ` prefix even though it causes host:prune to fail.
-    if "staging-dir-check-failed:" in line:
+    if "staging-dir-check-failed:" in stripped:
         return True
-    if _BENIGN_PREFIX.match(line):
+    if _BENIGN_PREFIX.match(stripped):
         return False
-    return bool(_FAILURE_LINE.search(line))
+    return bool(_FAILURE_LINE.search(stripped))
 
 
 def _merge_lines(*groups: Sequence[tuple[int, str]]) -> list[str]:
@@ -284,7 +290,7 @@ def _merge_lines(*groups: Sequence[tuple[int, str]]) -> list[str]:
 
 
 def _failure_summary(tail: Sequence[str], rc: int | None) -> str:
-    lines = [_ANSI.sub("", str(line)).strip() for line in tail if str(line).strip()]
+    lines = [cleaned for line in tail if (cleaned := _ANSI.sub("", str(line)).strip())]
     if not lines:
         return f"exit {rc}"
     strong = list(
@@ -351,7 +357,7 @@ def _run_step(task: str, flag: str | None) -> tuple[int, list[str], float]:
         entry = (line_no, cleaned)
         line_no += 1
         tail.append(entry)
-        if cleaned.startswith("DUE:") and len(due) < DUE_LIMIT:
+        if cleaned.lstrip().startswith("DUE:") and len(due) < DUE_LIMIT:
             due.append(entry)
         if _is_failure_line(cleaned):
             if len(fail_head) < FAILURE_HEAD:
