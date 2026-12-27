@@ -273,25 +273,26 @@ def _linux_memory_shortage(
         return "cannot read available memory"
 
 
-def _lock_gate_dir(root: Path, locks: contextlib.ExitStack) -> os.stat_result:
+def _lock_gate_dir(
+    root: Path, locks: contextlib.ExitStack, mode: int
+) -> os.stat_result:
     fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
     locks.callback(os.close, fd)
-    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    fcntl.flock(fd, mode | fcntl.LOCK_NB)
     return os.fstat(fd)
 
 
 def _reap_gate_dirs(parent: Path) -> None:
     # Only our controllers publish this marker, after locking the private directory.
-    # A live controller or another cleaner keeps the lock until removal finishes.
+    # A controller, any surviving worker or another cleaner excludes the reaper.
     for marker in parent.glob(f"gate-*/{_GATE_MARKER}"):
         root = marker.parent
         with contextlib.suppress(OSError), contextlib.ExitStack() as locks:
-            info = _lock_gate_dir(root, locks)
-            if (
-                info.st_uid == os.getuid()
-                and not info.st_mode & 0o077
-                and marker.is_file(follow_symlinks=False)
-                and os.path.samestat(info, root.lstat())
+            info = _lock_gate_dir(root, locks, fcntl.LOCK_EX)
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                continue
+            if marker.is_file(follow_symlinks=False) and os.path.samestat(
+                info, root.lstat()
             ):
                 _remove_gate_dir(root, os.getpid())
 
@@ -430,7 +431,7 @@ def _create_gate_scratch(
     if parent is not None:
         try:
             root = Path(tempfile.mkdtemp(prefix="gate-", dir=parent))
-            _lock_gate_dir(root, locks)
+            _lock_gate_dir(root, locks, fcntl.LOCK_SH)
             (root / _GATE_MARKER).touch(exist_ok=False)
         except OSError as exc:
             reason = f"cannot create temp dir in {parent}: {exc}"
@@ -470,6 +471,13 @@ def pytest_configure(config: pytest.Config) -> None:
         scratch_root, cleanup = _create_gate_scratch()
         config.add_cleanup(cleanup)
         config.option.basetemp = str(scratch_root / "pytest")
+    elif hasattr(config, "workerinput") and config.option.basetemp:
+        # xdist gives a local worker <root>/pytest/popen-gwN. It can outlive its controller.
+        root = Path(config.option.basetemp).parent.parent
+        if (root / _GATE_MARKER).is_file(follow_symlinks=False):
+            locks = contextlib.ExitStack()
+            config.add_cleanup(locks.close)
+            _lock_gate_dir(root, locks, fcntl.LOCK_SH)
     # Every test gets a new HOME, so hk would fetch hk.pkl's hk-config pin again for each one (#1379).
     # xdist workers inherit the controller's directory.
     if not hasattr(config, "workerinput"):

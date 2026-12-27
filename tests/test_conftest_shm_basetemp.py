@@ -515,6 +515,23 @@ os.kill(os.getpid(), signal.SIGKILL)
             patch.setattr(os, "getuid", lambda: other_uid)
             conftest._reap_gate_dirs(shm)
         assert abandoned.is_dir()
+        # A surviving xdist worker still uses the tree even after its controller died.
+        cleanups = []
+        for root in (live, abandoned):
+            conftest.pytest_configure(
+                SimpleNamespace(
+                    workerinput={"workerid": "gw0"},
+                    option=SimpleNamespace(basetemp=str(root / "pytest" / "popen-gw0")),
+                    add_cleanup=cleanups.append,
+                    addinivalue_line=lambda *_a: None,
+                )
+            )
+        try:
+            conftest._reap_gate_dirs(shm)
+            assert abandoned.is_dir()
+        finally:
+            for callback in cleanups:
+                callback()
         (shm / "gate-link").symlink_to(live, target_is_directory=True)
         current, cleanup = conftest._create_gate_scratch(**opts)
         try:
