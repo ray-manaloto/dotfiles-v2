@@ -57,6 +57,7 @@ def findings(screen, agent="codex", status="working", age=0, **kwargs):
         (CREDITS, "antigravity", "QUOTA-MENU"),
         (LIMIT, "antigravity", "QUOTA-MENU"),
         (STATUS, "antigravity", "STATUSLINE-ERROR"),
+        (STATUS.splitlines()[1], "antigravity", "STATUSLINE-ERROR"),
         (PLUGIN, "codex", "HOOK-APPROVAL-REQUIRED"),
         (PLUGIN.splitlines()[-1], "codex", "HOOK-APPROVAL-REQUIRED"),
         (EXIT, "codex", "HOOK-FAILED"),

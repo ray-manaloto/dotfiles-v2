@@ -101,7 +101,7 @@ def diagnostics(agent: str, recent: str) -> list[Signal]:
             "-c/--config is deprecated for model_reasoning_effort"
         )
     if agent == "antigravity" and re.search(
-        r"^[ \t]*⚠ Statusline [Ee]error:?[ \t]*$", recent, re.M
+        r"^[ \t]*(?:⎿[ \t]+)?⚠ Statusline error:?[ \t]*$", recent, re.M | re.I
     ):
         found[Kind.STATUSLINE_ERROR] = "Statusline error"
     claude = agent in {"claude", "claude-code"}
