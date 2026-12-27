@@ -266,6 +266,8 @@ def test_injector_failure_does_not_hold_the_session_but_prevents_ship(lane, host
     [
         ("claude", "/bin/claude --verbose --print=task"),
         ("codex", "/bin/codex --no-daemon exec task"),
+        ("codex", "codex -p prepush -s read-only exec review --json"),
+        ("codex", "codex --model example exec task"),
         ("agy", "agy -p task"),
     ],
 )
@@ -294,7 +296,6 @@ def test_agy_workspace_only_and_nonfinal_stop(lane):
     ):
         (repo.work / "new.txt").write_text(str(field))
         assert not fire(repo, "agy", "Stop", **scope, **field)
-    repo.commit("first.txt", "changed")
     assert fire(repo, "agy", "Stop", **scope)["decision"] == "continue"
 
 
@@ -305,6 +306,42 @@ def test_no_start_and_compaction_does_not_clear_work(lane):
     repo.commit("new.txt", "changed")
     fire(repo, "codex", "SessionStart", source="compact")
     assert "findings.md" in fire(repo, "codex", "Stop")["reason"]
+
+
+def test_resume_preserves_an_interrupted_turn(lane):
+    repo, _, _ = lane
+    fire(repo, "claude", "SessionStart")
+    repo.commit("changed.txt", "work")
+    fire(repo, "claude", "SessionStart", source="resume")
+    assert "findings.md" in fire(repo, "claude", "Stop")["reason"]
+
+
+def test_progress_can_accumulate_across_turns(lane):
+    repo, folder, _ = lane
+    progress = folder / "progress.md"
+    initial = progress.read_text()
+    fire(repo, "codex", "SessionStart")
+    for n in (3, 4, 5):
+        progress.write_text(initial + "result\n" * n)
+        assert bool(fire(repo, "codex", "Stop").get("decision")) == (n == 5)
+
+
+@pytest.mark.parametrize("heading", ["## Error Log", "## Errors", "### Errors  "])
+def test_error_evidence_ignores_column_labels(lane, heading):
+    repo, folder, _ = lane
+    (folder / "findings.md").write_text(POINTER)
+    log = folder / "progress.md"
+    table = (
+        heading + "\n| Timestamp | Error | Attempt | Resolution |\n|---|---|---|---|\n"
+    )
+    log.write_text(table + "| | | 1 | |\n")
+    assert repo.gate().returncode == 0
+    log.write_text(table + "| 12:30 | failed | 1 | retried |\n")
+    body = BODY.replace("| Error |", "| Date |")
+    sign(folder, body)
+    assert "Errors Encountered" in repo.gate().stderr
+    sign(folder, body + "| 12:30 | retry passed |\n")
+    assert repo.gate().returncode == 0
 
 
 def test_state_failure_is_private_and_nonblocking(lane, tmp_path):
@@ -336,7 +373,9 @@ def test_missing_phase_and_unreadable_ledger_fail_closed(lane):
 
 def test_untouched_template_variants_are_not_results(lane):
     repo, folder, pkg = lane
-    analytics = "# Findings & Decisions\n## Data Sources\nDescribe the sources here.\n"
+    analytics = (
+        "# Findings & Decisions\n## Data Sources\n  Describe the sources here.\n"
+    )
     (pkg / "templates/analytics_findings.md").write_text(analytics)
     quick = "# Findings & Decisions\n\n[Record constraints, decisions and sources.]\n"
     for starter in (quick, analytics, "", "  \n-\n"):
@@ -364,4 +403,15 @@ def test_lead_only_and_named_list_confined_to_local_files(lane, tmp_path):
     assert missing.returncode == 1 and "1 missing" in missing.stderr
     assert PRIVATE not in missing.stderr + missing.stdout
     (folder / "requests.md").write_text("| D201 D202 | grouped row |\n")
+    assert repo.gate().returncode == 0
+
+
+def test_named_decisions_log_and_markdown_lists(lane):
+    repo, folder, _ = lane
+    (folder / "findings.md").write_text(POINTER)
+    (folder / "decisions-log.md").write_text("- D202-204 next\n**D205** last\n")
+    requests = folder / "requests.md"
+    requests.write_text("See [log](decisions-log.md)\n| D202 | notes D203 |\n")
+    assert "3 missing decisions" in repo.gate().stderr
+    requests.write_text(requests.read_text() + "| D203-205 | addressed |\n")
     assert repo.gate().returncode == 0

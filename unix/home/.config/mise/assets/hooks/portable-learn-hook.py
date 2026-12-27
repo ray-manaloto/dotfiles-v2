@@ -364,6 +364,7 @@ def _parse_pwf_plan(text: str) -> tuple[int, int, int, int, bool]:
 
 
 def _count_plan_errors(text: str) -> int:
+    text = re.sub(r"(?m)^[ \t]*\|.*\n(?=[ \t]*\|[ \t]*:?-{2,}[-: \t|\r]*$)", "", text)
     in_section = False
     err_level = 0
     fence_char = ""
@@ -431,9 +432,8 @@ def _capture(root, *cmd, timeout=2, env=None):
 
 
 def _decision_ids(cells):
-    for cell in cells:
-        for lo, hi in re.findall(r"\bD(\d{1,4})(?:-D(\d{1,4}))?\b", cell):
-            yield from range(int(lo), int(hi or lo) + 1)
+    for lo, hi in re.findall(r"\bD(\d{1,4})(?:-D?(\d{1,4}))?\b", "\n".join(cells)):
+        yield from range(int(lo), int(hi or lo) + 1)
 
 
 def _missing_requests(folder, text):
@@ -441,7 +441,7 @@ def _missing_requests(folder, text):
     if not requests.exists():
         return 0
     rows = _contents(requests).decode()
-    pattern = r"(?:^|[\x60(\s])([~/\w.-]*(?:decision-ids[\w-]*|decisions)\.md)\b"
+    pattern = r"(?:^|[\x60(\s])([~/\w.-]*(?:decision-ids|decisions)[\w-]*\.md)\b"
     link = re.search(pattern, rows + "\n" + text)
     if not link:
         return 0
@@ -449,7 +449,7 @@ def _missing_requests(folder, text):
     roots = (folder.parent.parent, os.getenv("DOTFILES_SCRATCH_ROOT") or folder)
     if not path.is_file() or not any(path.is_relative_to(r) for r in roots):
         raise ValueError("missing decision list")
-    heads = r"(?m)^(?:#+[ \t]+|\|[ \t]*)?(D\d+(?:-D\d+)?)\b"
+    heads = r"(?m)^[ \t#*|-]*(D\d+(?:-D?\d+)?)\b"
     wanted = _decision_ids(re.findall(heads, _contents(path).decode()))
     covered = _decision_ids(re.findall(r"(?m)^[ \t]*\|([^|\n]+)\|", rows))
     return len(set(wanted) - set(covered))
@@ -466,17 +466,16 @@ def plan_gaps(root, folder, timeout=2):
     data = _contents(plan)
     text = data.decode()
     gaps = []
-    starter = (pkg / "templates/findings.md").read_text("utf-8").splitlines()
-    for variant in (pkg / "templates").glob("*_findings.md"):
-        starter.extend(variant.read_text("utf-8").splitlines())
-    starter.append("[Record constraints, decisions and sources.]")
+    templates = pkg / "templates"
+    files = (templates / "findings.md", *templates.glob("*_findings.md"))
+    starter = {s.strip() for f in files for s in f.read_text("utf-8").splitlines()}
+    starter.add("[Record constraints, decisions and sources.]")
     findings = _contents(folder / "findings.md").decode().splitlines()
     if not any(s.strip() not in starter and re.search(r"\w", s) for s in findings):
         gaps.append("findings.md: add a result or file pointer")
     progress = _contents(folder / "progress.md").decode()
-    logged = _count_plan_errors(
-        progress.replace("### Errors\n", "### Errors Encountered\n")
-    )
+    labels = r"(?im)^(#{1,6})[ \t]+(?:errors|error log)[ \t\r]*$"
+    logged = _count_plan_errors(re.sub(labels, r"\1 Errors Encountered", progress))
     for log in folder.glob("ledger-*.jsonl"):
         rows = _contents(log).splitlines()
         logged += sum(json.loads(r).get("event") == "error" for r in rows if r.strip())
@@ -546,28 +545,29 @@ def plan_note(p, harness, event):
             cmd = _capture(root, "ps", "-ww", "-o", "args=", "-p", str(os.getppid()))
             if re.search(
                 rb"(?:^|[/ ])(?:(?:claude|agy)(?:\s+.*)?\s(?:-p|--print|--prompt)|"
-                rb"codex(?:-exec|\s+(?:--\S+\s+)*(?:exec|review|e)))(?:[=\s]|$)",
+                rb"codex(?:-exec|(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+(?:exec|review|e)))(?:[=\s]|$)",
                 cmd,
             ):
                 stream.truncate(0)
                 return ""
-        elif "work" not in saved:
+            if saved and p.get("source") == "resume":
+                return ""
+        elif not saved or p.get("executionNum"):
             return ""
-        if event != "PreInvocation":
-            work, lines = _work(root, folder)
-            changed = work != saved.get("work") or lines >= saved.get("lines", 0) + 5
-            saved.update(work=work, lines=lines)
+        elif event == "Stop":
             loops = ("stop_hook_active", "continuationActive", "continuation_active")
             idle = p.get("fullyIdle") and p.get("terminationReason") == "NO_TOOL_CALL"
-            if not changed or any(map(p.get, loops)) or p.get("executionNum"):
-                event = "skip"
-            if harness == "agy" and not idle:
-                event = "skip"
+            if any(map(p.get, loops)) or (harness == "agy" and not idle):
+                return ""
+        if event != "PreInvocation":
+            work, lines = _work(root, folder)
+            if work == saved.get("work") and lines < saved["lines"] + 5:
+                return ""
+            saved.update(work=work, lines=lines)
         if event in ("Stop", "PreInvocation"):
             note = plan_gaps(root, folder)
             stamp = hashlib.sha256(note.encode() + _contents(plans[0])).hexdigest()
-            if saved.get(event) == stamp:
-                note = ""
+            note = "" if saved.get(event) == stamp else note
             saved[event] = stamp
         stream.seek(0)
         json.dump(saved, stream)
