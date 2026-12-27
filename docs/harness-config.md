@@ -93,9 +93,14 @@ The drift check governs Claude and OpenCode; G32-4 adds the remaining files to `
 The Codex common merge sets `approval_policy = "never"` and `sandbox_mode = "danger-full-access"`
 on every target (D153). Unprofiled commands can write without a prompt or filesystem sandbox.
 Only `prepush`, `review` and `egm-deep` override these defaults with read-only access and no approvals.
+Use `codex --profile astra-persistent` to opt into persistent effort with the managed Astra model.
+Check that `$CODEX_HOME/astra-persistent.config.toml` exists first (the default home is `~/.codex`).
+Codex silently ignores a missing profile.
 `codex-managed-config` checks the profiles. After applying the merge, the `codex-doctor` row of `native-health` compares
 the effective approval and filesystem settings in `sandbox.helpers` with these two values.
 `codex-unmanaged-keys` reports undeclared top-level scalar and array names, excluding tables.
+It also checks that the common merge and the installed file disable the ten remote plugins
+selected in [#971](https://github.com/ray-manaloto/dotfiles-v2/issues/971).
 It audits the file mise manages even when a command uses a temporary `CODEX_HOME`.
 Run it after applying the merge, since a missing file fails the check. Remove each temporary
 exception when its disposition is settled in [#970](https://github.com/ray-manaloto/dotfiles-v2/issues/970).

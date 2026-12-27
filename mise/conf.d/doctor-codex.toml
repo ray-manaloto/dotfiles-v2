@@ -12,14 +12,11 @@ timeout = "130s"
 hint = "Codex ignores a missing profile without a word, so pr:ship does not let it review until this passes. Deliver the profile with `mise dot apply` (or the lock-step sync). Details: `mise run doctor:explain codex-prepush-profile`."
 
 [doctor.checks.codex-unmanaged-keys]
-description = "Top-level Codex scalar and array keys in the managed home file are declared or tracked by #970"
+description = "Codex keeps the ten #971 plugin exclusions and declares top-level settings or tracks them in #970"
 timeout = "30s"
 run = '''
-if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-}" = repo ]; then
-  echo "SKIP: live Codex keys outside repo scope"
-  exit 0
-fi
 python3 -I -B - <<'PY'
+import os
 import sys
 import tomllib
 from pathlib import Path
@@ -32,10 +29,9 @@ exceptions = {
     "service_tier",  # https://github.com/ray-manaloto/dotfiles-v2/issues/970
 }
 
-def names(path):
-    # Project only names of non-table settings, including arrays such as notify.
-    with path.open("rb") as stream:
-        return {k for k, node in tomllib.load(stream).items() if not isinstance(node, dict)}
+def names(config):
+    # Non-table settings, including arrays such as notify.
+    return {k for k, node in config.items() if not isinstance(node, dict)}
 
 mise = Path("unix/home/.config/mise")
 sys.path.insert(0, str(mise / "lib"))
@@ -43,22 +39,37 @@ from mise_config_files import dotfile_source, global_config_paths
 
 try:
     managed = set()
+    exclusions = {}
     for path in global_config_paths(mise, environments=True):
         with path.open("rb") as stream:
             entries = tomllib.load(stream).get("dotfiles", {})
         for target, entry in entries.items():
             if target.startswith("~/.codex/config.toml/") and entry.get("merge"):
-                managed.update(names(dotfile_source(mise, path, entry["source"])))
+                with dotfile_source(mise, path, entry["source"]).open("rb") as stream:
+                    fragment = tomllib.load(stream)
+                managed.update(names(fragment))
+                if target == "~/.codex/config.toml/common" and path == mise / "conf.d/dotfiles.toml":
+                    exclusions = {k: v for k, v in fragment["plugins"].items()
+                                  if k.endswith("@openai-curated-remote")}
     if not managed:
         sys.exit("Missing managed Codex settings")
-    unknown = names(Path.home() / ".codex/config.toml") - managed - exceptions
+    if len(exclusions) != 10 or any(v.get("enabled") is not False for v in exclusions.values()):
+        sys.exit("The common Codex merge must disable the ten remote plugins from #971")
+    if os.environ.get("CI") or os.environ.get("DOTFILES_DOCTOR_SCOPE") == "repo":
+        sys.exit(0)
+    with (Path.home() / ".codex/config.toml").open("rb") as stream:
+        live = tomllib.load(stream)
+    unknown = names(live) - managed - exceptions
+    missing = [k for k in exclusions if live.get("plugins", {}).get(k, {}).get("enabled") is not False]
 except (OSError, ValueError, KeyError, TypeError, AttributeError):
     sys.exit("Cannot read Codex configuration key names")
 if unknown:
     sys.exit("Unmanaged Codex keys: " + ", ".join(map(ascii, sorted(unknown))))
+if missing:
+    sys.exit("Run mise dot apply to disable: " + ", ".join(sorted(missing)))
 PY
 '''
-hint = "Declare the named settings in the managed Codex fragments. Retire exceptions as #970 resolves them."
+hint = "Run mise dot apply for missing plugin exclusions. Declare unmanaged settings in the Codex fragments and retire exceptions as #970 resolves them."
 
 [doctor.checks.codex-hook-trust]
 description = "Audit live Codex hook trust, including project hooks visible from the current directory"

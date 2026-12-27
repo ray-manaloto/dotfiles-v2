@@ -105,12 +105,17 @@ It waits for a working turn using `hc wait` and submits `/quit` with
 leaves the tab pending. A tab must reach `finished` before it can be closed.
 Shared tabs, the calling terminal and the last tab in a space stay open.
 
-The replacement opens in the same space and folder, using the original tab name,
-model, configuration and working-directory flags. The task reads the replacement
+The replacement opens in the same space and folder with the original tab name.
+Codex restores the thread's saved model and effort. Other configuration and
+working-directory flags carry over. The task reads the replacement
 terminal to verify the continuation prompt and check for a plugin-hook failure.
 `--json` includes each tab's status, reason and replacement address when available.
 `--wait 45s` sets the turn/exit wait budget and the replacement verification budget
 (default 30 seconds each). Run the task again to retry pending sessions.
+
+For Herdr rolls, a profile that only selects a model or effort can be omitted on
+resume. Herdr skips a missing or invalid profile and leaves a session for manual
+resume if the profile also sets other options, such as a read-only sandbox.
 
 ## Wiring
 

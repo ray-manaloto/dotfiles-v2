@@ -1,7 +1,7 @@
 #:schema https://raw.githubusercontent.com/openai/codex/rust-v0.172.0/codex-rs/core/config.schema.json
 # Declarative Codex 0.172.0 settings merged into ~/.codex/config.toml via mise dotfiles (target key
 # `common`): routing defaults first, then [shell_environment_policy], plugin and MCP toggles.
-# Paired with standalone V2 profiles ($CODEX_HOME/{sol,astra,luna,prepush,review}.config.toml) and
+# Paired with standalone V2 profiles ($CODEX_HOME/<name>.config.toml) and
 # Starlark execpolicy rules (~/.codex/rules/{guards,workflow}.rules).
 # Shared privileges on every target (D153). Only prepush, review and egm-deep override these defaults.
 
@@ -121,6 +121,37 @@ include_only = [
   "NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S",
   "OTEL_LOG_RAW_API_BODIES",
 ]
+
+# Disable the same ten remote plugins in every Codex home, including new guests (#971).
+[plugins."app-691eab1e001081919e57189f8b2f03bc@openai-curated-remote"]
+enabled = false
+
+[plugins."app-6943126354348191867f3efffccf94f1@openai-curated-remote"]
+enabled = false
+
+[plugins."app-696609ce0304819185fafa6a660e0f1e@openai-curated-remote"]
+enabled = false
+
+[plugins."build-ios-apps@openai-curated-remote"]
+enabled = false
+
+[plugins."build-macos-apps@openai-curated-remote"]
+enabled = false
+
+[plugins."build-mcp-apps@openai-curated-remote"]
+enabled = false
+
+[plugins."gmail@openai-curated-remote"]
+enabled = false
+
+[plugins."google-calendar@openai-curated-remote"]
+enabled = false
+
+[plugins."google-contacts@openai-curated-remote"]
+enabled = false
+
+[plugins."google-drive@openai-curated-remote"]
+enabled = false
 
 # Use the canonical research skills and CLIs for these integrations.
 [plugins."context7@context7-marketplace"]

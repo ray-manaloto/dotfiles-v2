@@ -2081,8 +2081,6 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
         "approval_policy=" + profile["approval_policy"],
         "-m",
         profile["model"],
-        "-c",
-        "model_reasoning_effort=" + profile["model_reasoning_effort"],
     ]
     for name, value in profile["features"]["multi_agent_v2"].items():
         expected.extend(["-c", f"features.multi_agent_v2.{name}={json.dumps(value)}"])

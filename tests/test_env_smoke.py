@@ -800,8 +800,8 @@ def test_dry_run_sends_zero_prompts_and_fails_on_broken_probe() -> None:
                 "exec",
                 "-m",
                 "gpt-6-luna",
-                "-c",
-                'model_reasoning_effort="low"',
+                "--effort",
+                "low",
                 "--ephemeral",
                 "-s",
                 "read-only",
@@ -891,6 +891,7 @@ def test_smoke_commands_match_contract(
     else:
         assert runner.SKILL_PROMPT in skill
     if harness == EnvSmokeHarness.CODEX:
+        assert skill[skill.index("--effort") + 1] == "low"
         assert "read-only" not in skill
         assert "workspace-write" in skill
         assert "sandbox_workspace_write.network_access=true" in skill
