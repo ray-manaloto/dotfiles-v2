@@ -56,7 +56,7 @@ _DEPRECATED = re.compile(
 )
 _STOP = re.compile(
     r"^[ \t]*■ (?:Your|This|The) request (?:was|has been) flagged for (?:possible |potential )?"
-    r"(?:cybersecurity risk|violating (?:our |OpenAI['']s )?usage polic(?:y|ies))\b",
+    r"(?:cybersecurity risk|violating (?:our |OpenAI['\u2019]s )?usage polic(?:y|ies))\b",
     re.M | re.I,
 )
 

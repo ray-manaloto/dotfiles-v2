@@ -74,6 +74,11 @@ def findings(screen, agent="codex", status="working", age=0, **kwargs):
             "codex",
             "CONTENT-CHECK-STOP",
         ),
+        (
+            "■ Your request was flagged for violating OpenAI\u2019s usage policies.",
+            "codex",
+            "CONTENT-CHECK-STOP",
+        ),
         ("Neon | ctx 1.7M/~2M (85% · ~300k left)", "antigravity", "CONTEXT-HIGH"),
         ("▓▓▓▓▓▓▓░ 86% to compact", "claude", "CONTEXT-HIGH"),
     ],
