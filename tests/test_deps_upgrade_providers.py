@@ -236,3 +236,24 @@ def test_herdr_mods_pin_moves_and_reads_with_its_own_token(monkeypatch):
         "repos/ray-manaloto/herdr-mods/commits/main",
         "DEPS_UPGRADE_HERDR_MODS_TOKEN",
     )
+
+
+def test_apm_catalog_moves_each_file_that_names_the_catalog():
+    latest = ("1.2.0", "2026-12-27T00:00:00Z")
+    texts = {
+        prov.APM_CATALOG_FILE: "    - ray-manaloto/skills/catalog#v1.1.0\n",
+        prov.APM_LIVE_FILE: "    - jdx/mise/packaging/claude-code/mise#abc # v1.0.0\n",
+    }
+    plan = prov.apm_catalog_plan(texts, latest)
+    assert [c["path"] for c in plan] == [prov.APM_CATALOG_FILE]
+    texts[prov.APM_LIVE_FILE] = "    - ray-manaloto/skills/catalog-live#v1.1.0\n"
+    plan = prov.apm_catalog_plan(texts, latest)
+    assert [c["path"] for c in plan] == [prov.APM_CATALOG_FILE, prov.APM_LIVE_FILE]
+    done = prov.apm_catalog_apply(dict(texts), plan)
+    assert done == {
+        prov.APM_CATALOG_FILE: "    - ray-manaloto/skills/catalog#v1.2.0\n",
+        prov.APM_LIVE_FILE: "    - ray-manaloto/skills/catalog-live#v1.2.0\n",
+    }
+    assert prov.apm_catalog_plan(done, latest) == []
+    with pytest.raises(RuntimeError, match="expected one pinned tag"):
+        prov.apm_catalog_plan({prov.APM_CATALOG_FILE: "dependencies: {}\n"}, latest)

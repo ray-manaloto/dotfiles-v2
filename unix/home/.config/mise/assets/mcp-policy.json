@@ -538,6 +538,14 @@
       "replacement": "Upstream standalone engineering skills"
     },
     {
+      "name": "mise",
+      "kind": "plugin",
+      "harnesses": ["claude"],
+      "decision": "keep",
+      "reason": "A skill and a SessionStart hook, no MCP server; owner decision D407 (#1610). apm installs it as mise@apm-u-<hash of the home path>.",
+      "replacement": "mise skills sync and mise shims"
+    },
+    {
       "name": "next-steps@claude-community",
       "kind": "plugin",
       "harnesses": ["claude"],

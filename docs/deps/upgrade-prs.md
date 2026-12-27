@@ -28,7 +28,7 @@ without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommen
 | `gha-runner` | the pc runner image pins (`RUNNER_VERSION@digest`, `SCCACHE_VERSION`, `UV_VERSION`) | scheduled | no: the CI runner's image waits for a yes (D198); a major opens its own pull request |
 | `images` | the scrutiny unit and the mac-agent compose image (tag and digest) | scheduled | no: service files wait for a yes (D198); a major opens its own pull request |
 | `codex-marketplaces` | the three commit-pinned Codex marketplaces in `reviewer-plugins.json` | monthly (every run on the 1st) | no: every bump re-prompts Codex hook approval |
-| `apm-catalog` | the `ray-manaloto/skills/catalog` semver tag in `unix/home/.config/mise/assets/apm/apm.yml` (own repo, no cooldown) | scheduled | no: the catalog brings plugins with hooks and MCP servers, which wait for a yes (D198); a major opens its own pull request (`breaking = "separate"`) |
+| `apm-catalog` | the `ray-manaloto/skills` release tag of `catalog` in `unix/home/.config/mise/assets/apm/apm.yml`, and of `catalog-live` in `live/apm.yml` beside it once that file names it (own repo, no cooldown) | scheduled | no: the catalog brings plugins with hooks and MCP servers, which wait for a yes (D198); a major opens its own pull request (`breaking = "separate"`) |
 
 Preview what each group would open: `MISE_EXPERIMENTAL=1 mise upgrade --pr --dry-run --json`. Run a held group
 by dispatching the workflow with `group` set to its name (a glob also works).
