@@ -188,3 +188,195 @@ def test_reflection_success_remains_a_pass_row(tmp_path: Path) -> None:
     assert result.returncode == 0
     assert "PASS  mac-host  clang-p2996@21: reflection returned 42" in result.stdout
     assert "FOLLOWUP-CHECK-RAN" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        "printf 'ld: warning: ignoring duplicate libraries\\nclang-p2996@21.20261103.0: reflection returned 42\\n'\n",
+        "printf 'clang-p2996@21.20261103.0: reflection returned 42\\nld: warning: ignoring duplicate libraries\\n'\n",
+    ],
+)
+def test_reflection_row_accepts_verdict_before_or_after_diagnostic(
+    tmp_path: Path, helper: str
+) -> None:
+    script = _doctor_function(tmp_path, helper=helper)
+
+    result = _run(script)
+
+    assert result.returncode == 0
+    assert (
+        "PASS  mac-host  clang-p2996@21.20261103.0: reflection returned 42\n"
+        in result.stdout
+    )
+    assert "WARN  mac-host" not in result.stdout
+    assert "FOLLOWUP-CHECK-RAN" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("helper", "expected_reason"),
+    [
+        (
+            "printf ' clang-p2996@21: reflection returned 42\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'clang-p2996@21: reflection returned 42 \\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'clang-p2996@21: reflection returned 42\\r\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'prefix clang-p2996@21: reflection returned 42\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'clang-p2996@21: reflection returned 42 (extra)\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'clang-p2996@: reflection returned 42\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'clang-p2996@21: reflection returned 41\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'clang-p2996@21: reflection returned 4\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'clang-p2996@21: failed; clang-p2996@21: reflection returned 42\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'clang-p2996@21: reflection returned 42\\nclang-p2996@21: reflection returned 41\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'clang-p2996: no pin\\nclang-p2996@21: reflection returned 42\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'clang-p2996@21: reflection returned 42\\nclang-p2996@22: reflection returned 42\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'clang-p2996@21: reflection returned 42\\n'; exit 7\n",
+            "exited with status 7",
+        ),
+        (
+            "printf 'clang-p2996@21: reflection returned 42\\n'; exit 124\n",
+            "timed out (exit status 124)",
+        ),
+        (
+            "printf 'clang-p2996@21: reflection returned 42\\n'; exit 137\n",
+            "exited with status 137 (possible SIGKILL)",
+        ),
+    ],
+)
+def test_reflection_row_rejects_malformed_contradictory_and_nonzero_verdicts(
+    tmp_path: Path, helper: str, expected_reason: str
+) -> None:
+    script = _doctor_function(tmp_path, helper=helper)
+
+    result = _run(script)
+
+    assert result.returncode == 0
+    assert "PASS  mac-host" not in result.stdout
+    assert (
+        f"WARN  mac-host  clang-p2996 reflection probe failed: {expected_reason}"
+        in result.stdout
+    )
+    assert "FOLLOWUP-CHECK-RAN" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "smoke_body",
+    [
+        "printf 'cpp:smoke gcc: g++ (Homebrew GCC 16.2.0) 16.2.0 built and ran a C++26 program\\ncpp:smoke: READY\\n'\n",
+        "printf 'cpp:smoke: READY\\ncpp:smoke gcc: g++ (Homebrew GCC 16.2.0) 16.2.0 built and ran a C++26 program\\n'\n",
+    ],
+)
+def test_smoke_row_accepts_ready_before_or_after_diagnostic(
+    tmp_path: Path, smoke_body: str
+) -> None:
+    script = _smoke_script(tmp_path, smoke_body)
+
+    result = _run(script)
+
+    assert result.returncode == 0
+    assert (
+        "PASS  mac-host  cpp:smoke: READY (reflection, clang-p2996 and GCC 16 each compile and run C++26)\n"
+        in result.stdout
+    )
+    assert "WARN  mac-host" not in result.stdout
+    assert "FOLLOWUP-CHECK-RAN" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("smoke_body", "expected_reason"),
+    [
+        ("exit 0\n", "returned an unexpected result (exit status 0)"),
+        (
+            "printf ' cpp:smoke: READY\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'cpp:smoke: READY \\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'cpp:smoke: READY\\r\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'prefix cpp:smoke: READY\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'cpp:smoke: READY (extra)\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'cpp:smoke: READ\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'cpp:smoke: FAIL gcc\\ncpp:smoke: READY\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'cpp:smoke: READY\\ncpp:smoke: NOT READY (failed: gcc)\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'cpp:smoke gcc: FAILED: compiler error\\ncpp:smoke: READY\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        (
+            "printf 'cpp:smoke: mktemp -d failed; nothing written\\ncpp:smoke: READY\\n'\n",
+            "returned an unexpected result (exit status 0)",
+        ),
+        ("printf 'cpp:smoke: READY\\n'; exit 7\n", "exited with status 7"),
+        ("printf 'cpp:smoke: READY\\n'; exit 124\n", "timed out (exit status 124)"),
+        (
+            "printf 'cpp:smoke: READY\\n'; exit 137\n",
+            "exited with status 137 (possible SIGKILL)",
+        ),
+    ],
+)
+def test_smoke_row_rejects_malformed_contradictory_and_nonzero_verdicts(
+    tmp_path: Path, smoke_body: str, expected_reason: str
+) -> None:
+    script = _smoke_script(tmp_path, smoke_body)
+
+    result = _run(script)
+
+    assert result.returncode == 0
+    assert "PASS  mac-host" not in result.stdout
+    assert f"WARN  mac-host  cpp:smoke failed: {expected_reason}" in result.stdout
+    assert "FOLLOWUP-CHECK-RAN" in result.stdout
