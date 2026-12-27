@@ -43,8 +43,50 @@ def test_reads_balance_and_next_expiry_and_ignores_the_wallet_and_threshold() ->
         "total_usd",
         "next_expiry_usd",
         "next_expiry_at",
+        "auto_reload",
+        "grants",
         "read_at",
     }
+    assert (got["auto_reload"], got["grants"]) == (False, None)
+
+
+GRANTS_URL = "https://platform.openai.com/settings/organization/billing/credit-grants"
+GRANTS = (
+    "Credit Grants\nUSD\n$14.00 / $251.00\nReceived\tState\tBalance\tExpires\n"
+    "Jan 09, 2031\tAvailable\t$2.50 / $200.00\tFeb 09, 2031\n"
+    "Jan 06, 2031\tInactive\t$0.00 / $151.00\t-\n"
+)
+
+
+def test_reads_every_grant_or_none() -> None:
+    got = openai_balance.parse(URL, PAGE, GRANTS_URL, GRANTS)
+    assert got["ok"] is True
+    assert got["grants"] == [
+        {
+            "received_at": "2031-01-09",
+            "available": True,
+            "remaining_usd": 2.5,
+            "granted_usd": 200.0,
+            "expires_at": "2031-02-09",
+        },
+        {
+            "received_at": "2031-01-06",
+            "available": False,
+            "remaining_usd": 0.0,
+            "granted_usd": 151.0,
+            "expires_at": None,
+        },
+    ]
+    odd = GRANTS.replace("$0.00 / $151.00", "none")
+    assert openai_balance.parse_grants(GRANTS_URL, odd) is None
+    assert openai_balance.parse_grants(URL, GRANTS) is None
+    assert openai_balance.parse_grants(GRANTS_URL, "Credit Grants\n") is None
+
+
+@pytest.mark.parametrize("word,want", [("ON", True), ("OFF", False), ("?", None)])
+def test_auto_reload(word: str, want: bool | None) -> None:
+    text = PAGE.replace("reload is\nOFF", f"reload is\n{word}")
+    assert openai_balance.parse(URL, text)["auto_reload"] is want
 
 
 def test_thousands_separator_and_zero_balance_without_expiry() -> None:

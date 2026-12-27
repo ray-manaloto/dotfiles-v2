@@ -1,8 +1,9 @@
 """Parse the visible text of the OpenAI billing overview page (stdlib only).
 
-Reads ``{"url": ..., "text": ...}`` (document.body.innerText) as JSON on stdin and prints one JSON line:
-``{ok, total_usd, next_expiry_usd, next_expiry_at, read_at}`` or ``{ok: false, error}``. It fails closed on a
-sign-in page, a layout that does not match, or more than one candidate number, and never echoes page text.
+Reads ``{"url", "text", "grants_url", "grants_text"}`` (document.body.innerText of the overview and of the credit
+grants page) as JSON on stdin and prints one JSON line: ``{ok, total_usd, next_expiry_usd, next_expiry_at, auto_reload,
+grants, read_at}`` or ``{ok: false, error}``. It fails closed on a sign-in page, a layout that does not match, or more
+than one candidate number, and never echoes page text. ``auto_reload`` and ``grants`` are ``null`` when unreadable.
 """
 
 from __future__ import annotations
@@ -26,6 +27,50 @@ EXPIRY = re.compile(
     + r" on ([A-Z][a-z]{2} [0-9]{1,2}, [0-9]{4})(?:\.(?:[ \t]+View credit grants)?)?[ \t]*$",
     re.MULTILINE,
 )
+AUTO_RELOAD = re.compile(r"^Auto-reload is[ \t]*\n[ \t]*(ON|OFF)[ \t]*$", re.MULTILINE)
+GRANTS_PATH = "/settings/organization/billing/credit-grants"
+DAY = r"[A-Z][a-z]{2} [0-9]{2}, [0-9]{4}"
+GRANT_LINE = re.compile(rf"^{DAY}\t")
+GRANT = re.compile(
+    rf"^({DAY})\t(\w+)\t"
+    + AMOUNT.replace("(-?)", "()")
+    + " / "
+    + AMOUNT.replace("(-?)", "()")
+    + rf"\t({DAY}|-)$"
+)
+
+
+def _iso(day: str) -> str:
+    return datetime.strptime(day, "%b %d, %Y").date().isoformat()
+
+
+def parse_grants(url: object, text: object) -> list[dict] | None:
+    """Every row of the credit grants page, or None when the page or any row is not understood."""
+    if not isinstance(url, str) or not isinstance(text, str):
+        return None
+    if url.rstrip("/") != f"https://{PAGE_HOST}{GRANTS_PATH}":
+        return None
+    rows = []
+    for line in text.splitlines():
+        if not GRANT_LINE.match(line):
+            continue
+        match = GRANT.match(line.rstrip(" "))
+        if match is None:
+            return None
+        received, state, sign, left, granted_sign, granted, expires = match.groups()
+        try:
+            rows.append(
+                {
+                    "received_at": _iso(received),
+                    "available": state == "Available",
+                    "remaining_usd": _usd(sign, left),
+                    "granted_usd": _usd(granted_sign, granted),
+                    "expires_at": None if expires == "-" else _iso(expires),
+                }
+            )
+        except ValueError:
+            return None
+    return rows or None
 
 
 def _fail(message: str) -> dict:
@@ -36,7 +81,9 @@ def _usd(sign: str, raw: str) -> float:
     return float(sign + raw.replace(",", ""))
 
 
-def parse(url: object, text: object) -> dict:
+def parse(
+    url: object, text: object, grants_url: object = None, grants_text: object = None
+) -> dict:
     if not isinstance(url, str) or not isinstance(text, str):
         return _fail("page read has no url or text")
     parts = urlsplit(url)
@@ -80,6 +127,7 @@ def parse(url: object, text: object) -> dict:
         return _fail(
             "billing overview layout changed: balance shown without a next-expiration line"
         )
+    reload_states = AUTO_RELOAD.findall(text)
     now = time.time()
     stamp = (
         time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now))
@@ -90,6 +138,8 @@ def parse(url: object, text: object) -> dict:
         "total_usd": total,
         "next_expiry_usd": expiry_usd,
         "next_expiry_at": expiry_at,
+        "auto_reload": reload_states[0] == "ON" if len(reload_states) == 1 else None,
+        "grants": parse_grants(grants_url, grants_text),
         "read_at": stamp,
     }
 
@@ -97,7 +147,12 @@ def parse(url: object, text: object) -> dict:
 def main() -> int:
     try:
         page = json.load(sys.stdin)
-        result = parse(page.get("url"), page.get("text"))
+        result = parse(
+            page.get("url"),
+            page.get("text"),
+            page.get("grants_url"),
+            page.get("grants_text"),
+        )
     except (ValueError, AttributeError):
         result = _fail("page read was not valid JSON")
     sys.stdout.write(json.dumps(result, separators=(",", ":")) + "\n")
