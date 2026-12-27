@@ -115,7 +115,7 @@ for rel in managed_rels:
 for key in (
     "~/.gemini/config/hooks.json/dotfiles-v2",
     "~/.gemini/antigravity-cli/settings.json/common",
-    "~/.local/bin/agy-statusline",
+    "~/.config/cship.toml",
     "~/.gemini/config/AGENTS.md",
 ):
     if key not in dotfiles_tbl:

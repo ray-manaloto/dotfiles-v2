@@ -100,6 +100,7 @@ exclude = ["*"]
 "~/.config/agent-secrets/bin/gh" = { main_checkout = true }
 "~/.config/agent-secrets/bin/pinact" = { main_checkout = true }
 "~/.config/agent-secrets/env.sh" = { main_checkout = true }
+"~/.config/cship.toml" = { source = "{{ mise_config_dir }}/assets/cship/cship.toml.tera", mode = "template", permissions = "0600" }
 "~/.config/dcg/config.toml" = { main_checkout = true }
 "~/.config/dcg/packs/doppler-owner.yaml" = { main_checkout = true }
 "~/.config/dcg/packs/mise-protect.yaml" = { main_checkout = true }
@@ -237,7 +238,8 @@ exclude = ["*"]
 ''' }
 "~/.local/bin/agent-send" = { main_checkout = true }
 "~/.local/bin/agentsview" = { source = "{{ mise_config_dir }}/assets/agentsview/agentsview-wrapper.sh", main_checkout = true }
-"~/.local/bin/agy-statusline" = { main_checkout = true }
+# Retired in favor of cship (D396, #1507): remove the old symlink on every synced target.
+"~/.local/bin/agy-statusline" = { mode = "absent" }
 "~/.local/bin/claude-where" = { main_checkout = true }
 "~/.local/bin/codex-hook-monitor" = { main_checkout = true }
 "~/.local/bin/dotfiles-sanctioned" = { main_checkout = true }

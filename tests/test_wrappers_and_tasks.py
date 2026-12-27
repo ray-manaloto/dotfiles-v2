@@ -264,7 +264,7 @@ def test_sync_gemini_reads_positive_global_conf_d_declarations(
         "[dotfiles]\n"
         '"~/.gemini/config/hooks.json/dotfiles-v2" = { main_checkout = true }\n'
         '"~/.gemini/antigravity-cli/settings.json/common" = { main_checkout = true }\n'
-        '"~/.local/bin/agy-statusline" = { main_checkout = true }\n'
+        '"~/.config/cship.toml" = { main_checkout = true }\n'
         '"~/.gemini/config/AGENTS.md" = { main_checkout = true }\n',
         encoding="utf-8",
     )

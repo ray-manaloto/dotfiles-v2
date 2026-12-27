@@ -54,6 +54,11 @@ assets = {
         "openai_{version}_linux_amd64.tar.gz",
         "openai_{version}_macos_arm64.zip",
     ),
+    "stephenleo/cship": (
+        "cship-aarch64-unknown-linux-musl",
+        "cship-x86_64-unknown-linux-musl",
+        "cship-aarch64-apple-darwin",
+    ),
 }
 for repo, names in assets.items():
     entries = tools.get("github:" + repo, [])
@@ -65,7 +70,7 @@ for repo, names in assets.items():
         expected = name.format(version=entry["version"])
         if url.rsplit("/", 1)[-1] != expected:
             raise SystemExit(f"{repo} {platform}: expected locked asset {expected}")
-print("Verified one lock entry per GitHub tool and 18 platform assets.")
+print(f"Verified one lock entry per GitHub tool and {len(assets) * len(platforms)} platform assets.")
 PY
 '''
 hint = "Run `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise lock` and ensure 0644 lockfile permissions. Details: `mise run doctor:explain mise-lock-integrity`."
