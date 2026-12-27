@@ -1234,7 +1234,7 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
     (fake_home / ".gemini" / "config" / "skills" / "pwf-status").mkdir(parents=True)
     (
         (fake_home / ".gemini" / "config" / "skills" / "pwf-status") / "SKILL.md"
-    ).symlink_to("../../.agents/skills/pwf-status/SKILL.md")
+    ).symlink_to("../../../../.agents/skills/pwf-status/SKILL.md")
     zcode_skills = fake_home / ".zcode" / "skills"
     zcode_skills.mkdir(parents=True)
     (zcode_skills / "pwf-status").symlink_to("../../.agents/skills/pwf-status")
