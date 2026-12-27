@@ -290,6 +290,13 @@ group = "root"
 mode = "0644"
 
 # The message for a pc that is off or stuck at start (D286). Nothing enables the cancel unit: it is started by hand.
+[bootstrap.files."/usr/local/sbin/pc-silent"]
+os = "linux"
+source = "assets/pc/pc-silent"
+owner = "root"
+group = "root"
+mode = "0755"
+
 [bootstrap.files."/etc/systemd/system/pc-silent.service"]
 os = "linux"
 source = "assets/pc/pc-silent.service"

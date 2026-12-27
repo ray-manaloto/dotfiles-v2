@@ -724,6 +724,93 @@ def test_doctor_media_errors_against_baseline(
             pc_stack_doctor.nvme_media_errors()
 
 
+def test_pc_silent_doctor_requires_a_topic_and_recent_success(
+    pc_stack_doctor: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stamp = tmp_path / "renewed"
+    topic = tmp_path / "topic"
+    now = 1_000_000
+    check = pc_stack_doctor.pc_silent_renewed
+    # Exercise the actual topic check against a fixture, without sudo.
+    run = pc_stack_doctor.run
+
+    def local(*args):
+        assert args[:2] == ("sudo", "-n") and args[-1] == "/etc/hw-watch/ntfy-topic"
+        return run(*args[2:-1], str(topic))
+
+    monkeypatch.setattr(pc_stack_doctor, "run", local)
+    monkeypatch.setattr(pc_stack_doctor, "PC_SILENT_RENEWED", stamp)
+    stamp.touch()
+    os.utime(stamp, (now, now))
+    for content in (None, "", " \n"):
+        if content is not None:
+            topic.write_text(content)
+        with pytest.raises(ValueError, match="topic"):
+            check(now=now)
+    topic.write_text("fake" + "-destination\n")
+    assert "renewed" in check(now=now + 3600)
+    assert "renewed" in check(now=now + 86400)
+    for when in (now + 86401, now - 10):
+        with pytest.raises(ValueError, match="renewal"):
+            check(now=when)
+    stamp.unlink()
+    with pytest.raises(ValueError, match="renewal"):
+        check(now=now)
+    stamp.symlink_to(topic)
+    with pytest.raises(ValueError, match="renewal"):
+        check(now=topic.stat().st_mtime)
+
+
+@pytest.mark.parametrize("action", ["renew", "cancel"])
+def test_pc_silent_only_records_a_completed_http_200(
+    tmp_path: Path, action: str
+) -> None:
+    stamp, topic, called = (tmp_path / name for name in ("renewed", "topic", "called"))
+    fake = tmp_path / "curl"
+    fake.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$@" >called\n'
+        'cat topic >&2\nprintf "%s" "$CODE"\nexit "$RC"\n'
+    )
+    fake.chmod(0o755)
+    script = (
+        (ASSETS / "pc-silent")
+        .read_text()
+        .replace("/etc/hw-watch/ntfy-topic", str(topic))
+        .replace("/var/lib/pc-silent/renewed", str(stamp))
+        .replace("/usr/bin/curl", str(fake))
+    )
+    destination = "fake" + "-destination"
+
+    def invoke(code="200", rc="0"):
+        result = subprocess.run(
+            ["/bin/sh", "-c", script, "pc-silent", action],
+            env={"PATH": f"{tmp_path}:/usr/bin:/bin", "CODE": code, "RC": rc},
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert destination not in result.stdout + result.stderr
+        return result.returncode
+
+    for content in (None, "", " \n"):
+        if content is not None:
+            topic.write_text(content)
+        assert invoke() != 0 and not called.exists() and not stamp.exists()
+    topic.write_text(destination + "\n")
+    assert invoke("307") != 0 and not stamp.exists()
+    args = called.read_text().splitlines()
+    assert destination not in called.read_text()
+    assert ("DELETE" in args) == (action == "cancel")
+    assert ("In: 30m" in args) == (action == "renew")
+    stamp.touch()
+    for code, rc in (("200", "28"), ("429", "0"), ("500", "22"), ("", "0")):
+        os.utime(stamp, (1, 1))
+        assert invoke(code, rc) != 0 and stamp.stat().st_mtime == 1
+    assert invoke() == 0
+    assert (stamp.stat().st_mtime > 1) == (action == "renew")
+
+
 def test_doctor_smartd_and_scrub_timer_must_be_active(
     pc_stack_doctor: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
