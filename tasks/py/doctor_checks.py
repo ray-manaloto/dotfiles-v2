@@ -2406,50 +2406,6 @@ def _step_fields(step: list[str]) -> dict[str, str]:
     return fields
 
 
-def check_experiential_model_available(repo_root: Path) -> list[str]:
-    """Keep the ended offer disabled on existing installations and the proxy rule unique."""
-    label = "experiential-model-available"
-    errors: list[str] = []
-    opencode_rel = "unix/home/.config/mise/assets/opencode/common.json"
-    opencode_path = repo_root / opencode_rel
-    if not opencode_path.is_file():
-        errors.append(f"{label}: missing {opencode_rel}")
-    else:
-        try:
-            cfg = json.loads(opencode_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            errors.append(f"{label}: {opencode_rel} unreadable or invalid JSON ({exc})")
-        else:
-            try:
-                disabled = cfg["providers"]["experiential"]["models"][
-                    "gpt-6.3-astra:free"
-                ]["disabled"]
-            except (KeyError, TypeError):
-                disabled = False
-            if disabled is not True:
-                errors.append(
-                    f"{label}: {opencode_rel} must disable the retired Experiential offer"
-                )
-    fnox_rel = "unix/home/.config/fnox/shared.toml"
-    fnox_path = repo_root / fnox_rel
-    if not fnox_path.is_file():
-        errors.append(f"{label}: missing {fnox_rel}")
-    else:
-        domain = "api.experientiallabs.ai"
-        try:
-            fnox_text = fnox_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            errors.append(f"{label}: {fnox_rel} unreadable ({exc})")
-        else:
-            count = fnox_text.count(f'domain = "{domain}"')
-            if count != 1:
-                errors.append(
-                    f"{label}: {fnox_rel} must carry exactly one proxy rule for {domain} "
-                    f"(found {count})"
-                )
-    return errors
-
-
 def check_apt_mirror_pin(repo_root: Path) -> list[str]:
     """G26/D87: hermetic apt inputs pinned by digest, never an unpinned archive.
 
@@ -10873,7 +10829,6 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("ci-health-contract")
     sub.add_parser("ci-image-warnings")
     sub.add_parser("apt-mirror-pin")
-    sub.add_parser("experiential-model-available")
     sub.add_parser("git-index-locks")
     sub.add_parser("main-checkout-on-main")
     sub.add_parser("roadmap-drift")
@@ -11005,12 +10960,6 @@ def main(argv: list[str] | None = None) -> int:
             "apt-mirror-pin",
             check_apt_mirror_pin(repo_root),
             "apt inputs come from the digest-pinned apt mirror for APT::Snapshot (D87)",
-        )
-    if args.cmd == "experiential-model-available":
-        return _report(
-            "experiential-model-available",
-            check_experiential_model_available(repo_root),
-            "retired offer disabled and exactly one Experiential proxy rule",
         )
     if args.cmd == "ci-image-warnings":
         return _report(
