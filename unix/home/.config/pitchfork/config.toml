@@ -154,3 +154,10 @@ exec mise -C "$checkout" run gh:actions-audit --weekly
 '''
 mise = true
 cron = { schedule = "0 11 6 * * MON", retrigger = "finish" }
+
+[daemons.actions-audit.hooks]
+on_exit = '''
+config=$(realpath "${XDG_CONFIG_HOME:-$HOME/.config}/mise/config.toml") &&
+checkout=$(git -C "$(dirname "$config")" rev-parse --show-toplevel) &&
+exec python3 -I -B "$checkout/tasks/py/tell_owner.py" --actions-audit-exit
+'''
