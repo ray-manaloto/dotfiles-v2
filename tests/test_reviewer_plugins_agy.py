@@ -1243,3 +1243,8 @@ def test_force_remote_bypasses_local_record_and_detects_account_disabled_plugin(
     local_codex.chmod(0o755)
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     assert lib._bin("codex", bare_home) == str(local_codex)
+
+    # F7: --force-remote fails closed when codex CLI is absent or a dead shim.
+    monkeypatch.setattr(lib, "_harness_bins", lambda m, h: {})
+    assert lib.main(["check", "--plugins-only", "--force-remote"]) == 1
+    assert "codex CLI not found" in capsys.readouterr().out

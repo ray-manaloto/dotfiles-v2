@@ -1249,6 +1249,14 @@ def sync(
     states = _read_states(
         bins, manifest=manifest, home=home, host=host, force_remote=force_remote
     )
+    if (
+        force_remote
+        and "codex" not in states
+        and _declared_remote_codex(manifest, host)
+    ):
+        log.append(
+            f"{FAIL}codex CLI not found (required for --force-remote remote plugin check)"
+        )
     syncers = {
         "claude": _sync_claude,
         "codex": lambda *a: _sync_codex(*a, home=home),
@@ -1351,6 +1359,14 @@ def check(
     states = _read_states(
         bins, manifest=manifest, home=home, host=host, force_remote=force_remote
     )
+    if (
+        force_remote
+        and "codex" not in states
+        and _declared_remote_codex(manifest, host)
+    ):
+        errors.append(
+            "codex CLI not found (required for --force-remote remote plugin check)"
+        )
     for name in ("claude", "codex", "agy"):
         if name not in states:
             continue

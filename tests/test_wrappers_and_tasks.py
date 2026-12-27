@@ -1763,12 +1763,19 @@ def test_codex_remote_plugins_check_runs_host_then_containers_sequentially(
     _make_stub(bin_stub, "sysctl", "echo 0")
     _make_stub(
         bin_stub,
+        "timeout",
+        'case "$1" in --kill-after=*) shift ;; esac\nshift\nexec "$@"',
+    )
+    _make_stub(
+        bin_stub,
         "docker",
         'if [ -n "${DOCKER_HOST:-}" ]; then echo "ambient DOCKER_HOST leaked" >&2; exit 9; fi\n'
         'if [ "$1" = "--context" ] && [ "$2" = "desktop-linux" ]; then shift 2; fi\n'
         'if [ "$1" = "ps" ]; then\n'
-        '  printf "proj-beta\\npc-hub-caddy\\ndotfiles-v2\\nproj-alpha\\n'
-        'proj-gamma-candidate-abc123\\nproj-delta-failed-123456789abc\\n"\n'
+        '  printf "proj-beta|ray-manaloto/beta\\npc-hub-caddy|\\ndotfiles-v2|\\n'
+        "proj-alpha|ray-manaloto/alpha\\nproj-unlabelled|\\n"
+        "proj-gamma-candidate-abc123|ray-manaloto/gamma\\n"
+        'proj-delta-failed-123456789abc|ray-manaloto/delta\\n"\n'
         "  exit 0\n"
         "fi\n"
         'if [ "$1" = "exec" ]; then\n'
@@ -1802,6 +1809,7 @@ def test_codex_remote_plugins_check_runs_host_then_containers_sequentially(
     assert "container dotfiles-v2" in dry.stdout
     assert "container proj-alpha" in dry.stdout
     assert "pc-hub-caddy" not in dry.stdout
+    assert "proj-unlabelled" not in dry.stdout
     assert "candidate" not in dry.stdout and "failed" not in dry.stdout
     assert not order_log.exists()
 
@@ -1832,7 +1840,7 @@ def test_codex_remote_plugins_check_runs_host_then_containers_sequentially(
         bin_stub,
         "docker",
         'if [ "$1" = "--context" ] && [ "$2" = "desktop-linux" ]; then shift 2; fi\n'
-        'if [ "$1" = "ps" ]; then echo dotfiles-v2; exit 0; fi\n'
+        'if [ "$1" = "ps" ]; then echo "dotfiles-v2|"; exit 0; fi\n'
         'if [ "$1" = "exec" ]; then exit 1; fi\n'
         'if [ "$1" = "inspect" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi\n',
     )

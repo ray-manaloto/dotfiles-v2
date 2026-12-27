@@ -88,14 +88,35 @@ run_host_check() {
 	fi
 }
 
-run_local_docker() {
-	if [[ ${role} == "mac" ]]; then
-		env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_CONFIG \
-			docker --context desktop-linux "$@"
+run_bounded() {
+	local limit="$1"
+	shift
+	if command -v timeout >/dev/null 2>&1; then
+		timeout --kill-after=30 "${limit}" "$@"
+	elif command -v gtimeout >/dev/null 2>&1; then
+		gtimeout --kill-after=30 "${limit}" "$@"
 	else
-		env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_CONFIG \
-			docker "$@"
+		python3 -I -B -c '
+import subprocess, sys
+limit = int(sys.argv[1])
+try:
+    sys.exit(subprocess.run(sys.argv[2:], check=False, timeout=limit).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+' "${limit}" "$@"
 	fi
+}
+
+run_local_docker() {
+	local limit="$1"
+	shift
+	local ctx="default"
+	if [[ ${role} == "mac" ]]; then
+		ctx="desktop-linux"
+	fi
+	run_bounded "${limit}" \
+		env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_CONFIG \
+		docker --context "${ctx}" "$@"
 }
 
 run_container_checks() {
@@ -110,7 +131,7 @@ run_container_checks() {
 		return 0
 	fi
 	local list_out
-	if ! list_out="$(run_local_docker ps --filter status=running --format '{{.Names}}' </dev/null 2>&1)"; then
+	if ! list_out="$(run_local_docker 60 ps --filter status=running --format '{{.Names}}|{{.Label "io.dotfiles-v2.project"}}' </dev/null 2>&1)"; then
 		if [[ ${role} == "mac" ]]; then
 			echo "SKIP: codex:remote-plugins-check: Docker Desktop not reachable on mac (${list_out})"
 		else
@@ -120,9 +141,12 @@ run_container_checks() {
 		return 0
 	fi
 	local -a containers=()
-	local cname
-	while IFS= read -r cname; do
-		if [[ ${cname} == "dotfiles-v2" || (${cname} == proj-* && ${cname} != *-candidate-* && ${cname} != *-failed-*) ]]; then
+	local cname proj_label
+	while IFS='|' read -r cname proj_label; do
+		[[ -n ${cname} ]] || continue
+		if [[ ${cname} == "dotfiles-v2" ]]; then
+			containers+=("${cname}")
+		elif [[ ${cname} == proj-* && ${cname} != *-candidate-* && ${cname} != *-failed-* && -n ${proj_label} ]]; then
 			containers+=("${cname}")
 		fi
 	done < <(printf '%s\n' "${list_out}" | LC_ALL=C sort)
@@ -133,6 +157,7 @@ run_container_checks() {
 	fi
 
 	# Strictly sequential: one container after the other so ~360 MB catalog downloads never compete.
+	local exec_limit=$((10#${timeout_s} + 600))
 	for cname in "${containers[@]}"; do
 		if [[ ${dry_run} == "true" ]]; then
 			echo "DRY-RUN: would run full remote Codex plugin check in container ${cname} (timeout ${timeout_s}s)"
@@ -140,11 +165,11 @@ run_container_checks() {
 		fi
 		echo "=== codex:remote-plugins-check [container:${cname}] (timeout ${timeout_s}s) ==="
 		local rc=0
-		run_local_docker exec -e "DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S=${timeout_s}" "${cname}" \
+		run_local_docker "${exec_limit}" exec -e "DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S=${timeout_s}" "${cname}" \
 			python3 -I -B /home/dev/.config/mise/lib/reviewer_plugins.py check --plugins-only --force-remote </dev/null || rc=$?
 		if ((rc != 0)); then
 			local inspect_out inspect_rc=0
-			inspect_out="$(run_local_docker inspect --format '{{.State.Running}}' "${cname}" </dev/null 2>&1)" || inspect_rc=$?
+			inspect_out="$(run_local_docker 60 inspect --format '{{.State.Running}}' "${cname}" </dev/null 2>&1)" || inspect_rc=$?
 			if ((inspect_rc == 0)) && [[ ${inspect_out} == "false" ]]; then
 				echo "SKIP: codex:remote-plugins-check [container:${cname}] stopped before check finished"
 			elif ((inspect_rc != 0)) && [[ ${inspect_out} == *"No such container"* || ${inspect_out} == *"No such object"* ]]; then
