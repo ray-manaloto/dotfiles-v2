@@ -211,3 +211,25 @@ the day of an expiry, not the hour, so that credit stops counting when the day b
   `dotfiles/pc`, and `secret:set --replace` refuses to overwrite a reference. So the owner stores the new key in their own terminal:
   `pbpaste | mise run secret:set --replace --owner --project dotfiles --config pc <name>`.
 - Run hk and `git commit` outside the api-credit proxy. Its strict egress blocks hk's preset fetch.
+
+## Command-line tools
+
+Use interactive coding agents on subscriptions for open-ended work, and stateless API CLIs for
+defined jobs from scripts:
+
+- **`agy`:** interactive coding agent on the Google AI Ultra subscription (D18), not paid from API
+  credits. The deprecated `@google/gemini-cli` (`gemini`) stays out because Google AI Pro and Ultra
+  moved to Antigravity on 18 June 2026.
+- **`gemini-api`:** stateless Gemini API CLI (`github:google-gemini/gemini-api-cli`) for scripted
+  jobs—long PDF and media analysis (`analyze`), image/audio/video generation, transcription,
+  structured decisions (`decide`), and managed agents (`agent`)—billed to Google API credits.
+- **`ant`:** Anthropic API CLI (`aqua:anthropics/anthropic-cli`) for direct Messages and Message
+  Batches calls from scripts, billed to Claude API credits.
+- **`openai`:** OpenAI API CLI (`github:openai/openai-cli`) for direct Responses, Files, and Admin
+  API calls from scripts, billed to OpenAI API credits (never Codex CLI usage).
+
+Every paid call from a local script runs through `mise run api:run --pool <google|anthropic|openai>
+--budget-usd <usd> -- ...` so the monthly spending limit applies; CI jobs are bounded by each
+provider's project budget instead. `api:stop` stops only the local process group—cancel server-side
+Message Batches or background managed agents at the provider (for example, `gemini-api agent cancel
+<run-id>`).
