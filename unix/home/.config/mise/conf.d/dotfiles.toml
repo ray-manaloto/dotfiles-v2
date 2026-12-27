@@ -266,9 +266,13 @@ run = [
   '''
 set -e
 PATH="$(dirname "{{ mise_bin }}"):$PATH"
+# Never clean a different checkout named by a calling Git hook.
+local_vars=$(git rev-parse --local-env-vars)
+for var in $local_vars; do unset "$var"; done
 config_dir=$(cd "{{ mise_config_dir }}" && pwd -P)
-top=$(LC_ALL=C git -C "$config_dir" rev-parse --show-toplevel 2>&1) || {
-  case "$top" in "fatal: not a git repository"*) exit 0 ;; esac
+top=$(git -C "$config_dir" rev-parse --show-toplevel 2>/dev/null) || {
+  reason=$(LC_ALL=C git -C "$config_dir" rev-parse --show-toplevel 2>&1) || :
+  case "$reason" in "fatal: not a git repository ("*) exit 0 ;; esac
   echo "post-tools: cannot resolve the config checkout" >&2
   exit 1
 }

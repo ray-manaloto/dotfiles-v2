@@ -3,6 +3,14 @@
 # checkout arguments limit the scan. Pre-push only judges the current checkout.
 set -euo pipefail
 
+# A caller inside a Git hook may have exported its own repository location.
+local_vars=$(git rev-parse --local-env-vars)
+for var in $local_vars; do unset "$var"; done
+if [[ ${HK:-1} == 0 ]]; then
+	echo "FAIL git-hooks-effective: HK=0 disables the managed hooks" >&2
+	exit 1
+fi
+
 version=$(git --version)
 if [[ ! $version =~ ^git\ version\ ([0-9]+)\.([0-9]+) ]] ||
 	((BASH_REMATCH[1] < 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] < 54))); then
@@ -14,24 +22,40 @@ fi
 config_dir=$(cd "$(dirname "$0")/.." && pwd -P)
 managed=$(mise -C / config get --file "$config_dir/conf.d/dotfiles.toml" 'dotfiles."~/.gitconfig/hk".block')
 
-# Keep worktree paths intact, including spaces and non-ASCII names.
+# Keep Git warnings out of the path. Only classify errors on failure.
+current_checkout() {
+	local parent reason
+	git rev-parse --show-toplevel 2>/dev/null && return 0
+	reason=$(LC_ALL=C git rev-parse --show-toplevel 2>&1) || :
+	case $reason in
+	"fatal: not a git repository ("*)
+		# Git also uses this error for an invalid .git directory.
+		parent=$(pwd -P) || return 1
+		while [[ -n $parent ]]; do
+			if [[ -e $parent/.git || -L $parent/.git ]]; then
+				echo "FAIL git-hooks-effective: cannot resolve $parent/.git" >&2
+				return 1
+			fi
+			parent=${parent%/*}
+		done
+		;;
+	"fatal: this operation must be run in a work tree"*) ;;
+	*)
+		echo "FAIL git-hooks-effective: cannot resolve the current checkout" >&2
+		return 1
+		;;
+	esac
+}
+
+# Emit the same NUL-delimited records as git worktree list, including the
+# empty field that terminates each worktree.
 checkouts() {
-	local top seed
+	local seed
 	if (($#)); then
-		printf 'worktree %s\0' "$@"
+		printf 'worktree %s\0\0' "$@"
 		return
 	fi
-	if top=$(LC_ALL=C git rev-parse --show-toplevel 2>&1); then
-		printf 'worktree %s\0' "$top"
-	else
-		case $top in
-		"fatal: not a git repository"* | "fatal: this operation must be run in a work tree"*) top="" ;;
-		*)
-			echo "FAIL git-hooks-effective: cannot resolve the current checkout" >&2
-			return 1
-			;;
-		esac
-	fi
+	if [[ -n $top ]]; then printf 'worktree %s\0\0' "$top"; fi
 	[[ ${DOTFILES_DOCTOR_SCOPE:-full} != repo ]] || return 0
 	# A full check from home still covers both guest checkouts.
 	for seed in "$top" /project /workspace; do
@@ -56,6 +80,20 @@ missing() {
 	else
 		fail "$@"
 	fi
+}
+
+# Plan an empty push without network access, push input or a local HEAD.
+# hk reports skip_steps, profiles and disabled steps in the plan. A glob that
+# matches no files in this probe is still eligible on a real commit.
+plan_hook() {
+	NO_COLOR=1 hk --cd "$dir" run "$1" --plan --json --from-ref HEAD \
+		--to-ref 0000000000000000000000000000000000000000 </dev/null |
+		jq -ers --arg event "$1" '
+			select(length == 1) | .[0] | select(.hook == $event) |
+			.steps | select(type == "array") |
+			if length == 0 then "empty"
+			elif any(.[]; .status == "included" or any(.reasons[]; .kind == "filter_no_match")) then "active"
+			else "disabled" end'
 }
 
 check_checkout() {
@@ -100,30 +138,30 @@ check_checkout() {
 			fail "hk skips $event"
 			continue
 		fi
-		# A zero target is Git's deletion case. It gives the planner an empty
-		# file set without reading push input, resolving a remote or needing HEAD.
-		if plan=$(NO_COLOR=1 hk --cd "$dir" run "$event" --plan --from-ref HEAD \
-			--to-ref 0000000000000000000000000000000000000000 </dev/null 2>&1); then
-			# A disabled hook exits successfully without emitting a plan.
-			if ! grep -Fxq "Plan: $event" <<<"$plan"; then
-				fail "hk $event is disabled or produced no plan"
-			elif ! grep -q '^  ' <<<"$plan"; then
-				missing "hk $event has no steps"
-			fi
+		if plan=$(plan_hook "$event" 2>&1); then
+			# The last line is jq's verdict, after any diagnostics from hk.
+			case ${plan##*$'\n'} in
+			active) ;;
+			empty) missing "hk $event has no steps" ;;
+			*) fail "hk $event has no enabled steps" ;;
+			esac
 		elif [[ $plan == *"Hook '$event' not found"* ]]; then
 			missing "hk defines no $event hook"
 		else
-			fail "cannot plan hk $event (run hk validate in this checkout)"
+			fail "hk $event is disabled or cannot be planned (run hk validate in this checkout)"
 		fi
 	done
 }
 
 scan() {
-	local dir field prior failed=0 warnings=0 count=0
+	local dir="" field prior failed=0 warnings=0 count=0
 	local -a seen=("")
 	while IFS= read -r -d '' field; do
-		[[ $field == 'worktree '* ]] || continue
-		dir=${field#worktree }
+		case $field in
+		'worktree '*) dir=${field#worktree } ;;
+		bare) dir="" ;; # Backing repository of a linked worktree.
+		esac
+		[[ -z $field && -n $dir ]] || continue
 		# Git can still list a prunable checkout. An explicit path must exist.
 		if (($# == 0)) && [[ ! -d $dir ]]; then continue; fi
 		for prior in "${seen[@]}"; do
@@ -141,4 +179,5 @@ scan() {
 	return "$failed"
 }
 
+if (($# == 0)); then top=$(current_checkout); fi
 checkouts "$@" | scan "$@"
