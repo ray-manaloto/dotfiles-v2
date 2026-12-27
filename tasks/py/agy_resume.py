@@ -117,6 +117,7 @@ def wake(groups: set[str], dry_run: bool, sleep) -> bool:
                 sys.stdout.write("agy-resume: held by gate:slot or probe unavailable\n")
                 return False
             if stopped(row, groups) != before:
+                complete = False
                 continue
             if dry_run:
                 action = "esc then " if before == "menu" else ""
@@ -125,9 +126,8 @@ def wake(groups: set[str], dry_run: bool, sleep) -> bool:
             if before == "menu":
                 run("hc", "keys", tab, "esc")
                 sleep(2)
-                after = stopped(row, groups)
-                if after != "prompt":
-                    complete &= after != "menu"
+                if stopped(row, groups) != "prompt":
+                    complete = False
                     continue
             delay = True
             run("hc", "send", tab, "continue")

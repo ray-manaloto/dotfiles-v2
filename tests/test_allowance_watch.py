@@ -194,9 +194,10 @@ def test_dry_run_and_deferral_until_fresh_and_admitted(watch, replay, capsys):
     # Confirming a different AI caught agy running out again.
     watch(agy(15) | reading("yes", 50), agy(0) | reading("yes", 50))
     assert not actions
-    watch(agy(15))
-    watch(agy(15))
-    assert actions == [("send", "t1", "continue")]
+    add("t1", MENU, PROMPT, MENU, MENU, "", PROMPT)
+    for _ in range(4):  # changed at admission, redrawing after Esc, resumed, steady
+        watch(agy(15))
+    assert actions == [("keys", "t1", "esc"), ("send", "t1", "continue")]
 
 
 def test_the_fourteen_cases_of_the_draft(watch):
