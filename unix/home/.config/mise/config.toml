@@ -295,10 +295,10 @@ depends = [
 [settings]
 # mise is pinned (the mise upgrade group, deps:watch, parity checks); the "newer mise available" nag only turns `mise doctor` red.
 disable_update_warning = true
-# ~/.local/bin wrappers (see [wrappers]) own these names; a mise shim would be shadowed and trip `mise doctor`.
+# ~/.local/bin wrappers (see [wrappers]) and cship's direct postinstall symlink own these names; a mise shim would be shadowed and trip `mise doctor`.
 # Containers also exclude the clang-p2996 names: see shims.exclude in config.container.toml, which replaces this
 # list there (settings arrays replace across config layers, so keep both lists in step).
-shims.exclude = ["agentsview", "board", "vb"]
+shims.exclude = ["agentsview", "board", "cship", "vb"]
 auto_install_disable_tools = [
   "agy",
   "antigravity-cli",

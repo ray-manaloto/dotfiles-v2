@@ -6,7 +6,7 @@
 {%- set is_ctr = ('container' in e) or ((env.container | default(value='')) == 'docker') -%}
 {%- if is_ctr -%}
   {%- set h = env.HOSTNAME | default(value='') | trim -%}
-  {%- if h == '' and os() == 'linux' -%}
+  {%- if h == '' and os() == 'linux' and ('/etc/hostname' is file) -%}
     {%- set h = read_file(path='/etc/hostname') | trim -%}
   {%- endif -%}
   {%- set ctr_pc = h | trim_end_matches(pat='-pc') -%}
@@ -55,8 +55,10 @@ style = "dim"
 
 [cship.usage_limits]
 stdin_only = true
-five_hour_format = "5h {remaining}% left ({reset})"
-seven_day_format = "7d {remaining}% left ({reset})"
+# Use stable {reset_at} (clock/weekday) rather than ticking {reset} countdowns so watch_rules.elapsed_screen()
+# still detects stalled working Antigravity sessions instead of hashing a new minute every refresh.
+five_hour_format = "5h {remaining}% left ({reset_at})"
+seven_day_format = "7d {remaining}% left ({reset_at})"
 separator = " · "
 warn_threshold = 70.0
 warn_style = "yellow"

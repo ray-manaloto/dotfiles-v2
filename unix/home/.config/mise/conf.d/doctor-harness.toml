@@ -7,8 +7,8 @@ hint = "Run `mise -C ~/.config/mise install --locked`; the tool's postinstall re
 timeout = "15s"
 
 [doctor.checks.cship-statusline-bin]
-description = "The direct cship binary (~/.local/bin/cship) and rendered ~/.config/cship.toml that Antigravity's statusLine runs exist and are not a mise shim"
-run = '''B="$HOME/.local/bin/cship"; C="$HOME/.config/cship.toml"; [ -L "$B" ] && [ -x "$B" ] && [ -f "$C" ] && case "$(readlink -f "$B")" in */mise) exit 1 ;; esac && "$B" --version >/dev/null 2>&1'''
+description = "The direct cship binary (~/.local/bin/cship) exists and is not a mise shim; on live hosts ~/.config/cship.toml is rendered"
+run = '''B="$HOME/.local/bin/cship"; C="$HOME/.config/cship.toml"; [ -L "$B" ] && [ -x "$B" ] && R="$(readlink -f "$B")" && [ -n "$R" ] && case "$R" in */mise) exit 1 ;; esac && "$B" --version >/dev/null 2>&1 && { [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -f "$C" ]; }'''
 hint = "Run `mise -C ~/.config/mise install --locked` and `mise dot apply --yes`; the cship postinstall links ~/.local/bin/cship to the direct binary (avoiding the ~434 ms mise shim) and mise renders ~/.config/cship.toml."
 timeout = "15s"
 

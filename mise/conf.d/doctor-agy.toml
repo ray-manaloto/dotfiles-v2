@@ -160,6 +160,7 @@ for name, mise_env, host_name, want_place in cases:
         "XDG_DATA_HOME": str(case_home / ".local/share"),
         "XDG_STATE_HOME": str(case_home / ".local/state"),
         "MISE_CONFIG_DIR": str(cfg_dir),
+        "MISE_SYSTEM_CONFIG_DIR": "/nonexistent",
         "MISE_TRUSTED_CONFIG_PATHS": str(cfg_dir),
         "MISE_AUTO_INSTALL": "0",
         "MISE_NOT_FOUND_AUTO_INSTALL": "0",
@@ -194,6 +195,8 @@ for name, mise_env, host_name, want_place in cases:
 cship_bin = os.environ.get("AGY_CSHIP_BIN", "").strip()
 if not cship_bin:
     cand = Path.home() / ".local/bin/cship"
+    if cand.is_symlink() and not (cand.is_file() and os.access(cand, os.X_OK)):
+        raise SystemExit(f"FAIL agy-statusline-cpu-budget: dangling or non-executable symlink {cand}")
     if cand.is_file() and os.access(cand, os.X_OK):
         cship_bin = str(cand)
 if not cship_bin:
@@ -202,6 +205,8 @@ if not cship_bin:
         cship_bin = p.stdout.strip()
 
 if not cship_bin:
+    if os.environ.get("CI"):
+        raise SystemExit("FAIL agy-statusline-cpu-budget: cship binary missing in CI after mise install --locked")
     print(f"agy-statusline-cpu-budget: verified settings, retirement, and Tera rendering across {len(cases)} target(s); cship binary not installed yet (skipping live CPU benchmark)")
     sys.exit(0)
 
@@ -219,8 +224,8 @@ payload = json.dumps({
     "agent_state": "working",
     "context_window": {"context_window_size": 1048576, "used_percentage": 91, "current_usage": {"input_tokens": 460000}},
     "quota": {
-        "gemini-5h": {"remaining_fraction": 0.65, "reset_in_seconds": 7200},
-        "gemini-weekly": {"remaining_fraction": 0.08, "reset_in_seconds": 86400},
+        "gemini-5h": {"remaining_fraction": 0.65, "reset_time": "2026-12-28T00:59:07Z", "reset_in_seconds": 7200},
+        "gemini-weekly": {"remaining_fraction": 0.08, "reset_time": "2027-01-03T06:08:12Z", "reset_in_seconds": 86400},
     },
 })
 

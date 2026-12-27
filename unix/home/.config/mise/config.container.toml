@@ -91,6 +91,7 @@ shims.exclude = [
   "clang-format",
   "clang-tidy",
   "clangd",
+  "cship",
   "gh",
   "lldb",
   "lldb-dap",
