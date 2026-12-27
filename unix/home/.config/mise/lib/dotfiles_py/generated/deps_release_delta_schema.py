@@ -115,9 +115,12 @@ class ReleaseDeltaEntry(BaseModel):
     keyword_hits: list[KeywordHit]
     notes: StrictStr
     """
-    Release body, truncated to the notes limit.
+    Full upstream release body, or an empty string when the release published no body.
     """
     notes_truncated: StrictBool
+    """
+    Compatibility flag retained for legacy responses; always false when the full release body is supplied.
+    """
 
 
 class ReleaseDeltaStatus(StrEnum):
