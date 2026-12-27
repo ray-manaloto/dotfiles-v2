@@ -6,6 +6,7 @@ import base64
 import datetime
 import difflib
 import hashlib
+import http.client
 import io
 import json
 import math
@@ -66,7 +67,13 @@ QUOTA_HINTS = (
 )
 RACE_HINTS = ("stale info", "non-fast-forward", "fetch first", "cannot lock ref")
 BUSY_STATUSES = ("queued", "in_progress", "waiting", "pending", "requested")
-NET_ERRS = (RuntimeError, urllib.error.URLError, TimeoutError, OSError)
+NET_ERRS = (
+    RuntimeError,
+    urllib.error.URLError,
+    http.client.HTTPException,
+    TimeoutError,
+    OSError,
+)
 STRIP_ENV = frozenset(
     (
         "GITHUB_OUTPUT",

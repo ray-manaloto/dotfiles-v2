@@ -32,7 +32,7 @@ defaults:
 jobs:
   review:
     name: Advisory AI review
-    if: ${{ inputs.mode == 'review' && github.event.repository.private == false }}
+    if: ${{ inputs.mode == 'review' && github.event.repository.private == false && github.event.repository.visibility == 'public' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     environment: ${{ inputs.review_environment }}
@@ -78,7 +78,7 @@ jobs:
 
   fix-gate:
     name: Gate fixer and reserve attempt
-    if: ${{ inputs.mode == 'fix' && github.event.repository.private == false }}
+    if: ${{ inputs.mode == 'fix' && github.event.repository.private == false && github.event.repository.visibility == 'public' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     concurrency:
