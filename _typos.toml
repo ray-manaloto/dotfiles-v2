@@ -2,7 +2,12 @@
 
 # The owner's verbatim quotes in docs/decisions/ keep their original spelling.
 [default]
-extend-ignore-re = ["dont fully copy it, i want to control how implemen tit"]
+extend-ignore-re = [
+  "dont fully copy it, i want to control how implemen tit",
+  "we aleady have a PAT",
+  # Abbreviated commit shas and session ids in the imported decision records.
+  "\\b[0-9a-f]{7,40}\\b",
+]
 
 [default.extend-words]
 dilligence = "dilligence"

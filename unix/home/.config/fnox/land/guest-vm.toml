@@ -34,6 +34,7 @@ paths = [
   "/repos/ray-manaloto/renovate-config",
   "/repos/ray-manaloto/runner-proof-private",
   "/repos/ray-manaloto/runner-proof-scratch",
+  "/repos/ray-manaloto/shared-memory-utils",
   "/repos/ray-manaloto/shipkit",
   "/repos/ray-manaloto/skills",
   "/repos/ray-manaloto/toolchains",

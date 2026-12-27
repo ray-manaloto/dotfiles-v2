@@ -238,6 +238,11 @@ run_phase2_bootstrap() {
 			--config-dir unix/home/.config/mise \
 			--only dotfiles,tools,task \
 			--force-dotfiles --yes
+		# Seed agy login, onboarding cache and move aside stale unified files now, not only on a login shell.
+		if [ -r "${HOME}/.config/agent-secrets/env.sh" ]; then
+			(set +eu +o pipefail; . "${HOME}/.config/agent-secrets/env.sh") ||
+				echo "container:up: WARN could not apply ~/.config/agent-secrets/env.sh" >&2
+		fi
 		mise -E container,linux -C "${HOME}" run host:prune-codex-otel --apply
 		# Trust /workspace and the managed config dir once, for agy, Codex and Claude Code, so a fresh
 		# container never prompts (container:sync does the same).
@@ -946,7 +951,7 @@ up_pc() {
 	local apt_mirror_image
 	guest_run_flags pc "${ts_hostname}" || return 1
 	if [[ -n ${project_repo} ]]; then
-		project_args=(--label "io.dotfiles-v2.project=${project_repo}" -e DOTFILES_AGY_GUEST_LOGIN=1)
+		project_args=(--label "io.dotfiles-v2.project=${project_repo}")
 		local spec suffix destination
 		for spec in workspace:/workspace project:/project build:/build board:/home/dev/.config/board \
 			claude:/home/dev/.claude codex:/home/dev/.codex opencode:/home/dev/.local/share/opencode \

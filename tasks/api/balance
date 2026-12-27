@@ -12,7 +12,7 @@
 set -euo pipefail
 
 want_json="${usage_json:-false}"
-console="https://platform.claude.com/settings/organization"
+console="https://platform.claude.com/settings/billing"
 
 # Failures print {"ok": false, "error": ...} under --json so a consumer can tell "no data" from "zero".
 fail() {
@@ -54,7 +54,7 @@ const r = await fetch(`/api/organizations/${ids[0]}/prepaid/credits`, { credenti
 if (!r.ok) return { ok: false, error: `prepaid/credits returned HTTP ${r.status}` };
 const j = await r.json();
 const num = v => typeof v === "number" && Number.isFinite(v);
-if (!num(j.amount) || !num(j.amount_without_scoped_credits) || !Array.isArray(j.promo_tranches)) return { ok: false, error: "prepaid/credits response shape changed" };
+if (!num(j.amount) || !num(j.amount_without_scoped_credits) || !Array.isArray(j.promo_tranches) || !("auto_reload_settings" in j)) return { ok: false, error: "prepaid/credits response shape changed" };
 const now = Date.now();
 let left_cents = 0;
 const promo = [];

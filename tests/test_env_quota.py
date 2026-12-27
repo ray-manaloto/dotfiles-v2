@@ -72,9 +72,13 @@ def credit_row(tmp_path, monkeypatch, pool: str, content: str | None, cap=30.0):
     return {row.provider.value: row for row in credits.read_credits(NOW)}[pool]
 
 
+def oai_grant(usd: float, expires: str | None, received="2030-12-10", available=True):
+    return {"received_at": received, "available": available, "remaining_usd": usd, "expires_at": expires}  # fmt: skip
+
+
 def openai_file(**changes) -> str:
     reading = {
-        "ok": True, "total_usd": 12.34, "next_expiry_usd": 2.5, "next_expiry_at": "2031-01-09",
+        "ok": True, "total_usd": 12.34, "auto_reload": False, "grants": [oai_grant(12.34, "2031-01-09")],
         "read_at": "2031-01-05T10:00:00.123Z",
     }  # fmt: skip
     return json.dumps({"reading": reading | changes})
@@ -84,17 +88,24 @@ def test_a_credit_is_the_smaller_of_what_is_left_and_our_limit(tmp_path, monkeyp
     row = partial(credit_row, tmp_path, monkeypatch, "openai")
     got = row(openai_file())
     assert (got.usable_usd, got.left_usd, got.cap_left_usd) == (12.34, 12.34, 30.0)
-    assert (got.next_expiry_usd, got.next_expiry_at) == (2.5, "2031-01-09")
+    assert (got.next_expiry_usd, got.next_expiry_at) == (12.34, "2031-01-09")
     assert (got.age_seconds, got.reason) == (7199, None)
     assert row(openai_file(), cap=5.0).usable_usd == 5
     unread = row(openai_file(), cap=None)
     assert (unread.usable_usd, unread.cap_left_usd, unread.left_usd) == (None, None, 12.34)  # fmt: skip
-    # Expired since the reading: that part is gone, and the page named no later one.
-    gone = row(openai_file(next_expiry_at="2031-01-05"))
-    assert (gone.usable_usd, gone.next_expiry_at) == (9.84, None)
-    zero = row(openai_file(total_usd=0.0, next_expiry_usd=None, next_expiry_at=None))
+    # Expired since the reading: that grant is gone.
+    late = oai_grant(9.84, "2031-01-20", received="2030-12-20")
+    gone = row(openai_file(grants=[oai_grant(2.5, "2031-01-05"), late]))
+    assert (gone.usable_usd, gone.next_expiry_at) == (9.84, "2031-01-20")
+    # Purchased credit lasts a year, so it is never free; neither is a grant that is not available.
+    bought = oai_grant(9, "2031-01-20", received="2030-01-10")
+    used = oai_grant(9, None, available=False)
+    paid = row(openai_file(grants=[oai_grant(3, "2031-01-09"), bought, used]))
+    assert (paid.usable_usd, paid.left_usd) == (3, 3)
+    assert row(openai_file(grants=[bought])).usable_usd == 0
+    zero = row(openai_file(total_usd=0.0, grants=[]))
     assert (zero.usable_usd, zero.reason) == (0, None)
-    assert "$5.00 usable, $12.34 left, our monthly limit leaves $5.00, $2.50 expires 2031-01-09, read 1h ago" in (
+    assert "$5.00 usable, $12.34 free credit left, our monthly limit leaves $5.00, $12.34 expires 2031-01-09, read 1h ago" in (
         credits.describe_credit(row(openai_file(), cap=5.0))
     )  # fmt: skip
 
@@ -112,14 +123,16 @@ def test_a_used_up_limit_leaves_nothing_whatever_the_credit(tmp_path, monkeypatc
 def test_claude_credit_counts_each_grant_until_it_expires(tmp_path, monkeypatch):
     def grant(usd: float, day: int, expired=False) -> dict:
         at = f"2031-01-{day:02d}T00:00:00Z"
-        return {"remaining_usd": usd, "expires_at": at, "expired": expired}
+        program = "subscription_api_credit"
+        return {"remaining_usd": usd, "expires_at": at, "expired": expired, "program": program}  # fmt: skip
 
     promo = [grant(8, 20), grant(4, 5), grant(3, 9), grant(0, 6), grant(1, 2, True)]
-    reading = {"read_at": "2031-01-04T10:00:00Z", "total_usd": 17, "promo": promo}
+    promo.append(grant(2, 9) | {"program": "something_else"})
+    reading = {"read_at": "2031-01-04T10:00:00Z", "total_usd": 17, "promo": promo, "auto_reload": False}  # fmt: skip
     got = credit_row(
         tmp_path, monkeypatch, "anthropic", json.dumps({"reading": reading})
     )
-    assert (got.left_usd, got.next_expiry_usd) == (13, 3)
+    assert (got.left_usd, got.next_expiry_usd) == (11, 3)
     assert got.next_expiry_at == "2031-01-09T00:00:00Z"
 
 
@@ -137,7 +150,11 @@ def test_claude_credit_counts_each_grant_until_it_expires(tmp_path, monkeypatch)
         openai_file(read_at="soon"),
         openai_file(read_at="2031-01-03T11:00:00Z"),  # 49 hours old
         openai_file(read_at="2031-02-05T10:00:00Z"),  # from the future
-        openai_file(next_expiry_at="soon"),
+        openai_file(grants=None),
+        openai_file(grants=[oai_grant(3, "soon")]),
+        openai_file(grants=[oai_grant(3, "2031-01-09", received="soon")]),
+        openai_file(auto_reload=True),
+        openai_file(auto_reload=None),
         openai_file().replace("12.34", "NaN"),
     ],
 )
