@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+#MISE description="Run one coding agent (Claude Code or OpenCode) in a linked worktree, within the free API credit of a plan (D336)"
+#USAGE flag "--pool <pool>" required=#true help="anthropic runs claude -p, openai runs OpenCode (public repositories only)" {
+#USAGE   choices "anthropic" "openai"
+#USAGE }
+#USAGE flag "--worktree <path>" required=#true help="Root of a clean, linked git worktree; the agent can write only there"
+#USAGE flag "--prompt-file <path>" required=#true help="Task for the agent (sent over stdin, never argv)"
+#USAGE flag "--model <model>" help="anthropic: sonnet (default), opus or haiku; openai: a model id (default gpt-6.2-sol)"
+#USAGE flag "--effort <level>" default="medium" help="Claude only: low, medium, high, or xhigh" {
+#USAGE   choices "low" "medium" "high" "xhigh"
+#USAGE }
+#USAGE flag "--max-budget-usd <usd>" default="2.0" help="Most the run may cost; reserved first, at most 25"
+#USAGE flag "--timeout-sec <s>" default="1800" help="Wall-clock limit"
+#USAGE flag "--dry-run" help="Check the inputs without a credential, a reservation or a request"
+#USAGE flag "--json" help="Emit schema-validated ApiAgentResponse JSON"
+set -euo pipefail
+# shellcheck source=unix/home/.config/mise/lib/api_ledger/task-env.sh
+. "$(cd "$(dirname "$0")/../.." && pwd -P)/unix/home/.config/mise/lib/api_ledger/task-env.sh"
+
+# mise runs file tasks from the config root; resolve caller-relative paths against the caller's cwd.
+caller_cwd="${MISE_ORIGINAL_CWD:-${PWD}}"
+abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "${caller_cwd}" "$1" ;; esac; }
+budget="${usage_max_budget_usd:-2.0}"
+cmd=("${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from api_runner.agent import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}")
+cmd+=(--pool "${usage_pool:?}" --worktree "$(abspath "${usage_worktree:?}")" --prompt-file "$(abspath "${usage_prompt_file:?}")")
+cmd+=(--effort "${usage_effort:-medium}" --max-budget-usd "${budget}" --timeout-sec "${usage_timeout_sec:-1800}")
+[[ -n ${usage_model:-} ]] && cmd+=(--model "${usage_model}")
+[[ ${usage_json:-false} == "true" ]] && cmd+=(--json)
+
+if [[ ${usage_dry_run:-false} == "true" ]]; then
+	exec "${cmd[@]}" --dry-run
+fi
+# Check every input offline first, so a mistake never reserves (and charges) a budget.
+checked="$("${cmd[@]}" --dry-run)" || {
+	code=$?
+	printf '%s\n' "${checked}"
+	exit "${code}"
+}
+
+[[ ${usage_pool} != openai ]] || require_public_repo "$(abspath "${usage_worktree}")"
+
+# The runner starts the agent behind the strict proxy of fnox/api-credit.toml or fnox/api-coding.toml, in a sandbox.
+exec "${ledger_cli[@]}" run --pool "${usage_pool}" --budget-usd "${budget}" --caps "${caps_file}" --label api:agent -- "${cmd[@]}"

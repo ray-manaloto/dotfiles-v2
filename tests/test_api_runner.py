@@ -421,3 +421,12 @@ def test_cli_json_reports_rejected_numeric_option(
     resp = ApiRunnerResponse.model_validate_json(capsys.readouterr().out.strip())
     assert [e.code for e in resp.errors] == [ApiRunnerErrorCode.ERR_INVALID_INPUT]
     assert resp.argv == []
+
+
+def test_a_rejected_key_has_its_own_error() -> None:
+    event = {"type": "result", "subtype": "success", "is_error": True, "result": "Invalid API key · Fix external API key"}  # fmt: skip
+    error = runner.parse_result(event)[2]
+    assert error is not None and error.code == ApiRunnerErrorCode.ERR_KEY_REJECTED
+    # An answer that only talks about keys is not an error.
+    talk = event | {"is_error": False, "stop_reason": "end_turn"}
+    assert runner.parse_result(talk)[2] is None

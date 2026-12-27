@@ -2,7 +2,8 @@
 # Claude Console API-credit runner overlay (issue #3); invoke via `mise run api:review` or:
 # `fnox --non-interactive -c ~/.config/fnox/api-credit.toml -P api-credit --no-defaults proxy run -- <cmd>`
 # Strict egress: the child can reach only api.anthropic.com, and only there does the proxy swap
-# the placeholder for the real key. Set the Console spend limit to the remaining credit balance.
+# the placeholder for the real key. `paths` keeps message batches, which no run's budget covers, out of reach.
+# Set the Console spend limit to the remaining credit balance.
 
 # The host config comes first so its providers (Keychain, age, or pc's Doppler login) win over shared.toml.
 import = ["./config.toml", "./shared.toml"]
@@ -10,5 +11,5 @@ import = ["./config.toml", "./shared.toml"]
 [proxy]
 egress = "strict"
 rules = [
-  { secret = "ANTHROPIC_API_KEY", domain = "api.anthropic.com", header = "x-api-key", placeholder = "fnox-placeholder-anthropic-runner" },
+  { secret = "ANTHROPIC_API_KEY", domain = "api.anthropic.com", methods = ["POST"], paths = ["/v1/messages"], header = "x-api-key", placeholder = "fnox-placeholder-anthropic-runner" },
 ]
