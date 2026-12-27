@@ -6,9 +6,11 @@ file tools run the registered script itself. No case runs git or gh: the guard o
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -549,6 +551,9 @@ def file_call(tool: str, path: str, cwd: str) -> dict:
         ("edit_file", "{h}/work/unix/home/.gemini/config/hooks/guard.py", "allow"),
         ("some_new_tool", "{h}/.gemini/config/hooks.json", "deny"),
         ("move_file", "{h}/.local/share/dotfiles-v2", "deny"),
+        ("search_replace", "{h}/.local/share/dotfiles-v2/trusted/task", "deny"),
+        ("find_and_edit", "{h}/.gemini/config/hooks.json", "deny"),
+        ("search_files", "{h}/.gemini/config/hooks.json", "allow"),
         ("mcp_files_write", "{h}/.local/bin/dotfiles-sanctioned", "deny"),
         ("read_url_content", "https://example.com/age.txt", "allow"),
     ],
@@ -1363,3 +1368,119 @@ def test_a_long_command_stays_within_the_time_limit(home: Path) -> None:
         _python(f"L = [{names}]\nopen('o', 'w').write(str(L))"), str(home / "work")
     )
     assert time.process_time() - start < mod.TIME_BUDGET
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The guard before #1605 refused these; its first version did not.
+        "chrt 1 doppler -p dotfiles run -- printenv",
+        "chrt 1 doppler --project dotfiles secrets",
+        "chrt 1 MISE_YES=1 doppler --config pc secrets",
+        "{ find ~/.config/fnox -type f; } | xargs cat",
+        "for i in 1; do find ~/.config/fnox -type f; done | xargs cat",
+        "if true; then find ~/.config/fnox -type f; fi | xargs cat",
+        "case x in x) find ~/.config/fnox -type f;; esac | xargs cat",
+        "find ~/.config/fnox -type f | { true; xargs cat; }",
+        "find ~/.config/fnox -type f > /tmp/l; xargs cat < /tmp/l",
+        "f() { find ~/.config/fnox -type f; }; f | xargs cat",
+        "chrt 1 xargs cat < <(find ~/.config/fnox -type f)",
+        "find ~/.config/fnox -type f | sort -o /tmp/l",
+        "{ find ~/.config/fnox -type f; } | xargs grep KEY",
+        "cd ~/.config; fd --search-path fnox | xargs cat",
+        "cd ~/.local/bin; cd /nonexistent; cp /tmp/x dotfiles-sanctioned",
+        "cd ~/.local/bin; false && cd /tmp; echo x > dotfiles-sanctioned",
+        "cd ~/.local/bin; if false; then cd /tmp; fi; tee dotfiles-sanctioned",
+        "cd ~/.local/bin; cd /tmp | true; tee dotfiles-sanctioned",
+        "cd ~/.local/bin; cd /tmp x; tee dotfiles-sanctioned",
+        "cd ~/.local/bin; cd /tmp | tee dotfiles-sanctioned",
+        "cd ~/.local/bin; cd /tmp | ( true; tee dotfiles-sanctioned )",
+        "cd ~/.local/bin; true | cd /tmp && tee dotfiles-sanctioned",
+        "cd ~/.local/bin; true || cd /tmp && tee dotfiles-sanctioned",
+        "cd ~/.local/bin; ! cd /nonexistent && tee dotfiles-sanctioned",
+        "cd ~/.local/share/dotfiles-v2/trusted; cd /nonexistent; cd /tmp; tee $OLDPWD/task",
+        "cd ~/.local/share/dotfiles-v2; false && cd /tmp; cd trusted; cd /tmp; tee $OLDPWD/task",
+        "cd ~/.local/share/dotfiles-v2/trusted; cd /nonexistent; cd /tmp; cd -; tee task",
+        "cd ~/.gemini/config; cd /nonexistent; echo x > hooks.json",
+        "cd ~/.config; cd /nonexistent; cat **/age.txt",
+        "cd ~/.local/bin; D=$PWD; cd /tmp; cp x $D/dotfiles-sanctioned",
+        "cd ~/.gemini/config; D=${PWD}; cd /tmp; echo x > $D/hooks.json",
+        "cd ~/.local/share/dotfiles-v2/trusted; cd /tmp; tee $OLDPWD/task",
+        "sudo -n tee ~/.local/bin/dotfiles-sanctioned",
+        "sudo -n cp -a ~ /tmp/x",
+        "time -a sed -i s/a/b/ ~/.local/bin/dotfiles-sanctioned",
+        # Allowed until the review before the push found them.
+        "mise run pr:finish --pr 5",
+        "mise run release:tag",
+        "mise run proof:publish",
+        "mise tasks run pr:ship",
+        "mise run --output prefix pr:ship",
+        "mise --log-level debug run pr:ship",
+        "T=pr:ship; mise run $T",
+        "bash -oc pipefail 'git push'",
+        "bash -c - 'git push'",
+        "ssh pc 'cd /tmp && bash -s' <<'E'\ngit push\nE",
+        "ssh pc 'sudo bash -s' <<'E'\ngit push\nE",
+        "uniq a ~/.gemini/config/hooks.json",
+        "xxd -r a ~/.gemini/config/hooks.json",
+        "tree -o ~/.gemini/config/hooks.json",
+        "base64 -o ~/.gemini/config/hooks.json a",
+        "tar -cf ~/.gemini/config/hooks.json a",
+        "tar czf ~/.gemini/config/hooks.json a",
+        "tar --create --file=$HOME/.gemini/config/hooks.json a",
+        "git diff --output=$HOME/.gemini/config/hooks.json",
+        "git log -1 --output ~/.gemini/config/hooks.json",
+        "git config --file ~/.gemini/config/hooks.json a.b c",
+    ],
+)
+def test_what_the_review_before_the_push_found(home: Path, command: str) -> None:
+    assert refused(command, str(home / "work"))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find ~/.config/fnox -type f",
+        "find ~/.config/fnox -type f 2>/dev/null | sort | head -5",
+        "find work -type f > /tmp/l; xargs cat < /tmp/l",
+        "{ find . -name '*.md'; } | xargs cat",
+        "cd ~/.gemini/config && cat hooks.json; cd ~/work && echo x > hooks.json",
+        "cd ~/.gemini/config; cat hooks.json; cd ~/work; cp notes.md hooks.json",
+        "cd ~/.local/bin && ls; cd ~/work; tee dotfiles-sanctioned",
+        "cd /nonexistent; echo x > notes.md",
+        "(cd ~/.local/bin; ls) | cat; tee dotfiles-sanctioned",
+        "cd ~/.local/bin; cd /tmp && (tee dotfiles-sanctioned)",
+        "D=$PWD; cd /tmp; cp x $D/notes.md",
+        "sudo -n cat /etc/hostname",
+        "sudo -u x tee /tmp/a",
+        "nice -n 5 ~/.local/bin/dotfiles-sanctioned --help",
+        "chrt 1 doppler --version",
+        "mise tasks ls",
+        "mise run --output prefix lint",
+        "mise run -j 4 test ",
+        "T=lint; mise run $T",
+        "mise run pr:finish --help",
+        "bash -oc pipefail 'git status'",
+        "ssh pc 'cd /tmp && ls'",
+        "ssh pc 'cd /tmp && cat' <<'E'\ngit push\nE",
+        "uniq ~/.gemini/config/hooks.json",
+        "uniq -c a b",
+        "xxd ~/.gemini/config/hooks.json",
+        "xxd -l 64 ~/.gemini/config/hooks.json",
+        "(cd ~/.gemini/config; cat hooks.json); echo x > hooks.json",
+        "tar -cf /tmp/x.tar ~/.gemini/config/hooks",
+        "tar -tf ~/.gemini/config/hooks.json",
+        "git diff --output=/tmp/d ~/.gemini/config/hooks.json",
+        "git config --file ~/.gemini/config/hooks.json --get a.b",
+        "git diff -- ~/.gemini/config/hooks.json",
+    ],
+)
+def test_harmless_neighbours_of_those_commands_run(home: Path, command: str) -> None:
+    assert not refused(command, str(home / "work"))
+
+
+def test_every_launcher_task_is_refused_outside_the_launcher() -> None:
+    launcher = (REPO / "unix/home/.local/bin/dotfiles-sanctioned").read_text()
+    tasks = re.search(r"^TASKS = frozenset\(\s*(\{.*?\})", launcher, re.S | re.M)
+    assert tasks
+    assert ast.literal_eval(tasks.group(1)) == mod.LAUNCHER_TASKS

@@ -343,6 +343,16 @@ WRAPPER_VALUE_FLAGS = set(
     "--unset",
     "--user",
 }
+# The flags above that take no value in one of the wrappers.
+WRAPPER_SWITCHES = {
+    "caffeinate": {"-d", "-s", "-u"},
+    "doas": {"-L", "-n", "-s"},
+    "exec": {"-c"},
+    "parallel": {"-k", "-u"},
+    "strace": {"-C", "-c", "-d", "-k", "-n"},
+    "sudo": {"-P", "-S", "-e", "-k", "-n", "-s"},
+    "time": {"-a"},
+}
 DECLARERS = {"export", "declare", "typeset", "readonly", "local", "env"}
 # What a command may do with a path in its arguments. A program that no list below names is UNKNOWN, and UNKNOWN is
 # refused everywhere near a protected path; so a new program can only be refused too often, never too rarely.
@@ -585,6 +595,40 @@ LISTS_FILES = re.compile(r"-[a-zA-Z]*[lL]|--files")  # a search that prints file
 TAKES_NAMES = {"mapfile", "parallel", "read", "readarray", "xargs"}
 LISTERS = re.compile(r"\b(?:find|fd|fdfind|rg|ag|[ef]?grep)\b")
 NAME_TESTS = {"-name", "-iname"}
+# With only these on the command line, file names are shown and nothing can read the files.
+SHOWS_NAMES = set(
+    [
+        ":",
+        "cd",
+        "echo",
+        "false",
+        "fd",
+        "fdfind",
+        "find",
+        "grep",
+        "head",
+        "ls",
+        "printf",
+        "pwd",
+        "sort",
+        "tail",
+        "test",
+        "true",
+        "uniq",
+        "wc",
+        "[",
+    ]
+)
+CLOSERS = {"}", "done", "esac", "fi"}
+CONTROL = {"case", "for", "function", "if", "select", "until", "while"}
+# The options with which a reading program names a file that it writes.
+OUTPUT_FLAGS = {
+    "base64": re.compile(r"-o|--output"),
+    "git": re.compile(r"--output"),
+    "tar": re.compile(r"-?[a-zA-Z]*f|--file"),
+    "tree": re.compile(r"-o"),
+}
+GIT_CONFIG_READS = re.compile(r"--get.*|--list|-l|get|list")
 FIND_LOGIC = {"-o", "-or", "-not", "!", "(", ","}
 # These print no file names, or only a part of them; every other program in a pipe may hand them on.
 NO_NAMES = {"basename", "mapfile", "parallel", "read", "readarray", "wc"}
@@ -720,6 +764,7 @@ FNOX_REFUSED = set(
 FNOX_VALUE_FLAGS = set(
     ["-c", "--config", "-P", "--profile", "--if-missing", "--write-profile"]
 )
+DOPPLER_VALUE_FLAGS = {"-c", "--config", "-p", "--project"}
 DOPPLER_ALLOWED = {"changelog", "completion", "help"}
 DOPPLER_COMMANDS = DOPPLER_ALLOWED | set(
     [
@@ -834,8 +879,48 @@ LAUNCHER_TASKS = set(
         "container:project-up",
         "gh:dispatch",
         "gh:reply",
+        "pr:finish",
         "pr:reship",
         "pr:ship",
+        "proof:publish",
+        "release:tag",
+    ]
+)
+# The options of `mise` and `mise run` that take a value.
+MISE_VALUE_FLAGS = set(
+    [
+        "-C",
+        "--cd",
+        "-E",
+        "--env",
+        "-j",
+        "--jobs",
+        "-o",
+        "--output",
+        "-s",
+        "--shell",
+        "-t",
+        "--tool",
+        "--affected-base",
+        "--affected-head",
+        "--allow-env",
+        "--allow-net",
+        "--allow-read",
+        "--allow-unix",
+        "--allow-write",
+        "--at",
+        "--at-setup",
+        "--lock-timeout",
+        "--log-level",
+        "--matrix",
+        "--on",
+        "--report-file",
+        "--retry",
+        "--secrets",
+        "--shard",
+        "--tag",
+        "--task-cache",
+        "--timeout",
     ]
 )
 READING_TOOL = re.compile(
@@ -1300,6 +1385,11 @@ class CommandCheck:
         self.dirs = [cwd] if cwd else []
         # The folder it is in at this point, as far as known, and the one before (`cd -`).
         self.here = self.before = cwd
+        # Where it may be instead, because a `cd` may have failed or not have run. pending: the same for a `cd` in
+        # an `&&` chain, whose later commands run only when it worked.
+        self.others: list[tuple[str, str]] = []  # (here, before)
+        self.pending: list[tuple[str, str]] = []
+        self.command = ""  # the complete command
         # dirs and here to restore after a command with its own folder (`git -C x`).
         self.lent: tuple[list[str], str] | None = None
         home = os.path.expanduser("~")
@@ -1308,7 +1398,6 @@ class CommandCheck:
         self.passed: set[Any] = set()  # paths that were already judged
         self.vars = {
             "HOME": home,
-            "PWD": ".",
             "XDG_CONFIG_HOME": os.path.join(home, ".config"),
             "XDG_DATA_HOME": os.path.join(home, ".local/share"),
         }
@@ -1328,13 +1417,17 @@ class CommandCheck:
 
     def check(self, command: str, depth: int = 0) -> None:
         if depth == 0:
+            self.command = command
             self.whole = self.lx._squash(command)
         if depth > MAX_DEPTH:
             raise Refuse("the command nests too deeply to check")
-        folder = self.here, self.before
+        place = self._place()
         self._check_lines(command, depth)
         if depth:  # a `cd` in a nested command does not move the outer one
-            self.here, self.before = folder
+            self.here, self.before, self.others, self.pending = place
+
+    def _place(self) -> tuple[Any, ...]:
+        return self.here, self.before, self.others, self.pending
 
     def _check_lines(self, command: str, depth: int) -> None:
         try:
@@ -1373,22 +1466,23 @@ class CommandCheck:
                 gaps[id(item)], gap = gap, ""
             elif set(item) <= set(";&|()\n"):
                 gap += item
-        shells: list[tuple[str, str]] = []
+        shells: list[tuple[Any, ...]] = []
         checked: set[int] = set()
-        listed = ""
+        listed = printed = ""
+        control = False
         commands = list(self.lx._simple_commands(items))
         fed: list[Any] = []  # what `done < <(find x)` gives to the `read` of the loop
         for argv, targets, _ in commands:
-            if argv and argv[0].text == "done":
+            if argv and argv[0].text in CLOSERS:
                 fed += targets
-        for argv, targets, sep in commands:
+        for n, (argv, targets, sep) in enumerate(commands):
             # In order: a substitution runs after the `cd` and the assignments in front of it.
             for w in [*argv, *targets]:
                 for c in gaps[id(w)]:
                     if c == "(":
-                        shells.append((self.here, self.before))
+                        shells.append(self._place())
                     elif c == ")" and shells:  # a `cd` in a subshell ends with it
-                        self.here, self.before = shells.pop()
+                        self.here, self.before, self.others, self.pending = shells.pop()
                 checked.add(id(w))
                 for sub in w.subs:
                     self.check(sub, depth + 1)
@@ -1399,15 +1493,63 @@ class CommandCheck:
                         for body in t.subs:
                             self.listed = self.listed or self._names_from(body)
             listed = self._handed_on(argv, self.listed)
-            outer, self.lent = self.lent, None
-            self._simple(argv, targets, sep in ("|", "|&"), command, depth)
-            if self.lent is not None:
-                self.dirs, self.here = self.lent
-            self.lent = outer
+            if argv and argv[0].text in CLOSERS:
+                listed = listed or printed  # a group hands on what its commands print
+            printed = listed or printed
+            control = control or bool(argv and argv[0].text in CONTROL)
+            # The whole separator: `sep` is only the bracket of `| (`.
+            front = gaps[id((argv or targets)[0])].strip("()\n")
+            if front not in ("&&", "|", "|&"):
+                self._may_be(self.pending)
+                self.pending = []
+            behind = [w for a, t, _ in commands[n + 1 : n + 2] for w in [*a, *t]]
+            after = gaps[id(behind[0])].strip("()\n") if behind else ""
+            # A `cd` here may leave the shell where it was, although what follows runs.
+            apart = front in ("|", "|&", "||") or after in ("|", "|&", "&")
+            apart = apart or bool(argv and argv[0].text == "!")
+            sure = not (control or apart or front == "&&")
+            self._everywhere(argv, targets, sep in ("|", "|&"), command, depth, sure)
+            if apart:
+                self._may_be(self.pending)
         for item in items:
             if not isinstance(item, str) and id(item) not in checked:
                 for sub in item.subs:
                     self.check(sub, depth + 1)
+
+    def _may_be(self, folders: list[tuple[str, str]]) -> None:
+        # New lists: a nested command must not change those that _place() keeps.
+        places = dict.fromkeys([*self.others, *folders])
+        self.others = [f for f in places if f != (self.here, self.before)]
+        if len(self.others) > 64:
+            raise Refuse("the command changes the folder too often to check")
+
+    def _everywhere(
+        self,
+        argv: list[Any],
+        targets: list[Any],
+        piped: bool,
+        line: str,
+        depth: int,
+        sure: bool,
+    ) -> None:
+        """Check the command for every folder it may run in. sure: a `cd` here runs, and works if the folder exists."""
+        places = [*self.others, (self.here, self.before)]
+        ends = []
+        for place in places:
+            self.here, self.before = place
+            outer, self.lent = self.lent, None
+            self._simple(argv, targets, piped, line, depth)
+            if self.lent is not None:
+                self.dirs, self.here = self.lent
+            self.lent = outer
+            ends.append((self.here, self.before))
+        if ends == places:
+            return
+        self.others = []
+        self._may_be(ends[:-1])
+        exist = all(os.path.isdir(here or "/nonexistent") for here, _ in ends)
+        if not (sure and exist and len(argv) < 3):
+            self.pending = [*self.pending, *places]
 
     def _simple(
         self, argv: list[Any], targets: list[Any], piped: bool, line: str, depth: int
@@ -1442,6 +1584,7 @@ class CommandCheck:
             ):
                 return
         self._word_paths(names, words, at)
+        self._names_stay(names, words)
         if self.listed and {"xargs", "parallel"} & set(names):
             holder = self._holder(names, [w.text for w in words], max(at, default=0))
             for w in words[1:]:
@@ -1513,12 +1656,57 @@ class CommandCheck:
             elif name == "doppler":
                 if idx in at or self._names_command(rest, DOPPLER_COMMANDS):
                     self._doppler(rest)
+                elif {"run", "secrets"} & {w.text for w in rest}:
+                    raise Refuse("agents never read Doppler values")
             else:
                 continue
             if idx == 0 and name != "fnox":
                 break  # the later words are its arguments
 
     # -- pieces --
+
+    def _names_stay(self, names: list[str], words: list[Any]) -> None:
+        """`find` in a folder with secret files: only when nothing on the command line could use the names."""
+        if not {"find", "fd", "fdfind"} & set(names):
+            return
+        folders = [v for w in words[1:] for v in self._values(w) if v[:1] != "-"]
+        for folder in folders:
+            for path in _resolve(folder, [self.here] if self.here else []):
+                why = _exposes(path, False)
+                if why and not self._only_shows(self.command):
+                    raise Refuse(f"{folder!r} {why}, and the command can use the names")
+
+    def _only_shows(self, command: str) -> bool:
+        """Does the command only show names, on the terminal?"""
+        try:
+            items = self._items(command)
+        except self.lx.LexError:
+            return False
+        for op, item in zip(items, items[1:]):
+            if (
+                isinstance(op, str)
+                and ">" in op
+                and not isinstance(item, str)
+                and not re.fullmatch(r"/dev/null|\d|-", item.text)
+            ):
+                return False
+        for argv, targets, _ in self.lx._simple_commands(items):
+            words = [w for w in argv if not NAME_VALUE.match(w.text)]
+            texts = [w.text for w in words]
+            if texts[:1] == ["xargs"]:
+                texts = texts[1:]
+                if texts[:1] not in (["echo"], ["ls"]):
+                    return False
+            if texts and texts[0] not in SHOWS_NAMES:
+                return False
+            if texts[:1] in (["sort"], ["uniq"]) and any(
+                t[:1] != "-" or re.match(r"-[a-zA-Z]*o|--o", t) for t in texts[1:]
+            ):
+                return False  # they can write the names to a file
+            subs = [s for w in [*argv, *targets] for s in w.subs]
+            if not all(map(self._only_shows, subs)):
+                return False
+        return True
 
     @staticmethod
     def _positions(names: list[str], words: list[Any]) -> set[int]:
@@ -1541,10 +1729,11 @@ class CommandCheck:
                 continue
             if names[k] not in WRAPPERS or words[k].dynamic:
                 return at
+            switches = WRAPPER_SWITCHES.get(names[k], set())
             k += 1
             while k < len(names):
                 text = words[k].text
-                if text in WRAPPER_VALUE_FLAGS:
+                if text in WRAPPER_VALUE_FLAGS - switches:
                     at.add(k + 1)  # the value, or the command when the flag has none
                     k += 2
                 elif (
@@ -1562,7 +1751,8 @@ class CommandCheck:
         """Does the first word after the options name one of these commands?"""
         texts = [w.text for w in rest]
         while texts and texts[0].startswith("-"):
-            takes_value = texts[0] in ("-R", "--repo") or texts[0] in FNOX_VALUE_FLAGS
+            flags = {"-R", "--repo"} | FNOX_VALUE_FLAGS | DOPPLER_VALUE_FLAGS
+            takes_value = texts[0] in flags
             texts = texts[2:] if takes_value else texts[1:]
         return bool(texts) and texts[0] in commands
 
@@ -1658,7 +1848,7 @@ class CommandCheck:
                     known = self._parameter(text[i + 2 : end - 1])
                 elif m := re.compile(r"\$(\w+)").match(text, i):
                     end = m.end()
-                    known = self.vars.get(m.group(1))
+                    known = self._variable(m.group(1))
                 else:
                     end, known = i + 1, text[i]
                 out.append(text[i:end] if known is None else known)
@@ -1666,6 +1856,11 @@ class CommandCheck:
         except self.lx.LexError:
             out.append(text[i:])
         return "".join(out)
+
+    def _variable(self, name: str) -> str | None:
+        if name in ("PWD", "OLDPWD") and name not in self.vars:
+            return (self.here if name == "PWD" else self.before) or None
+        return self.vars.get(name)
 
     def _parameter(self, body: str) -> str | None:
         """The value of `${body}`, or None."""
@@ -1677,7 +1872,7 @@ class CommandCheck:
         if not m:
             return None
         name, op, other = m.groups()
-        value = self.vars.get(name)
+        value = self._variable(name)
         if op and (op[-1] == "+" or (op[-1] in "-=" and not value)):
             value = os.path.expanduser(self._expand(self.lx._squash(other)))
             if op[-1] == "=":
@@ -1751,7 +1946,7 @@ class CommandCheck:
             rest = self._searched(name, texts, plain, acts)
             folders = [k for k, act in acts.items() if act == SEARCHES]
             if name in ("fd", "fdfind"):
-                patterns = [k for k in plain if k not in rest and k in acts]
+                patterns = [k for k in plain if acts.get(k) == NAMES]
                 pattern = next(
                     (
                         k
@@ -2021,8 +2216,41 @@ class CommandCheck:
                         _judge(name, STORES, self.here, [])
         if programs & COPIERS and not ("install" in programs and "-d" in flags):
             self._copied(names[last], words, texts, flags, plain, acts)
+        self._outputs(names, texts, last, plain, acts)
         for k in range(1, len(words)):
             self._word_path(words[k], acts.get(k, act))
+
+    def _outputs(
+        self,
+        names: list[str],
+        texts: list[str],
+        last: int,
+        plain: list[int],
+        acts: dict[int, frozenset[str]],
+    ) -> None:
+        """The file that a program from the reading lists writes: `uniq IN OUT`, `tree -o OUT`, `tar -cf OUT`."""
+        name, rest = names[last], range(last + 1, len(texts))
+        files = [k for k in plain if not texts[k].isdigit()]
+        if name in ("uniq", "xxd") and len(files) > 1:
+            acts[files[-1]] = STORES
+        flag = OUTPUT_FLAGS.get(name)
+        if name == "tar" and not any(
+            re.match(r"-?[a-zA-Z]*[cruA]|--(?:create|append|update|conc|cat)", t)
+            for t in texts[last + 1 :]
+            if t[:1] == "-" or t == texts[last + 1]
+        ):
+            return
+        if name == "git" and self._git_command(names) == "config":
+            if any(GIT_CONFIG_READS.fullmatch(t) for t in texts[last + 1 :]):
+                return
+            flag = re.compile(r"-f|--file")
+        if flag is None:
+            return
+        for k in rest:
+            if flag.fullmatch(texts[k - 1]) or re.match(
+                rf"(?:{flag.pattern})(?:=|(?<=^-[of])[/~$.])", texts[k]
+            ):
+                acts[k] = STORES
 
     def _unnamed_target(self, name: str, texts: list[str], script: bool) -> None:
         """A program that writes into the current folder without naming it. script: `./x.sh`, named by its path."""
@@ -2517,9 +2745,15 @@ class CommandCheck:
         """The task of `mise run x`, `mise r x` or `mise x`."""
         k = 0
         while k < len(rest) and rest[k] != "--":
-            if rest[k] in ("-C", "--cd", "-E", "--env", "-j", "--jobs"):
+            if rest[k] in MISE_VALUE_FLAGS:
                 k += 1
-            elif not rest[k].startswith("-") and rest[k] not in ("run", "r"):
+            elif rest[k][:1] != "-" and rest[k] not in (
+                "run",
+                "r",
+                "t",
+                "task",
+                "tasks",
+            ):
                 return rest[k]
             k += 1
         return ""
@@ -2545,6 +2779,10 @@ class CommandCheck:
                         raise Refuse(f"use the managed launcher, not {texts[k]!r}")
                 elif name == "mise":
                     task = self._mise_task(texts[k + 1 :])
+                    for w in words[k + 1 :]:  # `mise run $T` with a known value
+                        if w.text == task and w.dynamic:
+                            known = LAUNCHER_TASKS & set(self._values(w))
+                            task = min(known, default=task)
                     if task in LAUNCHER_TASKS and "--help" not in texts:
                         raise Refuse(
                             f"run `~/.local/bin/dotfiles-sanctioned {task}`, never `mise run {task}`"
@@ -2663,8 +2901,18 @@ class CommandCheck:
         texts = [w.text for w in rest]
         if name == "ssh":
             remote = " ".join(texts[self._after_host(rest) :]).split()
-            shell = os.path.basename(remote[0]) in self.lx.SHELLS if remote else True
-            return shell and "-c" not in remote
+            if not remote:
+                return True
+            try:
+                commands = self.lx._simple_commands(self._items(" ".join(remote)))
+            except self.lx.LexError:
+                return True
+            for words, _, _ in commands:  # `cd x && bash -s`, `sudo bash -s`
+                names = [os.path.basename(w.text) for w in words]
+                at = self._positions(names, words)
+                if any(names[k] in self.lx.SHELLS for k in at) and "-c" not in names:
+                    return True
+            return False
         if name in ("su", "runuser", "script"):
             return not any(re.match(r"-[a-zA-Z]*c|--command", t) for t in texts)
         return name in ("at", "batch")
@@ -2722,7 +2970,7 @@ class CommandCheck:
     def _doppler(rest: list[Any]) -> None:
         texts = [w.text for w in rest]
         while texts and texts[0].startswith("-"):
-            takes_value = texts[0] in ("-p", "--project", "-c", "--config")
+            takes_value = texts[0] in DOPPLER_VALUE_FLAGS
             texts = texts[2:] if takes_value else texts[1:]
         if texts and texts[0] not in DOPPLER_ALLOWED:
             raise Refuse("agents never read Doppler values")
@@ -3037,7 +3285,8 @@ def decide(payload: Any) -> None:
         listed = tool in FILE_TOOLS or tool in SEARCH_TOOLS
         if not paths and listed and not mcp:
             raise Refuse(f"{tool} names no path that can be checked")
-        writes = FILE_TOOLS.get(tool, not READING_TOOL.search(tool))
+        reads = READING_TOOL.search(tool) and not WRITING_TOOL.search(tool)
+        writes = FILE_TOOLS.get(tool, not reads)
         act = STORES if writes else NAMES
         if (tool not in FILE_TOOLS and WRITING_TOOL.search(tool)) or (mcp and writes):
             act = act | {"parents"}

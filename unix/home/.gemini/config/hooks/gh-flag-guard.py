@@ -739,7 +739,7 @@ def shell_script(rest: list[Word]) -> tuple[bool, Word | None]:
     k = 0
     while k < len(rest):
         text = rest[k].text
-        if text == "--":
+        if text in ("--", "-"):  # both end the options
             k += 1
             break
         if text.startswith("--command"):  # fish
@@ -750,7 +750,8 @@ def shell_script(rest: list[Word]) -> tuple[bool, Word | None]:
             continue
         if text[:1] in ("-", "+") and len(text) > 1:
             found = found or (text[0] == "-" and "c" in text)
-            k += 2 if text[-1] in "oO" else 1  # `-o pipefail`
+            # `-oc pipefail`: each `o` takes a value.
+            k += 1 + len(re.findall("[oO]", text))
             continue
         if rest[k].dynamic and not found:  # `$FLAGS` can hold options
             k += 1
