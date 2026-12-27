@@ -6,5 +6,9 @@
 # MISE_ENV cannot find /opt/mise and tries to install a second toolset, so it never starts here.
 # The repowise CLI and skills stay available; only its MCP server is off.
 
+# Avoid continuously redrawing the working indicator while waiting for output (#1563).
+[tui]
+animations = false
+
 [plugins."codex@repowise".mcp_servers.repowise]
 enabled = false

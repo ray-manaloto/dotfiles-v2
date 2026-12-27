@@ -15,14 +15,13 @@ gate still runs after their launcher dies).
   (efficiency cores included), at least one and at most five: five on the 8P+4E Mac, two on the 4-vCPU Tart VM.
   Linux allows one lane per two `nproc` threads (one per budgeted CPU), at most twelve. Pressure
   signals, not the lane count, hold a gate back when the host is busy (owner ruling 2026-12-20, D159 in the
-  decisions log). On both platforms a new suite starts with six, four or two workers when zero, one or two sibling
-  lanes are occupied, and at most two beyond that, never more than the budget divided by the busy lanes and never
-  below one; pressure signals bound the remaining oversubscription. Running suites retain
-  their startup budget. An explicit smaller `PYTEST_XDIST_AUTO_NUM_WORKERS` caps the calculation.
-  Outside a gate the project defaults to six workers.
-  On the 24-thread remote host it gives twelve lanes; a lone suite gets six workers and twelve busy lanes get one or
-  two each, about 24 in all, so with many busy lanes the half-`nproc` reserve is held by CPU and memory PSI
-  admission rather than by the worker sizing. The runner containers in the organization's
+  decisions log). A suite targets six workers alone, four with one busy sibling and two with more siblings.
+  Each suite gets up to its share of the budget divided among the occupied lanes, with a minimum of one worker
+  on macOS and two on Linux when the budget is at least two. A budget of one gives one worker.
+  An explicit smaller `PYTEST_XDIST_AUTO_NUM_WORKERS` still wins. Outside a gate the project defaults to six.
+  On the 24-thread remote host a suite entering the twelfth lane gets two workers. Earlier suites keep their
+  startup counts, so the total can exceed the budget. CPU and memory pressure still gate new starts.
+  The runner containers in the organization's
   shared group have separate CPU and memory quotas and no host lane mount. The current lint job runs on hosted Ubuntu. Host-side wrappers <!-- env-policy: ok gate lanes are a host resource, a mechanism -->
   coordinate local gates. Runner provisioning and routing follow the separate runner decision in issue #395.
 - **Admission:** the holder count is the primary limit. A free lane admits under the pressure limits (`flock(LOCK_EX | LOCK_NB)`).

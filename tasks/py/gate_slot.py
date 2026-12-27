@@ -1031,9 +1031,11 @@ def exec_gate(
     siblings = sum(
         lane_state(lane_path(base, other))[0] for other in LANES if other != lane
     )
-    # Six, four or two workers for zero, one or two busy siblings, then the budget shared among the busy lanes
-    # (never below one); pressure signals bound the remaining oversubscription.
-    workers = max(1, min(max(2, 6 - 2 * siblings), budget // (siblings + 1)))
+    # xdist keeps its startup count even after siblings exit. Keep admitted Linux suites
+    # parallel when the host budget allows it. Pressure still controls admission.
+    minimum = 2 if sys.platform == "linux" and budget >= 2 else 1
+    target = max(2, 6 - 2 * siblings)
+    workers = max(minimum, min(target, budget // (siblings + 1)))
     requested = env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "")
     if requested.isdecimal():
         # An oversized digit string exceeds the interpreter's int limit and keeps the computed cap.
