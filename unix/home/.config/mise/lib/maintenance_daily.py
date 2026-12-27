@@ -228,7 +228,8 @@ def _run_step(task: str, flag: str | None) -> tuple[int, list[str], float]:
     tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
     started = time.monotonic()
     # AgentsView allows 10m for prune, 1h for compaction and 5m for hub recovery.
-    timeout = 2 * 60 * 60 if task == "agentsview:maintenance" else STEP_TIMEOUT
+    hub = task == "agentsview:maintenance"
+    timeout = 2 * 60 * 60 if hub else STEP_TIMEOUT
     deadline = started + timeout
     try:
         proc = subprocess.Popen(
@@ -248,7 +249,7 @@ def _run_step(task: str, flag: str | None) -> tuple[int, list[str], float]:
     timed_out = False
     try:
         # EOF can outlive the child (an inherited pipe) or precede it. Bound both.
-        with proc.stdout, selectors.DefaultSelector() as selector:
+        with selectors.DefaultSelector() as selector:
             selector.register(proc.stdout, selectors.EVENT_READ)
             while True:
                 remaining = deadline - time.monotonic()
@@ -265,13 +266,17 @@ def _run_step(task: str, flag: str | None) -> tuple[int, list[str], float]:
                     break
         rc = proc.wait(timeout=max(0, deadline - time.monotonic()))
     except BaseException as exc:
-        # Cancellation must also reach the step now that it has its own session.
+        # Let mise forward TERM once. A second signal can cut off the hub's EXIT trap.
         with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGTERM)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=5)
-        # The group can still own the pipe after its leader has exited.
-        with contextlib.suppress(ProcessLookupError, PermissionError):
+            if hub and proc.poll() is None:
+                proc.terminate()
+            else:
+                os.killpg(proc.pid, signal.SIGTERM)
+            until = time.monotonic() + (300 if hub else min(5, timeout))
+            while time.monotonic() < until:
+                proc.poll()
+                os.killpg(proc.pid, 0)
+                time.sleep(0.05)
             os.killpg(proc.pid, signal.SIGKILL)
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=5)
@@ -279,14 +284,13 @@ def _run_step(task: str, flag: str | None) -> tuple[int, list[str], float]:
             raise
         timed_out = True
         rc = 124
+    finally:
+        proc.stdout.close()
     if pending.strip():
         tail.append(_ANSI.sub("", pending.rstrip()))
     if timed_out:
         tail.append(f"{task}: timed out after {timeout}s")
-        _say(
-            f"{tail[-1]}. Inspect with `mise run maintenance:daily --dry-run`.",
-            err=True,
-        )
+        _say(f"{tail[-1]}. Run `mise run maintenance:daily --dry-run`.", err=True)
     return rc, list(tail), time.monotonic() - started
 
 

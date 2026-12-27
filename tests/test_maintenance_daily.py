@@ -87,12 +87,12 @@ def test_read_records_skips_torn_lines(tmp_path: Path) -> None:
     assert [r["timestamp_unix_ns"] for r in md.read_records(log)] == [_at(10, 4)]
 
 
-@pytest.mark.parametrize(
-    "hang",
-    ["/bin/sleep 2 &", "exec >/dev/null 2>&1; exec /bin/sleep 2"],
-    ids=["descendant-keeps-pipe", "child-closes-pipe"],
-)
-def test_step_timeout_records_failure_and_releases_lock(tmp_path, monkeypatch, hang):
+@pytest.mark.parametrize("orphan", [True, False])
+def test_step_timeout_records_failure_and_releases_lock(tmp_path, monkeypatch, orphan):
+    monkeypatch.chdir(tmp_path)
+    hang = "exec >/dev/null 2>&1; exec /bin/sleep 2"
+    if orphan:
+        hang = "(trap '/bin/sleep 0.1; : > recovered' TERM; /bin/sleep 2) &"
     mise = tmp_path / "mise"
     mise.write_text(
         '#!/bin/sh\nif [ "$2" = host:prune ]; then\n'
@@ -108,6 +108,7 @@ def test_step_timeout_records_failure_and_releases_lock(tmp_path, monkeypatch, h
     first, later = record["steps"]
     assert first["rc"] == 124
     assert first["duration_s"] < 2
+    assert (tmp_path / "recovered").exists() == orphan
     assert rc == 1 and "timed out" in record["errors"][0]["message"]
     assert first["tail"][0] == "partial" and first["fix"]
     assert later["rc"] == 0 and later["tail"] == ["continued"]
