@@ -96,7 +96,7 @@ limited() {
 count_older() {
 	local page count last cursor="" total=0
 	while :; do
-		page="$(limited 60s session list --date-to "${cutoff}" --include-automated --include-one-shot --include-children \
+		page="$(limited 60s session list --local --date-to "${cutoff}" --include-automated --include-one-shot --include-children \
 			--sort started:asc --limit 500 ${cursor:+--cursor "${cursor}"} --json 2>/dev/null)" || return 1
 		count="$(jq -er --arg cutoff "${cutoff}" 'if (.total | type) != "number" then error("no total") else
 			[(.sessions // [])[] | [.ended_at, .started_at, .created_at] | map(select(. != null and . != ""))[0]
@@ -203,7 +203,8 @@ else
 		exit 1
 	}
 	echo "${pruned}"
-	if grep -q '^No sessions match' <<<"${pruned}"; then
+	# The newer CLI also reports an empty selection when descendants must be kept.
+	if grep -Eq '^No sessions (match |to delete:)' <<<"${pruned}"; then
 		echo "nothing was pruned, so nothing is compacted"
 	# One hour: the Mac needs 5 minutes for 20 GB, and pc has 29 GB (December 2026).
 	elif ! compacted="$(limited 1h db compact "${mode}" 2>&1)"; then

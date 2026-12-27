@@ -1,36 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-data_dir="${MISE_DATA_DIR:-${HOME}/.local/share/mise}"
-bin=""
-if command -v mise >/dev/null 2>&1; then
-	bin="$(mise which --tool github:kenn-io/agentsview agentsview 2>/dev/null || true)"
-	if [[ -z ${bin} || ${bin} == */command-wrappers/* || ${bin} == */.local/bin/* || ! -x ${bin} ]]; then
-		candidate="$(mise which agentsview 2>/dev/null || true)"
-		if [[ -n ${candidate} && ${candidate} != */command-wrappers/* && ${candidate} != */.local/bin/* && -x ${candidate} ]]; then
-			bin="${candidate}"
-		else
-			bin=""
-		fi
-	fi
-fi
-if [[ -z ${bin} || ! -x ${bin} ]]; then
-	latest_match="$(
-		for match in "${data_dir}/installs/github-kenn-io-agentsview"/*/agentsview; do
-			[[ -x ${match} ]] && printf '%s\n' "${match}"
-		done | sort -V | tail -n 1 || true
-	)"
-	if [[ -n ${latest_match} && -x ${latest_match} ]]; then
-		bin="${latest_match}"
-	else
-		# No shim fallback: config.toml shims.exclude keeps mise from shimming this name.
-		bin=""
-	fi
-fi
-if [[ -z ${bin} || ! -x ${bin} ]]; then
-	echo "agentsview-wrapper: executable 'agentsview' not found (install github:kenn-io/agentsview via mise)" >&2
+# shellcheck source=unix/home/.config/mise/lib/agentsview-bin.sh
+source "${HOME}/.config/mise/lib/agentsview-bin.sh"
+bin="$(agentsview_bin)" || {
+	echo "agentsview-wrapper: configured agentsview binary not found (install github:kenn-io/agentsview via mise)" >&2
 	exit 127
-fi
+}
 
 orig_server="${AGENTSVIEW_SERVER-}"
 orig_token_file="${AGENTSVIEW_SERVER_TOKEN_FILE-}"
@@ -41,13 +17,16 @@ if [[ -r "${HOME}/.config/agentsview/env.sh" ]]; then
 	# shellcheck source=/dev/null
 	. "${HOME}/.config/agentsview/env.sh"
 fi
-if [[ -n ${orig_server} ]]; then
+if [[ -n ${orig_server} && ${orig_server} != "${AGENTSVIEW_SERVER:-}" ]]; then
+	# A caller selecting a different server must supply its own credentials.
+	unset AGENTSVIEW_SERVER_TOKEN_FILE
 	export AGENTSVIEW_SERVER="${orig_server}"
 fi
 if [[ -n ${orig_token_file} ]]; then
 	export AGENTSVIEW_SERVER_TOKEN_FILE="${orig_token_file}"
 fi
-if [[ -n ${orig_skills_server} ]]; then
+if [[ -n ${orig_skills_server} && ${orig_skills_server} != "${AGENTSVIEW_SKILLS_SERVER:-}" ]]; then
+	unset AGENTSVIEW_SKILLS_SERVER_TOKEN_FILE
 	export AGENTSVIEW_SKILLS_SERVER="${orig_skills_server}"
 fi
 if [[ -n ${orig_skills_token} ]]; then
@@ -58,7 +37,7 @@ if [[ -n ${orig_no_daemon} ]]; then
 fi
 
 is_ts_target=0
-if [[ ${AGENTSVIEW_SERVER:-} == https://*.ts.net/* ]]; then
+if [[ ${AGENTSVIEW_SERVER:-} == https://*.ts.net/* || ${AGENTSVIEW_REMOTE_URL:-} == https://*.ts.net/* ]]; then
 	is_ts_target=1
 fi
 for arg in "$@"; do
@@ -83,42 +62,63 @@ if [[ ${is_ts_target} -eq 1 ]]; then
 	fi
 fi
 
-# Route supported client read/skill commands to the offloaded pc Hub when configured.
-subcmd="${1:-}"
-subcmd2="${2:-}"
-inject_server=0
-case "${subcmd}" in
-session | recall | why | friction | mcp)
-	inject_server=1
-	;;
-skills)
-	if [[ ${subcmd2} == "install" ]]; then
-		inject_server=1
-	fi
-	;;
-esac
+# Session, recall and insight accept output flags before the verb. Only
+# inspect a copy of argv and leave all target selection for reads to AgentsView.
+uses_saved_remote() {
+	local group="${1:-}"
+	case "${group}" in
+	mcp | report | project | projects | health | stats | activity) return 0 ;;
+	session | recall | insight | usage) shift ;;
+	*) return 1 ;;
+	esac
+	while (($#)); do
+		case "$1" in
+		--json | --json=* | --format=* | --local=false) shift ;;
+		--format) shift 2 || return 1 ;;
+		*) break ;;
+		esac
+	done
+	case "${group}:${1:-}" in
+	session:list | session:search | session:get | session:messages | session:tool-calls | session:compactions | \
+		session:commits | session:usage | session:usage-batch | session:diagnose | session:health | \
+		recall:list | recall:get | recall:stats | recall:query | recall:brief | insight:list | insight:get | usage:daily) return 0 ;;
+	*) return 1 ;;
+	esac
+}
 
-if [[ ${inject_server} -eq 1 && -n ${AGENTSVIEW_SERVER:-} ]]; then
-	has_explicit_target=0
-	has_help=0
+# Keep the mapping here so a direct maintenance call stays local.
+if uses_saved_remote "$@"; then
+	if [[ -z ${AGENTSVIEW_REMOTE_URL:-} && -n ${AGENTSVIEW_SERVER:-} ]]; then
+		export AGENTSVIEW_REMOTE_URL="${AGENTSVIEW_SERVER}"
+		export AGENTSVIEW_REMOTE_TOKEN_FILE="${AGENTSVIEW_REMOTE_TOKEN_FILE:-${AGENTSVIEW_SERVER_TOKEN_FILE:-}}"
+	fi
+	exec "${bin}" "$@"
+fi
+
+case "${1:-}:${2:-}" in
+session:* | recall:* | why:* | friction:* | skills:install)
+	# Watch, writes and installed skill templates still require explicit flags.
+	# Keep local-only operations (including prune) from silently targeting this client.
 	for arg in "$@"; do
 		case "${arg}" in
-		--server | --server=* | --pg | --pg=*)
-			has_explicit_target=1
-			;;
-		-h | --help | -v | --version)
-			has_help=1
+		--server | --server=* | --pg | --pg=* | --local | --local=true | -h | --help | -v | --version)
+			exec "${bin}" "$@"
 			;;
 		esac
 	done
-	if [[ ${has_explicit_target} -eq 0 && ${has_help} -eq 0 ]]; then
+	server="${AGENTSVIEW_SERVER:-}"
+	token_file="${AGENTSVIEW_SERVER_TOKEN_FILE:-}"
+	if [[ $1 == skills && -n ${AGENTSVIEW_SKILLS_SERVER:-} ]]; then
+		server="${AGENTSVIEW_SKILLS_SERVER}"
+		token_file="${AGENTSVIEW_SKILLS_SERVER_TOKEN_FILE:-}"
+	fi
+	if [[ -n ${server} ]]; then
+		subcmd="$1"
 		shift
-		extra=(--server "${AGENTSVIEW_SERVER}")
-		if [[ -n ${AGENTSVIEW_SERVER_TOKEN_FILE:-} && -r ${AGENTSVIEW_SERVER_TOKEN_FILE} ]]; then
-			extra+=(--server-token-file "${AGENTSVIEW_SERVER_TOKEN_FILE}")
-		fi
+		extra=(--server "${server}")
+		[[ -z ${token_file} ]] || extra+=(--server-token-file "${token_file}")
 		exec "${bin}" "${subcmd}" "${extra[@]}" "$@"
 	fi
-fi
-
+	;;
+esac
 exec "${bin}" "$@"

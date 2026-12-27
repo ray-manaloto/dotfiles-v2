@@ -2,8 +2,10 @@
 
 What the pc AgentsView hub does that is not obvious from its config. Read this
 before changing `hub:mac-pull-key`, `hub:up --mac-ssh`, `hub:vector` or the
-`agentsview-mac-pull` row of `hub:status`. Facts are for the pinned AgentsView
-v0.51.0; links point at that tag.
+`agentsview-mac-pull` row of `hub:status`. The only version pin is
+`github:kenn-io/agentsview` in the [global mise config][pin]. Regenerate its
+Linux x64, Linux arm64 and macOS arm64 lock entries together. The source links
+below identify the implementation reviewed for this update.
 
 > The pc Hub stack tasks (`hub:up`, `hub:down`, `hub:status`, `hub:doctor`,
 > `hub:telemetry`, `hub:alerts`, `hub:backup`, `hub:vector`, `hub:agent-up`,
@@ -11,8 +13,34 @@ v0.51.0; links point at that tag.
 > checkout. `hub:mac-pull-key`, `hub:embed` and `hub:sync-clients` remain in
 > dotfiles-v2.
 
-Upstream sources: [configuration.md][cfg], [semantic-search.md][ss],
-[semantic-search-internals.md][ssi].
+Read the upstream [configuration][cfg], [semantic search][ss] and
+[index internals][ssi] before lifting the `held-agentsview` upgrade hold.
+
+## Upgrade the archive once
+
+1. Compare `mise run agentsview:status` on pc with the pin and the running
+   systemd unit. Finish active embedding work first. A paused scratch build
+   refuses to resume under a different binary. Coordinate with maintenance.
+2. Prove the old binary can read a **restored cold copy** before allowing a new
+   writer. Stop `dev.mise.agentsview-hub.service` with `systemctl --user`,
+   verify all writers have exited and take a private snapshot of the whole
+   data directory, including config, SQLite side files, `assets/`, vectors and
+   remote mirrors. Keep matching source roots, binaries and unit definitions.
+   `hub:backup` covers observability. Test the copy in isolation, with no
+   network, automatic pulls, live paths or maintenance. Compare file digests,
+   SQLite integrity and session/message counts with the originals.
+3. Prepare the Mac SSH source first, then pc, then the HTTP and MCP clients.
+   Both directions of the SSH protocol 2 pull passed the restricted gate.
+   The archive changes from data version 228 to 240. An older writer refuses
+   the new data. Install the matching pc-hub version guard before `hub:up`,
+   which also restarts services. Start the hub through its user unit so it
+   retains its port, URL and base path. Let the automatic parser upgrade finish.
+4. Check installed and running versions, import counts, pull health, a known
+   session and `agentsview index embeddings list --json` on pc. Run
+   `mise run bootstrap:skills` on clients and restart long-lived MCP sessions.
+   To roll back, stop all writers again, keep the failed directory separate
+   and restore the complete old snapshot **with** its original pin and config.
+   Reconcile changes since the snapshot before resuming scheduled jobs.
 
 ## No local server on a Mac
 
@@ -26,6 +54,40 @@ on the Mac indefinitely. `hub:sync-clients` writes that variable into
 PID is still agentsview) or when `env.sh` lacks the variable. It skips on CI and
 in repo scope. Stop a stray server with `agentsview daemon stop`.
 
+## Read from the right archive
+
+The wrapper resolves the global pin from the home directory. It translates
+the managed `AGENTSVIEW_SERVER` and token-file settings to AgentsView's
+[default remote][cfg-reads] on supported reads. The CLI handles `--local`,
+`--server` and `--pg`. Supply the matching credential for an explicit server.
+`--local` selects the current machine and can fail if it has no daemon.
+Use the local maintenance tasks for archive writes. Watch, friction, `why`
+and some writes still need explicit flags. So does `skills install` when
+refreshing the endpoint in an already installed finding-history skill.
+
+- On the daemon's machine, use `agentsview project resolve --local --json` and pass
+  the returned `project_key` to `session list` or `session search` with
+  `--project-key`. This accounts for linked Git worktrees. From a different
+  machine, reuse a key resolved on pc. `project list` may only show names and
+  counts. `file history PATH` reads the local archive and matches paths
+  lexically. Calls record attempts.
+- In the full [MCP profile][mcp], use `get_recent_reads` and `get_recent_edits`
+  for a path (daemon API 77+). Migrate edit consumers from `edit_count`,
+  `edits`, `edits_truncated`, `last_edited_at` to `call_count`, `calls`,
+  `calls_truncated`, `last_activity_at`. Use `get_session_commits`,
+  `get_commit_sessions` and `get_skill_usage` to follow recorded links.
+  `search_content` accepts `sources: ["tool_result"]` for tool outputs.
+- Pass a search hit's `transcript_revision` as `expected_revision` to
+  `get_messages`. Repeat the search on `source_changed`. Finish a long
+  message with `body_cursor` before following `next_from`. For dialogue,
+  set `text_mode: "visible"` and skip `visible_text_unavailable` gaps, which
+  may contain stored text. Keep image bytes and exports private. `--images`
+  on conversation exports includes metadata.
+- For per-machine totals use [hourly usage][hourly] with `machine` and a
+  window of at most 31 days. On pc, `agentsview export day --schema-version 10
+  --by-machine YYYY-MM-DD` attributes shared UTC time buckets to sessions.
+  Keep the existing schema for consumers that have not migrated.
+
 ## Remote sync (the Mac pull)
 
 The hub pulls the Mac's sessions through an `[[remote_hosts]]` entry with
@@ -34,7 +96,7 @@ the restricted key and ssh alias; `hub:up --mac-ssh <alias>` writes the entry.
 
 - **The key runs only AgentsView's sync commands (#218).** The Mac's `authorized_keys`
   line is `command="<~/.config/mise/assets/agentsview/pull-gate.sh>",from="<hub IP>",restrict <key>`.
-  The gate rebuilds, from AgentsView 0.50.0's templates ([`provision.go`][src-provision],
+  The gate rebuilds, from the upstream templates ([`provision.go`][src-provision],
   [`source.go`][src-serve]), the only scripts the ssh transport sends as `sh -c '...'`
   and runs them only on exact equality: the probe (up to four binary identities) and
   `serve --op targets|manifest|archive|origin-metadata` for the cached or PATH binary. The install
@@ -43,44 +105,43 @@ the restricted key and ssh alias; `hub:up --mac-ssh <alias>` writes the entry.
   non-interactive `PATH` with a matching protocol version; the probe prefers it to an
   upload. If a hub upgrade ever needs a fresh upload, install that binary on the Mac
   yourself, then re-pull. After editing the templates for a new AgentsView version,
-  re-run `tests/test_pull_gate.py`, which holds the exact strings. v0.51.0 keeps
-  `internal/sshremote`'s probe and serve scripts byte-identical to v0.50.0, so its
-  templates did not change; re-diff them on every AgentsView bump. `hub:mac-pull-key`
+  re-run `tests/test_pull_gate.py`, which holds the exact strings. Recheck both upstream
+  functions on every bump, including the cached-binary branch. `hub:mac-pull-key`
   refuses to run until the gate is deployed (land the repo first) and proves the probe
   passes and `echo PWNED` is refused.
 - **`hub:up` wires the pull by itself.** With no `--mac-ssh` and no Mac entry on the
   hub yet, it uses the default `agentsview-mac` alias when `hub:mac-pull-key` has
   installed it. An existing entry is left alone, and a custom `--alias` still needs
-  `--mac-ssh <alias>`. A failed ssh probe stops `hub:up` rather than skipping. The Mac
-  runs no server (`AGENTSVIEW_NO_DAEMON=1`), so this pull is the only path that moves
-  Mac sessions to the hub; without the `[[remote_hosts]]` entry
-  `agentsview session list --since 2d` on the hub is empty.
-- **No user setting excludes a provider from remote imports.** `disabled_agents`
-  "applies only to local filesystem discovery, targeted local file sync, file
-  watching, and scheduled polling" and "does not affect HTTP remote imports"
-  ([Disabling Session Providers][cfg-disable]). The docs don't mention SSH; a
-  test on 2026-11-27 showed it does not stop an SSH pull either. The only
-  exclusion is the built-in `RemoteSyncExcluded` provider capability.
+  `--mac-ssh <alias>`. A failed SSH probe stops `hub:up`. The Mac
+  runs no server (`AGENTSVIEW_NO_DAEMON=1`), so the pull is how new Mac sessions reach the hub.
+- **Select roots at the SSH source.** The Mac host's [mise merge][mac-source]
+  sets `agents.gemini.dirs = []` to exclude Gemini CLI (#1132). Antigravity and
+  Antigravity CLI keep their own roots. Check for a `GEMINI_DIR` override or
+  explicit extra sources if a root returns. `disabled_agents` governs
+  [local discovery][cfg-disable]. After a successful pull, verify both agy
+  providers still have sessions and run the `agentsview-mirror-credentials`
+  doctor check on pc. It examines names only. Investigate a failure privately.
 - **`[agents.opencode] homes` fails the whole pull.** OpenCode does not support
   alternate homes ([Alternate Agent Homes][cfg-homes]), and the config loader
   rejects it with `agents.opencode.homes: provider does not support alternate
   homes` ([`agent_directories.go`][src-homes]).
 - **The remote side reads its own `config.toml`.** One invalid key in the Mac's
   `~/.agentsview/config.toml` fails that host's pull from the hub.
-- **One bad message costs a full reparse every cycle.** An OpenCode message
-  holding a lone UTF-16 surrogate fails to import, so the delta import logs
-  `failed=1` and persists an empty skip cache. Every later pull re-reads
-  everything (about 11 minutes for the Mac). Tracked upstream as
-  [kenn-io/agentsview#3437][i3437]; fixed in v0.49.0, so the pinned v0.51.0 hub has the fix for
-  the next pull.
-- **No log line marks a successful pull.** An attempt that gets past target
-  planning logs `remote sync: host=<h> phase=targets`, every import logs
-  `remote sync delta import: host=<h> ...` ([`prepare.go`][src-delta]), and a
-  failure follows as `remote sync <h> failed:` ([`sync.go`][src-failed]) or
-  `scheduled remote sync <h>:`. A good pull is a delta-import line with no
-  failure line after it. Lines with `journal_outcome=retained(aborted-before-processing)`
-  are aborted attempts, not results. `hub:status` reads `debug.log` and
-  `debug.log.1` this way.
+- **Check the import summary.** A pull logs `phase=targets` and a
+  [delta-import line][src-delta]. An explicit [failure][src-failed] or
+  `scheduled remote sync mac:` can follow. Ignore
+  `retained(aborted-before-processing)`. Treat `failed>0` or
+  `journal_outcome=retained(processing-failures)` as partial even on exit 0.
+  Compare `debug.log.1` and `debug.log` with the Mac row of `hub:status`.
+- **Separate transfers from parsing.** In [#5014][i5014], changing a Claude
+  memory note can make the importer read every transcript for that provider.
+  Compare `pending_paths`, `fallback_providers`, `fallback_sources`,
+  `files_processed` and `processing_duration` across completed imports. SQLite
+  can create `-wal` and `-shm` in the pc mirror. Their removal alone produced
+  exact skips in an idle replay. Leave these files intact to preserve committed
+  writes. If full reads occupy the interval, a longer `--mac-interval` lowers
+  the number of imports at the cost of older results. An existing host entry
+  needs an explicit `--mac-ssh` selection to change its interval.
 
 ## Antigravity (agy) sessions
 
@@ -99,6 +160,12 @@ machine. `mise doctor project` runs its `--self-check` (`agy-history-fallback`).
 `qwen3-embedding:0.6b` (1024 dimensions) served by the hub's loopback Ollama
 (`dev.mise.ollama-hub.service`, `127.0.0.1:11434`).
 
+- **Edits settle for two minutes.** The recipe embeds new messages on the
+  first build. A change to indexed text resets `[vector.embed] settle_after`.
+  Semantic search omits that message until a build after the quiet period.
+  Use lexical search meanwhile. Settling schedules no job. If sync stays
+  quiet, the next build may be the 24-hour backstop. Zero restores immediate
+  updates. Full rebuilds, repairs and Recall ignore the delay.
 - **The index lives in the data dir.** `vectors.db` sits beside `sessions.db`
   ([Storage layout][ssi-storage]), so it moves with a data-dir cutover. Build the
   index in the archive that will become live; an index built elsewhere is
@@ -116,8 +183,7 @@ machine. `mise doctor project` runs its `--self-check` (`agy-history-fallback`).
   ([Generations and fingerprints][ssi-gen]). Server transport settings
   (`endpoint`, `batch_size`, `concurrency`, `timeout`) do not.
 - **`index embeddings build` needs a running daemon** for the same data dir.
-- **`hub:up` restarts Ollama.** A running build survives the restart, but run
-  `hub:up` sparingly during a long build.
+- **`hub:up` can restart Ollama.** Avoid it during a long build.
 
 ### Long builds: size the watchdog from a measured rate
 
@@ -245,23 +311,28 @@ mise run hub:embed resume    # restart both units, then check the run picked up 
 
 ## Watching upstream
 
-Upstream fixes this hub waits on, #3437 included, are tracked in
+Upstream fixes including [#5014][i5014] are tracked in
 `assets/watched-issues.json`. `mise run deps:watch [--write]` queries GitHub
 (`gh api`, no LLM), and the warn-only `stale-workaround` doctor check flags a
 workaround once the pinned release carries the fix.
 
-[cfg]: https://github.com/kenn-io/agentsview/blob/v0.51.0/docs/configuration.md
-[cfg-remote]: https://github.com/kenn-io/agentsview/blob/v0.51.0/docs/configuration.md#remote-hosts
-[cfg-disable]: https://github.com/kenn-io/agentsview/blob/v0.51.0/docs/configuration.md#disabling-session-providers
-[cfg-homes]: https://github.com/kenn-io/agentsview/blob/v0.51.0/docs/configuration.md#alternate-agent-homes
-[ss]: https://github.com/kenn-io/agentsview/blob/v0.51.0/docs/semantic-search.md
-[ssi]: https://github.com/kenn-io/agentsview/blob/v0.51.0/docs/semantic-search-internals.md
-[ssi-storage]: https://github.com/kenn-io/agentsview/blob/v0.51.0/docs/semantic-search-internals.md#storage-layout
-[ssi-mirror]: https://github.com/kenn-io/agentsview/blob/v0.51.0/docs/semantic-search-internals.md#mirror-schema-versioning
-[ssi-gen]: https://github.com/kenn-io/agentsview/blob/v0.51.0/docs/semantic-search-internals.md#generations-and-fingerprints
-[src-homes]: https://github.com/kenn-io/agentsview/blob/v0.51.0/internal/config/agent_directories.go#L60
-[src-provision]: https://github.com/kenn-io/agentsview/blob/v0.51.0/internal/sshremote/provision.go
-[src-serve]: https://github.com/kenn-io/agentsview/blob/v0.51.0/internal/sshremote/source.go#L97
-[src-delta]: https://github.com/kenn-io/agentsview/blob/v0.51.0/internal/remotesync/prepare.go#L636
-[src-failed]: https://github.com/kenn-io/agentsview/blob/v0.51.0/cmd/agentsview/sync.go#L591
-[i3437]: https://github.com/kenn-io/agentsview/issues/3437
+[pin]: ../unix/home/.config/mise/config.toml
+[mac-source]: ../unix/home/.config/mise/assets/agentsview/mac-source.toml
+[cfg-reads]: https://github.com/kenn-io/agentsview/blob/v0.53.0/docs/configuration.md#default-remote-reads
+[mcp]: https://github.com/kenn-io/agentsview/blob/v0.53.0/docs/mcp.md
+[hourly]: https://github.com/kenn-io/agentsview/blob/v0.53.0/docs/token-usage.md#hourly-usage-api
+[cfg]: https://github.com/kenn-io/agentsview/blob/v0.53.0/docs/configuration.md
+[cfg-remote]: https://github.com/kenn-io/agentsview/blob/v0.53.0/docs/configuration.md#remote-hosts
+[cfg-disable]: https://github.com/kenn-io/agentsview/blob/v0.53.0/docs/configuration.md#disabling-session-providers
+[cfg-homes]: https://github.com/kenn-io/agentsview/blob/v0.53.0/docs/configuration.md#alternate-agent-homes
+[ss]: https://github.com/kenn-io/agentsview/blob/v0.53.0/docs/semantic-search.md
+[ssi]: https://github.com/kenn-io/agentsview/blob/v0.53.0/docs/semantic-search-internals.md
+[ssi-storage]: https://github.com/kenn-io/agentsview/blob/v0.53.0/docs/semantic-search-internals.md#storage-layout
+[ssi-mirror]: https://github.com/kenn-io/agentsview/blob/v0.53.0/docs/semantic-search-internals.md#mirror-schema-versioning
+[ssi-gen]: https://github.com/kenn-io/agentsview/blob/v0.53.0/docs/semantic-search-internals.md#generations-and-fingerprints
+[src-homes]: https://github.com/kenn-io/agentsview/blob/v0.53.0/internal/config/agent_directories.go#L58
+[src-provision]: https://github.com/kenn-io/agentsview/blob/v0.53.0/internal/sshremote/provision.go#L67
+[src-serve]: https://github.com/kenn-io/agentsview/blob/v0.53.0/internal/sshremote/source.go#L97
+[src-delta]: https://github.com/kenn-io/agentsview/blob/v0.53.0/internal/remotesync/prepare.go#L706
+[src-failed]: https://github.com/kenn-io/agentsview/blob/v0.53.0/cmd/agentsview/sync.go#L604
+[i5014]: https://github.com/kenn-io/agentsview/issues/5014

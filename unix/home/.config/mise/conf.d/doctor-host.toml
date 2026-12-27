@@ -1,5 +1,22 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 
+[doctor.checks.agentsview-mirror-credentials]
+description = "AgentsView remote mirrors contain none of the Gemini account or credential files"
+os = "linux"
+run = '''
+root="$HOME/.agentsview/remote-mirrors"
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then exit 0; fi
+if [ ! -e "$root" ] && [ ! -L "$root" ]; then exit 0; fi
+# Follow a relocated mirror root only. Never print a match or a traversal error with a path.
+[ -d "$root" ] && found="$(find -H "$root" -ignore_readdir_race \( -name oauth_creds.json -o -name mcp-oauth-tokens-v2.json -o -name google_accounts.json \) -printf x -quit 2>/dev/null)" || {
+  echo "Could not inspect the AgentsView mirrors" >&2
+  exit 1
+}
+[ -z "$found" ] || { echo "A Gemini account or credential file remains in an AgentsView mirror" >&2; exit 1; }
+'''
+hint = "Verify the source pin and the Mac agents.gemini.dirs setting, then check the next successful pull. See docs/agentsview-hub.md."
+timeout = "60s"
+
 [doctor.checks.rsync-mkpath]
 description = "The rsync on PATH accepts --mkpath (3.2.3 or newer); macOS /usr/bin/rsync is openrsync 2.6.9 and copies nothing with it"
 os = "macos"

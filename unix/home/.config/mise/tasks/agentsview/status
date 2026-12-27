@@ -12,7 +12,7 @@ bin="$(agentsview_bin)" || {
 }
 echo "binary:  ${bin}"
 echo "version: $("${bin}" --version 2>/dev/null | head -1)"
-pin="$(mise current github:kenn-io/agentsview 2>/dev/null || true)"
+pin="$(mise -C "${HOME}" current github:kenn-io/agentsview 2>/dev/null || true)"
 [[ -n ${pin} ]] && echo "pin:     ${pin}"
 echo "--- daemon (local) ---"
 "${bin}" daemon status 2>&1 | sed -n '1,6p' || true

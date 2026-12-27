@@ -145,7 +145,7 @@ dir = "unix/home"
 tools = ["hk"]
 bump = true
 
-# agentsview: the pc hub's daemon runs a long embedding build after each release.
+# agentsview: plan for archive migration and a possible vector rebuild on pc (docs/agentsview-hub.md).
 [upgrade_prs.groups.held-agentsview]
 dir = "unix/home"
 tools = ["agentsview", "github:kenn-io/agentsview"]

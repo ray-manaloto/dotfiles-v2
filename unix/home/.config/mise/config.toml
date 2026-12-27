@@ -65,7 +65,7 @@ fzf = "0.76.0"
 "github:github/gh-actions-lock" = { version = "0.5.1", rename_exe = "gh-actions-lock", asset_pattern = '{% raw %}{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% endraw %}', postinstall = { when = "always", run = '''n=gh-actions-lock; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
 "github:github/gh-stack" = { version = "0.3.0", rename_exe = "gh-stack", asset_pattern = '{% raw %}{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% endraw %}', postinstall = { when = "always", run = '''n=gh-stack; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
 "github:google-gemini/gemini-api-cli" = { version = "0.8.0", bin = "gemini-api" }
-"github:kenn-io/agentsview" = { version = "0.52.0", minimum_release_age = "0s" }
+"github:kenn-io/agentsview" = { version = "0.53.0", minimum_release_age = "0s" }
 "github:openai/openai-cli" = { version = "1.66.1", bin = "openai", asset_pattern = '{% raw %}openai_*_{{ os() }}_{{ arch(x64="amd64") }}.{{ os(macos="zip", linux="tar.gz") }}{% endraw %}' }
 "github:ray-manaloto/shipkit" = { version = "0.1.9", minimum_release_age = "0s" }
 ghalint = "1.6.0"

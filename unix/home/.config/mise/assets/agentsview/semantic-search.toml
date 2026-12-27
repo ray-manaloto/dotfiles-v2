@@ -1,5 +1,5 @@
 # AgentsView semantic-search recipe for the pc hub, applied by `mise run hub:vector --enable`.
-# Keys: https://github.com/kenn-io/agentsview/blob/v0.51.0/docs/semantic-search.md (see also docs/agentsview-hub.md)
+# See docs/agentsview-hub.md for the upstream recipe reference and upgrade checks.
 # Changing model, dimension, max_input_chars or a prefix starts a new index generation and
 # re-embeds the whole archive.
 
@@ -27,3 +27,5 @@ timeout = "2m"
 [vector.embed]
 # After the first full build, embed new sessions after each sync.
 run_after_sync = true
+# New messages embed immediately. Re-embed edits on the next build after two quiet minutes.
+settle_after = "2m"
