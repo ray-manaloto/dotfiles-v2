@@ -23,6 +23,7 @@ from api_runner.runner import (
 )
 from dotfiles_py.generated.api_ledger_schema import ApiSettleReport
 from dotfiles_py.generated.api_runner_schema import (
+    ApiAgentResponse,
     ApiRunnerEffort,
     ApiRunnerErrorCode,
     ApiRunnerErrorEntry,
@@ -69,7 +70,7 @@ def _write_rejection(
     sys.stdout.write(orjson.dumps(resp.model_dump(mode="json")).decode() + "\n")
 
 
-def _report_cost(response: ApiRunnerResponse, log: Any) -> None:
+def report_cost(response: ApiRunnerResponse | ApiAgentResponse, log: Any) -> None:
     """Tell the api:run ledger what claude reported, so it settles below the reserved budget (#139)."""
     target = os.environ.get("API_LEDGER_SETTLE_FILE", "").strip()
     usage = response.usage
@@ -240,7 +241,7 @@ def review(
                 ],
             }
         )
-    _report_cost(response, log)
+    report_cost(response, log)
     # Usage metadata only: never the prompt, the key, or the review text.
     log.info("api_review_finished", response=response)
     if json_out:
