@@ -144,20 +144,18 @@ fnox --non-interactive -c ~/.config/fnox/config.toml -P gdrive --no-defaults exe
 '
 ```
 
-### Plan archives (D368, D369, D372)
+**Plan archives (D368, D369, D372).** `mise run backup:plans` retries hourly from 06:00 on pc and 06:37 on the Mac through 23:59. Both keep 14 daily and six monthly copies per origin in `~/backups/mac-plan-files`.
+Only the Mac uploads `plans` and `first-plans` to `Offload/mac/plans/`. `mise run backup:plans check` flags missing or stale (48h) copies and expired sign-in. Disk backups continue.
 
-`mise run backup:plans` runs on pc at 06:00 and exchanges copies from the Mac at 06:37, retrying hourly through 23:59.
-Both keep 14 daily and six monthly copies per origin in `~/backups/mac-plan-files`. The Mac uploads to `Offload/mac/plans/`.
-If login expires, disk backups continue. `mise run backup:plans check` flags expired login and missing or stale (48h) copies.
-
-Owner only, with Python 3.15, age and age-keygen. Mac `check` decodes Keychain hex and reports only counts and success or failure.
-Use a local archive, an exact relative file or folder and a new destination. All modes accept a key, key file, hex or base64 on stdin.
+Owner only, with Python 3.15, age and age-keygen. Use a local archive, an exact relative file or folder and a new destination.
+`check` reports counts and a verdict. All modes decode Keychain hex and accept a key, key file, hex or base64 on stdin.
+Decrypt `.age` archives on the Mac using the Keychain `AGE_PRIVATE_KEY` (or via stdin from your
+backed-up Doppler `AGE_PRIVATE_KEY`):
 
 ```sh
 python3 -I ~/.config/mise/lib/offload/restore.py check "$archive"
 python3 -I ~/.config/mise/lib/offload/restore.py list "$archive"
 python3 -I ~/.config/mise/lib/offload/restore.py restore "$archive" "$member" ./new-directory
-
 # Without the Mac, on trusted Linux outside pc, enter Doppler's AGE_PRIVATE_KEY line at the hidden prompt.
 systemd-ask-password 'Recovery key' | python3 -I ~/.config/mise/lib/offload/restore.py check "$archive"
 ```

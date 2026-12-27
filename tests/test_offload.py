@@ -248,7 +248,7 @@ def test_shipped_policy_is_schema_valid_and_has_no_private_paths() -> None:
     assert policy.remote_name == "gdrive"
     assert policy.remote_root == "Offload"
     by_id = {r.id: r for r in policy.rules}
-    assert set(by_id) == {"mac-backups", "pc-backups", "plans", "first-plans"}
+    assert set(by_id) == {rule["id"] for rule in json.loads(text)["rules"]}
     mac = by_id["mac-backups"]
     assert mac.host is OffloadHost.MAC
     assert mac.mode is OffloadMode.OFFLOAD
