@@ -21,6 +21,7 @@ _SPEC = importlib.util.spec_from_file_location(
 assert _SPEC is not None and _SPEC.loader is not None
 pr_reship = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(pr_reship)
+from tasks_py_loader import load_module  # noqa: E402
 from test_stream_state import GIT_ENV, build_repo, git, runner_for  # noqa: E402
 
 SCRIPT = REPO / "tasks/py/pr_reship.py"
@@ -300,3 +301,36 @@ def test_a_prunable_target_is_named(repo: dict) -> None:
     assert check(repo) == [
         f"{repo['wt']} is prunable (its directory or .git file is gone); run `git worktree prune`"
     ]
+
+
+def test_a_focused_gate_receipt_counts_for_its_exact_commit_and_target(
+    repo: dict, monkeypatch
+) -> None:
+    monkeypatch.delenv("CI", raising=False)
+    main, wt = repo["main"], repo["wt"]
+    scope = load_module("pytest_scope")
+    for name in (*scope.GUEST, scope.CI_PROOF):
+        path = main / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n")
+        git(main, "add", name)
+    git(main, "commit", "-q", "-m", "tests")
+    git(main, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(wt, "merge", "-q", "-m", "merge main", "origin/main")
+    (wt / "g").write_text("focused\n")
+    git(wt, "commit", "-q", "-am", "focused")
+    head = git(wt, "rev-parse", "HEAD")
+
+    def gate(target: str = "main") -> bool:
+        row = dict(repo["prs"][0], baseRefName=target)
+        return pr_reship.check(str(wt), main, runner=runner_for([row]))[1]["gate"]
+
+    assert not gate()
+    receipt = git(wt, "rev-parse", "--path-format=absolute", "--git-path", "x")
+    stamp = scope.stamp(head, *scope.focus(wt, head, "main"))
+    Path(receipt).with_name(scope.GATES_RECEIPT).write_text(stamp)
+    assert gate()
+    assert not gate("wt/parent")
+    (wt / "g").write_text("later\n")
+    git(wt, "commit", "-q", "-am", "later")
+    assert not gate()

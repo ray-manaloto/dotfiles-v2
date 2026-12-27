@@ -77,9 +77,9 @@ finding, commit fixes, and review again (fan out diffs >~1,000 lines across read
   lane; nothing is reaped); `mise run gate:slot --status` shows the kernel's view and the pressure signals (admission is by free lane and pressure, never load average; a waiter prints why it waits and gives up after 30 minutes with exit 75, so report that to the lead rather than retrying blindly; a lead `--grant` waives CPU pressure once for a matching label within 15 minutes, with the use logged and lane and memory limits enforced), and the Shared gate slots section of
   `docs/shipping/gate-slots.md` has the protocol. The first gate creates a private slot directory on each host or guest.
 - Run `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on that same SHA. By default
-  the Linux container on pc runs `hk check --all` (including full pytest) and repo-scoped `mise doctor project`.
-  The remote gate requires a passing pytest step and the full-suite receipt for that SHA. This covers
-  Python and task changes in one run. See `docs/shipping/review-and-receipts.md` for the host checks
+  the Linux container on pc runs `hk check --all` and repo-scoped `mise doctor project`. Its pytest step runs the tests that
+  fit the change plus five modules that GitHub does not fully cover, and prints the list. GitHub runs the full suite on
+  that commit before READY. When GitHub cannot cover it, the gate prints why and runs the full suite; `--full` asks for it. See `docs/shipping/review-and-receipts.md` for the host checks
   and explicit local mode.
   The shipping callback and pre-push check the current hk configuration before reusing the receipt for that clean commit. Targeted `py:test` commands
   run independently of the receipt but still take a gate:slot lane themselves (DOTFILES_GATE_NO_AUTO_SLOT=1 opts out; never call bare `uv run pytest`). CI runs its own checks.

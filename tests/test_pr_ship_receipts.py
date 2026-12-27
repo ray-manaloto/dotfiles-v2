@@ -852,6 +852,85 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
     assert call("check") != 0
 
 
+def test_focused_gates_run_the_fitting_tests_and_never_the_full_receipt(
+    repo: Repo, tmp_path: Path, gate_tools
+) -> None:
+    run, call, env, count, junit, _, _, tools = gate_tools
+    scope = load_module("pytest_scope")
+    env["DOCTOR_RESULT"] = "pass"
+    junit.write_text(
+        '<testsuite><testcase name="pytest" classname="hk.check"/></testsuite>'
+    )
+    # Let the hk stand-in run the real pytest step, and record what pytest was asked to run.
+    (tools / "hk").rename(tools / "hk-answers")
+    (tools / "hk").write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" --junit-xml "*) '
+        f'python3 -I -B "{ROOT}/tasks/py/local_gate_receipt.py" suite || exit 1 ;; esac\n'
+        'exec hk-answers "$@"\n'
+    )
+    (tools / "hk").chmod(0o755)
+    (tools / "uv").write_text(
+        '#!/bin/sh\ntest -z "$DOTFILES_PYTEST_BASIS$DOTFILES_GATE_FULL" || exit 9\n'
+        'echo "$*" >> "$SUITE_LOG"\nexit "${UV_RC:-0}"\n'
+    )
+    fitting, other = "tests/test_one.py", "tests/test_two.py"
+    for name in (*scope.GUEST, scope.CI_PROOF, fitting, other):
+        path = repo.work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("one.py\n" if name == fitting else "\n")
+        repo.git("add", name)
+    repo.git("commit", "-q", "-m", "tests")
+    repo.git("push", "-q", "origin", "HEAD:main")
+    head = repo.commit("one.py", "changed\n")
+    git_dir = repo.work / ".git"
+    full = [git_dir / f"dotfiles-local-{leg}-v2" for leg in ("gates", "pytest")]
+    focused = [git_dir / scope.GATES_RECEIPT, git_dir / scope.SUITE_RECEIPT]
+
+    env["UV_RC"] = "1"
+    assert call("run") != 0 and call("check") != 0
+    assert not any(path.exists() for path in full + focused)
+    env["UV_RC"] = "0"
+    count.unlink()
+
+    passed = run("run")
+    assert passed.returncode == 0, passed.stderr
+    assert "1 modules fit the change, 5 always run here" in passed.stdout
+    assert f"focused pytest and repo doctor passed for {head}" in passed.stdout
+    ran = count.read_text().split()
+    assert {word for word in ran if word.startswith("tests/")} == {
+        *scope.GUEST,
+        fitting,
+    }
+    assert all(path.exists() for path in focused)
+    assert not any(path.exists() for path in full)
+
+    assert call("run") == 0 and call("check") == 0
+    assert len(count.read_text().splitlines()) == 1
+    task, main = "refs/heads/wt/demo", "refs/heads/main"
+    assert call("push", f"{task} {head} {task} {'0' * 40}\n") == 0
+    assert call("push", f"{task} {head} {main} {'0' * 40}\n") != 0
+    env["DOTFILES_PR_BASE"] = "wt/other"
+    assert call("check") != 0
+    env.pop("DOTFILES_PR_BASE")
+
+    # A pass of the focused tests never answers for the whole suite.
+    assert call("suite") == 0
+    assert not count.read_text().splitlines()[-1].count("tests/")
+    assert full[1].read_text() == head + "\n" and not full[0].exists()
+    for path in (*focused, full[1]):
+        path.unlink()
+    env["DOTFILES_GATE_FULL"] = "1"
+    forced = run("run")
+    assert forced.returncode == 0 and "requested with --full" in forced.stdout
+    assert not count.read_text().splitlines()[-1].count("tests/")
+    assert all(path.exists() for path in full)
+    assert not any(path.exists() for path in focused)
+    env.pop("DOTFILES_GATE_FULL")
+    repo.commit("one.py", "again\n")
+    assert call("check") != 0
+
+
 def test_suite_arguments_run_uncached_and_are_forwarded(
     repo: Repo, tmp_path: Path
 ) -> None:
