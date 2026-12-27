@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Antigravity PreToolUse guard that replaces the approval prompts of an unattended session (#1113, #1154).
 
-Under toolPermission "always-proceed" nothing asks, and agy has no counterpart of Claude's auto-mode check.
-This hook refuses what Claude denies, asks about or leaves to that check. It decides on parsed shell words
+Auto mode is agy's counterpart to Claude's auto-mode check. It can ask a person for approval, so unattended
+sessions use Default (agentMode "") with toolPermission "always-proceed". The deny rules still apply alongside
+this hook, which refuses what Claude denies, asks about or leaves to its check. It decides on parsed shell words
 (the lexer of gh-flag-guard.py, loaded from the same directory), never on text patterns over the raw line:
 
 * git: push, send-pack, http-push, subtree/lfs push and aliases, behind global options, wrappers and
