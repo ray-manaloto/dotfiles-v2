@@ -152,7 +152,9 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   `docker/apt-mirror/Dockerfile` and the pc runner's `gha-runner.Dockerfile` (the last three hold the mise image pin).
   The diff decides, not the title or the branch. A new, removed or moved line, another action or image, a `min_version`
   floor, a new file mode and a major version still wait. A release named after its year, as mise's, has no major. The
-  required checks do not build the pc runner's image.
+  required checks build only `docker/ubuntu/Dockerfile` and run `ci.yml`: a bad pin in the other two Dockerfiles, or in
+  a workflow that a pull request does not start (`mise-upgrade`, `apt-mirror`, `health`, `webclaw-browser-release`),
+  shows only after the merge.
 - **Tool entries.** A `[tools.<name>]` table comes last in the file and so on `PATH`: before moving an entry between
   the inline and the table form, check that no other tool ships the same command.
 - **Failures.** `mise-upgrade-report.yml` lists every open upgrade pull request whose checks failed, and a failed
