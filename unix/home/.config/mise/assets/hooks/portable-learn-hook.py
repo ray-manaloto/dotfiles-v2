@@ -446,7 +446,7 @@ def _missing_requests(folder, text):
     if not link:
         return 0
     path = (folder / Path(link[1]).expanduser()).resolve()
-    roots = (folder.parent.parent, Path.home() / "dev/tmp")
+    roots = (folder.parent.parent, os.getenv("DOTFILES_SCRATCH_ROOT") or folder)
     if not path.is_file() or not any(path.is_relative_to(r) for r in roots):
         raise ValueError("missing decision list")
     heads = r"(?m)^(?:#+[ \t]+|\|[ \t]*)?(D\d+(?:-D\d+)?)\b"

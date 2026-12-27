@@ -349,6 +349,7 @@ def test_untouched_template_variants_are_not_results(lane):
 
 def test_lead_only_and_named_list_confined_to_local_files(lane, tmp_path):
     repo, folder, _ = lane
+    repo.env.pop("DOTFILES_SCRATCH_ROOT", None)
     (folder / "findings.md").write_text(POINTER)
     outside = tmp_path / "decisions.md"
     outside.write_text("D202 " + PRIVATE)
@@ -358,3 +359,9 @@ def test_lead_only_and_named_list_confined_to_local_files(lane, tmp_path):
     blocked = repo.gate()
     assert blocked.returncode == 1 and "decision list" in blocked.stderr
     assert PRIVATE not in blocked.stderr + blocked.stdout
+    repo.env["DOTFILES_SCRATCH_ROOT"] = str(tmp_path)
+    missing = repo.gate()
+    assert missing.returncode == 1 and "1 missing" in missing.stderr
+    assert PRIVATE not in missing.stderr + missing.stdout
+    (folder / "requests.md").write_text("| D201 D202 | grouped row |\n")
+    assert repo.gate().returncode == 0
