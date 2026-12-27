@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest import mock
 
 import pytest
 from stage1_research import ALTITUDE as ALTITUDE_
@@ -294,6 +295,10 @@ def test_full_code_review_and_post_review_verification_gate() -> None:
         stop_block = guard._run_hook(stop_payload, event="stop")
         assert stop_block.get("decision") == "continue"
         assert guard._run_hook(stop_payload, event="stop") == {}
+        with mock.patch.object(guard, "_receipt_path", return_value=transcript):
+            bad = dict(stop_payload, artifactDirectoryPath=str(root / "damaged"))
+            reason = guard._run_hook(bad, event="stop")["reason"]
+            assert "receipt store" in reason and "edited in this turn" in reason
 
         guard._record_receipt(repo, "HEAD", "reviewed stop-check commit")
         guard._verify_receipt(
@@ -919,6 +924,46 @@ def _record(guard: ModuleType, repo: Path, text: str) -> dict[str, Any]:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return guard._validate_review_report(repo, str(rel), _head(repo))
+
+
+def test_stage1_hashes_the_validated_bytes(repo: Path, monkeypatch) -> None:
+    guard = _load_guard()
+    cr = _report(_block(_head(repo), [])).replace("\n", "\r")
+    with pytest.raises(RuntimeError, match="has 2"):
+        _record(guard, repo, cr.replace("\r", "\r\n") + cr)
+
+    def swap_after_check(rel, block, sha, root, validate=guard._check_findings_block):
+        result = validate(rel, block, sha, root)
+        (repo / rel).write_text(_report(_block(sha, [_finding(disposition="open")])))
+        return result
+
+    monkeypatch.setattr(guard, "_check_findings_block", swap_after_check)
+    assert _record(guard, repo, cr)["sha256"] == hashlib.sha256(cr.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "data",
+    [b"{", b'{"receipts":{"broken":{}}}', b'{"receipts":{},"receipts":{}}', None],
+)
+def test_record_preserves_unreadable_store(repo: Path, monkeypatch, data) -> None:
+    guard = _load_guard()
+    path = guard._receipt_path(repo / ".git")
+    if data is None:
+        guard._record_receipt(repo, "HEAD^", "other worktree")
+        data = path.read_bytes()
+        monkeypatch.setattr(Path, "read_text", mock.Mock(side_effect=PermissionError))
+    else:
+        path.write_bytes(data)
+    with pytest.raises(RuntimeError, match="receipt store"):
+        guard._record_receipt(repo, "HEAD", "new")
+    assert path.read_bytes() == data
+
+
+def test_unavailable_receipt_lock(tmp_path: Path) -> None:
+    guard = _load_guard()
+    (tmp_path / f".{guard.RECEIPT_FILENAME}.lock").mkdir()
+    with pytest.raises(RuntimeError, match="receipt store"):
+        guard._load_receipts(tmp_path)
 
 
 def test_stage1_schema_copy_in_hook_matches_the_schema_file() -> None:
@@ -1833,12 +1878,34 @@ def _stage2(repo: Path, *runs: str, red: str = "") -> tuple[bool, str]:
     return True, ""
 
 
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_stage2_requires_checked_out_commit(prepush_repo: Path, when: str) -> None:
+    guard = _load_guard()
+    repo = prepush_repo  # Clears inherited Git variables before the test commit.
+    ref, cmd = "HEAD^", "test -f app.py"
+    if when == "during":
+        ref = "HEAD"
+        cmd = "git -c user.name=t -c user.email=a@b.c commit --allow-empty -m moved && test -f app.py"
+    sha = guard._record_receipt(repo, ref, "review")["commit_sha"]
+    with pytest.raises(RuntimeError, match="HEAD"):
+        guard._verify_receipt(
+            repo, ref, runs=[cmd], evidence="", proof="observed result text"
+        )
+    assert "verification" not in guard._load_receipts(repo / ".git")[sha]
+
+
 @pytest.mark.parametrize(
     "command",
     [
         "bash always0.sh",
         "true",
         "make check || true",
+        "test -f absent || echo false",
+        "test -f absent || echo false && echo done",
+        "test -f absent || true || false",
+        "test -f absent || echo exit 1",
+        'test -f absent || exit "0"',
+        "test -f absent || exit 256",
         "pytest -q; exit 0",
         "pytest -q | tail -3",
         "set +e; pytest -q",
@@ -1861,6 +1928,10 @@ def test_stage2_refuses_commands_that_cannot_fail(repo: Path, command: str) -> N
         "bash good.sh",
         "bash viaexit.sh",
         "test -f f.txt",
+        "test -f f.txt || \\\n  false",
+        'test -f f.txt || exit "$?"',
+        "test -f f.txt || (exit 1)",
+        "test -f absent || test -f f.txt || exit 1",
         "grep -q . f.txt",
         "set -o pipefail; test -f f.txt | tail -1",
     ],
@@ -1895,6 +1966,8 @@ def test_stage2_opaque_command_needs_a_red_run_that_fails(repo: Path) -> None:
         "echo start && hk check --all",
         "pytest -q && echo ok",
         "pytest -q || exit 1",
+        "pytest -q || exit 1 && echo done",
+        "(cd sub && pytest -q || exit 1)",
     ],
 )
 def test_stage2_classifies_real_checks_after_an_echo_as_verifiers(
@@ -1930,6 +2003,23 @@ def test_stage2_ignores_quoted_operators_and_comments(
 _BRANCH = "wt/demo"
 _REF = f"refs/heads/{_BRANCH}"
 _P1 = {"priority": "P1", "file": "app.py", "line": 2, "title": "Handle empty inputs"}
+
+
+@pytest.mark.parametrize("space", ["\u00a0", "\u2028"])
+def test_push_unicode_ref_needs_review(prepush_repo: Path, space: str) -> None:
+    ref = f"{_REF}{space}x"
+    line = f"{ref} {_head(prepush_repo)} {ref} {'0' * 40}\n"
+    rc, messages = _load_guard()._check_push(prepush_repo, line)
+    assert rc == 1 and "no Stage 1" in messages[0]
+
+
+def test_push_needs_repository_and_valid_input(repo: Path) -> None:
+    guard = _load_guard()
+    line = f"{_REF} {_head(repo)} {_REF} {'0' * 40}\n"
+    assert guard._check_push(repo / "absent", line)[0] == 1
+    assert guard._check_push(repo, "malformed\n")[0] == 1
+    assert guard._check_push(repo, line.replace(_head(repo), "invalid"))[0] == 1
+    assert guard._check_push(repo, "") == (0, [])
 
 
 def _prepush_path(repo: Path) -> Path:
