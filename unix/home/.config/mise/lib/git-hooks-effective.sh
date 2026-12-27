@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Check the effective Git and hk configuration without running a hook. Explicit
-# checkout arguments limit the scan. Pre-push only judges the current checkout.
+# Check the effective Git and hk configuration without running a hook.
+# Usage: git-hooks-effective.sh [--all-worktrees] [checkout ...]
 set -euo pipefail
 unset CDPATH
 
@@ -45,16 +45,12 @@ current_checkout() {
 # empty field that terminates each worktree.
 checkouts() {
 	local seed
-	if (($#)); then
-		printf 'worktree %s\0\0' "$@"
-		return
-	fi
-	if [[ -n $top ]]; then printf 'worktree %s\0\0' "$top"; fi
-	[[ ${DOTFILES_DOCTOR_SCOPE:-full} != repo ]] || return 0
-	# A full check from home still covers both guest checkouts.
-	for seed in "$top" /project /workspace; do
-		[[ -n $seed && -e $seed/.git ]] || continue
-		(cd -- "$seed" && git worktree list --porcelain -z) || return 1
+	for seed in "$@"; do
+		if ((all_worktrees)); then
+			(cd -- "$seed" && git worktree list --porcelain -z) || return 1
+		else
+			printf 'worktree %s\0\0' "$seed"
+		fi
 	done
 }
 
@@ -183,7 +179,7 @@ scan() {
 		esac
 		[[ -z $field && -n $dir ]] || continue
 		# Git can still list a prunable checkout. An explicit path must exist.
-		if (($# == 0)) && [[ ! -d $dir ]]; then continue; fi
+		if ((all_worktrees)) && [[ ! -d $dir ]]; then continue; fi
 		for prior in "${seen[@]}"; do
 			[[ $dir != "$prior" ]] || continue 2
 		done
@@ -205,5 +201,19 @@ scan() {
 	return "$failed"
 }
 
-if (($# == 0)); then top=$(current_checkout); fi
-checkouts "$@" | scan "$@"
+all_worktrees=0
+if [[ ${1:-} == --all-worktrees ]]; then
+	all_worktrees=1
+	shift
+fi
+if (($# == 0)); then
+	top=$(current_checkout)
+	if [[ -n $top ]]; then set -- "$top"; fi
+	# Pre-push checks only its own checkout. Doctor also covers the guest roots.
+	if [[ ${DOTFILES_DOCTOR_SCOPE:-full} != repo ]]; then
+		for root in /project /workspace; do
+			if [[ $root != "$top" && -e $root/.git ]]; then set -- "$@" "$root"; fi
+		done
+	fi
+fi
+checkouts "$@" | scan

@@ -33,7 +33,7 @@ git() {
                 --is-inside-work-tree) echo true ;;
             esac ;;
         worktree)
-            printf 'worktree %s\0bare\0\0worktree %s\0detached\0\0' "$PWD/bare.git" "$PWD/linked checkout" ;;
+            printf 'worktree %s\0\0worktree %s\0bare\0\0worktree %s\0detached\0\0' "$PWD" "$PWD/bare.git" "$PWD/linked checkout" ;;
         hook) printf 'global\thk-%s\n' "$4" ;;
         config) if [[ $2 != --show-scope ]]; then echo managed; fi ;;
         *) return 1 ;;
@@ -49,6 +49,7 @@ hk() {
     if [[ $1 == --cd ]]; then shift 2; fi
     case "$1" in
         config)
+            if [[ $PWD == "${BROKEN_CHECKOUT:-}" ]]; then echo 'invalid hk.pkl' >&2; return 1; fi
             if [[ -n ${SETTINGS_ERROR:-} ]]; then
                 printf 'Error: Failed to load configuration\n\nCaused by:\n  %s\n  trace omitted\n' "$SETTINGS_ERROR" >&2
                 return 1
@@ -71,12 +72,12 @@ UNMATCHED = {"status": "skipped", "reasons": [{"kind": "filter_no_match"}]}
 
 
 def doctor(
-    tmp_path: Path, steps: list[dict], *checkouts: Path, **env: str
+    tmp_path: Path, steps: list[dict], *args: Path | str, **env: str
 ) -> subprocess.CompletedProcess[str]:
-    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git").mkdir(exist_ok=True)
     (tmp_path / "hk.pkl").touch()
     return subprocess.run(
-        ["bash", "-c", TOOLS, str(SCRIPT), *checkouts],
+        ["bash", "-c", TOOLS, str(SCRIPT), *args],
         cwd=tmp_path,
         env={
             "PATH": os.environ["PATH"],
@@ -123,10 +124,22 @@ def test_linked_checkout_discovery(tmp_path: Path, env: dict[str, str]):
     linked = tmp_path / "linked checkout"
     linked.mkdir()
     (linked / "hk.pkl").touch()
-    result = doctor(tmp_path, [ACTIVE], DOTFILES_DOCTOR_SCOPE="full", **env)
+    result = doctor(tmp_path, [ACTIVE], "--all-worktrees", **env)
     assert result.returncode == 0, result
     assert "checked 2 checkout(s)" in result.stdout
     assert "0 warning(s)" in result.stdout
+
+
+def test_broken_linked_checkout_only_fails_an_explicit_scan(tmp_path: Path):
+    linked = tmp_path / "linked checkout"
+    linked.mkdir()
+    (linked / "hk.pkl").touch()
+    env = {"DOTFILES_DOCTOR_SCOPE": "full", "BROKEN_CHECKOUT": str(linked)}
+    default = doctor(tmp_path, [ACTIVE], **env)
+    assert default.returncode == 0, default
+    expanded = doctor(tmp_path, [ACTIVE], "--all-worktrees", **env)
+    assert expanded.returncode == 1, expanded
+    assert "linked checkout: cannot load hk settings: invalid hk.pkl" in expanded.stderr
 
 
 def test_hk_shim_starts_in_the_checkout_it_checks(tmp_path: Path):

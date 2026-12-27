@@ -2,7 +2,7 @@
 
 # Config-based hooks need Git 2.54+. Missing project hooks get time for the #920 rollout.
 [doctor.checks.git-hooks-effective]
-description = "Git runs the managed hk pre-commit and pre-push hooks in this checkout and its worktrees (missing project hooks warn until 2027-01-15)"
+description = "Git runs the managed hk pre-commit and pre-push hooks in this checkout and guest roots /project and /workspace where present (missing project hooks warn until 2027-01-15)"
 run = '''
 if [ "${CI:-}" = true ] && [ "${MISE_CONFIG_DIR:-}" = "${GITHUB_WORKSPACE:-$PWD}/unix/home/.config/mise" ]; then
   echo "SKIP: CI lint checks the source config without installing global Git hooks"
