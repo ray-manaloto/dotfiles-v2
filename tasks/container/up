@@ -930,7 +930,10 @@ workspace_sha=""
 require_build_context_matches_ref
 apt_cache_url="$(resolve_apt_cache_url)"
 inventory_state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/inventory"
-build_args=(docker buildx build --progress=plain --load --sbom=true --provenance=mode=max -t "${tag}" -f "${root}/docker/ubuntu/Dockerfile")
+# The Docker exporter is --load with zstd for new layers. Lock-step reads provenance even without a local SBOM.
+build_args=(docker buildx build --progress=plain
+	"--output=type=docker,compression=zstd" --sbom=false --provenance=mode=max
+	-t "${tag}" -f "${root}/docker/ubuntu/Dockerfile")
 if [[ -n ${apt_cache_url} ]]; then
 	build_args+=(--build-arg "DOTFILES_APT_CACHE=${apt_cache_url}")
 fi

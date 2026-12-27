@@ -480,6 +480,12 @@ def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
     mac = [args for host, args in records if host == "desktop"]
     pc_build = next(args for args in pc if "buildx build" in args)
     mac_build = next(args for args in mac if "buildx build" in args)
+    for build in (pc_build, mac_build):
+        args = build.split()
+        assert "--output=type=docker,compression=zstd" in args
+        assert "--sbom=false" in args
+        assert "--provenance=mode=max" in args
+        assert "--metadata-file" in args
     assert "--builder default" in pc_build
     assert "--platform linux/amd64" in pc_build
     assert "--target pc-cuda" in pc_build
