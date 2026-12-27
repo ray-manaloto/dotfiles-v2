@@ -16,6 +16,23 @@ from herdr_roll.models import write_atomic
 MAX_AGE_NS = 600 * 10**9
 
 
+def awaiting_first_scan(path: Path) -> bool:
+    """Give a newly deployed job two ticks without claiming it ran."""
+    if path.exists() or path.is_symlink():
+        return False
+    marker = path.with_suffix(".first-check")
+    try:
+        with marker.open("x", encoding="ascii") as stream:
+            stream.write(str(time_ns()))
+    except FileExistsError:
+        pass  # Later doctor invocations cannot extend the startup window.
+    try:
+        started = int(marker.read_text(encoding="ascii"))
+    except ValueError:
+        return False
+    return 0 <= time_ns() - started < MAX_AGE_NS
+
+
 def previous(path: Path) -> FleetWatchRun | None:
     try:
         scan = FleetWatchRun.model_validate_json(path.read_bytes())
@@ -76,7 +93,13 @@ def run(*, check: bool) -> int:
         path = (
             Path.home() / ".local/state/dotfiles-v2/fleet-watch" / f"{host.value}.json"
         )
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         if check:
+            if awaiting_first_scan(path):
+                sys.stdout.write(
+                    "WARN: waiting up to ten minutes for the first fleet:watch scan\n"
+                )
+                return 0
             last = previous(path)
             if last is None or not last.complete:
                 sys.stdout.write(
@@ -87,7 +110,6 @@ def run(*, check: bool) -> int:
                 "PASS: latest fleet:watch scan complete within ten minutes\n"
             )
             return 0
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with FileLock(path.with_suffix(".lock"), timeout=0):
             return scan_host(host, path)
     except (OSError, Timeout, core.HostProbeError):

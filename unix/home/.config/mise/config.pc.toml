@@ -513,6 +513,7 @@ randomized_delay_sec = "5min"
 unit = "host-reclaim"
 
 # Scan only pc's Herdr tabs and Docker guests. The Mac uses pitchfork.
+# Keep both unit names in pc_system_apply.USER_SYSTEMD_UNITS for pc:apply-system.
 [bootstrap.linux.systemd.units.fleet-watch]
 description = "Scan local agent tabs and review queues"
 type = "oneshot"

@@ -12,7 +12,7 @@ Leave it running to detect a working screen that stays unchanged for 20 minutes.
 ## Scheduled scans
 
 Every five minutes the Mac's `global/fleet-watch` pitchfork job and pc's
-`dev.mise.fleet-watch.timer` each run `mise run fleet:watch --scheduled`.
+`dev.mise.fleet-watch-timer.timer` each run `mise run fleet:watch --scheduled`.
 Each scans the local Herdr tabs and Docker guests. The scan filters peer
 addresses before reading tab details or screens. It skips GitHub, Git and
 the delivery inbox. Guests and the VM skip this mode. One scan runs at a time.
@@ -25,16 +25,26 @@ fingerprints, times and completion status. The service log lists event kinds,
 tab IDs and queue names, with short commit IDs for D24 requests. Use
 `--once --json` interactively for details.
 
+After merge, let the Mac sync its pitchfork config. The
+[supervisor reads new cron jobs on its next schedule check](https://github.com/jdx/pitchfork/blob/v2.41.0/src/supervisor/watchers.rs#L993-L1008).
+If its version is stale, use `mise -C ~ run host:pitchfork-refresh` as
+described in [Refreshing the supervisor](mise-services.md#refreshing-the-supervisor).
+After `pc:sync` has updated pc's checkout, preview `mise run pc:apply-system`
+and apply the user units with `mise run pc:apply-system --apply`.
+
 Run `mise run doctor:explain fleet-watch-last-run` or
-`mise run fleet:watch --check` to read the last scan without starting one.
-The check fails for a missing, unreadable, future-dated or incomplete scan
-and after ten minutes without a scan. A finding such as a waiting permission
-prompt is a successful observation. A failed source makes the scan partial.
+`mise run fleet:watch --check` to check the last scan without starting one.
+When no scan exists on first deployment, the check records the first check
+time separately and warns for up to ten minutes. Repeated checks cannot
+extend the window. A missing scan then fails. An unreadable, future-dated,
+incomplete or over-ten-minute-old scan fails immediately. A waiting
+permission prompt is a successful observation. A failed source makes the
+scan partial.
 
 | Host | Inspect the job | Read recent findings |
 | --- | --- | --- |
 | Mac | `pitchfork list --json` | `pitchfork logs global/fleet-watch --since 10min` |
-| pc | `systemctl --user status dev.mise.fleet-watch.timer` | `journalctl --user -u dev.mise.fleet-watch.service --since '10 minutes ago' --no-pager` |
+| pc | `systemctl --user status dev.mise.fleet-watch-timer.timer` | `journalctl --user -u dev.mise.fleet-watch.service --since '10 minutes ago' --no-pager` |
 
 Each tab has a Herdr address and name, harness status, session identifier,
 context percentage, seconds since its reported status changed, and local

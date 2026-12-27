@@ -59,14 +59,18 @@ def test_late_result_does_not_supersede_new_request(tmp_path):
 def scan(tmp_path, monkeypatch):
     from fleet import watch_run
 
-    time = SimpleNamespace(now=10_000, pid=10)
+    time = SimpleNamespace(now=10_000, pid=10, fraction=0)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / ".local/state"))
-    monkeypatch.setattr(watch_run, "time_ns", lambda: time.now * 10**9)
+
+    def timestamp():
+        return time.now * 10**9 + time.fraction
+
+    monkeypatch.setattr(watch_run, "time_ns", timestamp)
     monkeypatch.setattr(
         watch,
         "now_ns_pair",
-        lambda: ("20261227T000000.000000000+0000", time.now * 10**9),
+        lambda: ("20261227T000000.000000000+0000", timestamp()),
     )
     local = core.FleetHost.PC
     monkeypatch.setattr(core, "detect_local_host", lambda _: local)
@@ -147,12 +151,13 @@ def test_scheduled_queue(scan, capsys):
     put(scan.queue, "service-10101010", 1)
     put(scan.queue, "service-abcdef00.claimed-t4", 3)
     put(scan.queue, "service-abcdef00.result", 4)
-    put(scan.queue, "other-12345678", 7)
-    put(scan.queue, "other-12345678.result", 8, "unused")
+    put(scan.queue, "other-12345678", 7, "other")
+    put(scan.queue, "other-12345678.result", 8)
     put(scan.queue, "pending-11111111", 8200)
     assert scan.run(check=False) == 0
     output = capsys.readouterr().out
     assert output.count("REVIEW-RESULT-UNREAD") == 1
+    assert "REVIEW-RESULT-UNREAD pc/proj-demo abcdef00 t1" in output
     assert output.count("REVIEW-UNCLAIMED") == 1
     assert "pc/proj-demo" in output and "private" not in output
     assert set(scan.reads) == {"t1", "t2"}
@@ -180,9 +185,42 @@ def test_idle_before_result_only(scan, capsys, status, since, expected):
     assert ("REVIEW-RESULT-UNREAD" in capsys.readouterr().out) == expected
 
 
-def test_persistent_progress_and_freshness(scan, tmp_path, capsys):
+def test_manual_snapshot_matches_qualified_requester(scan, monkeypatch):
+    put(scan.queue, "review-11111111", 2, "pc/t1")
+    put(scan.queue, "review-11111111.result", 4)
+    live = SimpleNamespace(
+        listed=True,
+        inventory_valid=True,
+        terminals={"t1": {"agent": "codex", "name": "worker", "status": "idle"}},
+        info={"t1": {"status_ms": 1000}},
+    )
+    monkeypatch.setattr(
+        watch, "output", lambda *args: "[]" if args[0] == "gh" else "/repo"
+    )
+    snap = watch.collect({}, watch.Sources(live))
+    assert [e.message for e in snap.events if e.kind == "REVIEW-RESULT-UNREAD"] == [
+        "review-11111111 t1"
+    ]
+
+
+def test_first_check_window_cannot_slide(scan, tmp_path, capsys):
+    assert scan.run(check=True) == 0
+    assert "WARN:" in capsys.readouterr().out
+    scan.time.now += 599
+    assert scan.run(check=True) == 0
+    assert not list((tmp_path / ".local/state").rglob("*.json"))
+    scan.time.now += 1
     assert scan.run(check=True) == 1
     assert not scan.reads
+    assert scan.run(check=False) == 0
+    assert scan.run(check=True) == 0
+
+
+def test_persistent_progress_and_freshness(scan, tmp_path, capsys):
+    # Float seconds round this instant into the next second. Persist the
+    # integer second or the old row will look future-dated on the next scan.
+    scan.time.now = 1766851200
+    scan.time.fraction = 999_999_999
     scan.rows["t1"][1] = "blocked"
     scan.screens["t1"] = "Do you want to proceed?\n❯ 1. Yes\n  2. No"
     for tick in range(5):

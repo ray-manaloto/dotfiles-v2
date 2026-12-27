@@ -499,8 +499,7 @@ def test_guest_queues(local, monkeypatch):
         return 0, "", ""
 
     monkeypatch.setattr(queues.core, "default_runner", run)
-    monkeypatch.setattr(queues.core, "detect_local_host", lambda _: local)
-    queues.guest_queues(2000, lambda *args: events.append(args), errors.append)
+    queues.guest_queues(2000, lambda *args: events.append(args), errors.append, local)
     assert errors == [
         "Review queue unavailable for pc/proj-first",
         "Review queue unavailable for pc/proj-wrong-owner",
@@ -523,11 +522,13 @@ def test_guest_queues(local, monkeypatch):
 )
 def test_bad_guest_inventory(inventory, monkeypatch):
     errors = []
-    monkeypatch.setattr(
-        queues.core, "detect_local_host", lambda _: queues.core.FleetHost.PC
-    )
     monkeypatch.setattr(queues.core, "default_runner", lambda *_: (0, inventory, ""))
-    queues.guest_queues(0, lambda *_: pytest.fail("unverified guest"), errors.append)
+    queues.guest_queues(
+        0,
+        lambda *_: pytest.fail("unverified guest"),
+        errors.append,
+        queues.core.FleetHost.PC,
+    )
     assert len(errors) == 1
 
 

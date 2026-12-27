@@ -90,20 +90,16 @@ def guest_queues(
     now: float,
     emit: Callable[[Kind, str, str], None],
     error: Callable[[str], None],
+    local: core.FleetHost | None,
     idle: dict[str, Idle] | None = None,
-    scheduled_host: core.FleetHost | None = None,
+    local_only: bool = False,
 ) -> None:
     """Use Docker's full ID so a recreated guest cannot take over a pending read."""
-    try:
-        local = scheduled_host or core.detect_local_host(core.default_runner)
-    except core.HostProbeError:
-        error("Could not identify host for review queues")
-        return
     if local not in {core.FleetHost.MAC, core.FleetHost.PC}:
         return
     hosts = (
         [local]
-        if scheduled_host or local == core.FleetHost.PC
+        if local_only or local == core.FleetHost.PC
         else [local, core.FleetHost.PC]
     )
     for host in hosts:

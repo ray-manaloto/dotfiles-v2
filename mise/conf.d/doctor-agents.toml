@@ -86,9 +86,9 @@ timeout = "180s"
 hint = "Close landed tabs and review changed hooks before restarting the affected tab. Run `mise run doctor:explain agent-tab-health` or `mise run doctor:matrix` to inspect WARN lines for context pressure and weekly quota."
 
 [doctor.checks.fleet-watch-last-run]
-description = "On the Mac host and pc, the latest local fleet:watch scan completed within ten minutes"
+description = "On Mac and pc, the latest local fleet:watch scan completed within ten minutes. Warn for the first ten minutes while awaiting the initial run."
 run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else mise run -q fleet:watch --check; fi'
-hint = "Check the global/fleet-watch pitchfork job on Mac or dev.mise.fleet-watch.timer on pc. See docs/fleet-watch.md."
+hint = "Check the global/fleet-watch pitchfork job on Mac or dev.mise.fleet-watch-timer.timer on pc. See docs/fleet-watch.md."
 timeout = "30s"
 
 [doctor.checks.agents-config-links]

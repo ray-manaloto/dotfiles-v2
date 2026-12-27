@@ -29,7 +29,7 @@ from dotfiles_py.generated.fleet_watch_snapshot_schema import (
     WatchTab,
 )
 from dotfiles_py.time_ns import now_ns_pair
-from fleet.core import FleetHost
+from fleet import core
 from fleet.tab_health import HARNESSES, context
 from fleet.watch_queues import guest_queues, idle_requesters
 from fleet.watch_rules import (
@@ -161,7 +161,7 @@ def collect(
     sources: Sources | None = None,
     changed: set[str] | None = None,
     *,
-    scheduled_host: FleetHost | None = None,
+    scheduled_host: core.FleetHost | None = None,
 ) -> FleetWatchSnapshot:
     stamp, ns = now_ns_pair()
     now = ns / 1e9
@@ -372,7 +372,7 @@ def collect(
                 error(f"Recent output unavailable for {address}")
         else:
             error(f"Screen unavailable for {address}")
-        clock = int(now) if scheduled_host else time.monotonic()
+        clock = ns // 10**9 if scheduled_host else time.monotonic()
         age = elapsed_screen(history, key, screen, clock) if screen else 0
         since = info.get("status_ms")
         if since is not None and (type(since) is not int or since < 0):
@@ -523,7 +523,13 @@ def collect(
                 f"worktrees={[t.address for t in owners]} waiting={waiters.get(pr['number'], [])} differing_heads={behind}",
             )
     if changed is None:
-        idle = idle_requesters(tabs, live.info, scheduled_host)
+        host = scheduled_host
+        if host is None:
+            try:
+                host = core.detect_local_host(core.default_runner)
+            except core.HostProbeError:
+                error("Could not identify host for review queues")
+        idle = idle_requesters(tabs, live.info, host)
         try:
             for kind, detail in queue_signals(
                 Path.home() / "dev/tmp/agy-review-queue", reviewers, now, idle.get("")
@@ -534,7 +540,7 @@ def collect(
                 error("Review queue unavailable")
         except OSError as exc:
             error(f"Review queue unavailable: {exc}")
-        guest_queues(now, emit, error, idle, scheduled_host)
+        guest_queues(now, emit, error, host, idle, scheduled_host is not None)
         if scheduled_host:
             return snapshot()
         inbox = Path.home() / ".local/state/dotfiles-v2/agent-inbox"
