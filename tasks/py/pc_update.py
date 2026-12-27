@@ -53,9 +53,40 @@ UPDATE_TIMEOUT_SECONDS = 3 * 3600
 REBOOT_WAIT_SECONDS = 15 * 60
 FAILURE_BACKOFF_SECONDS = 20 * 3600
 STALE_RUN_SECONDS = 4 * 3600
+FIRMWARE_UPDATE_TIMEOUT_SECONDS = 600
 
 # Exit codes (the pc:apply-system convention): 3 refused, 5 busy, 75 another update holds the lock.
 EXIT_OK, EXIT_FAILED, EXIT_REFUSED, EXIT_BUSY, EXIT_LOCKED = 0, 1, 3, 5, 75
+FWUPD_EXIT_NOTHING_TO_DO = 2
+
+# D400 ("All but mainboard and SSD"): allow unattended firmware installs strictly by fwupd plugin name or
+# device GUID, never by display name. System Firmware (uefi_capsule), SSD/NVMe (nvme, ata, scsi) and every
+# unknown plugin stay report-only ("waits for your yes").
+FIRMWARE_ALLOW_PLUGINS = frozenset(
+    {
+        "uefi_dbx",
+        "uefi_db",
+        "uefi_kek",
+        # Wireless receiver plugins in fwupd 2.1.10 (unifying was superseded by logitech_hidpp).
+        "logitech_hidpp",
+        "unifying",
+        "pixart_rf",
+        "corsair",
+        "steelseries",
+        "lenovo_accessory",
+        "nordic_hid",
+    }
+)
+FIRMWARE_ALLOW_GUIDS: frozenset[str] = frozenset()
+FWUPD_DEVICE_ID = re.compile(r"^[0-9a-f]{40}$")
+FWUPD_UPDATE_STATES = {
+    0: "unknown",
+    1: "pending",
+    2: "success",
+    3: "failed",
+    4: "needs-reboot",
+    5: "failed-transient",
+}
 
 # Relevant set, in the owner's words: kernel, firmware and drivers; the container runtime; the tailscale, mise
 # and jdx tooling; Omarchy. Security advisories are added by the arch-audit pass.
@@ -174,6 +205,12 @@ def parse_build_dates(text: str) -> dict:
     return dates
 
 
+def _first_seen_key(item: dict) -> str:
+    if item.get("device_id"):
+        return f"fw:{item['device_id']}={item['new']}"
+    return f"{item['name']}={item['new']}"
+
+
 def seed_first_seen(
     items: list[dict], previous: dict, build_dates: dict, now_s: int
 ) -> dict:
@@ -181,12 +218,213 @@ def seed_first_seen(
     date (the update is at least that old), so a host that was never checked is not rated as freshly pending."""
     first_seen = {}
     for item in items:
-        key = f"{item['name']}={item['new']}"
+        key = _first_seen_key(item)
         seen = previous.get(key)
         if not isinstance(seen, int):
             seen = min(now_s, build_dates.get(item["name"], now_s))
         first_seen[key] = seen
     return first_seen
+
+
+def firmware_policy(plugin: str | None, guids: list[str] | tuple[str, ...]) -> str:
+    """D400 allowlist by fwupd plugin or device GUID only; display name is never consulted."""
+    if isinstance(plugin, str) and plugin in FIRMWARE_ALLOW_PLUGINS:
+        return "auto"
+    if FIRMWARE_ALLOW_GUIDS and any(
+        isinstance(g, str) and g.lower() in FIRMWARE_ALLOW_GUIDS for g in guids
+    ):
+        return "auto"
+    return "manual"
+
+
+def firmware_attempt_key(device_id: str, version: str) -> str:
+    return f"{device_id}={version}"
+
+
+def load_firmware_attempts() -> dict | None:
+    """Read firmware-attempts.json: {} when absent, None when present but unreadable (fail closed)."""
+    path = os.path.join(STATE_DIR, "firmware-attempts.json")
+    if not os.path.lexists(path):
+        return {}
+    doc = read_json(path)
+    if not isinstance(doc, dict) or not isinstance(doc.get("attempts"), dict):
+        return None
+    if not all(
+        isinstance(k, str) and isinstance(v, dict) for k, v in doc["attempts"].items()
+    ):
+        return None
+    return dict(doc["attempts"])
+
+
+def save_firmware_attempts(attempts: dict) -> None:
+    write_json(
+        os.path.join(STATE_DIR, "firmware-attempts.json"),
+        {"schema_version": SCHEMA_VERSION, "attempts": attempts},
+    )
+
+
+def parse_firmware_upgrades(document, attempts: dict | None = None) -> list[dict]:
+    """Parse `fwupdmgr get-upgrades --json` payload into normalized pending firmware devices.
+
+    Raises ValueError on malformed structure so callers fail closed instead of treating errors as empty.
+    """
+    if not isinstance(document, dict) or not isinstance(document.get("Devices"), list):
+        raise ValueError("fwupdmgr get-upgrades JSON missing Devices list")
+    seen_attempts = attempts if isinstance(attempts, dict) else {}
+    devices: list[dict] = []
+    for raw in document["Devices"]:
+        if not isinstance(raw, dict):
+            raise ValueError("fwupdmgr get-upgrades JSON has non-object device")
+        releases = raw.get("Releases")
+        if releases is None:
+            continue
+        if not isinstance(releases, list):
+            raise ValueError("fwupdmgr get-upgrades JSON has non-list Releases")
+        valid_releases = [
+            r
+            for r in releases
+            if isinstance(r, dict)
+            and isinstance(r.get("Version"), str)
+            and r["Version"].strip()
+        ]
+        if not valid_releases:
+            continue
+        device_id = raw.get("DeviceId")
+        if not isinstance(device_id, str) or not device_id.strip():
+            raise ValueError("fwupdmgr get-upgrades JSON device missing DeviceId")
+        plugin = raw.get("Plugin") if isinstance(raw.get("Plugin"), str) else ""
+        raw_guids = raw.get("Guid")
+        guids = (
+            [g for g in raw_guids if isinstance(g, str)]
+            if isinstance(raw_guids, list)
+            else []
+        )
+        raw_flags = raw.get("Flags")
+        flags = (
+            [f for f in raw_flags if isinstance(f, str)]
+            if isinstance(raw_flags, list)
+            else []
+        )
+        raw_problems = raw.get("Problems")
+        problems = (
+            [p for p in raw_problems if isinstance(p, str)]
+            if isinstance(raw_problems, list)
+            else []
+        )
+        if "needs-shutdown" in flags and "needs-shutdown" not in problems:
+            problems.append("needs-shutdown")
+        name = (
+            raw.get("Name").strip()
+            if isinstance(raw.get("Name"), str) and raw["Name"].strip()
+            else device_id
+        )
+        old = str(raw.get("Version") or "")
+        new = valid_releases[0]["Version"].strip()
+        devices.append(
+            {
+                "device_id": device_id,
+                "name": name,
+                "plugin": plugin,
+                "guids": guids,
+                "old": old,
+                "new": new,
+                "policy": firmware_policy(plugin, guids),
+                "needs_reboot": "needs-reboot" in flags,
+                "updatable": "updatable" in flags and not problems,
+                "problems": problems,
+                "attempted": firmware_attempt_key(device_id, new) in seen_attempts,
+            }
+        )
+    return devices
+
+
+def _update_state_name(raw_state) -> str:
+    if isinstance(raw_state, int) and not isinstance(raw_state, bool):
+        return FWUPD_UPDATE_STATES.get(raw_state, "unknown")
+    if isinstance(raw_state, str) and raw_state in FWUPD_UPDATE_STATES.values():
+        return raw_state
+    return "unknown"
+
+
+def parse_firmware_history(document) -> list[dict]:
+    """Parse `fwupdmgr get-history --json` payload into normalized history entries."""
+    if not isinstance(document, dict) or not isinstance(document.get("Devices"), list):
+        raise ValueError("fwupdmgr get-history JSON missing Devices list")
+    entries: list[dict] = []
+    for raw in document["Devices"]:
+        if not isinstance(raw, dict):
+            raise ValueError("fwupdmgr get-history JSON has non-object device")
+        releases = raw.get("Releases") if isinstance(raw.get("Releases"), list) else []
+        rel = releases[0] if releases and isinstance(releases[0], dict) else {}
+        modified = raw.get("Modified")
+        if not isinstance(modified, int) or isinstance(modified, bool):
+            created = raw.get("Created")
+            modified = (
+                created
+                if isinstance(created, int) and not isinstance(created, bool)
+                else None
+            )
+        entries.append(
+            {
+                "device_id": str(raw.get("DeviceId") or ""),
+                "name": str(raw.get("Name") or raw.get("DeviceId") or ""),
+                "plugin": str(raw.get("Plugin") or ""),
+                "version_old": str(raw.get("Version") or ""),
+                "version_new": str(rel.get("Version") or ""),
+                "update_state": _update_state_name(raw.get("UpdateState", 0)),
+                "update_error": str(raw.get("UpdateError") or ""),
+                "modified_epoch_s": modified,
+            }
+        )
+    return entries
+
+
+def detect_firmware(attempts: dict | None = None) -> tuple[dict, list[dict]]:
+    """Refresh LVFS metadata (respecting fwupd's refresh interval) and read `fwupdmgr get-upgrades --json`.
+
+    A failed refresh or failed upgrade read is always recorded as an error, never treated as "nothing pending".
+    """
+    errors: list[dict] = []
+    rc, out = sh(
+        ["sudo", "-n", "fwupdmgr", "refresh", "--no-remote-check", "--json"],
+        timeout=180,
+    )
+    if rc not in (0, FWUPD_EXIT_NOTHING_TO_DO):
+        errors.append(
+            {
+                "code": "firmware-refresh-failed",
+                "detail": (out.strip() or f"exit {rc}")[:200],
+            }
+        )
+    rc, out = sh(["fwupdmgr", "get-upgrades", "--json"], timeout=60)
+    if rc != 0:
+        detail = (out.strip() or f"exit {rc}")[:200]
+        errors.append({"code": "firmware-detect-failed", "detail": detail})
+        return {"status": "failed", "detail": detail, "devices": []}, errors
+    try:
+        devices = parse_firmware_upgrades(json.loads(out), attempts)
+    except (ValueError, TypeError) as exc:
+        detail = str(exc)[:200]
+        errors.append({"code": "firmware-detect-failed", "detail": detail})
+        return {"status": "failed", "detail": detail, "devices": []}, errors
+    return (
+        {
+            "status": "ok",
+            "detail": f"{len(devices)} device(s) with firmware upgrade",
+            "devices": devices,
+        },
+        errors,
+    )
+
+
+def firmware_reboot_needed() -> bool | None:
+    """True when fwupd has a staged update waiting for reboot, False on exit 2, None when fwupdmgr fails."""
+    rc, _ = sh(["fwupdmgr", "check-reboot-needed", "--json"], timeout=30)
+    if rc == 0:
+        return True
+    if rc == FWUPD_EXIT_NOTHING_TO_DO:
+        return False
+    return None
 
 
 def kernel_owned(release: str) -> bool | None:
@@ -316,8 +554,9 @@ def restart_held() -> str:
 
 
 def reboot_state(now_s: int, previous: dict | None = None) -> dict:
-    """Omarchy's marker or a replaced kernel. `since` is the earliest evidence; a kernel mismatch has no file, so its
-    start is carried over from the previous detector run. `held` says why a required restart must wait for a person."""
+    """Omarchy's marker, a replaced kernel, or a staged fwupd update. `since` is the earliest evidence; kernel
+    mismatch and firmware reboot have no marker file, so their start times carry over from the previous detector run.
+    `held` says why a required restart must wait for a person."""
     marker = os.path.join(OMARCHY_STATE, "reboot-required")
     marker_since = int(os.stat(marker).st_mtime) if os.path.isfile(marker) else None
     mismatch = kernel_mismatch()
@@ -329,11 +568,21 @@ def reboot_state(now_s: int, previous: dict | None = None) -> dict:
         mismatch_since = None
     # Unknown keeps the start time but is not "needed".
     kernel_since = mismatch_since if mismatch else None
-    starts = [t for t in (marker_since, kernel_since) if t is not None]
+    fw_reboot = firmware_reboot_needed()
+    fw_carried = (previous or {}).get("firmware_since_epoch_s")
+    fw_since = (
+        fw_carried if isinstance(fw_carried, int) else now_s if fw_reboot else None
+    )
+    if fw_reboot is False:
+        fw_since = None
+    fw_start = fw_since if fw_reboot else None
+    starts = [t for t in (marker_since, kernel_since, fw_start) if t is not None]
     return {
         "marker": marker_since is not None,
         "kernel_mismatch": mismatch,
         "mismatch_since_epoch_s": mismatch_since,
+        "firmware_reboot": fw_reboot,
+        "firmware_since_epoch_s": fw_since,
         "pending_since_epoch_s": min(starts) if starts else None,
         "required": bool(starts),
         "held": restart_held() if starts else "",
@@ -341,10 +590,22 @@ def reboot_state(now_s: int, previous: dict | None = None) -> dict:
 
 
 def reboot_reason(reboot: dict) -> str:
-    """`marker` or `kernel mismatch`, and why the restart is held."""
+    """`marker`, `kernel mismatch` and/or `firmware update`, and why the restart is held."""
     if not reboot["required"]:
-        return "kernel unknown" if reboot["kernel_mismatch"] is None else ""
-    reason = "marker" if reboot["marker"] else "kernel mismatch"
+        unknowns = []
+        if reboot.get("kernel_mismatch") is None:
+            unknowns.append("kernel unknown")
+        if "firmware_reboot" in reboot and reboot["firmware_reboot"] is None:
+            unknowns.append("firmware reboot unknown")
+        return "; ".join(unknowns)
+    reasons = []
+    if reboot.get("marker"):
+        reasons.append("marker")
+    if reboot.get("kernel_mismatch"):
+        reasons.append("kernel mismatch")
+    if reboot.get("firmware_reboot"):
+        reasons.append("firmware update")
+    reason = ", ".join(reasons) or "kernel mismatch"
     return f"{reason}; {held}" if (held := held_text(reboot)) else reason
 
 
@@ -495,25 +756,58 @@ def detect(now_s: int | None = None) -> dict:
     ):
         # The source failed: keep what was known instead of reporting an empty, healthy-looking list.
         relevant = [
-            r for r in previous_doc["relevant"] if r.get("class") != "security-advisory"
+            r
+            for r in previous_doc["relevant"]
+            if r.get("class") not in ("security-advisory", "firmware")
         ]
+    attempts = load_firmware_attempts()
+    if attempts is None:
+        errors.append(
+            {
+                "code": "firmware-attempts-unreadable",
+                "detail": "firmware-attempts.json cannot be read",
+            }
+        )
+    fw_state, fw_errors = detect_firmware(attempts)
+    errors.extend(fw_errors)
+    fw_items = [
+        {
+            "name": d["name"],
+            "old": d["old"],
+            "new": d["new"],
+            "class": "firmware",
+            "device_id": d["device_id"],
+            "plugin": d["plugin"],
+            "policy": d["policy"],
+            "attempted": d["attempted"],
+        }
+        for d in fw_state["devices"]
+    ]
+    if any(e["code"] == "firmware-detect-failed" for e in fw_errors):
+        if isinstance(previous_doc.get("relevant"), list):
+            fw_items = [
+                r for r in previous_doc["relevant"] if r.get("class") == "firmware"
+            ]
+        prev_fw = previous_doc.get("firmware")
+        if isinstance(prev_fw, dict) and isinstance(prev_fw.get("devices"), list):
+            fw_state["devices"] = prev_fw["devices"]
     # Only the very first run has no history: it dates a pending version by its build date. Afterwards a version
     # is as old as the first run that saw it, so the doctor never rates an update older than the host knew.
     seed_dates = build_dates if not previous_doc else {}
-    first_seen = seed_first_seen(relevant + adv_items, previous, seed_dates, now_s)
-    for item in relevant + adv_items:
-        item["first_seen_epoch_s"] = first_seen.get(
-            f"{item['name']}={item['new']}", now_s
-        )
+    all_relevant = relevant + adv_items + fw_items
+    first_seen = seed_first_seen(all_relevant, previous, seed_dates, now_s)
+    for item in all_relevant:
+        item["first_seen_epoch_s"] = first_seen.get(_first_seen_key(item), now_s)
     document = {
         "schema_version": SCHEMA_VERSION,
         "kind": "detect",
         "generated_at": ts_ns(),
         "generated_epoch_s": now_s,
-        "total_pending": len(items),
-        "relevant": relevant + adv_items,
+        "total_pending": len(items) + len(fw_items),
+        "relevant": all_relevant,
         "first_seen": first_seen,
         "advisories": audit,
+        "firmware": fw_state,
         "omarchy_tag": omarchy_tags(),
         "runner_release": runner_release(),
         "reboot": reboot_state(now_s, previous_doc.get("reboot")),
@@ -550,7 +844,14 @@ def evaluate_state(state, now_s: int, running: bool = False) -> list[str]:
         {
             e.get("code", "")
             for e in state.get("errors", [])
-            if e.get("code") in ("checkupdates-failed", "build-date-failed")
+            if e.get("code")
+            in (
+                "checkupdates-failed",
+                "build-date-failed",
+                "firmware-refresh-failed",
+                "firmware-detect-failed",
+                "firmware-attempts-unreadable",
+            )
         }
     )
     if broken:
@@ -562,13 +863,37 @@ def evaluate_state(state, now_s: int, running: bool = False) -> list[str]:
         r
         for r in state.get("relevant", [])
         if now_s - int(r.get("first_seen_epoch_s", 0)) > limit
+        and not (
+            running
+            and r.get("class") == "firmware"
+            and (r.get("policy") == "manual" or r.get("attempted"))
+        )
     ]
     if stale:
-        oldest = max(now_s - int(r.get("first_seen_epoch_s", 0)) for r in stale) // 3600
-        names = ", ".join(sorted({r["name"] for r in stale})[:6])
-        problems.append(
-            f"{len(stale)} relevant update(s) pending past one window plus grace (oldest {oldest}h): {names}"
-        )
+        stale_manual = [
+            r
+            for r in stale
+            if r.get("class") == "firmware" and r.get("policy") == "manual"
+        ]
+        stale_other = [r for r in stale if r not in stale_manual]
+        if stale_other:
+            oldest = (
+                max(now_s - int(r.get("first_seen_epoch_s", 0)) for r in stale_other)
+                // 3600
+            )
+            names = ", ".join(sorted({r["name"] for r in stale_other})[:6])
+            problems.append(
+                f"{len(stale_other)} relevant update(s) pending past one window plus grace (oldest {oldest}h): {names}"
+            )
+        if stale_manual:
+            oldest = (
+                max(now_s - int(r.get("first_seen_epoch_s", 0)) for r in stale_manual)
+                // 3600
+            )
+            names = ", ".join(sorted({r["name"] for r in stale_manual})[:6])
+            problems.append(
+                f"{len(stale_manual)} firmware update(s) waits for your yes (oldest {oldest}h): {names}"
+            )
     reboot = state.get("reboot", {})
     since = reboot.get("pending_since_epoch_s")
     if (
@@ -581,10 +906,12 @@ def evaluate_state(state, now_s: int, running: bool = False) -> list[str]:
         problems.append(
             f"{held_text(reboot)} (for {hours}h)"
             if held_text(reboot)
-            else f"reboot required for {hours}h (marker or replaced kernel older than 24h)"
+            else f"reboot required for {hours}h (marker, replaced kernel or firmware older than 24h)"
         )
     if "kernel_mismatch" in reboot and reboot["kernel_mismatch"] is None:
         problems.append("pacman cannot tell whether the running kernel was replaced")
+    if "firmware_reboot" in reboot and reboot["firmware_reboot"] is None:
+        problems.append("fwupdmgr cannot tell whether a firmware update needs a reboot")
     deferral = state.get("deferral")
     if problems and deferral and now_s - deferral["epoch_s"] <= limit:
         hours = (now_s - deferral["epoch_s"]) // 3600
@@ -753,6 +1080,10 @@ def step(report: dict, name: str, status: str, detail: str = "") -> None:
     sys.stderr.write(f"pc:update {status:7} {name}{': ' + detail if detail else ''}\n")
 
 
+def new_firmware_report() -> dict:
+    return {"attempted": [], "skipped": [], "manual": [], "history": []}
+
+
 def new_report(mode: str, run_id: str) -> dict:
     return {
         "schema_version": SCHEMA_VERSION,
@@ -766,6 +1097,7 @@ def new_report(mode: str, run_id: str) -> dict:
         "drained_units": [],
         "stopped_containers": [],
         "live_agent_containers": [],
+        "firmware": new_firmware_report(),
         "reboot": {"required": False, "performed": False, "reason": ""},
         "verification": {},
         "errors": [],
@@ -1223,9 +1555,374 @@ def checkout_dir() -> str:
     return os.path.expanduser("~/dev/dotfiles-v2")
 
 
+def firmware_plan_detail(state: dict, attempts: dict | None) -> str:
+    """Human summary of pending firmware for --plan and --dry-run."""
+    fw = state.get("firmware") or {}
+    devices = fw.get("devices") or []
+    if fw.get("status") == "failed":
+        return f"fwupd read failed: {fw.get('detail') or 'unknown'}"
+    if not devices:
+        return "none pending"
+    auto, manual, skipped = [], [], []
+    for dev in devices:
+        label = (
+            f"{dev['name']} ({dev['plugin'] or 'unknown'} {dev['old']}->{dev['new']})"
+        )
+        if dev.get("policy") != "auto":
+            manual.append(label)
+        elif not dev.get("updatable"):
+            why = ", ".join(dev.get("problems") or []) or "not updatable"
+            skipped.append(f"{label} [{why}]")
+        elif attempts is None:
+            skipped.append(f"{label} [attempts unreadable]")
+        elif firmware_attempt_key(dev["device_id"], dev["new"]) in attempts:
+            skipped.append(f"{label} [already attempted]")
+        else:
+            auto.append(label)
+    parts = []
+    if auto:
+        parts.append(f"install: {', '.join(auto)}")
+    if skipped:
+        parts.append(f"skip: {', '.join(skipped)}")
+    if manual:
+        parts.append(f"waits for your yes: {', '.join(manual)}")
+    return "; ".join(parts)
+
+
+def run_firmware_updates(report: dict, state: dict) -> None:
+    """Install allowlisted firmware after packages and before the restart decision (D400).
+
+    One attempt per device and version (recorded before running fwupdmgr). Never uses --force, --allow-older or
+    --allow-reinstall. A failure records firmware-update-failed (making the report red) without pausing packages.
+    """
+    fw_report = report.setdefault("firmware", new_firmware_report())
+    devices = (state.get("firmware") or {}).get("devices") or []
+    if not devices:
+        step(report, "firmware", "skipped", "nothing pending")
+        return
+    auto_devices = [d for d in devices if d.get("policy") == "auto"]
+    for dev in devices:
+        if dev.get("policy") != "auto":
+            fw_report["manual"].append(
+                {
+                    "device_id": dev["device_id"],
+                    "name": dev["name"],
+                    "plugin": dev["plugin"],
+                    "old": dev["old"],
+                    "new": dev["new"],
+                    "reason": "waits for your yes",
+                }
+            )
+    if fw_report["manual"]:
+        names = ", ".join(
+            f"{m['name']} ({m['plugin'] or 'unknown'} {m['old']}->{m['new']})"
+            for m in fw_report["manual"]
+        )
+        step(report, "firmware-manual", "skipped", f"waits for your yes: {names}")
+    if not auto_devices:
+        return
+    attempts = load_firmware_attempts()
+    if attempts is None:
+        fail(
+            report,
+            "firmware-attempts-unreadable",
+            "firmware-attempts.json cannot be read; refusing to retry firmware installs",
+        )
+        return
+    for dev in auto_devices:
+        device_id, new = dev["device_id"], dev["new"]
+        key = firmware_attempt_key(device_id, new)
+        if not dev.get("updatable"):
+            reason = ", ".join(dev.get("problems") or []) or "not updatable"
+            fw_report["skipped"].append(
+                {
+                    "device_id": device_id,
+                    "name": dev["name"],
+                    "plugin": dev["plugin"],
+                    "old": dev["old"],
+                    "new": new,
+                    "reason": reason,
+                }
+            )
+            step(
+                report,
+                "firmware-update",
+                "skipped",
+                f"{dev['name']} ({dev['plugin']}) {new}: {reason}",
+            )
+            continue
+        if key in attempts:
+            prev_run = attempts[key].get("run_id", "earlier")
+            fw_report["skipped"].append(
+                {
+                    "device_id": device_id,
+                    "name": dev["name"],
+                    "plugin": dev["plugin"],
+                    "old": dev["old"],
+                    "new": new,
+                    "reason": f"already attempted in {prev_run}",
+                }
+            )
+            step(
+                report,
+                "firmware-update",
+                "skipped",
+                f"{dev['name']} ({dev['plugin']}) {new}: already attempted in {prev_run}",
+            )
+            continue
+        if not FWUPD_DEVICE_ID.fullmatch(device_id):
+            fail(
+                report,
+                "firmware-update-failed",
+                f"{dev['name']} ({dev['plugin']}): invalid fwupd device id",
+            )
+            continue
+        started_s = int(time.time())
+        attempts[key] = {
+            "device_id": device_id,
+            "version": new,
+            "plugin": dev["plugin"],
+            "name": dev["name"],
+            "run_id": report["run_id"],
+            "attempted_at": ts_ns(),
+            "outcome": "attempted",
+        }
+        # Persisted before invoking fwupdmgr so a crash or power cut never causes a retry loop.
+        save_firmware_attempts(attempts)
+        argv = [
+            "sudo",
+            "-n",
+            "fwupdmgr",
+            "update",
+            "--no-reboot-check",
+            "--no-metadata-check",
+            "--assume-yes",
+            "--json",
+            "--",
+            device_id,
+        ]
+        with signals_noted() as pending:
+            rc, out = sh(argv, timeout=FIRMWARE_UPDATE_TIMEOUT_SECONDS)
+        if rc == 0:
+            status = "staged" if dev.get("needs_reboot") else "ok"
+            attempts[key]["outcome"] = status
+            save_firmware_attempts(attempts)
+            step(
+                report,
+                "firmware-update",
+                "ok",
+                f"{dev['name']} ({dev['plugin']}) {dev['old']}->{new}: {status}",
+            )
+        elif rc == FWUPD_EXIT_NOTHING_TO_DO:
+            status = "skipped"
+            attempts[key]["outcome"] = "skipped"
+            save_firmware_attempts(attempts)
+            step(
+                report,
+                "firmware-update",
+                "skipped",
+                f"{dev['name']} ({dev['plugin']}) {new}: nothing to do",
+            )
+        else:
+            status = "failed"
+            attempts[key]["outcome"] = "failed"
+            save_firmware_attempts(attempts)
+            tail = " | ".join(out.strip().splitlines()[-3:])
+            fail(
+                report,
+                "firmware-update-failed",
+                f"{dev['name']} ({dev['plugin']}) {dev['old']}->{new}: rc={rc} {tail}"[
+                    :300
+                ],
+            )
+        fw_report["attempted"].append(
+            {
+                "device_id": device_id,
+                "name": dev["name"],
+                "plugin": dev["plugin"],
+                "old": dev["old"],
+                "new": new,
+                "needs_reboot": bool(dev.get("needs_reboot")),
+                "started_epoch_s": started_s,
+                "exit_code": rc,
+                "status": status,
+            }
+        )
+        if pending:
+            raise SystemExit(128 + pending[0])
+
+
+def verify_firmware_history(report: dict, only_live: bool = False) -> None:
+    """Read `fwupdmgr get-history --json` and record outcomes into `report['firmware']['history']`.
+
+    Failed or missing results emit firmware-update-failed (report red, packages not paused).
+    """
+    fw_report = report.setdefault("firmware", new_firmware_report())
+    attempted = fw_report.get("attempted") or []
+    targets = [
+        a
+        for a in attempted
+        if (
+            (a.get("status") == "ok" and not a.get("needs_reboot"))
+            if only_live
+            else a.get("status") in ("staged", "ok")
+        )
+    ]
+    fw_reboot = not only_live and "firmware update" in report.get("reboot", {}).get(
+        "reason", ""
+    )
+    if not targets and not fw_reboot:
+        return
+    rc, out = sh(["fwupdmgr", "get-history", "--json"], timeout=60)
+    if rc == FWUPD_EXIT_NOTHING_TO_DO:
+        entries: list[dict] = []
+    elif rc != 0:
+        fail(
+            report,
+            "firmware-history-failed",
+            f"fwupdmgr get-history failed (rc={rc}): {out.strip()[:200]}",
+        )
+        return
+    else:
+        try:
+            entries = parse_firmware_history(json.loads(out))
+        except (ValueError, TypeError) as exc:
+            fail(
+                report,
+                "firmware-history-failed",
+                f"fwupdmgr get-history unreadable: {exc}"[:300],
+            )
+            return
+    attempts = load_firmware_attempts()
+    attempts_changed = False
+    if targets:
+        for att in targets:
+            matches = [
+                e
+                for e in entries
+                if e["device_id"] == att["device_id"] and e["version_new"] == att["new"]
+            ]
+            recent = [
+                e
+                for e in matches
+                if e["modified_epoch_s"] is not None
+                and e["modified_epoch_s"] >= att["started_epoch_s"] - 60
+            ]
+            pool = recent or matches
+            key = firmware_attempt_key(att["device_id"], att["new"])
+            if not pool:
+                fw_report["history"].append(
+                    {
+                        "device_id": att["device_id"],
+                        "name": att["name"],
+                        "plugin": att["plugin"],
+                        "version_old": att["old"],
+                        "version_new": att["new"],
+                        "update_state": "missing",
+                        "update_error": "not recorded in fwupd history",
+                        "modified_epoch_s": None,
+                    }
+                )
+                fail(
+                    report,
+                    "firmware-update-failed",
+                    f"{att['name']} ({att['plugin']}) {att['new']}: not found in fwupd history",
+                )
+                if attempts is not None and key in attempts:
+                    attempts[key]["outcome"] = "failed"
+                    attempts_changed = True
+                continue
+            chosen = max(pool, key=lambda e: e["modified_epoch_s"] or -1)
+            fw_report["history"].append(chosen)
+            if chosen["update_state"] == "success":
+                step(
+                    report,
+                    "firmware-history",
+                    "ok",
+                    f"{att['name']} ({att['plugin']}) -> {att['new']}: success",
+                )
+                if attempts is not None and key in attempts:
+                    attempts[key]["outcome"] = "ok"
+                    attempts_changed = True
+            else:
+                detail = (
+                    f"{att['name']} ({att['plugin']}) {att['new']}: "
+                    f"{chosen['update_state']}"
+                )
+                if chosen["update_error"]:
+                    detail += f" ({chosen['update_error']})"
+                fail(report, "firmware-update-failed", detail[:300])
+                if attempts is not None and key in attempts:
+                    attempts[key]["outcome"] = "failed"
+                    attempts_changed = True
+    else:
+        # Reboot-only run completing a previously staged firmware update.
+        latest_by_dev: dict[str, dict] = {}
+        for entry in entries:
+            dev_id = entry["device_id"]
+            prev = latest_by_dev.get(dev_id)
+            if prev is None or (entry["modified_epoch_s"] or -1) >= (
+                prev["modified_epoch_s"] or -1
+            ):
+                latest_by_dev[dev_id] = entry
+        cutoff = int(time.time()) - 48 * 3600
+        selected = [
+            e
+            for e in latest_by_dev.values()
+            if e["modified_epoch_s"] is None or e["modified_epoch_s"] >= cutoff
+        ]
+        if not selected:
+            step(report, "firmware-history", "skipped", "no recent fwupd history")
+        for entry in selected:
+            fw_report["history"].append(entry)
+            key = firmware_attempt_key(entry["device_id"], entry["version_new"])
+            if entry["update_state"] == "success":
+                step(
+                    report,
+                    "firmware-history",
+                    "ok",
+                    f"{entry['name']} ({entry['plugin']}) -> {entry['version_new']}: success",
+                )
+                if attempts is not None and key in attempts:
+                    attempts[key]["outcome"] = "ok"
+                    attempts_changed = True
+            else:
+                detail = (
+                    f"{entry['name']} ({entry['plugin']}) {entry['version_new']}: "
+                    f"{entry['update_state']}"
+                )
+                if entry["update_error"]:
+                    detail += f" ({entry['update_error']})"
+                fail(report, "firmware-update-failed", detail[:300])
+                if attempts is not None and key in attempts:
+                    attempts[key]["outcome"] = "failed"
+                    attempts_changed = True
+    if attempts is not None and attempts_changed:
+        save_firmware_attempts(attempts)
+
+
+def firmware_note(report: dict) -> str:
+    """Short firmware summary appended to the owner's notice when firmware acted or waits for approval."""
+    fw = report.get("firmware") or {}
+    parts = []
+    manual = fw.get("manual") or []
+    if manual:
+        names = ", ".join(m["name"] for m in manual[:4])
+        parts.append(f"firmware waits for your yes: {names}")
+    history = fw.get("history") or []
+    ok_hist = [h["name"] for h in history if h.get("update_state") == "success"]
+    bad_hist = [h["name"] for h in history if h.get("update_state") != "success"]
+    if ok_hist:
+        parts.append(f"firmware ok: {', '.join(ok_hist[:4])}")
+    if bad_hist:
+        parts.append(f"firmware failed: {', '.join(bad_hist[:4])}")
+    return f" ({'; '.join(parts)})" if parts else ""
+
+
 def cmd_plan(args) -> int:
     report = new_report("plan", time.strftime("%Y%m%dT%H%M%S"))
     state = detect()
+    attempts = load_firmware_attempts()
     units = slot_units()
     containers = runner_containers() or []
     busy = [u for u in (units or []) if slot_busy(u, containers) is not False]
@@ -1260,6 +1957,7 @@ def cmd_plan(args) -> int:
         f"stop {len(names)}; busy guests: {busy_text(guests)}",
     )
     step(report, "omarchy-update", "would", "omarchy update -y (not run by a plan)")
+    step(report, "firmware", "would", firmware_plan_detail(state, attempts))
     step(
         report,
         "reboot",
@@ -1313,7 +2011,8 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
             True,
         )
     record_deferral(state, "")
-    if state["relevant"] or not reboot_owed:
+    pkg_relevant = [r for r in state["relevant"] if r.get("class") != "firmware"]
+    if pkg_relevant or (not args.scheduled and not reboot_owed):
         trim_caches(report)
         updated = run_update(report)
     else:
@@ -1321,9 +2020,15 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
             report,
             "omarchy-update",
             "skipped",
-            "nothing pending; only a reboot is owed",
+            "nothing package-relevant pending; installing firmware only"
+            if (state.get("firmware") or {}).get("devices")
+            else "nothing pending; only a reboot is owed",
         )
         updated = True
+    if updated:
+        run_firmware_updates(report, state)
+    else:
+        step(report, "firmware", "skipped", "skipped because omarchy-update failed")
     reboot = reboot_state(int(time.time()), state["reboot"])
     report["reboot"] = {
         "required": reboot["required"],
@@ -1374,19 +2079,22 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
                 report, "failed", "pc update: reboot command failed", state_path, True
             )
         return EXIT_OK
+    verify_firmware_history(report, only_live=True)
     restored = restore(report)
     refresh_detect(report)
     verification(report, checkout_dir())
     ok = (
         restored
         and updated
+        and not report["errors"]
         and not any(v["exit"] for v in report["verification"].values())
     )
     return finish(
         report,
         "ok" if ok else "failed",
         f"pc update {'ok' if ok else 'FAILED'}: {len(report['steps'])} steps"
-        f"{failed_verification_note(report)}{'. ' + held if held else ''}",
+        f"{failed_verification_note(report)}{firmware_note(report)}"
+        f"{'. ' + held if held else ''}",
         state_path,
         True,
     )
@@ -1420,12 +2128,32 @@ def cmd_run(args) -> int:
             )
         return cmd_resume(args)
     state = detect()
+    attempts = load_firmware_attempts()
+    pkg_relevant = [r for r in state["relevant"] if r.get("class") != "firmware"]
+    fw_devices = (state.get("firmware") or {}).get("devices") or []
+    fw_auto = [
+        d for d in fw_devices if d.get("policy") == "auto" and d.get("updatable")
+    ]
+    fw_actionable = (
+        fw_auto
+        if attempts is None
+        else [
+            d
+            for d in fw_auto
+            if firmware_attempt_key(d["device_id"], d["new"]) not in attempts
+        ]
+    )
     # A held restart is not owed yet: otherwise every scheduled run of the night would stop the containers for it.
     held = held_text(state["reboot"])
     reboot_owed = state["reboot"]["required"] and not held
-    if args.scheduled and not state["relevant"] and not reboot_owed:
-        nothing = "nothing relevant is pending"
-        step(report, "scheduled", "skipped", f"{nothing}; {held}" if held else nothing)
+    if args.scheduled and not pkg_relevant and not fw_actionable and not reboot_owed:
+        parts = ["nothing relevant is pending"]
+        manual_fw = [d["name"] for d in fw_devices if d.get("policy") != "auto"]
+        if manual_fw:
+            parts.append(f"firmware waits for your yes: {', '.join(manual_fw[:4])}")
+        if held:
+            parts.append(held)
+        step(report, "scheduled", "skipped", "; ".join(parts))
         ret(report, "nothing-relevant")
         report["outcome"] = "ok"
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
@@ -1478,6 +2206,12 @@ def cmd_run(args) -> int:
         )
         step(
             report, "omarchy-update", "would", "omarchy update -y; skipped by --dry-run"
+        )
+        step(
+            report,
+            "firmware",
+            "would",
+            f"{firmware_plan_detail(state, attempts)}; skipped by --dry-run",
         )
         step(
             report,
@@ -1561,6 +2295,7 @@ def cmd_resume(args) -> int:
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
         return EXIT_OK
     report = state["report"]
+    report.setdefault("firmware", new_firmware_report())
     boot_id = read_boot_id()
     if boot_id == state.get("boot_id"):
         if time.time() - state.get("since", 0) > REBOOT_WAIT_SECONDS:
@@ -1583,13 +2318,18 @@ def cmd_resume(args) -> int:
         fail(report, "docker-unavailable", "docker did not answer within 5 minutes")
     restore(report)
     after = reboot_state(int(time.time()))
-    if after["required"] or after["kernel_mismatch"] is None:
+    if (
+        after["required"]
+        or after["kernel_mismatch"] is None
+        or ("firmware_reboot" in after and after["firmware_reboot"] is None)
+    ):
         # A failure waits 20 hours: without it pc would restart again every 30 minutes for the same reason.
         fail(
             report,
             "reboot-ineffective",
             f"pc restarted, but: {reboot_reason(after)}",
         )
+    verify_firmware_history(report)
     refresh_detect(report)
     verification(report, checkout_dir())
     ok = not report["errors"] and not any(
@@ -1599,7 +2339,7 @@ def cmd_resume(args) -> int:
         report,
         "ok" if ok else "failed",
         f"pc update {'ok' if ok else 'FAILED'} after reboot"
-        f"{failed_verification_note(report)}",
+        f"{failed_verification_note(report)}{firmware_note(report)}",
         state_path,
         True,
     )
