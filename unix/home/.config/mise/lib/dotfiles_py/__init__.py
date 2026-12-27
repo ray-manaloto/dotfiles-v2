@@ -1,10 +1,5 @@
-"""Shared schema-first Python core (`time_ns`, dual-sink `structlog`, typed `envelope`, and generated DTOs)."""
+"""Shared schema-first Python core (`time_ns`, dual-sink `structlog`, and generated DTOs)."""
 
-from dotfiles_py.envelope import (
-    build_common_error,
-    build_common_return,
-    build_envelope_metadata,
-)
 from dotfiles_py.logging import (
     add_nanosecond_timestamps,
     configure_logging,
@@ -21,9 +16,6 @@ from dotfiles_py.time_ns import (
 __all__ = [
     "NANOSECOND_TIMESTAMP_RE",
     "add_nanosecond_timestamps",
-    "build_common_error",
-    "build_common_return",
-    "build_envelope_metadata",
     "configure_logging",
     "format_ns_timestamp",
     "get_logger",
