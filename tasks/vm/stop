@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-#MISE description="Gracefully stop the dotfiles-v2-macos Tart VM if running"
+#MISE description="Gracefully stop a dotfiles-v2 Tart VM if running"
+#USAGE flag "--name <name>" default="dotfiles-v2-macos" help="Local Tart VM name"
 set -euo pipefail
 
-VM_NAME="dotfiles-v2-macos"
+VM_NAME="${usage_name:-dotfiles-v2-macos}"
+if [[ ! ${VM_NAME} =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+	echo "tasks/vm/stop: invalid VM name '${VM_NAME}'" >&2
+	exit 1
+fi
 
 if [[ "$(uname -s)" != "Darwin" ]] || ! command -v tart >/dev/null 2>&1; then
 	echo "tasks/vm/stop requires macOS with tart on PATH" >&2

@@ -593,6 +593,39 @@ New tools are declared in dotfiles-v2, not in the project (D205).
 The GCC and Clang C/C++ drivers (`cc`, `c++`, `gcc`, `g++`, `cpp`, `clang`, `clang++`, `clang-cl`, with any
 target prefix or version suffix) never qualify, so a project cannot pin an extra GCC or LLVM driver past B2.
 
+## Tart VM capacity and side-by-side upgrades
+
+On a fresh clone, `vm:up` pins the Cirrus macOS/Xcode 27.3 image by digest, disables
+auto-prune (`TART_NO_AUTO_PRUNE=1`), clones into `<name>-provisioning`, writes the
+`.dotfiles-base-pending` marker, sets the disk to 192 GB (`tart set --disk-size 192`),
+and renames it to `<name>` before first boot. Existing VMs skip sizing and cleanup.
+
+On that first boot, `tasks/py/vm_provision.py` waits up to 120 seconds for the guest's
+`tart-guest-daemon` to expand the Data APFS container to at least 186 GB while keeping
+the trailing `Apple_APFS_Recovery` partition intact (never delete Recovery). It then
+removes the base image's undeclared `~/flutter`, `~/android-sdk` and `~/.rbenv` trees
+and the two exact Android and Flutter PATH entries in `~/.zprofile`/`~/.profile`, and
+`vm:up` clears `.dotfiles-base-pending`. An interrupted clone stays under
+`<name>-provisioning` or retains `.dotfiles-base-pending` so a retry never replays
+deletion on an existing VM.
+
+To stage a replacement VM without touching `dotfiles-v2-macos`, pass a second name:
+
+```sh
+mise run vm:up --name dotfiles-v2-macos-27 --ref main
+mise run vm:shell --name dotfiles-v2-macos-27 'sw_vers && xcodebuild -version && mise doctor project'
+```
+
+`vm:up`, `vm:sync`, `vm:shell` and `vm:stop` accept `--name`. Non-default names default
+to their own Tailscale hostname (`--hostname` overrides it), get their own read-only
+`agent-secrets/<name>` lease folder refreshed by the host's `dev.mise.agents-secrets`
+LaunchAgent, keep guest LaunchAgents and `[dotfiles]` sync isolated inside that VM, and
+stay untouched by `sync:all` and `host:reclaim` (`fleet-drift` warns that the extra VM
+is undeclared until cutover). After verification, stop both VMs, delete the old VM (or
+rename it aside if keeping a temporary rollback copy), rename the new VM to
+`dotfiles-v2-macos`, run `mise run vm:up --ref main` to attach the canonical share and
+Tailscale hostname `dotfiles-v2-vm`, and unregister the temporary secret folder.
+
 ## Starting a new project
 
 Owner-only steps, once per repository:

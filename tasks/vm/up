@@ -2,11 +2,28 @@
 #MISE description="Provision, bootstrap, and verify dotfiles-v2-macos Tart VM via host:mise-install (mise.run / self-update), mise bootstrap, and non-root LaunchAgent Tailscale SSH"
 #MISE secrets=["TAILSCALE_API_KEY"]
 #USAGE flag "--ref <ref>" help="Git branch or ref to check out in VM (default: current branch)"
+#USAGE flag "--name <name>" default="dotfiles-v2-macos" help="Local Tart VM name (use a second name such as dotfiles-v2-macos-27 to build side-by-side)"
+#USAGE flag "--hostname <hostname>" help="Tailscale hostname inside the VM (default: dotfiles-v2-vm for dotfiles-v2-macos, else the VM name)"
 set -euo pipefail
 
-VM_NAME="dotfiles-v2-macos"
-TS_HOSTNAME="dotfiles-v2-vm"
-BASE_IMAGE="ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:d7641b1d985fd53fbac071c663bf249007b9b387e16b7d576144588acb1d93f9"
+VM_NAME="${usage_name:-dotfiles-v2-macos}"
+if [[ ! ${VM_NAME} =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+	echo "invalid VM name '${VM_NAME}'" >&2
+	exit 1
+fi
+if [[ -n ${usage_hostname:-} ]]; then
+	TS_HOSTNAME="${usage_hostname}"
+elif [[ ${VM_NAME} == "dotfiles-v2-macos" ]]; then
+	TS_HOSTNAME="dotfiles-v2-vm"
+else
+	TS_HOSTNAME="${VM_NAME}"
+fi
+if [[ ! ${TS_HOSTNAME} =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+	echo "invalid Tailscale hostname '${TS_HOSTNAME}' (pass --hostname with lowercase letters, digits, and hyphens)" >&2
+	exit 1
+fi
+DISK_GB=192
+BASE_IMAGE="ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:94b7a957fc748b3e0a8c70a13f51bd81500cd7114b08669525b50446275fc896" # tag: 27.3
 REPO_URL="https://github.com/ray-manaloto/dotfiles-v2.git"
 SLUG_REPO="ray-manaloto/dotfiles-v2"
 root="$(git rev-parse --show-toplevel)"
@@ -75,10 +92,25 @@ fi
 
 ref="$(resolve_ref)"
 
-if ! tart list --quiet | grep -Fx "${VM_NAME}" >/dev/null; then
-	echo "Cloning ${BASE_IMAGE} -> ${VM_NAME}"
-	tart clone "${BASE_IMAGE}" "${VM_NAME}"
-	tart set "${VM_NAME}" --cpu 4 --memory 8192
+local_vms="$(tart list --source local --quiet)"
+fresh=false
+vms="${TART_HOME:-${HOME}/.tart}/vms"
+pending=".dotfiles-base-pending"
+if ! grep -Fx "${VM_NAME}" <<<"${local_vms}" >/dev/null; then
+	if [[ -e ${vms}/${VM_NAME} || -L ${vms}/${VM_NAME} ]]; then
+		echo "Unrecognized VM destination at ${vms}/${VM_NAME}; inspect before provisioning." >&2
+		exit 1
+	fi
+	staging="${VM_NAME}-provisioning"
+	echo "Cloning ${BASE_IMAGE} -> ${staging}"
+	TART_NO_AUTO_PRUNE=1 tart clone "${BASE_IMAGE}" "${staging}"
+	mkdir "${vms}/${staging}/${pending}"
+	tart set "${staging}" --cpu 4 --memory 8192 --disk-size "${DISK_GB}"
+	tart rename "${staging}" "${VM_NAME}"
+	fresh=true
+elif [[ -e ${vms}/${VM_NAME}/${pending} || -L ${vms}/${VM_NAME}/${pending} ]]; then
+	echo "Incomplete base provisioning on ${VM_NAME} (${pending} present); inspect before retrying." >&2
+	exit 1
 fi
 
 if tart exec "${VM_NAME}" true >/dev/null 2>&1; then
@@ -100,9 +132,14 @@ if tart exec "${VM_NAME}" true >/dev/null 2>&1; then
 	fi
 fi
 
+tart_log="/tmp/${VM_NAME}-tart.log"
+if [[ ${VM_NAME} == "dotfiles-v2-macos" ]]; then
+	tart_log="/tmp/dotfiles-v2-tart.log"
+fi
+
 if ! tart exec "${VM_NAME}" true >/dev/null 2>&1; then
 	echo "Starting ${VM_NAME} headless"
-	nohup tart run --no-graphics --dir="agent-secrets:${keys}:ro" "${VM_NAME}" >/tmp/dotfiles-v2-tart.log 2>&1 </dev/null &
+	nohup tart run --no-graphics --dir="agent-secrets:${keys}:ro" "${VM_NAME}" >"${tart_log}" 2>&1 </dev/null &
 	ready=0
 	for _ in $(seq 1 40); do
 		if tart exec "${VM_NAME}" true >/dev/null 2>&1; then
@@ -112,9 +149,15 @@ if ! tart exec "${VM_NAME}" true >/dev/null 2>&1; then
 		sleep 3
 	done
 	if [[ ${ready} -ne 1 ]]; then
-		echo "timed out waiting 120s for tart exec ${VM_NAME}; see /tmp/dotfiles-v2-tart.log" >&2
+		echo "timed out waiting 120s for tart exec ${VM_NAME}; see ${tart_log}" >&2
 		exit 1
 	fi
+fi
+
+if [[ ${fresh} == true ]]; then
+	# local-python-ok: runs inside the fresh macOS guest via tart exec before mise is installed
+	tart exec -i "${VM_NAME}" /usr/bin/python3 -I -B - "${DISK_GB}" <"${root}/tasks/py/vm_provision.py"
+	rmdir "${vms}/${VM_NAME}/${pending}"
 fi
 
 # Remove Homebrew drift before running the native installers.
