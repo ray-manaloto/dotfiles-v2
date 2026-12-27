@@ -88,25 +88,6 @@ run_host_check() {
 	fi
 }
 
-run_bounded() {
-	local limit="$1"
-	shift
-	if command -v timeout >/dev/null 2>&1; then
-		timeout --kill-after=30 "${limit}" "$@"
-	elif command -v gtimeout >/dev/null 2>&1; then
-		gtimeout --kill-after=30 "${limit}" "$@"
-	else
-		python3 -I -B -c '
-import subprocess, sys
-limit = int(sys.argv[1])
-try:
-    sys.exit(subprocess.run(sys.argv[2:], check=False, timeout=limit).returncode)
-except subprocess.TimeoutExpired:
-    sys.exit(124)
-' "${limit}" "$@"
-	fi
-}
-
 run_local_docker() {
 	local limit="$1"
 	shift
@@ -114,7 +95,7 @@ run_local_docker() {
 	if [[ ${role} == "mac" ]]; then
 		ctx="desktop-linux"
 	fi
-	run_bounded "${limit}" \
+	timeout --kill-after=30 "${limit}" \
 		env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_CONFIG \
 		docker --context "${ctx}" "$@"
 }
