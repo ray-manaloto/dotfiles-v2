@@ -45,6 +45,10 @@ from dotfiles_py.time_ns import now_ns_pair
 LOCK_TIMEOUT_SEC = 10.0
 CENT = 1e-9  # float tolerance when comparing against a cap
 STOP_FILE = "STOP"
+BILLING_LAG_NS = (
+    3600 * 10**9
+)  # a run that settled this shortly before a reading may be missing from it
+DEAD_RUN_NS = 24 * BILLING_LAG_NS
 GROUP_NAME = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 
 
@@ -328,6 +332,31 @@ class Ledger:
                         ) + float(e.actual_usd or 0.0)
         return st
 
+    def spent_since(self, pool: ApiPool, read_at_ns: int) -> float:
+        """What runs of any month cost, or still hold, that a balance read at `read_at_ns` may not show.
+
+        A settled run counts in full when it settled after the reading (less the billing lag). An unsettled one holds
+        its budget, unless its process is gone and it was reserved more than a day before the reading.
+        """
+        spent = 0.0
+        entries = self.entries(pool)
+        months = {e.month for e in entries}
+        still_open = {
+            r.run_id: r for m in months for r in self.state(pool, m).open_runs.values()
+        }
+        for e in entries:
+            if e.kind is ApiLedgerEntryKind.SETTLE:
+                if e.timestamp_unix_ns >= read_at_ns - BILLING_LAG_NS:
+                    spent += float(e.actual_usd or 0.0)
+            elif e.kind is ApiLedgerEntryKind.RESERVE and e.run_id in still_open:
+                run = still_open[e.run_id]
+                if (
+                    e.timestamp_unix_ns >= read_at_ns - DEAD_RUN_NS
+                    or live_process(run) is not None
+                ):
+                    spent += float(run.budget_usd)
+        return spent
+
     def stopped(self) -> bool:
         return (self.dir / STOP_FILE).exists()
 
@@ -382,8 +411,12 @@ class Ledger:
         *,
         group: str | None = None,
         groups: dict[str, ApiGroupCap] | None = None,
+        credit: tuple[float, int] | None = None,
     ) -> str:
-        """Reserve under the pool cap and, with `group`, also under that group's sub-cap (same lock)."""
+        """Reserve under the pool cap and, with `group`, also under that group's sub-cap (same lock).
+
+        `credit` is the free credit left and when it was read (epoch ns): the run must also fit into what is left of it.
+        """
         if not (math.isfinite(budget_usd) and budget_usd > 0):
             raise LedgerError(
                 ApiLedgerErrorCode.ERR_INVALID_INPUT,
@@ -409,6 +442,15 @@ class Ledger:
                     f"pool {pool.value} {st.month}: ${committed:.2f} committed + ${budget_usd:.2f} "
                     f"would pass the ${cap:.2f} cap",
                 )
+            if credit is not None:
+                free_usd, read_at_ns = credit
+                left = free_usd - self.spent_since(pool, read_at_ns)
+                if not budget_usd <= left + CENT:
+                    raise LedgerError(
+                        ApiLedgerErrorCode.ERR_CREDIT_EXCEEDED,
+                        f"pool {pool.value}: ${budget_usd:.2f} does not fit into the ${max(left, 0.0):.2f} of free "
+                        "credit left",
+                    )
             if group is not None:
                 g = (groups or {}).get(group)
                 if g is None:

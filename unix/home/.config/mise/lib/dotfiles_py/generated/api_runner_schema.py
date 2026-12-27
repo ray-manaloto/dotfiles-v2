@@ -13,6 +13,7 @@ from pydantic import (
     StrictStr,
 )
 
+from . import api_ledger_schema
 from .common import envelope_schema
 
 
@@ -34,6 +35,7 @@ class ApiRunnerErrorCode(StrEnum):
     ERR_UNKNOWN = "ERR_UNKNOWN"
     ERR_INVALID_INPUT = "ERR_INVALID_INPUT"
     ERR_MISSING_CREDENTIAL = "ERR_MISSING_CREDENTIAL"
+    ERR_KEY_REJECTED = "ERR_KEY_REJECTED"
     ERR_WRONG_AUTH_SOURCE = "ERR_WRONG_AUTH_SOURCE"
     ERR_UNEXPECTED_TOOLS = "ERR_UNEXPECTED_TOOLS"
     ERR_BUDGET_EXCEEDED = "ERR_BUDGET_EXCEEDED"
@@ -147,6 +149,53 @@ class ApiRunnerResponse(BaseModel):
     tools: list[StrictStr] = []
     usage: ApiRunnerUsage | None = None
     result_path: StrictStr | None = None
+    timestamp: Annotated[
+        StrictStr,
+        Field(
+            examples=["20261123T154500.000123456-0600"],
+            pattern="^[0-9]{8}T[0-9]{6}\\.[0-9]{9}(?:Z|[+-][0-9]{4})$",
+        ),
+    ]
+    """
+    Zero-padded 9-decimal-place local/UTC nanosecond timestamp (YYYYmmddTHHMMSS.NNNNNNNNN±HHMM).
+
+    Example: '20261123T154500.000123456-0600'
+    """
+    timestamp_unix_ns: Annotated[StrictInt, Field(ge=0)]
+    """
+    Epoch nanoseconds from time.time_ns().
+    """
+    errors: list[ApiRunnerErrorEntry]
+    returns: list[envelope_schema.ReturnEntry]
+
+
+class ApiAgentResponse(BaseModel):
+    """
+    api:agent output: one write-capable run in one worktree.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    pool: api_ledger_schema.ApiPool
+    model: Annotated[StrictStr, Field(min_length=1)]
+    worktree: Annotated[StrictStr, Field(min_length=1)]
+    dry_run: StrictBool
+    argv: list[StrictStr]
+    """
+    The agent's argv without the sandbox rules and the prompt text.
+    """
+    usage: ApiRunnerUsage | None = None
+    result_path: StrictStr | None = None
+    """
+    File that holds the agent's last answer.
+    """
+    changed_files: list[StrictStr] = []
+    """
+    `git status --porcelain` lines after the run.
+    """
     timestamp: Annotated[
         StrictStr,
         Field(

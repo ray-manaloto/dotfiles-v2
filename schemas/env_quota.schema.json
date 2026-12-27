@@ -28,12 +28,12 @@
         },
         "usable_usd": {
           "type": ["number", "null"],
-          "description": "The smaller of `left_usd` and `cap_left_usd`; `null` means unknown.",
+          "description": "The smaller of `cap_left_usd` and `left_usd` less what our ledger spent or reserved since `read_at`; `null` means unknown.",
           "default": null
         },
         "left_usd": {
           "type": ["number", "null"],
-          "description": "Credit left at `read_at`, without what has expired since; `null` means unknown.",
+          "description": "Free credit left at `read_at`, without purchased credit and without what has expired since; `null` means unknown.",
           "default": null
         },
         "cap_left_usd": {
@@ -43,7 +43,7 @@
         },
         "next_expiry_usd": {
           "type": ["number", "null"],
-          "description": "The amount that expires next.",
+          "description": "The free amount that expires next.",
           "default": null
         },
         "next_expiry_at": {

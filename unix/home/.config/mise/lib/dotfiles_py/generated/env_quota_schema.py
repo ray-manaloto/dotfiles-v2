@@ -21,11 +21,11 @@ class EnvQuotaCredit(BaseModel):
     provider: api_ledger_schema.ApiPool
     usable_usd: StrictFloat | None = None
     """
-    The smaller of `left_usd` and `cap_left_usd`; `null` means unknown.
+    The smaller of `cap_left_usd` and `left_usd` less what our ledger spent or reserved since `read_at`; `null` means unknown.
     """
     left_usd: StrictFloat | None = None
     """
-    Credit left at `read_at`, without what has expired since; `null` means unknown.
+    Free credit left at `read_at`, without purchased credit and without what has expired since; `null` means unknown.
     """
     cap_left_usd: StrictFloat | None = None
     """
@@ -33,7 +33,7 @@ class EnvQuotaCredit(BaseModel):
     """
     next_expiry_usd: StrictFloat | None = None
     """
-    The amount that expires next.
+    The free amount that expires next.
     """
     next_expiry_at: StrictStr | None = None
     """

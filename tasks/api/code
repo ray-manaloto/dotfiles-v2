@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #MISE description="Run a bounded local coding agent on OpenAI Responses (issue #2)"
-#USAGE flag "--worktree <path>" required=#true help="Git worktree root"
+#USAGE flag "--worktree <path>" required=#true help="Git worktree root, of a public GitHub repository"
 #USAGE flag "--prompt-file <path>" required=#true help="Local task prompt file"
 #USAGE flag "--files <paths>" required=#true help="Comma-separated worktree-relative files the agent may read and edit"
 #USAGE flag "--dry-run" help="Validate scope and report the request caps without credentials or network"
@@ -40,6 +40,7 @@ fnox_cfg="${repo_root}/unix/home/.config/fnox/api-coding.toml"
 # --budget-usd is charged: its 4096-output-token run cap keeps the real cost far below the default.
 # shellcheck source=unix/home/.config/mise/lib/api_ledger/task-env.sh
 . "${lib_dir}/api_ledger/task-env.sh"
+require_public_repo "$(abspath "${usage_worktree}")"
 exec "${ledger_cli[@]}" run --pool openai --budget-usd "${usage_budget_usd:-1.0}" --caps "${caps_file}" \
 	--label api:code -- \
 	fnox --non-interactive -c "${fnox_cfg}" -P api-coding --no-defaults proxy run -- \

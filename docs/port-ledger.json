@@ -67,10 +67,10 @@
         "sha": null
       },
       "status": "ported",
-      "location": "docs/decisions/decisions-log.md,docs/decisions/owner-directives.md",
+      "location": "docs/decisions/decisions-log.md,docs/decisions/owner-directives.md,docs/decisions/cpp-standard-decisions.md,docs/decisions/rulings",
       "slug": null,
-      "notes": "Delivered by PR #314 (tracked log, directive ledger, decisions:check). D-ids imported from cpp-standard were not re-verified end to end.",
-      "verified": "2026-12-01"
+      "notes": "Delivered by PR #314 (tracked log, directive ledger, decisions:check). The archived cpp-standard log is imported as cs:D<n> and compared with its main on 2026-12-26; the pre-dotfiles-v2 owner rulings are in docs/decisions/rulings.",
+      "verified": "2026-12-26"
     },
     {
       "id": "runner-admission-policy",

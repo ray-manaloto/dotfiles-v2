@@ -111,6 +111,17 @@
       "severity": "fail"
     },
     {
+      "id": "agy-login",
+      "argv": ["agy", "login", "--status"],
+      "environments": ["mac", "container", "vm"],
+      "timeout_s": 30,
+      "retries": 1,
+      "output": "text",
+      "exit_codes": [0],
+      "verdict": "agy_login",
+      "severity": "fail"
+    },
+    {
       "id": "dcg-opencode",
       "argv": ["dcg", "doctor", "--format", "json"],
       "environments": ["mac", "pc", "container", "vm"],
