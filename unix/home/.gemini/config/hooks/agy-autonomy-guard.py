@@ -1152,8 +1152,11 @@ def _check_path(raw: str, bases: list[str], writes: bool) -> None:
 
 
 @functools.cache
-def _found_below(home: str, folder: str, wanted: str, depth: int) -> str:
-    """The pattern of the protected files that a search below the folder can list, or an empty string."""
+def _found_below(
+    home: str, folder: str, wanted: str, depth: int, only_files: bool
+) -> str:
+    """The pattern of the protected files, and of the folders above them, that a search below the folder can list,
+    or an empty string."""
     top = {f.rstrip("/") for f in _forms(folder)}
 
     def reached(path: str) -> bool:
@@ -1167,10 +1170,17 @@ def _found_below(home: str, folder: str, wanted: str, depth: int) -> str:
         name = os.path.basename(path)
         return fnmatch.fnmatchcase(name, wanted.casefold()) and reached(path)
 
-    end = "".join({"*": SEGMENT, "?": ONE}.get(c, c) for c in wanted)
+    end = wanted.replace("*", ANY).replace("?", ONE)  # `-name '*x'` also finds `.x`
     pattern = f"{folder.rstrip('/')}/{ANY}" + ("" if wanted == "*" else f"/{end}")
     if wanted in _protected_names(home) or any(map(listed, _secret_files(home))):
         return pattern
+    if not only_files:
+        for path in [*_secret_files(home), *(r for r, _, _ in _edit_roots(home))]:
+            above = os.path.dirname(path)
+            while len(above) > 1:
+                if above not in top and listed(above):
+                    return pattern
+                above = os.path.dirname(above)
     seen = 0
     for root, _, _ in _edit_roots(home):
         if not reached(root) and not any(_under(f, root) for f in top):
@@ -1433,10 +1443,13 @@ class CommandCheck:
                 return
         self._word_paths(names, words, at)
         if self.listed and {"xargs", "parallel"} & set(names):
+            holder = self._holder(names, [w.text for w in words], max(at, default=0))
             for w in words[1:]:
                 if re.search(r"\s", w.text):
                     script = re.sub(
-                        r"\{\}|\$(?:[@*0-9]|\{[@*0-9]\})", self.listed, w.text
+                        rf"{re.escape(holder or '{}')}|\$(?:[@*0-9]|\{{[@*0-9]\}})",
+                        self.listed,
+                        w.text,
                     )
                     if script != w.text:
                         self.check(script, depth + 1)
@@ -1754,6 +1767,10 @@ class CommandCheck:
             return listed if name == "ls" else ""
         else:
             return listed
+        only_files = name not in ("fd", "fdfind", "find") or any(
+            flag in ("-type", "-t", "--type") and value == "f"
+            for flag, value in zip(texts, texts[1:])
+        )
         roots = [r for k in plain for r in self._marked(words[k])] or ["."]
         full = [r for root in roots for r in _resolve(root, [self.here or "."])]
         for (
@@ -1761,7 +1778,9 @@ class CommandCheck:
         ) in full:  # with several folders the one that leads to a protected file counts
             if UNKNOWNS.search(folder):
                 return f"{folder.rstrip('/')}/{ANY}"
-            found = _found_below(os.path.expanduser("~"), folder, wanted, depth)
+            found = _found_below(
+                os.path.expanduser("~"), folder, wanted, depth, only_files
+            )
             if found:
                 return found
         return ""
@@ -1990,7 +2009,7 @@ class CommandCheck:
         if act == UNKNOWN:
             for k in range(last + 1, len(texts)):
                 if texts[k - 1] in PREFIX_FLAGS or PREFIX_VALUE.match(texts[k]):
-                    acts[k] = READS | STORES
+                    acts[k] = BELOW | STORES
             self._unnamed_target(names[last], texts[last + 1 :], "/" in texts[last])
         if names[last] == "dd":
             acts.update({k: READS for k in plain if not texts[k].startswith("of=")})
@@ -2042,10 +2061,9 @@ class CommandCheck:
             out[-1].text = text
         return out
 
-    def _supplied(self, names: list[str], words: list[Any], last: int) -> list[Any]:
-        """The words of an xargs command with the file names that the pipe supplies."""
-        texts = [w.text for w in words]
-        listed = self.listed or ANY
+    @staticmethod
+    def _holder(names: list[str], texts: list[str], last: int) -> str:
+        """What stands for a file name in the command of xargs or parallel; empty: the names come last."""
         holder = ""
         runner = next(k for k, n in enumerate(names) if n in ("xargs", "parallel"))
         if names[runner] == "parallel" and any("{}" in t for t in texts):
@@ -2056,6 +2074,13 @@ class CommandCheck:
                 holder = m.group(1) or (
                     texts[k + 1] if texts[k] in ("-I", "-J") else "{}"
                 )
+        return holder
+
+    def _supplied(self, names: list[str], words: list[Any], last: int) -> list[Any]:
+        """The words of an xargs command with the file names that the pipe supplies."""
+        texts = [w.text for w in words]
+        listed = self.listed or ANY
+        holder = self._holder(names, texts, last)
         if not holder:
             return [*words, self.lx.Word(listed)]
         out = list(words)
@@ -2073,7 +2098,10 @@ class CommandCheck:
         k = max(self._positions(names, words), default=0)
         act = self._act(names[k], names[k:], [n for n in names if n[:1] == "-"])
         home = os.path.expanduser("~")
-        for w in words[k:]:
+        for before, w in zip([None, *words[k:]], words[k:]):
+            if (before and before.text in PREFIX_FLAGS) or PREFIX_VALUE.match(w.text):
+                self._word_path(w, BELOW | STORES)
+                continue
             inside = os.path.expanduser(self._expand(w.text)).startswith(home + "/.")
             self._word_path(w, act if inside else act & {"read", "write"})
 
@@ -2241,7 +2269,7 @@ class CommandCheck:
             f: bool(UNKNOWNS.search(f))
             or not _resolve(f, here)
             or any(
-                _protected(p, True) or _contains_edit_root(p, True)
+                _protected(p, True) or _contains_edit_root(p, True) or _exposes(p, True)
                 for p in _resolve(f, here)
             )
             for f in folders
