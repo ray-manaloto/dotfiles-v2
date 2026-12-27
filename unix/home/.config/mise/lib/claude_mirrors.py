@@ -35,6 +35,56 @@ def _entries(path: Path) -> dict[str, Path]:
         return {}
 
 
+def _hops(path: Path) -> list[Path]:
+    """Keep intermediate links that realpath discards, including links in parent components."""
+    seen: list[Path] = []
+    cur, todo = Path("/"), list(reversed(path.absolute().parts))
+    while todo:
+        part = todo.pop()
+        if part == "..":
+            cur = cur.parent
+            continue
+        nxt = cur / part
+        if not nxt.is_symlink():
+            cur = nxt
+            continue
+        # Match the kernel's finite link traversal without hanging on legacy self-links.
+        if len(seen) == 40:
+            break
+        seen.append(nxt)
+        todo.extend(reversed(Path(os.readlink(nxt)).parts))
+    return seen
+
+
+def _protect_shared(
+    entries: dict[str, Path], target: Path, retiring: set[Path]
+) -> None:
+    """Refuse before mutation if a shared skill depends on a link about to disappear."""
+    # Compare the links themselves, including alternate spellings on a case-insensitive volume.
+    removed = [(dst, dst.lstat()) for dst in retiring]
+    for name, entry in sorted(entries.items()):
+        skill = entry / "SKILL.md"
+        if not entry.is_symlink() and not skill.is_symlink():
+            continue
+        broken = not entry.exists() or (skill.is_symlink() and not skill.is_file())
+        if not removed and not broken:
+            continue
+        hops = _hops(skill)
+        for hop in hops:
+            info = hop.lstat()
+            for dst, prior in removed:
+                if os.path.samestat(info, prior):
+                    link = dst.relative_to(target.parent)
+                    raise ValueError(
+                        f"shared skill {name} resolves through {link}; refusing to remove it"
+                    )
+        if broken and any(
+            p == target or target in p.parents
+            for p in [*hops, Path(os.path.realpath(skill))]
+        ):
+            raise ValueError(f"shared skill {name} no longer resolves through {target}")
+
+
 def _replace_root(target: Path, links: dict[str, str], original: str) -> None:
     """Prepare the full replacement before retiring a legacy directory symlink."""
     with tempfile.TemporaryDirectory(dir=target.parent) as temp:
@@ -52,8 +102,16 @@ def _replace_root(target: Path, links: dict[str, str], original: str) -> None:
             raise
 
 
-def reconcile(home: Path, mode: str = "check", required: tuple[str, ...] = ()) -> int:
-    """Validate the whole plan before any mutation, then check the resulting tree."""
+def reconcile(
+    home: Path,
+    mode: str = "check",
+    required: tuple[str, ...] = (),
+    report: bool = False,
+) -> int:
+    """Validate the whole plan before any mutation, then check the resulting tree.
+
+    With `report`, apply prints the links it added and removed in preflight's format.
+    """
     agents = home / ".agents"
     source = agents / "skills"
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").expanduser()
@@ -96,6 +154,10 @@ def reconcile(home: Path, mode: str = "check", required: tuple[str, ...] = ()) -
         if name in existing and raw is None and dst.is_dir():
             # Personal directories are unmanaged. Only a direct skill can shadow
             # a built-in, and diagnosing it must not prevent unrelated repairs.
+            if report and mode in {"preflight", "apply"}:
+                sys.stderr.write(
+                    f"WARN: keeping personal Claude directory skills/{name}\n"
+                )
             if mode == "shadow" and name in blocked and (dst / "SKILL.md").is_file():
                 raise ValueError(f"skills/{name} shadows /{name}")
             continue
@@ -114,15 +176,15 @@ def reconcile(home: Path, mode: str = "check", required: tuple[str, ...] = ()) -
                     "~/.claude/skills" if config == home / ".claude" else str(target)
                 )
                 raise ValueError(f"{label}/{name} must symlink to {desired}")
+    if mode != "shadow":
+        _protect_shared(entries, target, {target} if original else set(remove))
+    plan = {
+        "add": [f"skills/{name}" for name in links],
+        "remove": ["skills"] if original else [f"skills/{dst.name}" for dst in remove],
+    }
     if mode == "preflight":
         # Report the validated operations in name order, relative to the config
         # directory. A legacy root symlink is replaced as a single link.
-        plan = {
-            "add": [f"skills/{name}" for name in links],
-            "remove": ["skills"]
-            if original
-            else [f"skills/{dst.name}" for dst in remove],
-        }
         sys.stdout.write(json.dumps(plan) + "\n")
         return 0
     if mode != "apply":
@@ -143,11 +205,13 @@ def reconcile(home: Path, mode: str = "check", required: tuple[str, ...] = ()) -
                 raise ValueError(f"changed Claude mirror {dst}")
             dst.unlink()
     reconcile(home, "check", required)
+    if report:
+        sys.stdout.write(json.dumps(plan) + "\n")
     return len(links) + len(remove)
 
 
 if __name__ == "__main__":
     try:
-        reconcile(Path.home(), sys.argv[1], tuple(sys.argv[2:]))
+        reconcile(Path.home(), sys.argv[1], tuple(sys.argv[2:]), report=True)
     except (OSError, ValueError) as exc:
-        sys.exit(f"Claude skills: {exc}")
+        sys.exit("Claude skills: " + str(exc).replace(str(Path.home()), "~"))
