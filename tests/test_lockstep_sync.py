@@ -796,10 +796,15 @@ def test_up_runs_first_when_the_pin_changed_and_after_a_floor_exit(lk: Env) -> N
     assert ctr == ["container:sync", "container:up", "container:sync"]
 
 
-@pytest.mark.parametrize("how", ["file", "env", "file-json"])
+@pytest.mark.parametrize("how", ["file", "env", "file-json", "pc-only"])
 def test_hold_switch_holds_pc_and_everything_else_proceeds(lk: Env, how: str) -> None:
     extra: dict[str, str] = {}
-    if how == "env":
+    if how == "pc-only":
+        assert (
+            lk.run("hold", "--on", "--targets", "pc", "--reason", "work").returncode
+            == 0
+        )
+    elif how == "env":
         extra["DOTFILES_LOCKSTEP_HOLD"] = "1"
     else:
         hold = lk.state / "dotfiles-v2/lockstep/hold"
@@ -815,6 +820,9 @@ def test_hold_switch_holds_pc_and_everything_else_proceeds(lk: Env, how: str) ->
     LockstepReceipt.model_validate(receipt)
     assert receipt["status"] == "ok"  # held targets never block ok; `held` names them
     assert receipt["held"] == ["ctr-pc", "pc"]
+    if how == "pc-only":
+        assert receipt["targets"]["ctr-pc"]["reason"] == "work"
+        assert not (lk.fake / "started-ctr-pc").exists()
     assert receipt["targets"]["pc"]["status"] == "held"
     assert (
         receipt["targets"]["ctr-pc"]["status"] == "held"
@@ -829,6 +837,25 @@ def test_hold_switch_holds_pc_and_everything_else_proceeds(lk: Env, how: str) ->
     )  # held-aware: it advances
     assert "held: ctr-pc, pc" in lk.run("status", **extra).stdout
     assert "HELD" in lk.run("doctor", **extra).stdout
+
+
+def test_pc_hold_skips_floor_repair_for_guest_only_selection(tmp_path, monkeypatch):
+    ls = _load_lockstep()
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_HOLD", "pc")
+    monkeypatch.setattr(
+        ls, "run_floor_repair", lambda *a, **kw: pytest.fail("floor repair")
+    )
+    held, _ = ls.held_targets()
+    assert not ls.repair_floor_before_targets(["ctr-pc", "proj-alpha"], held, tmp_path)
+
+
+def test_container_hold_keeps_its_own_reason_and_does_not_hold_pc(monkeypatch):
+    ls = _load_lockstep()
+    ls.write_json(ls.state_dir() / "hold", {"targets": ["ctr-pc"], "reason": "guest"})
+    monkeypatch.delenv("DOTFILES_LOCKSTEP_HOLD", raising=False)
+    assert ls.held_targets()[0] == {"ctr-pc": "guest"}
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_HOLD", "pc")
+    assert ls.held_targets()[0]["ctr-pc"] == "guest"
 
 
 def test_hold_task_roundtrip(lk: Env) -> None:
@@ -1098,6 +1125,48 @@ def test_receipt_records_how_main_ci_was_handled(lk: Env) -> None:
     assert lk.last()["ci_gate"].startswith("not-checked")
 
 
+@pytest.mark.parametrize("prior", ["manual", "bypassed"])
+def test_repeat_requires_ci_after_unchecked_success(lk: Env, prior: str) -> None:
+    sha = git(lk.root, "rev-parse", "origin/main")
+    (lk.fake / "ci-state").write_text("red")
+    if prior == "manual":
+        assert lk.run("run").returncode == 0
+    else:
+        assert (
+            lk.run("trigger", "--sha", sha, DOTFILES_LOCKSTEP_REQUIRE_CI="0").returncode
+            == 0
+        )
+        lk.idle()
+    first = lk.last("last-success")
+    assert first["sha"] == sha and prior in first["ci_gate"]
+    assert not (lk.fake / "gh_calls").exists()
+
+    assert (
+        lk.run("trigger", "--sha", sha, DOTFILES_LOCKSTEP_REQUIRE_CI="1").returncode
+        == 0
+    )
+    lk.idle()
+    assert lk.last()["status"] == "skipped"
+    assert "main CI red" in lk.last()["skipped"]
+    assert _syncs(lk) == 1
+
+
+def test_legacy_success_needs_at_most_one_verified_rollout(lk: Env) -> None:
+    assert lk.run("run").returncode == 0
+    old = lk.last()
+    del old["ci_gate"]
+    for name in ("last", "last-success"):
+        (lk.state / f"dotfiles-v2/lockstep/{name}.json").write_text(json.dumps(old))
+    for required, count in (("0", 1), ("1", 2), ("1", 2)):
+        proc = lk.run(
+            "trigger", "--sha", old["sha"], DOTFILES_LOCKSTEP_REQUIRE_CI=required
+        )
+        assert proc.returncode == 0, proc.stderr
+        lk.idle()
+        assert _syncs(lk) == count
+    assert lk.last("last-success")["ci_gate"].startswith("verified: ci run ")
+
+
 def _syncs(lk: Env) -> int:
     return sum(c.split(" --sha")[0].endswith("pc:sync") for c in lk.calls())
 
@@ -1112,6 +1181,9 @@ def test_a_green_merge_queue_run_starts_the_sync_without_the_push_run(lk: Env) -
     assert "merge_group ci run 9" in receipt["ci_gate"]
     assert "WARNING" in receipt["ci_gate"] and "not finished" in receipt["ci_gate"]
     assert "WARNING" in lk.run("status").stdout
+    assert lk.run("trigger", "--sha", receipt["sha"]).returncode == 0
+    lk.idle()
+    assert lk.last()["run_id"] == receipt["run_id"]
 
 
 def test_a_failed_image_cache_export_on_the_push_run_only_warns(lk: Env) -> None:
@@ -2137,6 +2209,15 @@ def test_one_failing_proj_guest_does_not_block_the_others(lk: Env) -> None:
     assert (
         "=== sync:all [proj-alpha] failed" in proc.stdout
     )  # per-target buffered output
+    assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
+
+
+def test_explicit_fixed_targets_cannot_clear_a_failed_project(lk: Env) -> None:
+    (lk.fake / "rc-proj-alpha").write_text("9")
+    assert lk.run("run", FAKE_PROJ="proj-alpha").returncode == 1
+    assert lk.last()["targets"]["proj-alpha"]["status"] == "failed"
+    assert lk.run("run", "--targets", "mac,pc,ctr-pc,ctr-mac,vm").returncode == 0
+    assert lk.last()["status"] == "ok" and lk.last()["explicit_targets"]
     assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
 
 

@@ -7,7 +7,7 @@ through `event_source.emit` (log plus hooks) and leaves every consumer to subscr
 
 Modes: default (event) acts only when `main` moved since the last check; `--fallback` also retriggers when the last
 all-target sync still differs from `main` (retries a failed run, covers a missed check); `--force` triggers regardless
-of state (what `sync:now` runs). Nothing is dirty when `main` equals the last successful sync: nothing is triggered.
+of state (what `sync:now` runs). A full success needs matching CI proof to cover a CI-gated trigger.
 `sync:all --trigger` already coalesces and CI-gates, so a repeated trigger costs one marker write.
 """
 
@@ -83,6 +83,26 @@ def read_json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def covered_sha(receipt: dict, *, require_ci: bool) -> str:
+    """Which SHA can this success cover? Older last-success files can include explicit runs."""
+    sha = receipt.get("sha")
+    if (
+        receipt.get("explicit_targets", False) is not False
+        or not isinstance(sha, str)
+        or not SHA_RE.fullmatch(sha)
+    ):
+        return ""
+    if require_ci:
+        # The v1 schema stores the verdict in ci_gate. D155 can append push warnings.
+        gate = receipt.get("ci_gate")
+        if not isinstance(gate, str) or not re.fullmatch(
+            rf"verified: (?:merge_group )?ci run [1-9][0-9]* concluded success at {sha[:12]}",
+            gate.partition(" WARNING: ")[0],
+        ):
+            return ""
+    return sha
+
+
 def decide(
     sha: str, seen: str, triggered: str, good: str, mode: str
 ) -> tuple[bool, bool]:
@@ -129,7 +149,10 @@ def check(
         state = read_json(state_path)
         seen = str(state.get("seen_sha", ""))
         triggered = str(state.get("triggered_sha", ""))
-        good = str(read_json(lockstep_dir() / "last-success.json").get("sha", ""))
+        good = covered_sha(
+            read_json(lockstep_dir() / "last-success.json"),
+            require_ci=os.environ.get("DOTFILES_LOCKSTEP_REQUIRE_CI") != "0",
+        )
         emit_event, trigger = decide(sha, seen, triggered, good, mode)
         sys.stdout.write(
             f"sync:watch: {ref}={sha[:12]} seen={seen[:12] or 'none'} synced={good[:12] or 'none'} "

@@ -323,6 +323,8 @@ def held_targets() -> tuple[dict[str, str], str]:
         for name in names:
             held.setdefault(name, reason or "hold file")
         source = f"{source} + {hold_file}" if source else str(hold_file)
+    if "pc" in held:
+        held.setdefault("ctr-pc", held["pc"])
     return held, source
 
 
@@ -1627,8 +1629,9 @@ def publish_receipt(receipt: dict) -> None:
     if (
         receipt["status"] == "ok"
         and receipt["ref"] == "main"
+        and receipt.get("explicit_targets", False) is False
         and set(TARGETS) <= set(receipt["targets"])
-    ):  # a subset or non-main run is never "the last all-target sync"; held targets count (see `held`)
+    ):  # Even a list of all five fixed targets skips project discovery.
         write_json(state / "last-success.json", receipt)
     per_target = read_json(state / "targets.json") or {}
     for name, res in receipt["targets"].items():
@@ -3167,16 +3170,15 @@ def _covered_by_last_sync(marker: dict, tip: str) -> bool:
     ):
         return False
     last = read_json(state / "last.json") or {}
-    # publish_receipt copies the whole receipt to last-success for all fixed targets.
-    # Holds count there, and naming all five targets still skips project discovery.
+    require_ci = marker.get("require_ci") != "0"
+    # A deliberate hold counts for last-success, but a repeat must catch up held targets.
     return (
         last.get("status") == "ok"
         and last.get("ref") == "main"
-        and last.get("sha") == tip
+        and sync_watch.covered_sha(last, require_ci=require_ci) == tip
         and isinstance(last.get("run_id"), str)
         and bool(last["run_id"])
         and last.get("held", []) == []
-        and last.get("explicit_targets", False) is False
         and last == read_json(state / "last-success.json")
     )
 
