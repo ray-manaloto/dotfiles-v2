@@ -41,7 +41,7 @@ _MAX_COMMAND_LEN = 65536
 
 _SHELL_TOOLS = frozenset({"Bash", "bash", "shell"})
 _FILE_READ_TOOLS = frozenset({"Read", "read", "file-diff", "file_diff"})
-_SEARCH_TOOLS = frozenset({"Grep", "grep", "Glob", "glob"})
+_SEARCH_TOOLS = frozenset({"Grep", "grep", "Glob", "glob", "list", "ls"})
 _FILE_WRITE_TOOLS = frozenset(
     {
         "Edit",
@@ -51,8 +51,11 @@ _FILE_WRITE_TOOLS = frozenset(
         "NotebookEdit",
         "edit",
         "write",
+        "multiedit",
         "patch",
         "apply_patch",
+        "notebook_edit",
+        "notebookedit",
     }
 )
 
@@ -108,12 +111,42 @@ _GH_REPO_ROOT_RE = re.compile(r"^/?repos/[^/\s]+/[^/\s]+/?(?:\?.*)?$", re.IGNORE
 
 _PATCH_HEADER_RE = re.compile(
     r"^(?:\*\*\*\s+(?:Add File|Update File|Delete File|Move to):\s*(.+?)"
-    r"|(?:\+\+\+|---)\s+(?:[ab]/)?(.+?))\s*$"
+    r"|(?:\+\+\+|---)\s+(.+?))\s*$"
 )
 _SECRET_GLOB_RE = re.compile(
     r"(?:^|[/\\*{}(),])(?:\.env(?:\.[^/\\*{}(),\s]+|\*)?|age\.txt|age-key[^/\\]*|[^/\\]*\.age"
-    r"|server-token|id_(?:rsa|dsa|ecdsa|ed25519)[^/\\]*)(?:$|[/\\*{}(),])",
+    r"|server-token|id_(?:rsa|dsa|ecdsa|ed25519)[^/\\]*)(?:$|[/\\*{}(),])"
+    r"|(?:^|[/\\])(?:\.config[/\\](?:fnox|agentsview)|\.ssh)(?:$|[/\\*])",
     re.IGNORECASE,
+)
+_GLOB_META_RE = re.compile(r"[*?\[\]{}]")
+_OPERATORS = (
+    "<<<",
+    "<<-",
+    "&>>",
+    ";;&",
+    "<<",
+    "<&",
+    ">&",
+    "<>",
+    ">>",
+    ">|",
+    "&>",
+    "&&",
+    "||",
+    "|&",
+    ";;",
+    ";&",
+    ";",
+    "&",
+    "|",
+    "(",
+    ")",
+    "<",
+    ">",
+)
+_MISE_OPTS_WITH_ARG = frozenset(
+    {"-C", "--cd", "-E", "--env", "-P", "--profile", "-j", "--jobs", "--raw"}
 )
 
 
@@ -122,11 +155,12 @@ class _LexError(Exception):
 
 
 class _Word:
-    __slots__ = ("dynamic", "quoted", "subs", "text")
+    __slots__ = ("assign_name_quoted", "dynamic", "quoted", "subs", "text")
 
     def __init__(self, text: str = "", quoted: bool = False) -> None:
         self.text = text
         self.quoted = quoted
+        self.assign_name_quoted = False
         self.dynamic = False
         self.subs: list[str] = []
 
@@ -228,7 +262,7 @@ def _lex(command: str) -> list[object]:
     out: list[object] = []
     w: _Word | None = None
     i = 0
-    heredocs: list[tuple[str, bool, bool]] = []
+    heredocs: list[tuple[str, bool, bool, _Word]] = []
 
     def start() -> _Word:
         nonlocal w
@@ -236,18 +270,35 @@ def _lex(command: str) -> list[object]:
             w = _Word()
         return w
 
+    def mark_quoted(cur: _Word) -> None:
+        cur.quoted = True
+        if "=" not in cur.text:
+            cur.assign_name_quoted = True
+
     def flush() -> None:
         nonlocal w
         if w is not None:
-            if out and out[-1] == "<<":
+            if out and out[-1] in ("<<", "<<-"):
+                op = out[-1]
                 text = w.text
-                strip = text.startswith("-") and not w.quoted
-                heredocs.append((text[1:] if strip else text, w.quoted, strip))
+                strip = op == "<<-" or (text.startswith("-") and not w.quoted)
+                delim = (
+                    text[1:]
+                    if (op == "<<" and text.startswith("-") and not w.quoted)
+                    else text
+                )
+                placeholder = _Word(text="", quoted=True)
+                heredocs.append((delim, w.quoted, strip, placeholder))
+                out.append(w)
+                out.append("<<")
+                out.append(placeholder)
+                w = None
+                return
             out.append(w)
             w = None
 
     def read_heredocs(pos: int) -> int:
-        for delim, quoted, strip in heredocs:
+        for delim, quoted, strip, placeholder in heredocs:
             body_lines: list[str] = []
             while pos < len(s):
                 end = s.find("\n", pos)
@@ -256,25 +307,24 @@ def _lex(command: str) -> list[object]:
                 if (line.lstrip("\t") if strip else line) == delim:
                     break
                 body_lines.append(line)
-            body = _Word(text="\n".join(body_lines), quoted=True)
+            body_text = "\n".join(body_lines)
+            placeholder.text = body_text
             if not quoted:
                 k = 0
-                while k < len(body.text):
-                    if body.text[k : k + 2] == "$(":
-                        e = _balanced(body.text, k + 2, "(", ")")
-                        body.subs.append(body.text[k + 2 : e - 1])
+                while k < len(body_text):
+                    if body_text[k : k + 2] == "$(":
+                        e = _balanced(body_text, k + 2, "(", ")")
+                        placeholder.subs.append(body_text[k + 2 : e - 1])
                         k = e
                         continue
-                    if body.text[k] == "`":
-                        e = body.text.find("`", k + 1)
+                    if body_text[k] == "`":
+                        e = body_text.find("`", k + 1)
                         if e < 0:
                             raise _LexError("unterminated backtick in heredoc")
-                        body.subs.append(body.text[k + 1 : e])
+                        placeholder.subs.append(body_text[k + 1 : e])
                         k = e + 1
                         continue
                     k += 1
-            out.append("<<")
-            out.append(body)
         heredocs.clear()
         return pos
 
@@ -308,25 +358,25 @@ def _lex(command: str) -> list[object]:
                 i = end
                 continue
             flush()
-            j = i
-            while j < len(s) and s[j] in ";&|()<>":
-                j += 1
-                if s[i] in "()" or (j - i) >= 3:
+            matched_op = c
+            for op in _OPERATORS:
+                if s.startswith(op, i):
+                    matched_op = op
                     break
-            out.append(s[i:j])
-            i = j
+            out.append(matched_op)
+            i += len(matched_op)
             continue
         cur = start()
         if c == "\\":
             if i + 1 < len(s):
+                mark_quoted(cur)
                 cur.text += s[i + 1]
-                cur.quoted = True
             i += 2
             continue
         if c == "$" and i + 1 < len(s) and s[i + 1] == "'":
             text, i = _ansi_c(s, i + 2)
+            mark_quoted(cur)
             cur.text += text
-            cur.quoted = True
             continue
         if c == "$" and i + 1 < len(s) and s[i + 1] == '"':
             i += 1
@@ -335,12 +385,12 @@ def _lex(command: str) -> list[object]:
             end = s.find("'", i + 1)
             if end < 0:
                 raise _LexError("unterminated single quote")
+            mark_quoted(cur)
             cur.text += s[i + 1 : end]
-            cur.quoted = True
             i = end + 1
             continue
         if c == '"':
-            cur.quoted = True
+            mark_quoted(cur)
             i += 1
             while True:
                 if i >= len(s):
@@ -778,7 +828,7 @@ def _unwrap_and_check_argv(
     # Inspect leading assignments and shell keywords.
     while words:
         m = _ASSIGN_RE.match(words[0].text)
-        if m and not words[0].quoted:
+        if m and not words[0].assign_name_quoted:
             if m.group(1) == "GH_HOST":
                 return _ban(
                     "gh-host-override",
@@ -794,7 +844,7 @@ def _unwrap_and_check_argv(
     if not words:
         return None
 
-    # Unwrap transparent wrappers (`env`, `sudo`, `command`, `exec`, `nohup`, `nice`, `timeout`, `xargs`).
+    # Unwrap transparent wrappers (`env`, `sudo`, `command`, `exec`, `nohup`, `nice`, `timeout`, `xargs`, `fnox proxy run`, `mise x/exec`).
     guard_iters = 0
     while words and guard_iters < 10:
         guard_iters += 1
@@ -828,6 +878,30 @@ def _unwrap_and_check_argv(
                         return sub_err
                     k += 2
                     continue
+                if t.startswith("--split-string="):
+                    sub_err = _check_shell_recursive(
+                        t.split("=", 1)[1], harness, depth + 1
+                    )
+                    if sub_err:
+                        return sub_err
+                    k += 1
+                    continue
+                if t.startswith("-") and not t.startswith("--") and "S" in t[1:]:
+                    after = t[1:].split("S", 1)[1]
+                    if after:
+                        sub_err = _check_shell_recursive(after, harness, depth + 1)
+                        if sub_err:
+                            return sub_err
+                        k += 1
+                        continue
+                    if k + 1 < len(rest):
+                        sub_err = _check_shell_recursive(
+                            rest[k + 1].text, harness, depth + 1
+                        )
+                        if sub_err:
+                            return sub_err
+                        k += 2
+                        continue
                 if t.startswith("-"):
                     k += 1
                     continue
@@ -937,6 +1011,66 @@ def _unwrap_and_check_argv(
                 k += 1
             words = rest[k:]
             continue
+        if cmd == "fnox":
+            fnox_err = _check_fnox(rest, harness)
+            if fnox_err:
+                return fnox_err
+            k = 0
+            while k < len(rest):
+                t = rest[k].text
+                if t == "--":
+                    k += 1
+                    break
+                if t in _FNOX_OPTS_WITH_ARG:
+                    k += 2
+                    continue
+                if t.startswith("-"):
+                    k += 1
+                    continue
+                break
+            if k < len(rest) and rest[k].text.lower() == "proxy":
+                k += 1
+                while k < len(rest) and rest[k].text.startswith("-"):
+                    k += 1
+                if k < len(rest) and rest[k].text.lower() == "run":
+                    k += 1
+                    while k < len(rest):
+                        t = rest[k].text
+                        if t == "--":
+                            k += 1
+                            break
+                        if t in _FNOX_OPTS_WITH_ARG:
+                            k += 2
+                            continue
+                        if t.startswith("-"):
+                            k += 1
+                            continue
+                        break
+                    words = rest[k:]
+                    continue
+            return None
+        if cmd == "mise":
+            k = 0
+            while k < len(rest):
+                t = rest[k].text
+                if t == "--":
+                    k += 1
+                    break
+                if t in _MISE_OPTS_WITH_ARG:
+                    k += 2
+                    continue
+                if t.startswith("-"):
+                    k += 1
+                    continue
+                break
+            if k < len(rest) and rest[k].text.lower() in ("x", "exec"):
+                k += 1
+                while k < len(rest) and rest[k].text != "--":
+                    k += 1
+                if k < len(rest) and rest[k].text == "--":
+                    words = rest[k + 1 :]
+                    continue
+            return None
         break
 
     if not words:
@@ -972,7 +1106,21 @@ def _unwrap_and_check_argv(
         return _check_shell_recursive(joined, harness, depth + 1)
 
     if cmd == "trap" and rest:
-        return _check_shell_recursive(rest[0].text, harness, depth + 1)
+        k = 0
+        while k < len(rest):
+            t = rest[k].text
+            if t == "--":
+                k += 1
+                break
+            if t in ("-p", "-l"):
+                return None
+            if t.startswith("-"):
+                k += 1
+                continue
+            break
+        if k < len(rest):
+            return _check_shell_recursive(rest[k].text, harness, depth + 1)
+        return None
 
     if cmd in _SHELL_RUNNERS:
         script: _Word | None = None
@@ -1405,7 +1553,14 @@ def _extract_patch_paths(patch_text: str) -> list[str]:
         m = _PATCH_HEADER_RE.match(line)
         if not m:
             continue
-        raw = (m.group(1) or m.group(2) or "").strip()
+        if m.group(1):
+            raw = m.group(1).strip()
+        else:
+            raw = (m.group(2) or "").split("\t", 1)[0].strip()
+            if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+                raw = raw[1:-1]
+            if raw.startswith(("a/", "b/")):
+                raw = raw[2:]
         if raw and raw != "/dev/null":
             paths.append(raw)
     return paths
@@ -1482,20 +1637,39 @@ def evaluate(
         return None
 
     if tool_name in _SEARCH_TOOLS:
-        for filter_key in ("glob", "include"):
-            fval = tool_input.get(filter_key)
-            if isinstance(fval, str) and _is_secret_glob(fval):
-                return f"Blocked by {harness} pretool-guard: `{tool_name}` {filter_key} `{fval}` targets secret files."
-        if tool_name in ("Glob", "glob"):
-            pval = tool_input.get("pattern")
-            if isinstance(pval, str) and _is_secret_glob(pval):
-                return f"Blocked by {harness} pretool-guard: `{tool_name}` pattern `{pval}` targets secret files."
         paths = _extract_file_paths(tool_input)
         if not paths:
             fallback = cwd or os.getcwd()
             if not fallback:
                 return f"Blocked by {harness} pretool-guard: `{tool_name}` call has no path or cwd to verify."
             paths = [fallback]
+        filter_vals: list[tuple[str, str]] = []
+        for filter_key in ("glob", "include"):
+            fval = tool_input.get(filter_key)
+            if isinstance(fval, str) and fval.strip():
+                filter_vals.append((filter_key, fval.strip()))
+        if tool_name in ("Glob", "glob"):
+            pval = tool_input.get("pattern")
+            if isinstance(pval, str) and pval.strip():
+                filter_vals.append(("pattern", pval.strip()))
+        for filter_key, fval in filter_vals:
+            if _is_secret_glob(fval):
+                return f"Blocked by {harness} pretool-guard: `{tool_name}` {filter_key} `{fval}` targets secret files."
+            prefix = _GLOB_META_RE.split(fval, maxsplit=1)[0].rstrip("/\\")
+            if prefix and (
+                "/" in fval or "\\" in fval or prefix.startswith(("~", ".."))
+            ):
+                for base in paths:
+                    reason = check_file_path(
+                        tool_name,
+                        prefix,
+                        base,
+                        home=home,
+                        harness=harness,
+                        case_insensitive=case_insensitive,
+                    )
+                    if reason:
+                        return reason
         for p in paths:
             reason = check_file_path(
                 tool_name,
@@ -1536,7 +1710,7 @@ def evaluate(
             return ban
         return check_dcg(command, harness=harness)
 
-    if "patchText" in tool_input or "patch" in tool_input:
+    if "patchText" in tool_input or "patch" in tool_input or "edits" in tool_input:
         paths = _extract_file_paths(tool_input)
         if not paths:
             return f"Blocked by {harness} pretool-guard: patch-bearing tool `{tool_name}` missing inspectable target path(s)."

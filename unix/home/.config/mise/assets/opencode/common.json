@@ -155,7 +155,9 @@
       "resource": "~/.config/mise/lib/harness_pretool_guard.py",
       "effect": "deny"
     },
+    { "action": "shell", "resource": "git push", "effect": "deny" },
     { "action": "shell", "resource": "git push *", "effect": "deny" },
+    { "action": "shell", "resource": "*/git push", "effect": "deny" },
     { "action": "shell", "resource": "*/git push *", "effect": "deny" },
     { "action": "shell", "resource": "git send-pack *", "effect": "deny" },
     { "action": "shell", "resource": "git http-push *", "effect": "deny" },
@@ -175,19 +177,24 @@
       "resource": "gh pr close *--delete-branch*",
       "effect": "deny"
     },
-    { "action": "shell", "resource": "gh pr close * -d*", "effect": "deny" },
     { "action": "shell", "resource": "gh workflow run *", "effect": "deny" },
     { "action": "shell", "resource": "GH_HOST=*", "effect": "deny" },
     { "action": "shell", "resource": "gh api *--hostname*", "effect": "deny" },
     { "action": "shell", "resource": "fnox get *", "effect": "deny" },
+    { "action": "shell", "resource": "fnox export", "effect": "deny" },
     { "action": "shell", "resource": "fnox export *", "effect": "deny" },
     { "action": "shell", "resource": "fnox exec *", "effect": "deny" },
+    { "action": "shell", "resource": "fnox edit", "effect": "deny" },
     { "action": "shell", "resource": "fnox edit *", "effect": "deny" },
+    { "action": "shell", "resource": "fnox tui", "effect": "deny" },
     { "action": "shell", "resource": "fnox tui *", "effect": "deny" },
+    { "action": "shell", "resource": "fnox mcp", "effect": "deny" },
     { "action": "shell", "resource": "fnox mcp *", "effect": "deny" },
     { "action": "shell", "resource": "fnox push *", "effect": "deny" },
+    { "action": "shell", "resource": "fnox env", "effect": "deny" },
     { "action": "shell", "resource": "fnox env *", "effect": "deny" },
     { "action": "shell", "resource": "fnox list *--values*", "effect": "deny" },
+    { "action": "shell", "resource": "doppler secrets", "effect": "deny" },
     { "action": "shell", "resource": "doppler secrets *", "effect": "deny" },
     { "action": "shell", "resource": "doppler run *", "effect": "deny" }
   ],
@@ -315,7 +322,9 @@
       "resource": "edit:*/.config/mise/lib/harness_pretool_guard.py",
       "effect": "deny"
     },
+    { "action": "tool.use", "resource": "shell:git push", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:git push *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:*/git push", "effect": "deny" },
     {
       "action": "tool.use",
       "resource": "shell:*/git push *",
@@ -389,11 +398,6 @@
     },
     {
       "action": "tool.use",
-      "resource": "shell:gh pr close * -d*",
-      "effect": "deny"
-    },
-    {
-      "action": "tool.use",
       "resource": "shell:gh workflow run *",
       "effect": "deny"
     },
@@ -404,20 +408,30 @@
       "effect": "deny"
     },
     { "action": "tool.use", "resource": "shell:fnox get *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:fnox export", "effect": "deny" },
     {
       "action": "tool.use",
       "resource": "shell:fnox export *",
       "effect": "deny"
     },
     { "action": "tool.use", "resource": "shell:fnox exec *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:fnox edit", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:fnox edit *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:fnox tui", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:fnox tui *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:fnox mcp", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:fnox mcp *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:fnox push *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:fnox env", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:fnox env *", "effect": "deny" },
     {
       "action": "tool.use",
       "resource": "shell:fnox list *--values*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "shell:doppler secrets",
       "effect": "deny"
     },
     {

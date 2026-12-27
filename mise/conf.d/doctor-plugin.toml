@@ -60,8 +60,16 @@ assert data.get("permission", {}).get("mode") == "guarded", f"Expected ZCode per
 assert data.get("hooks", {}).get("enabled") is True, "ZCode hooks.enabled must be true"
 pretool = data.get("hooks", {}).get("events", {}).get("PreToolUse", [])
 matchers = "|".join(str(entry.get("matcher") or "") for entry in pretool if isinstance(entry, dict))
-for req_tool in ("Bash", "Read", "Edit", "Write", "MultiEdit", "ApplyPatch", "Grep", "Glob"):
+for req_tool in ("Bash", "Read", "Edit", "Write", "MultiEdit", "ApplyPatch", "NotebookEdit", "Grep", "Glob"):
     assert req_tool in matchers.split("|"), f"ZCode PreToolUse matcher missing {req_tool}: {matchers!r}"
+guard_hooks = [
+    h
+    for entry in pretool
+    if isinstance(entry, dict)
+    for h in (entry.get("hooks") or [])
+    if isinstance(h, dict) and "pretool-guard.py" in str(h.get("command") or "") and h.get("onError") == "deny"
+]
+assert guard_hooks, f"ZCode PreToolUse must declare a fail-closed (onError='deny') pretool-guard.py hook: {pretool!r}"
 mise_dir = Path("unix/home/.config/mise")
 if not (mise_dir / "config.toml").is_file():
     sys.exit("missing required unix/home/.config/mise/config.toml")
