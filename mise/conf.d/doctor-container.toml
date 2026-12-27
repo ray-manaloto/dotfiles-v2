@@ -69,6 +69,7 @@ require_header lint-and-gates "if: &needs-tests $expr !cancelled() && $skip }}"
 require_header bootstrap-convergence "if: $expr !cancelled() && $skip }}"
 require_header pytest 'if: *needs-tests'
 require_step lint-and-gates "ref: &tested-ref $expr github.event.pull_request.head.sha || github.sha }}"
+require_step lint-and-gates 'fetch-depth: 0'
 require_step lint-and-gates 'EXPECTED_SHA: *tested-ref'
 require_step lint-and-gates '[[ "${actual}" == "${EXPECTED_SHA}" ]]'
 require_step lint-and-gates 'hk check --all --skip-step private-paths --skip-step pytest --junit-xml'

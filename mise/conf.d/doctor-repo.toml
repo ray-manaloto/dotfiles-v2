@@ -139,7 +139,8 @@ hint = "Refresh the audit with mise run gh:actions-audit --weekly and inspect th
 # {{ vars.dev_root }} / {{ vars.repos_root }} / {{ vars.worktree_root }} or $DOTFILES_DEV_ROOT / $DOTFILES_REPOS_ROOT /
 # $DOTFILES_WORKTREE_ROOT. Generated inventory/ snapshots (`env:inventory --write-repo`), the roots fragment and this file are
 # not counted; a line that must show a literal example carries `dev-root: ok`. The working tree is counted. Without
-# origin/main or a merge base outside CI, or on main itself, the check skips with a message. In GitHub Actions (GITHUB_ACTIONS set) it fetches origin/main at depth 1 when absent and fails if the fetch fails; with no merge base (shallow) it compares with the first parent of the merge ref (the main commit the merge was built on, fetched by sha; the origin/main tip when HEAD is not a merge).
+# origin/main or a merge base, or on main itself, the check skips with a message. In GitHub Actions (GITHUB_ACTIONS set) a
+# missing origin/main or merge base fails instead: ci.yml checks out the full history (fetch-depth: 0).
 [doctor.checks.dev-root-literals]
 description = "Code lines holding a literal dev-root path (~/dev/, $HOME/dev/, ${HOME}/dev/, dev/github/ray-manaloto, Path.home() / \"dev, expanduser(\"~/dev) do not rise above the merge base with origin/main"
 run = '''
@@ -147,11 +148,9 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 pat='(~|\$HOME|\$\{HOME\}).?/dev([^-[:alnum:]_.]|$)|dev/github/ray-manaloto|home\(\) */ *.dev|expanduser\(.~/dev'
 cnt() { r=; for s in ':!*.md' '*.md'; do o=$(git -c core.quotePath=false grep --no-color -I -h -E "$pat" $1 -- "$s" ':!inventory' ':!mise/conf.d/doctor-repo.toml' ':!unix/home/.config/mise/conf.d/roots.toml'); [ $? -le 1 ] || return 1
   r="$r$(printf '%s\n' "$o" | grep -v 'dev-root: ok' | grep -c .) "; done; echo "$r"; }
-git rev-parse -q --verify origin/main >/dev/null || { [ -n "$GITHUB_ACTIONS" ] || { echo "dev-root-literals: skipped, no origin/main (shallow checkout)"; exit 0; }
-  git fetch -q --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main || { echo "dev-root-literals: cannot fetch origin/main in CI" >&2; exit 1; }; }
-base=$(git merge-base HEAD origin/main 2>/dev/null) || { [ -n "$GITHUB_ACTIONS" ] || { echo "dev-root-literals: skipped, no merge base with origin/main"; exit 0; }
-  git fetch -q --no-tags --depth=2 origin "$(git rev-parse HEAD)" || { echo "dev-root-literals: cannot deepen the CI checkout" >&2; exit 1; }
-  base=$(git rev-parse -q --verify HEAD^2 >/dev/null && git rev-parse HEAD^1 || git rev-parse origin/main); }
+base=$(git merge-base HEAD origin/main 2>/dev/null) || {
+  [ -z "$GITHUB_ACTIONS" ] || { echo "dev-root-literals: no merge base with origin/main in CI, check out with fetch-depth: 0" >&2; exit 1; }
+  echo "dev-root-literals: skipped, no merge base with origin/main"; exit 0; }
 [ "$base" != "$(git rev-parse HEAD)" ] || ! git diff --quiet HEAD || { echo "dev-root-literals: on origin/main, nothing to compare"; exit 0; }
 a=$(cnt "$base") || { echo "dev-root-literals: git grep failed at the base" >&2; exit 1; }
 b=$(cnt "") || { echo "dev-root-literals: git grep failed" >&2; exit 1; }
