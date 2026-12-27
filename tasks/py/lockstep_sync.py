@@ -25,7 +25,7 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
 Targets (each runs: optional `*:up`, the sync steps, then its own `env:doctor --target <t>`; the union of the
 five per-target doctors is `env:doctor --target all`, and a held pc is never touched by it):
 mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted,
-then `bootstrap:skills` and `bootstrap:zsh-completions`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
+then Claude mirrors, `bootstrap:skills` and `bootstrap:zsh-completions`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
 vm (`vm:sync`).
 proj-<repo> (a dynamic class: every running `proj-*` guest on pc, discovered per run and synced in place with
 `container:sync --project`, then `mise doctor project` inside it; never recreated, volumes never touched; one failing
@@ -447,6 +447,18 @@ def target_plan(
                         str(main_root),
                     ],
                 ),
+                # Reconcile from the deployed checkout even if no postinstall runs. A refusal must
+                # fail rollout before the warning-only skill refresh below can change the sources.
+                (
+                    "claude-mirrors",
+                    [
+                        sys.executable,
+                        "-I",
+                        "-B",
+                        str(main_root / "unix/home/.config/mise/lib/claude_mirrors.py"),
+                        "apply",
+                    ],
+                ),
                 # This target runs no `mise bootstrap`, and a config that only loses a tool installs nothing, so no
                 # postinstall runs either: without this step the removed tool's skill link, its Claude mirror and its
                 # manifest entry stay, and the doctor check mise-skill-links fails once the tool is pruned (#1283, #1447).
@@ -771,6 +783,57 @@ def run_step(argv: list[str], log, cwd: Path, stdout=None) -> int:
         return 124
     finally:
         signal.signal(signal.SIGTERM, old)
+
+
+def run_mirrors(argv: list[str], log, root: Path, rollout: dict) -> int:
+    """Record only the mirror helper's own result, never arbitrary output from other steps."""
+    with (
+        tempfile.TemporaryFile(
+            mode="w+", encoding="utf-8", errors="replace"
+        ) as messages,
+        tempfile.TemporaryFile() as report,
+    ):
+        code = run_step(argv, messages, root, stdout=report)
+        messages.seek(0)
+        output = messages.read().replace(str(Path.home()), "~")
+        log.write(output)
+        if code:
+            rollout["reason"] = next(
+                (
+                    line[:300]
+                    for line in output.splitlines()
+                    if line.startswith("Claude skills: ")
+                ),
+                f"claude-mirrors exited {code}, see Mac log",
+            )
+            return code
+        report.seek(0)
+        try:
+            changes = json.load(report)
+        except ValueError:
+            changes = None
+
+    def skill_links(value: object) -> bool:
+        return isinstance(value, list) and all(
+            isinstance(link, str)
+            and re.fullmatch(r"skills/[^/]+", link)
+            and link not in ("skills/.", "skills/..")
+            for link in value
+        )
+
+    if not (
+        isinstance(changes, dict)
+        and changes.keys() == {"add", "remove"}
+        and skill_links(changes["add"])
+        # The legacy root symlink is replaced as a single unit.
+        and (changes["remove"] == ["skills"] or skill_links(changes["remove"]))
+    ):
+        rollout["reason"] = "claude-mirrors returned no valid add/remove report"
+        log.write(rollout["reason"] + "\n")
+        return 1
+    rollout["claude_mirrors"] = changes
+    log.write(json.dumps(changes) + "\n")
+    return 0
 
 
 @contextlib.contextmanager
@@ -1150,12 +1213,16 @@ def cmd_target(args: argparse.Namespace) -> int:
     cleanup_rc = 0
     swap_deferred = False
     rc = 0
+    rollout_details: dict[str, Any] = {}
 
     with log_path.open("w", encoding="utf-8") as log:
 
         def step(label: str, argv: list[str]) -> int:
             t0 = time.monotonic()
-            code = run_step(argv, log, root)
+            if label == "claude-mirrors":
+                code = run_mirrors(argv, log, root, rollout_details)
+            else:
+                code = run_step(argv, log, root)
             steps.append(
                 {"name": label, "rc": code, "seconds": round(time.monotonic() - t0, 3)}
             )
@@ -1333,11 +1400,17 @@ def cmd_target(args: argparse.Namespace) -> int:
             )
         elif (eligible or args.needs_up or has_pending) and plan["up"]:
             rc = up()
-        for label, argv in plan["sync"] if rc == 0 else []:
+        sync_steps = plan["sync"] if rc == 0 else []
+        for index, (label, argv) in enumerate(sync_steps):
             rc = step(label, argv)
             if rc == EX_NEEDS_UP and plan["up"] and not up_ran:
                 rc = up() or step(label, argv)
             if rc != 0:
+                if skipped := [name for name, _ in sync_steps[index + 1 :]]:
+                    rollout_details["not_run"] = skipped
+                    log.write(
+                        f"sync:all: {label} failed, not run: {', '.join(skipped)}\n"
+                    )
                 break
         # Rollout verdict (blocks merges): up, the sync steps, then an explicit verify that the target runs the
         # synced sha with strict dotfiles and locked tools installed.
@@ -1466,6 +1539,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             "status": "ok" if rc == 0 else "failed",
             "rc": rc,
             "failed_steps": rollout_steps,
+            **rollout_details,
         },
         "health": {
             "status": (
@@ -1596,6 +1670,10 @@ def verdicts(res: dict) -> str:
             else verdict.get("status")
         )
         parts.append(f"{key}={status}" + (f" ({', '.join(what)})" if what else ""))
+        if reason := verdict.get("reason"):
+            parts.append(reason)
+        if skipped := verdict.get("not_run"):
+            parts.append(f"not run: {', '.join(skipped)}")
     return " ".join(parts)
 
 
