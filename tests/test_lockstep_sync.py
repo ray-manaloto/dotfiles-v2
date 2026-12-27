@@ -178,7 +178,7 @@ class Env:
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
         for name, body in {
-            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
+            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; while [ -e "$FAKE_DIR/pause-guests" ]; do sleep 0.05; done; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
             + "1" * 64
             + '}}|false" ;; *"image rm"*) exit "${FAKE_RM_RC:-0}" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
@@ -2437,6 +2437,30 @@ def test_a_drift_only_failure_is_retried_once_at_the_re_resolved_tip(lk: Env) ->
     assert list((lk.state / "dotfiles-v2/lockstep/runs").glob("*/pc.first.log"))
 
 
+def test_a_drift_retry_that_moves_the_mac_checkout_never_proves_the_old_sha(
+    lk: Env,
+) -> None:
+    sha = git(lk.root, "rev-parse", "HEAD")
+    new = git(lk.root, "commit-tree", "HEAD^{tree}", "-p", sha, "-m", "landed")
+    (lk.fake / "drift-mac-host").touch()
+    (lk.fake / "pause-health").touch()
+    proc = _popen_run(lk, "--sha", sha)
+    try:
+        assert _wait_for_rollout(lk)["status"] == "ok"
+        git(lk.root, "update-ref", "refs/remotes/origin/main", new)
+    finally:
+        (lk.fake / "pause-health").unlink(missing_ok=True)
+        out, err = proc.communicate(timeout=60)
+    assert proc.returncode == 0, out + err
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    assert receipt["targets"]["mac"]["retried"].startswith("drift:"), err
+    assert git(lk.root, "rev-parse", "HEAD") == new
+    assert receipt["status"] == "synced-unverified"
+    assert receipt["sha"] == sha and receipt["synced_sha"] == new
+    assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
+
+
 def test_a_drift_retry_that_fails_rollout_keeps_the_first_rollout(lk: Env) -> None:
     """Drift is health-only: a retry that fails rollout never turns a rollout-green target red."""
     git(lk.root, "commit", "-q", "--allow-empty", "-m", "landed mid-sync")
@@ -2953,9 +2977,14 @@ def test_rollout_during_health_is_live_only_until_completion_or_stop(
     assert sr.gate("", "")[0] is not interrupt
 
 
-def test_new_land_stops_only_unfinished_health_before_the_next_rollout(lk: Env) -> None:
+def test_new_land_finishes_running_checks_and_starts_no_further_one(lk: Env) -> None:
+    """A killed client would leave its doctor running in the guest (a stale `inflight-` file here)."""
+    guests = ["proj-a", "proj-b", "proj-c"]
+    lk.env.update(FAKE_PROJ=",".join(guests), FAKE_DOCTOR_HOLD="0")
     sha = git(lk.root, "rev-parse", "origin/main")
-    (lk.fake / "pause-health").touch()
+    pauses = [lk.fake / "pause-health", lk.fake / "pause-guests"]
+    for pause in pauses:
+        pause.touch()
     try:
         assert lk.run("trigger", "--sha", sha).returncode == 0
         row = _wait_for_rollout(lk)
@@ -2964,14 +2993,26 @@ def test_new_land_stops_only_unfinished_health_before_the_next_rollout(lk: Env) 
         new = git(lk.root, "rev-parse", "HEAD")
         git(lk.root, "update-ref", "refs/remotes/origin/main", new)
         assert lk.run("trigger", "--sha", new).returncode == 0
-        lk.idle()
+        run_dir = lk.state / "dotfiles-v2/lockstep/runs" / row["run_id"]
+        _wait_for(run_dir / ".stop-health")
+        assert _syncs(lk) == 1 and not (lk.fake / "health-ended").exists()
     finally:
-        (lk.fake / "pause-health").unlink(missing_ok=True)
+        for pause in pauses:
+            pause.unlink(missing_ok=True)
+    lk.idle()
     assert (lk.fake / "health-ended").exists() and not (lk.fake / "overlap").exists()
     old = lk.last(f"receipts/{row['run_id']}")
     LockstepReceipt.model_validate(old)
-    assert old["targets"]["pc"]["rollout"]["status"] == "ok"
-    assert "stopped" in old["targets"]["pc"]["health"]["failed_steps"][0]
+    assert old["status"] == "ok"
+    assert old["targets"]["pc"]["health"]["status"] == "ok"
+    health = [old["targets"][name]["health"] for name in guests]
+    stopped = [h for h in health if h["status"] != "ok"]
+    assert [h["failed_steps"] for h in stopped] == [
+        ["stopped for a pending sync before mise doctor project"]
+    ]
+    assert stopped[0]["rc"] == 75
+    counts = [int(n) for n in (lk.fake / "doctor-concurrency").read_text().split()]
+    assert len(counts) == 5 and max(counts) == 2, counts
     assert _syncs(lk) == 2 and lk.last("last-success")["sha"] == new
 
 

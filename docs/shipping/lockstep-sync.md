@@ -79,10 +79,11 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
     load `pc` with every guest doctor together; their sync steps stay concurrent. A doctor that waits 30 minutes
     for a slot is a health failure (`no guest doctor slot`), never an endless wait.
 
-    When a new land or forced sync is pending, the runner waits for all rollout verdicts, stops unfinished
-    health checks and reaps their processes before starting the next run. The old receipt keeps each rollout
-    verdict and records `stopped for a pending sync` under the affected target's failed health steps. This keeps
-    one rollout at a time and the same two-doctor limit. A repeat already covered by the rollout leaves health running.
+    When a new land or forced sync is pending, the runner waits for all rollout verdicts and starts no further
+    health check. A check that already runs finishes first, because ending the local `docker` or `ssh` client would
+    leave its doctor running in the guest. The old receipt keeps each rollout verdict and records
+    `stopped for a pending sync before <check>` under the affected target's failed health steps. This keeps one
+    rollout at a time and the same two-doctor limit. A repeat already covered by the rollout leaves health running.
 
   - The doctors run with `--json`. After the slot is released, each failed check (up to 8, 180 s in all per target)
     is re-run once through `doctor:explain`, and its full output is appended to the leaf log as `rerun|` lines

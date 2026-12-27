@@ -893,6 +893,20 @@ def run_mirrors(argv: list[str], log, root: Path, rollout: dict) -> int:
     return 0
 
 
+class HealthStopped(Exception):
+    """A pending sync: the running check finishes and no further one starts."""
+
+
+def stop_health_path(run_dir: Path) -> Path:
+    return run_dir / ".stop-health"
+
+
+def check_health_stop(run_dir: Path, label: str) -> None:
+    # Never kill a doctor for this: a signal ends the local docker or ssh client and leaves the remote doctor running.
+    if stop_health_path(run_dir).exists():
+        raise HealthStopped(f"stopped for a pending sync before {label}")
+
+
 @contextlib.contextmanager
 def guest_doctor_slot(run_dir: Path, log):
     """Hold one of GUEST_DOCTOR_SLOTS flock slots shared by this run's leaves (owner: two guest doctors at once)."""
@@ -903,6 +917,7 @@ def guest_doctor_slot(run_dir: Path, log):
     waited = False
     delay = 0.25  # backs off to 5 s: a long wait for a slot is a sleep, not a busy poll
     while time.monotonic() - started < GUEST_DOCTOR_SLOT_WAIT_S:
+        check_health_stop(run_dir, "mise doctor project")
         for path in slots:
             fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
             try:
@@ -1528,6 +1543,11 @@ def cmd_target(args: argparse.Namespace) -> int:
                 # Re-run after the slot is released, under one budget for the target.
                 deadline = time.monotonic() + RERUN_BUDGET_S
                 for i, check in enumerate(names[:RERUN_CAP]):
+                    if stop_health_path(run_dir).exists():
+                        log.write(
+                            f"rerun| a sync is pending; {len(names) - i} failed checks not re-run\n"
+                        )
+                        return
                     left = deadline - time.monotonic()
                     if left < 1:
                         log.write(
@@ -1545,11 +1565,15 @@ def cmd_target(args: argparse.Namespace) -> int:
             # Health never changes the rollout verdict: an error here is a health failure, and the result is
             # still written below.
             try:
-                if "prune" in plan and step(*plan["prune"]):
-                    health_failed.append(plan["prune"][0])
+                if "prune" in plan:
+                    check_health_stop(run_dir, plan["prune"][0])
+                    if step(*plan["prune"]):
+                        health_failed.append(plan["prune"][0])
                 if "project" in plan:
+                    check_health_stop(run_dir, "mise doctor project")
                     doctor("mise doctor project", plan["project"], slot=False)
                 label, argv = plan["doctor"]
+                check_health_stop(run_dir, label)
                 if label == "mise doctor project":
                     doctor(
                         label, argv, slot=True
@@ -1568,6 +1592,10 @@ def cmd_target(args: argparse.Namespace) -> int:
                         log.write(
                             f"sync:all: {label} failed; failed rows: {', '.join(rows) or 'none named in its output'}\n"
                         )
+            except HealthStopped as exc:
+                log.write(f"sync:all: health {exc}\n")
+                health_failed.append(str(exc))
+                steps.append({"name": "health stopped", "rc": EX_BUSY, "seconds": 0.0})
             except (
                 Exception
             ) as exc:  # any health error must leave the rollout verdict intact
@@ -2595,7 +2623,7 @@ def _cmd_run_locked(
             sys.exit(143)
         return proc
 
-    stopped: set[int] = set()
+    stop_health = stop_health_path(run_dir)
 
     def collect(name: str, proc: subprocess.Popen, rollout: dict | None = None) -> dict:
         """First collect the atomic rollout, then drain health once every leaf has reported."""
@@ -2610,11 +2638,12 @@ def _cmd_run_locked(
                 # A sibling could still be deploying until every rollout reports.
                 if (
                     rollout is not None
+                    and not stop_health.exists()
                     and (marker := read_json(dirty_path()))
                     and not _covers_trigger(marker, sha, rollout)
                 ):
-                    stopped.update(p.pid for p in undrained if p.poll() is None)
-                    _stop_leaf_groups(undrained)
+                    # Running checks finish, so no remote doctor outlives this run or its slot.
+                    stop_health.touch()
         if _pgid_alive(proc.pid):
             _stop_leaf_groups([proc])
         if proc in undrained:
@@ -2633,20 +2662,20 @@ def _cmd_run_locked(
             }
         elif "health" not in res:
             # The leaf exited between its two atomic writes. Keep the verified rollout.
-            reason = (
-                "stopped for a pending sync"
-                if proc.pid in stopped
-                else "health process exited without a verdict"
-            )
             res["health"] = {
                 "status": "failed",
                 "rc": proc.returncode or EX_LEAF_LOST,
-                "failed_steps": [reason],
+                "failed_steps": ["health process exited without a verdict"],
                 "failed_checks": [],
             }
             res.update(finished=ns_stamp(), finished_unix_ns=time.time_ns())
             write_json(path, res)
         return res
+
+    def moved_checkout() -> str:
+        """The Mac checkout's commit when a pinned run finds it away from the verified sha, else ""."""
+        head = git(root, "rev-parse", "HEAD") if args.sha else None
+        return head if head and head != sha else ""
 
     def run_receipt() -> dict:
         receipt = make_receipt(
@@ -2695,8 +2724,7 @@ def _cmd_run_locked(
             results[name] = collect(name, proc)
         # Check the Mac checkout and the queue's push jobs at the rollout verdict, before a merge
         # can use it. A later land during health cannot change what this run verified.
-        head_tip = git(root, "rev-parse", "HEAD") if args.sha else None
-        synced_sha = head_tip if head_tip and head_tip != sha else ""
+        synced_sha = moved_checkout()
         ci_gate, ci_error = args.ci_gate, ""
         if args.sha and "merge_group" in ci_gate:
             blocking, warnings = push_run_report(root, sha, ref)
@@ -2735,6 +2763,8 @@ def _cmd_run_locked(
                         failed, held, root, tip
                     ) or move_main_checkout(root, ref, tip)
                     if not moved_error:
+                        # This run itself moved the checkout off the verified sha.
+                        synced_sha = moved_checkout()
                         refresh_main_deps(root)
                 if moved_error:
                     sys.stderr.write(f"sync:all: drift retry: {moved_error}\n")
@@ -2746,7 +2776,7 @@ def _cmd_run_locked(
                     old_log.replace(old_log.with_suffix(".first.log"))
                     (run_dir / f"{n}.json").unlink(missing_ok=True)
                 retry = {n: spawn(n, tip, retry=True) for n in failed}
-                # Wait for all retry rollouts before any queued work can stop their doctors.
+                # Wait for all retry rollouts before any queued work can stop their health.
                 retried = {n: collect(n, p) for n, p in retry.items()}
                 for name, proc in retry.items():
                     res = (
@@ -2779,7 +2809,7 @@ def _cmd_run_locked(
     publish_receipt(receipt)
     print_summary(receipt, run_dir)
     # Publish the completed sync before advisory receipt refreshes so SIGTERM during a long smoke cannot lose it.
-    if not stopped:
+    if not stop_health.exists():
         refresh_ready_receipts(root, receipt["targets"])
     return 1 if receipt["status"] == "failed" else 0
 
