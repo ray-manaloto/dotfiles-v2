@@ -10,6 +10,10 @@ if [[ ! $version =~ ^git\ version\ ([0-9]+)\.([0-9]+) ]] ||
 	exit 1
 fi
 
+# Compare the commands as Git parses them. A named hook can run a no-op.
+config_dir=$(cd "$(dirname "$0")/.." && pwd -P)
+managed=$(mise -C / config get --file "$config_dir/conf.d/dotfiles.toml" 'dotfiles."~/.gitconfig/hk".block')
+
 # Keep worktree paths intact, including spaces and non-ASCII names.
 checkouts() {
 	local top seed
@@ -17,17 +21,21 @@ checkouts() {
 		printf 'worktree %s\0' "$@"
 		return
 	fi
-	if ! top=$(LC_ALL=C git rev-parse --show-toplevel 2>&1); then
+	if top=$(LC_ALL=C git rev-parse --show-toplevel 2>&1); then
+		printf 'worktree %s\0' "$top"
+	else
 		case $top in
-		"fatal: not a git repository"* | "fatal: this operation must be run in a work tree"*) return 0 ;;
+		"fatal: not a git repository"* | "fatal: this operation must be run in a work tree"*) top="" ;;
+		*)
+			echo "FAIL git-hooks-effective: cannot resolve the current checkout" >&2
+			return 1
+			;;
 		esac
-		echo "FAIL git-hooks-effective: cannot resolve the current checkout" >&2
-		return 1
 	fi
-	printf 'worktree %s\0' "$top"
 	[[ ${DOTFILES_DOCTOR_SCOPE:-full} != repo ]] || return 0
+	# A full check from home still covers both guest checkouts.
 	for seed in "$top" /project /workspace; do
-		[[ -e $seed/.git ]] || continue
+		[[ -n $seed && -e $seed/.git ]] || continue
 		git -C "$seed" worktree list --porcelain -z || return 1
 	done
 }
@@ -51,7 +59,7 @@ missing() {
 }
 
 check_checkout() {
-	local event listed keys skipped plan
+	local event listed expected actual keys skipped plan
 	if [[ $(git -C "$dir" rev-parse --is-inside-work-tree 2>/dev/null) != true ]]; then
 		fail "not a Git worktree"
 		return
@@ -62,6 +70,10 @@ check_checkout() {
 		if ! listed=$(git -C "$dir" hook list --show-scope "$event") ||
 			! grep -qxE "(global|system)"$'\t'"hk-$event" <<<"$listed"; then
 			fail "no enabled global hk-$event"
+		elif ! expected=$(git config --file - --get "hook.hk-$event.command" <<<"$managed") ||
+			! actual=$(git -C "$dir" config --get "hook.hk-$event.command") ||
+			[[ $actual != "$expected" ]]; then
+			fail "hk-$event command differs from the managed global hook"
 		fi
 	done
 	# Never print hook commands. Include config.worktree and included files,

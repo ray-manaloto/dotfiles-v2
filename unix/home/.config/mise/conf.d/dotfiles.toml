@@ -287,8 +287,12 @@ command=$(git -C "$top" config --local --get "$section.command")
 [ "$command" = 'test "${HK:-1}" = "0" || mise x -- hk run pre-commit --from-hook' ] || exit 0
 # On a tools-only bootstrap the global hook might not have been synced yet.
 git -C "$top" hook list pre-commit >/dev/null
-if ! git -C "$top" config --global --get "$section.command" >/dev/null ||
-   ! git -C "$top" config --global --get "$section.event" '^pre-commit$' >/dev/null; then
+managed=$("{{ mise_bin }}" -C / config get --file "$config_dir/conf.d/dotfiles.toml" 'dotfiles."~/.gitconfig/hk".block')
+expected=$(printf '%s\n' "$managed" | git config --file - --get "$section.command")
+if ! actual=$(git -C "$top" config --global --includes --get "$section.command") ||
+   [ "$actual" != "$expected" ] ||
+   ! git -C "$top" config --global --includes --get "$section.event" '^pre-commit$' >/dev/null ||
+   [ "$(git -C "$top" config --type=bool --default=true --get "$section.enabled")" != true ]; then
   echo "post-tools: sync the global hk-pre-commit hook before removing the local hook" >&2
   exit 1
 fi
