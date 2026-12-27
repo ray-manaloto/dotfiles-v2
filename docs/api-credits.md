@@ -148,7 +148,8 @@ when the day begins (UTC). What was spent after the reading is not subtracted: l
 
 ## Command-line tools
 
-Interactive coding stays on subscriptions; stateless API CLIs are for defined jobs from scripts and CI:
+Use interactive coding agents on subscriptions for open-ended work, and stateless API CLIs for
+defined jobs from scripts:
 
 - **`agy`:** interactive coding agent on the Google AI Ultra subscription (D18), not paid from API
   credits. The deprecated `@google/gemini-cli` (`gemini`) stays out because Google AI Pro and Ultra
@@ -161,5 +162,8 @@ Interactive coding stays on subscriptions; stateless API CLIs are for defined jo
 - **`openai`:** OpenAI API CLI (`github:openai/openai-cli`) for direct Responses, Files, and Admin
   API calls from scripts, billed to OpenAI API credits (never Codex CLI usage).
 
-Every paid call from a script runs through `mise run api:run --pool <google|anthropic|openai>
---budget-usd <usd> -- ...` so the monthly spending limit and `api:stop` apply.
+Every paid call from a local script runs through `mise run api:run --pool <google|anthropic|openai>
+--budget-usd <usd> -- ...` so the monthly spending limit applies; CI jobs are bounded by each
+provider's project budget instead. `api:stop` stops only the local process group—cancel server-side
+Message Batches or background managed agents at the provider (for example, `gemini-api agent cancel
+<run-id>`).
