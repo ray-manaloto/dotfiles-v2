@@ -2437,8 +2437,9 @@ def test_a_drift_only_failure_is_retried_once_at_the_re_resolved_tip(lk: Env) ->
     assert list((lk.state / "dotfiles-v2/lockstep/runs").glob("*/pc.first.log"))
 
 
-def test_a_drift_retry_that_moves_the_mac_checkout_never_proves_the_old_sha(
-    lk: Env,
+@pytest.mark.parametrize("moved_by", ["run", "land"])
+def test_a_drift_retry_from_a_moved_mac_checkout_never_proves_the_old_sha(
+    lk: Env, moved_by: str
 ) -> None:
     sha = git(lk.root, "rev-parse", "HEAD")
     new = git(lk.root, "commit-tree", "HEAD^{tree}", "-p", sha, "-m", "landed")
@@ -2448,6 +2449,8 @@ def test_a_drift_retry_that_moves_the_mac_checkout_never_proves_the_old_sha(
     try:
         assert _wait_for_rollout(lk)["status"] == "ok"
         git(lk.root, "update-ref", "refs/remotes/origin/main", new)
+        if moved_by == "land":  # pr:finish fast-forwards the checkout during health
+            git(lk.root, "update-ref", "HEAD", new)
     finally:
         (lk.fake / "pause-health").unlink(missing_ok=True)
         out, err = proc.communicate(timeout=60)

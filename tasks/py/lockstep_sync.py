@@ -2763,12 +2763,13 @@ def _cmd_run_locked(
                         failed, held, root, tip
                     ) or move_main_checkout(root, ref, tip)
                     if not moved_error:
-                        # This run itself moved the checkout off the verified sha.
-                        synced_sha = moved_checkout()
                         refresh_main_deps(root)
                 if moved_error:
                     sys.stderr.write(f"sync:all: drift retry: {moved_error}\n")
                     failed = [n for n in failed if n != "mac"]
+                if "mac" in failed:
+                    # The retry rolls out from this checkout, whether this run or a land moved it.
+                    synced_sha = moved_checkout()
                 for n in (
                     failed
                 ):  # keep the first attempt's output; the leaf rewrites <name>.log
