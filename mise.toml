@@ -255,6 +255,23 @@ run = ["mise deps uv", '''
 description = "Run full Python test suite via pytest-xdist in locked .venv"
 run = ["mise deps uv", "python3 -I -B tasks/py/local_gate_receipt.py suite"]
 
+[tasks."ci:pytest"]
+description = "Run the files assigned by mise --shard and report per-test times and skips"
+shard = ["tests/**/test_*.py", "tests/**/*_test.py"]
+run = '''
+set -eu
+set --
+while IFS= read -r file; do
+  [ -f "$file" ] || { echo "Invalid pytest shard path: $file" >&2; exit 1; }
+  set -- "$@" "$file"
+done <<EOF
+${MISE_SHARD_FILES:?expected a nonempty mise --shard selection}
+EOF
+exec uv run --offline --locked python -I -B -m pytest -c pyproject.toml -o addopts=-q \
+  -n auto --dist worksteal -o "junit_suite_name=${PROOF:?}-${SHARD:?}/${TOTAL:?}" \
+  --junitxml="${RUNNER_TEMP:?}/pytest.xml" -- "$@"
+'''
+
 [tasks."ci:metrics"]
 description = "Pull recent GitHub Actions CI run and job history into a Markdown baseline report"
 usage = '''
