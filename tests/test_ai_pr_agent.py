@@ -6,8 +6,10 @@ from __future__ import annotations
 import base64
 import http.client
 import importlib.util
+import io
 import json
 import subprocess
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +96,7 @@ def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
             "PR_NUMBER": "7",
             "GITHUB_ACTOR": "dev",
             "GITHUB_TRIGGERING_ACTOR": "dev",
+            "RUN_ACTOR": "dev",
             "FIX_PREFIXES": LIB,
             "REQUIRED_CHECKS": "Lint and gates",
         }
@@ -240,6 +243,22 @@ def test_a_broken_connection_counts_as_no_answer(
         agent.http("https://api.example", "")
 
 
+def test_an_error_answer_that_breaks_off_keeps_its_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Reset(io.BytesIO):
+        def read(self, *_: Any) -> bytes:
+            raise ConnectionResetError
+
+    class Broken:
+        def open(self, *_: Any, **__: Any) -> Any:
+            raise agent.urllib.error.HTTPError("", 529, "", Message(), Reset())
+
+    monkeypatch.setattr(agent.urllib.request, "build_opener", lambda *_: Broken())
+    with pytest.raises(agent.Unavailable, match="HTTP 529"):
+        agent.http("https://api.example", "")
+
+
 def test_claude_sign_in_and_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, str, Any]] = []
     reply = {
@@ -376,6 +395,15 @@ def test_a_named_secret_is_not_sent(name: str) -> None:
     assert sent == [] and "secret" in left_out[0]
 
 
+@pytest.mark.parametrize(
+    "code", ["token = resolve_token(env)", "api_key = os.environ['SOME_NAME']"]
+)
+def test_code_about_secrets_is_reviewed(code: str) -> None:
+    patch = f"@@ -1 +1 @@\n+{code}"
+    sent, _, left_out = agent.pick_patches([{"filename": "a.py", "patch": patch}])
+    assert len(sent) == 1 and left_out == []
+
+
 def test_limit_keeps_risky_files() -> None:
     files = [
         {"filename": "a.py", "patch": PATCH},
@@ -491,6 +519,8 @@ def test_fix_from_failed_check_to_commit(
         ({"head__ref": "main", "base__ref": "release"}, {}, "base branch"),
         ({"head__ref": "release", "base__ref": "release"}, {}, "base branch"),
         ({}, {"RUN_SHA": "c" * 40}, "older commit"),
+        ({}, {"RUN_ACTOR": "stranger"}, "404"),
+        ({}, {"RUN_ACTOR": ""}, "not trusted"),
         ({}, {"REQUIRED_CHECKS": "Other"}, "no check"),
         ({}, {"FIX_PREFIXES": "app/"}, "no file"),
         ({}, {"RUN_ID": "", "COMMENT_BODY": "/ai-fixup"}, "the command is"),

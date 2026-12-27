@@ -112,6 +112,7 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ACTOR: ${{ github.event.workflow_run.triggering_actor.login }}
           COMMENT_BODY: ${{ github.event.comment.body }}
           FINDING_ID: ${{ inputs.finding_id }}
           REQUIRED_CHECKS: ${{ inputs.required_checks }}

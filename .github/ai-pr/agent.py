@@ -72,9 +72,9 @@ SECRET_RE = re.compile(
     r"|\bdp\.st\.[A-Za-z0-9_.-]{4,}"
     r"|\bBearer\s+(?!\$|\{|<)[A-Za-z0-9._~+/=-]{20,}"
     r"|://[^/\s:@]{1,64}:[^/\s@]{8,}@"
-    # Not `\b`: the name may follow an underscore, as in DB_PASSWORD.
+    # Not `\b`: the name may follow an underscore, as in DB_PASSWORD. A call such as `token = read_token(env)` is code.
     r"|(?<![A-Za-z0-9])(?:password|passwd|client_secret|api_?key|access_token|auth_token|secret_access_key|secret_key|token)"
-    r'["\']?\s*[:=]\s*["\']?[A-Za-z0-9_+./=-]{12,}',
+    r'["\']?\s*[:=]\s*["\']?(?![\w.]+[(\[])[A-Za-z0-9_+./=-]{12,}',
     re.IGNORECASE,
 )
 ACCOUNT_RE = re.compile(
@@ -211,6 +211,10 @@ def eligible_pr(env: Any, *, fix: bool) -> dict[str, Any]:
     pr = open_pr(repo, int(number), fix=fix)
     # A re-run keeps the first actor; only the triggering actor says who clicked it.
     who = [env.get(f"GITHUB_{x}", "") for x in ("ACTOR", "TRIGGERING_ACTOR")]
+    if env.get(
+        "RUN_ID"
+    ):  # after a re-run of CI, both of them still name its first starter
+        who.append(env.get("RUN_ACTOR", ""))
     for login in dict.fromkeys((pr["user"]["login"], *who)):
         if not trusted(repo, login):
             raise Skip("the PR's author or the person who started this is not trusted.")
@@ -260,7 +264,11 @@ def http(url: str, token: str, body: Any = None, **headers: str) -> dict[str, An
         ) as res:
             got = json.loads(res.read())
     except urllib.error.HTTPError as exc:
-        raise Unavailable(_why(exc.code, exc.read(16_384))) from exc
+        try:
+            raw = exc.read(16_384)
+        except (OSError, http_client.HTTPException):
+            raw = b""
+        raise Unavailable(_why(exc.code, raw)) from exc
     except (OSError, ValueError, http_client.HTTPException) as exc:
         raise Unavailable(f"no answer ({type(exc).__name__})") from exc
     if not isinstance(got, dict):
