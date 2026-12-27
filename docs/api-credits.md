@@ -47,8 +47,8 @@ Completions, the Agents SDK and Decisions. The help article excludes one use:
 
 This means `codex exec`, or `openai/codex-action`, running on an API key. The credit covers "paid API
 Platform usage billed to the linked organization", which includes the Responses API that OpenCode (`api:agent`) and the
-Agents SDK (`api:code`) use. Neither page names those tools, and **it is not proven that their calls draw on the credit**:
-OpenAI has counted our test runs as [free daily tokens](#openais-free-daily-tokens-come-before-the-credit). When the free credit is
+Agents SDK (`api:code`) use. Neither page names those tools. With [data sharing](#openai-data-sharing) off,
+eligible requests draw on the credit. When the free credit is
 used up, requests go on against purchased credit if there is any, so our own limit has to stop them.
 [Help Center](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions) ·
 [Developer guide](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)
@@ -141,43 +141,52 @@ mise run api:agent --pool openai --worktree ../my-task --prompt-file task.txt --
 
 - **Agents.** `--pool anthropic` runs `claude -p` with the same guards as `api:review`. `--pool openai` runs
   OpenCode on the Responses API.
-- **Worktree.** It has to be the root of a clean, linked git worktree. The agent leaves its changes
-  uncommitted; review, test and commit them yourself.
+- **Worktree.** It has to be the root of a clean, linked Git worktree. The check includes untracked
+  files even if Git is configured to hide them, and refuses files marked `skip-worktree` or
+  `assume-unchanged`. A second `api:agent` run in that worktree is refused until cleanup and reporting
+  finish. The agent leaves its changes uncommitted for you to review, test and commit.
 - **Containment.** The agent runs behind a strict fnox proxy, inside a macOS sandbox. It can write only the
   worktree and two folders of its own, cannot read the rest of your home folder or the environment of your other
-  processes, and reaches nothing but the provider's API. So it cannot fetch packages, push, or use your logins. The
-  worktree's `.git` and every git-ignored file that was there before are read-only, and so are the names of the folders
-  above them. The agent cannot read those ignored files either, because they can be private; only `.venv` and `node_modules`
-  stay readable. A repository with submodules is refused. When the run ends, everything the agent left running is stopped. In its
+  processes, and reaches only the provider's API through the proxy. It cannot fetch packages or push.
+  Claude can read the shared Git directory, including local branches and Git configuration. Keep logins
+  out of that configuration. OpenCode cannot read the shared Git directory.
+  The worktree's `.git` and pre-existing ignored paths are read-only. The agent cannot rename their parents.
+  Ignored files are hidden except for installed dependencies in `node_modules` and the Python runtime
+  in `.venv` (`pyvenv.cfg`, `bin`, `lib` and `lib64`). Keep private files out of those readable locations.
+  This lets the agent run `.venv/bin/python -m pytest` even when the environment has its own `.gitignore`.
+  A repository with submodules is refused. When the run ends, the runner stops leftover processes. In its
   shell, `mktemp` fails; `$TMPDIR` works.
   fnox's own sandbox is not used, because on macOS it can open either no local port or all of them, and
-  OpenCode needs one.
+  OpenCode needs one. Git status checks run in a read-only sandbox with filters disabled, including
+  the initial check for `--dry-run`.
 - **Budget.** `--max-budget-usd` (at most 25) is reserved first. Claude stops itself at the budget. OpenCode has no such
-  limit, so the task adds up the cost that OpenCode reports for each step and stops it before the next step of the same
+  limit, so the task adds up the cost that OpenCode reports for each step in decimal and stops it before the next step of the same
   size would pass the budget. A single step that costs much more than the one before it can still go over; the run then
   fails, and the ledger books the real cost. A step without a cost stops the run. Commands that the agent runs do not get the proxy's
   password, so a script or test cannot make paid calls beside the budget. That stops mistakes; an agent that attacks
-  its own CLI is not ruled out, so give it no task text from people you do not trust.
+  its own CLI is not ruled out, so give it no task text from people you do not trust. The OpenCode time limit
+  applies until its process exits, even if output stops first.
 - **Output.** `--json` prints the cost, the changed files (new git-ignored files as `!!`) and the path of the answer.
+  If the agent raises an exception, the runner reports edits or says that it could not list them.
+  After cancellation, check the worktree yourself with `git status --untracked-files=normal`.
 
-### OpenAI's free daily tokens come before the credit
+### OpenAI data sharing
 
-The OpenAI organization shares its API inputs and outputs with OpenAI, for all projects, and gets free tokens every day for it
-([terms](https://help.openai.com/en/articles/10306912), read on 2026-12-26). This has three effects:
+Sharing is off for all projects so eligible usage draws on the included credit.
+If sharing is enabled, [OpenAI's terms](https://help.openai.com/en/articles/10306912) apply.
 
-- **Privacy.** OpenAI may use what is sent, prompts and code included, to evaluate and train its models. So send only
-  public code. `api:agent --pool openai` and `api:code` refuse a worktree whose `origin` is not a public GitHub repository.
+- **Privacy.** With sharing enabled, OpenAI may use prompts and code to evaluate and train its models.
+  Send only public code regardless of that setting. `api:agent --pool openai` and `api:code` refuse a worktree whose `origin` is not a public GitHub repository.
   `api:agent` also closes the repository's git folder to OpenCode, because it holds every local branch; so `git` does not
   work in its shell.
   Neither check sees what else is in the worktree, such as private text in the prompt or in commits that are not pushed, and `api:run --pool openai`
   checks nothing.
-- **Credit.** Requests inside the daily allowance cost nothing and do not draw on the credit. The usage page counts them
+- **Credit.** With sharing enabled, requests inside the daily allowance cost nothing and do not draw on the credit. The usage page counts them
   as "Data sharing incentive tier". Only what goes beyond the allowance is billed at normal rates.
 - **Ledger.** `api:run` books the list price that OpenCode reports, also for free requests. So the ledger can show more
   than OpenAI charges; a new balance reading corrects the free credit, not the monthly cap.
 
-The owner decided on 2026-12-26 to leave sharing on. The setting is on OpenAI's page under Organization, Data controls,
-Sharing; only the owner changes it.
+Only the owner changes this setting, under Organization, Data controls, Sharing.
 
 `api:code` (see [responses-coding-profile.md](responses-coding-profile.md)) stays for edits to a fixed list of files.
 
