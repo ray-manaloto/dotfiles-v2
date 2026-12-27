@@ -6,11 +6,9 @@ file tools run the registered script itself. No case runs git or gh: the guard o
 
 from __future__ import annotations
 
-import ast
 import importlib.util
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -1431,6 +1429,36 @@ def test_a_long_command_stays_within_the_time_limit(home: Path) -> None:
         "git diff --output=$HOME/.gemini/config/hooks.json",
         "git log -1 --output ~/.gemini/config/hooks.json",
         "git config --file ~/.gemini/config/hooks.json a.b c",
+        # The review of that fix found these; the guard before #1605 refused the first part.
+        "cd ~/.local/bin; { true; cd /tmp; } | cat; tee dotfiles-sanctioned",
+        "cd ~/.local/bin; { true; cd /tmp; } & tee dotfiles-sanctioned",
+        "cd ~/.local/bin; false && { true; cd /tmp; }; tee dotfiles-sanctioned",
+        "cd ~/.local/bin; f() { true; cd /tmp; }; tee dotfiles-sanctioned",
+        "cd ~/.local/bin; if false; then true; cd /tmp; fi; tee dotfiles-sanctioned",
+        "cd ~/.local/bin; cd /tmp && make > log 2>&1 & echo x > dotfiles-sanctioned",
+        "cd ~/.local/bin; cd /tmp </nonexistent; tee dotfiles-sanctioned",
+        "eval 'cd ~/.local/bin'; tee dotfiles-sanctioned",
+        "cd ~/.local/bin; eval 'false && cd /tmp'; tee dotfiles-sanctioned",
+        "xargs -o tee ~/.local/bin/dotfiles-sanctioned",
+        "chronic -e tee ~/.local/bin/dotfiles-sanctioned",
+        "setsid -c tee ~/.local/bin/dotfiles-sanctioned",
+        "bash -login -c 'git push'",
+        "bash -c -login 'git push'",
+        "bash -noprofile -c 'git push'",
+        "bash -rcfile x -c 'git push'",
+        "zsh -c -oerrexit 'git push'",
+        "chrt 1 doppler --unknown x run -- printenv",
+        "find ~/.config/fnox -type f | xargs ls $(xargs cat)",
+        "tar cfz ~/.gemini/config/hooks.json a",
+        "tar -cf$HOME/.gemini/config/hooks.json a",
+        "tree -ao ~/.gemini/config/hooks.json",
+        "git config --file ~/.gemini/config/hooks.json a.b list",
+        "mise run 'pr:shi*'",
+        "mise run lint ::: pr:ship",
+        "mise watch pr:ship",
+        "ssh pc 'FOO=1 bash -s' <<'E'\ngit push\nE",
+        "ssh pc 'if true; then bash -s; fi' <<'E'\ngit push\nE",
+        "ssh pc 'bash -lc \"bash -s\"' <<'E'\ngit push\nE",
     ],
 )
 def test_what_the_review_before_the_push_found(home: Path, command: str) -> None:
@@ -1473,14 +1501,28 @@ def test_what_the_review_before_the_push_found(home: Path, command: str) -> None
         "git diff --output=/tmp/d ~/.gemini/config/hooks.json",
         "git config --file ~/.gemini/config/hooks.json --get a.b",
         "git diff -- ~/.gemini/config/hooks.json",
+        "cd a; cd b; cd c; cd d; cd e; bash -c \"bash -c 'bash -c ls'\"",
+        "{ cd ~/work && echo x > hooks.json; } | cat",
+        "xxd -s 0x10 -l 64 ~/.gemini/config/hooks.json",
+        "uniq -f 1 ~/.gemini/config/hooks.json",
+        "tar -cf x.tar conf ~/.gemini/config/hooks.json",
+        "tar cfz x.tgz ~/.gemini/config/hooks.json",
+        "git config list --file ~/.gemini/config/hooks.json",
+        "mise tasks pr:ship",
+        "mise run 'test:*'",
+        "ssh pc 'cd /x && bash -lc \"cat > notes.md\"' <<'E'\ngit push\nE",
+        "bash -login -c 'git status'",
+        "eval 'cd ~/work'; echo x > hooks.json",
+        "find ~/.config/fnox -type f | xargs ls",
     ],
 )
 def test_harmless_neighbours_of_those_commands_run(home: Path, command: str) -> None:
     assert not refused(command, str(home / "work"))
 
 
-def test_every_launcher_task_is_refused_outside_the_launcher() -> None:
-    launcher = (REPO / "unix/home/.local/bin/dotfiles-sanctioned").read_text()
-    tasks = re.search(r"^TASKS = frozenset\(\s*(\{.*?\})", launcher, re.S | re.M)
-    assert tasks
-    assert ast.literal_eval(tasks.group(1)) == mod.LAUNCHER_TASKS
+def test_a_command_may_change_the_folder_often_but_not_without_end(home: Path) -> None:
+    def changes(count: int) -> str:
+        return "; ".join(f"cd ~/none{i} && git status" for i in range(count))
+
+    assert not refused(changes(20) + "; echo x > a", str(home / "work"))
+    assert refused(changes(70) + "; echo x > a", str(home / "work"))

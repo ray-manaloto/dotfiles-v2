@@ -346,12 +346,15 @@ WRAPPER_VALUE_FLAGS = set(
 # The flags above that take no value in one of the wrappers.
 WRAPPER_SWITCHES = {
     "caffeinate": {"-d", "-s", "-u"},
+    "chronic": {"-e"},
     "doas": {"-L", "-n", "-s"},
     "exec": {"-c"},
     "parallel": {"-k", "-u"},
+    "setsid": {"-c"},
     "strace": {"-C", "-c", "-d", "-k", "-n"},
     "sudo": {"-P", "-S", "-e", "-k", "-n", "-s"},
     "time": {"-a"},
+    "xargs": {"-e", "-o"},
 }
 DECLARERS = {"export", "declare", "typeset", "readonly", "local", "env"}
 # What a command may do with a path in its arguments. A program that no list below names is UNKNOWN, and UNKNOWN is
@@ -620,13 +623,19 @@ SHOWS_NAMES = set(
     ]
 )
 CLOSERS = {"}", "done", "esac", "fi"}
+OPENERS = {"{", "!", "do", "elif", "else", "if", "then", "until", "while"}
 CONTROL = {"case", "for", "function", "if", "select", "until", "while"}
 # The options with which a reading program names a file that it writes.
 OUTPUT_FLAGS = {
     "base64": re.compile(r"-o|--output"),
     "git": re.compile(r"--output"),
-    "tar": re.compile(r"-?[a-zA-Z]*f|--file"),
-    "tree": re.compile(r"-o"),
+    "tar": re.compile(r"-[a-zA-Z]*f|--file"),
+    "tree": re.compile(r"-[a-zA-Z]*o"),
+}
+# Reading programs whose second file is written, and their options with a value.
+FILE_PAIRS = {
+    "uniq": re.compile(r"-[a-zA-Z]*[fsw]|--(?:skip|check)-\w+"),
+    "xxd": re.compile(r"-(?:c|cols|g|groupsize|l|len|n|name|o|s|seek|R)"),
 }
 GIT_CONFIG_READS = re.compile(r"--get.*|--list|-l|get|list")
 FIND_LOGIC = {"-o", "-or", "-not", "!", "(", ","}
@@ -1390,6 +1399,7 @@ class CommandCheck:
         self.others: list[tuple[str, str]] = []  # (here, before)
         self.pending: list[tuple[str, str]] = []
         self.command = ""  # the complete command
+        self.looks_back = True
         # dirs and here to restore after a command with its own folder (`git -C x`).
         self.lent: tuple[list[str], str] | None = None
         home = os.path.expanduser("~")
@@ -1415,15 +1425,21 @@ class CommandCheck:
             or self.lx._mentions_gh(text)
         )
 
-    def check(self, command: str, depth: int = 0) -> None:
+    def check(self, command: str, depth: int = 0, moves: bool = False) -> None:
         if depth == 0:
             self.command = command
+            # Without one of these the folder before does not matter: `$OLDPWD`, `cd -`, `popd`.
+            self.looks_back = bool(
+                re.search(r"OLDPWD|popd|(?<![\w/.-])-(?![\w-])", command)
+            )
             self.whole = self.lx._squash(command)
         if depth > MAX_DEPTH:
             raise Refuse("the command nests too deeply to check")
         place = self._place()
         self._check_lines(command, depth)
-        if depth:  # a `cd` in a nested command does not move the outer one
+        if moves:  # `eval` runs in the same shell
+            self._may_be([*self.pending, place[:2]])
+        elif depth:  # a `cd` in a nested command does not move the outer one
             self.here, self.before, self.others, self.pending = place
 
     def _place(self) -> tuple[Any, ...]:
@@ -1475,6 +1491,9 @@ class CommandCheck:
         for argv, targets, _ in commands:
             if argv and argv[0].text in CLOSERS:
                 fed += targets
+        # The whole separator: `sep` is only the bracket of `| (`.
+        fronts = [gaps[id([*a, *t][0])].strip("()\n") for a, t, _ in commands]
+        apart = self._apart(commands, fronts)
         for n, (argv, targets, sep) in enumerate(commands):
             # In order: a substitution runs after the `cd` and the assignments in front of it.
             for w in [*argv, *targets]:
@@ -1497,29 +1516,46 @@ class CommandCheck:
                 listed = listed or printed  # a group hands on what its commands print
             printed = listed or printed
             control = control or bool(argv and argv[0].text in CONTROL)
-            # The whole separator: `sep` is only the bracket of `| (`.
-            front = gaps[id((argv or targets)[0])].strip("()\n")
-            if front not in ("&&", "|", "|&"):
+            if fronts[n] not in ("&&", "|", "|&"):
                 self._may_be(self.pending)
                 self.pending = []
-            behind = [w for a, t, _ in commands[n + 1 : n + 2] for w in [*a, *t]]
-            after = gaps[id(behind[0])].strip("()\n") if behind else ""
-            # A `cd` here may leave the shell where it was, although what follows runs.
-            apart = front in ("|", "|&", "||") or after in ("|", "|&", "&")
-            apart = apart or bool(argv and argv[0].text == "!")
-            sure = not (control or apart or front == "&&")
+            sure = not (control or n in apart or fronts[n] == "&&")
             self._everywhere(argv, targets, sep in ("|", "|&"), command, depth, sure)
-            if apart:
+            if n in apart:
                 self._may_be(self.pending)
         for item in items:
             if not isinstance(item, str) and id(item) not in checked:
                 for sub in item.subs:
                     self.check(sub, depth + 1)
 
+    @staticmethod
+    def _apart(commands: list[Any], fronts: list[str]) -> set[int]:
+        """The commands whose `cd` may leave the shell where it was, although what follows them runs."""
+        out: set[int] = set()
+        braces = start = 0
+        for n, (argv, _, _) in enumerate(commands):
+            front = fronts[n]
+            if front not in ("&&", "||", "|", "|&"):
+                if front == "&":  # the whole list in front of it ran in the background
+                    out.update(range(start, n))
+                start = n
+            braces += sum(w.text == "{" for w in argv)
+            negated = [w.text for w in argv[:1]] == ["!"]
+            if braces or negated or front in ("|", "|&", "||"):
+                out.add(n)
+            if front in ("|", "|&"):
+                out.add(n - 1)
+            if braces and argv and argv[0].text == "}":
+                braces -= 1
+        return out
+
+    def _at(self) -> tuple[str, str]:
+        return self.here, self.before if self.looks_back else ""
+
     def _may_be(self, folders: list[tuple[str, str]]) -> None:
         # New lists: a nested command must not change those that _place() keeps.
         places = dict.fromkeys([*self.others, *folders])
-        self.others = [f for f in places if f != (self.here, self.before)]
+        self.others = [f for f in places if f != self._at()]
         if len(self.others) > 64:
             raise Refuse("the command changes the folder too often to check")
 
@@ -1533,22 +1569,38 @@ class CommandCheck:
         sure: bool,
     ) -> None:
         """Check the command for every folder it may run in. sure: a `cd` here runs, and works if the folder exists."""
-        places = [*self.others, (self.here, self.before)]
-        ends = []
-        for place in places:
+        places, pending = [*self.others, self._at()], self.pending
+        dirs, seen = self.dirs, []
+        ends: list[tuple[str, str]] = []
+        also: list[tuple[str, str]] = []  # an `eval` can end in several folders
+        for n, place in enumerate(places, 1):
             self.here, self.before = place
+            self.dirs = dirs
+            # This loop covers the other folders, also for nested commands.
+            self.others, self.pending = [], []
             outer, self.lent = self.lent, None
-            self._simple(argv, targets, piped, line, depth)
+            try:
+                self._simple(argv, targets, piped, line, depth)
+            except Refuse as why:
+                if n == len(places):
+                    raise
+                raise Refuse(
+                    f"{why} (if a `cd` in front of it fails; join them with `&&`)"
+                ) from None
             if self.lent is not None:
                 self.dirs, self.here = self.lent
             self.lent = outer
-            ends.append((self.here, self.before))
-        if ends == places:
+            ends.append(self._at())
+            also += self.others
+            seen += self.dirs
+        self.dirs = list(dict.fromkeys(seen))
+        self.others, self.pending = places[:-1], pending
+        if ends == places and not also:
             return
         self.others = []
-        self._may_be(ends[:-1])
+        self._may_be([*also, *ends[:-1]])
         exist = all(os.path.isdir(here or "/nonexistent") for here, _ in ends)
-        if not (sure and exist and len(argv) < 3):
+        if not (sure and exist and len(argv) < 3 and not targets):
             self.pending = [*self.pending, *places]
 
     def _simple(
@@ -2230,25 +2282,38 @@ class CommandCheck:
     ) -> None:
         """The file that a program from the reading lists writes: `uniq IN OUT`, `tree -o OUT`, `tar -cf OUT`."""
         name, rest = names[last], range(last + 1, len(texts))
-        files = [k for k in plain if not texts[k].isdigit()]
-        if name in ("uniq", "xxd") and len(files) > 1:
-            acts[files[-1]] = STORES
+        if name in FILE_PAIRS:
+            files = [k for k in plain if not FILE_PAIRS[name].fullmatch(texts[k - 1])]
+            if len(files) > 1:
+                acts[files[-1]] = STORES
         flag = OUTPUT_FLAGS.get(name)
-        if name == "tar" and not any(
-            re.match(r"-?[a-zA-Z]*[cruA]|--(?:create|append|update|conc|cat)", t)
-            for t in texts[last + 1 :]
-            if t[:1] == "-" or t == texts[last + 1]
-        ):
-            return
-        if name == "git" and self._git_command(names) == "config":
-            if any(GIT_CONFIG_READS.fullmatch(t) for t in texts[last + 1 :]):
+        if name == "tar":
+            old = texts[last + 1] if rest else ""
+            old = old if re.fullmatch(r"[a-zA-Z]+", old) else ""  # `tar cfz OUT`
+            if not any(
+                re.match(r"-[a-zA-Z]*[cruA]|--(?:create|append|update|conc|cat)", t)
+                for t in [*texts[last + 1 :], "-" + old]
+            ):
                 return
+            if "f" in old:
+                k = last + 2 + old.split("f")[0].count("b")
+                if k < len(texts):
+                    acts[k] = STORES
+        if name == "git" and self._git_command(names) == "config":
             flag = re.compile(r"-f|--file")
+            verb = [
+                texts[k]
+                for k in plain
+                if k > names.index("config") and not flag.fullmatch(texts[k - 1])
+            ][:1]
+            options = [t for t in texts if t[:1] == "-"]
+            if any(GIT_CONFIG_READS.fullmatch(t) for t in [*options, *verb]):
+                return
         if flag is None:
             return
         for k in rest:
             if flag.fullmatch(texts[k - 1]) or re.match(
-                rf"(?:{flag.pattern})(?:=|(?<=^-[of])[/~$.])", texts[k]
+                rf"(?:{flag.pattern})(?:=|[/~$.])", texts[k]
             ):
                 acts[k] = STORES
 
@@ -2741,22 +2806,23 @@ class CommandCheck:
                         )
 
     @staticmethod
-    def _mise_task(rest: list[str]) -> str:
-        """The task of `mise run x`, `mise r x` or `mise x`."""
-        k = 0
+    def _mise_tasks(rest: list[str]) -> list[str]:
+        """The task of `mise run x`, `mise r x` or `mise x`, or the words after `mise watch`."""
+        k, info = 0, False
         while k < len(rest) and rest[k] != "--":
-            if rest[k] in MISE_VALUE_FLAGS:
+            text = rest[k]
+            if text in MISE_VALUE_FLAGS:
                 k += 1
-            elif rest[k][:1] != "-" and rest[k] not in (
-                "run",
-                "r",
-                "t",
-                "task",
-                "tasks",
-            ):
-                return rest[k]
+            elif text in ("watch", "w"):
+                return rest[k:]
+            elif text in ("t", "task", "tasks"):
+                info = True  # without `run` it only describes the task
+            elif text in ("run", "r"):
+                info = False
+            elif text[:1] != "-":
+                return [] if info else [text]
             k += 1
-        return ""
+        return []
 
     def _asked(self, names: list[str], words: list[Any]) -> None:
         """Commands that Claude asks about. Nobody answers here, so they are refused."""
@@ -2778,14 +2844,18 @@ class CommandCheck:
                     if "/" in path and os.path.normpath(path) != launcher:
                         raise Refuse(f"use the managed launcher, not {texts[k]!r}")
                 elif name == "mise":
-                    task = self._mise_task(texts[k + 1 :])
+                    tasks = self._mise_tasks(texts[k + 1 :])
                     for w in words[k + 1 :]:  # `mise run $T` with a known value
-                        if w.text == task and w.dynamic:
-                            known = LAUNCHER_TASKS & set(self._values(w))
-                            task = min(known, default=task)
-                    if task in LAUNCHER_TASKS and "--help" not in texts:
+                        if w.text in tasks and w.dynamic:
+                            tasks += self._values(w)
+                    managed = [
+                        name
+                        for name in sorted(LAUNCHER_TASKS)
+                        if any(fnmatch.fnmatchcase(name, t) for t in tasks)
+                    ]
+                    if managed and "--help" not in texts:
                         raise Refuse(
-                            f"run `~/.local/bin/dotfiles-sanctioned {task}`, never `mise run {task}`"
+                            f"run `~/.local/bin/dotfiles-sanctioned {managed[0]}`, never `mise run {managed[0]}`"
                         )
             if "container:sync" in texts:
                 rest = texts[texts.index("container:sync") + 1 :]
@@ -2828,7 +2898,7 @@ class CommandCheck:
             elif name == "eval":
                 if any(w.dynamic for w in rest) and self.risky(line):
                     raise Refuse("eval of a computed word could run git or gh")
-                self.check(" ".join(w.text for w in rest), depth + 1)
+                self.check(" ".join(w.text for w in rest), depth + 1, moves=True)
             elif name in shells:
                 self._shell(rest, targets, piped or "xargs" in names[:k], line, depth)
             elif name in (".", "source") and k in at:
@@ -2896,23 +2966,36 @@ class CommandCheck:
             return
         self._script_input(rest, targets, fed, line, depth)
 
+    def _shell_reads(self, command: str) -> bool:
+        """Does a shell in this remote command read its script from the standard input?"""
+        try:
+            commands = self.lx._simple_commands(self._items(command))
+        except self.lx.LexError:
+            return True
+        for (
+            argv,
+            _,
+            _,
+        ) in commands:  # `cd x && bash -s`, `sudo bash -s`, `{ A=1 bash; }`
+            words = argv
+            while words and (
+                words[0].text in OPENERS or NAME_VALUE.match(words[0].text)
+            ):
+                words = words[1:]
+            names = [os.path.basename(w.text) for w in words]
+            for k in self._positions(names, words):
+                if k < len(names) and names[k] in self.lx.SHELLS:
+                    given, script = self.lx.shell_script(words[k + 1 :])
+                    if not given or (script and self._shell_reads(script.text)):
+                        return True
+        return False
+
     def _takes_script(self, name: str, rest: list[Any]) -> bool:
         """Does this program, started without a command, run its standard input as a shell script?"""
         texts = [w.text for w in rest]
         if name == "ssh":
-            remote = " ".join(texts[self._after_host(rest) :]).split()
-            if not remote:
-                return True
-            try:
-                commands = self.lx._simple_commands(self._items(" ".join(remote)))
-            except self.lx.LexError:
-                return True
-            for words, _, _ in commands:  # `cd x && bash -s`, `sudo bash -s`
-                names = [os.path.basename(w.text) for w in words]
-                at = self._positions(names, words)
-                if any(names[k] in self.lx.SHELLS for k in at) and "-c" not in names:
-                    return True
-            return False
+            remote = " ".join(texts[self._after_host(rest) :])
+            return not remote.strip() or self._shell_reads(remote)
         if name in ("su", "runuser", "script"):
             return not any(re.match(r"-[a-zA-Z]*c|--command", t) for t in texts)
         return name in ("at", "batch")

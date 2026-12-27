@@ -750,8 +750,11 @@ def shell_script(rest: list[Word]) -> tuple[bool, Word | None]:
             continue
         if text[:1] in ("-", "+") and len(text) > 1:
             found = found or (text[0] == "-" and "c" in text)
-            # `-oc pipefail`: each `o` takes a value.
-            k += 1 + len(re.findall("[oO]", text))
+            k += 2 if text in ("-rcfile", "-init-file") else 1
+            # `-oc pipefail`: each `o` takes the name of an option, but not in `-login` or in zsh's `-oerrexit`.
+            for _ in re.findall("[oO]", text):
+                if k < len(rest) and re.fullmatch(r"[a-z_0-9]+", rest[k].text):
+                    k += 1
             continue
         if rest[k].dynamic and not found:  # `$FLAGS` can hold options
             k += 1
