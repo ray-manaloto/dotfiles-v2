@@ -678,8 +678,9 @@ def clean_relaunch_command(
 class LiveClient:
     """Thread-safe parallel Herdr and process-table reader."""
 
-    def __init__(self, *, max_workers: int = 8) -> None:
+    def __init__(self, *, max_workers: int = 8, local_only: bool = False) -> None:
         self.max_workers = max_workers
+        self.local_only = local_only
         self._lock = threading.RLock()
         self.terminals: dict[str, dict[str, Any]] = {}
         self.info: dict[str, dict[str, Any]] = {}
@@ -689,15 +690,27 @@ class LiveClient:
         self.me = os.environ.get("HC_TERMINAL_ID")
         self.refresh()
 
+    def _rows(self, payload: dict[str, Any]) -> Any:
+        rows = payload.get("terminals")
+        if self.local_only and isinstance(rows, list):
+            # Scope before validation and hc get, retaining malformed local
+            # rows so a partial inventory still fails the check.
+            return [
+                row
+                for row in rows
+                if not isinstance(row, dict) or "/" not in str(row.get("address"))
+            ]
+        return rows
+
     def refresh(self) -> None:
         """Refresh `herdr-app ls`, `hc ls --json`, parallel `hc get --json`, and then `psutil`."""
         with ThreadPoolExecutor(max_workers=2) as pool:
-            f_spaces = pool.submit(herdr_app_ls)
+            f_spaces = None if self.local_only else pool.submit(herdr_app_ls)
             f_ls = pool.submit(run_json, ["hc", "ls", "--json"])
-            spaces = f_spaces.result()
+            spaces = f_spaces.result() if f_spaces else []
             ls_payload = f_ls.result()
 
-        raw_terminals = ls_payload.get("terminals")
+        raw_terminals = self._rows(ls_payload)
         is_listed = isinstance(raw_terminals, list)
         self.inventory_valid = isinstance(raw_terminals, list) and all(
             isinstance(row, dict)
@@ -740,10 +753,12 @@ class LiveClient:
 
     def refresh_terminal(self, address: str) -> None:
         """Refresh `hc get <address>`, `hc ls --json`, and `psutil` atomically under lock."""
+        if self.local_only and "/" in address:
+            raise ValueError("Remote address passed to a local Herdr reader")
         addr_info = hc_get(address)
         ls_payload = run_json(["hc", "ls", "--json"])
         procs = processes()
-        raw_terminals = ls_payload.get("terminals")
+        raw_terminals = self._rows(ls_payload)
         with self._lock:
             self.info[address] = addr_info
             if isinstance(raw_terminals, list):

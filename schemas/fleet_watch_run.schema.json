@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/fleet_watch_run.schema.json",
+  "title": "FleetWatchRun",
+  "$ref": "#/$defs/FleetWatchRun",
+  "$defs": {
+    "ScreenAge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["identity", "digest", "since"],
+      "properties": {
+        "identity": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "since": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "FleetWatchRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timestamp_unix_ns", "complete", "screens"],
+      "properties": {
+        "timestamp_unix_ns": { "type": "integer", "minimum": 1 },
+        "complete": { "type": "boolean" },
+        "screens": { "type": "array", "items": { "$ref": "#/$defs/ScreenAge" } }
+      }
+    }
+  }
+}

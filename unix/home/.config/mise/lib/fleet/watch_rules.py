@@ -14,6 +14,7 @@ from fleet.tab_health import (
     HOOK_FAILURE,
     context,
 )
+from fleet.watch_queue_files import REQUEST, queue_entries
 
 Signal = tuple[Kind, str]
 _UUID = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.I)
@@ -220,24 +221,21 @@ def green(pr: dict) -> bool:
     )
 
 
-def queue_entries(queue: Path) -> dict[str, tuple[int, int]]:
-    entries = {}
-    for path in queue.iterdir():
-        if not path.name.endswith(".json"):
-            continue
-        stat = path.stat()
-        entries[path.name] = (stat.st_ino, stat.st_mtime_ns)
-    return entries
+Idle = dict[str, tuple[str, int]]
 
 
-def queue_signals(queue: Path, reviewers: int, now: float) -> list[Signal]:
-    if not queue.is_dir():
-        raise FileNotFoundError(queue)
-    return read_queue(lambda: queue_entries(queue), reviewers, now)
+def queue_signals(
+    queue: Path, reviewers: int, now: float, idle: Idle | None = None
+) -> list[Signal]:
+    queue.stat()  # Distinguish an absent host queue from a failed listing below.
+    return read_queue(lambda: queue_entries(queue), reviewers, now, idle)
 
 
 def read_queue(
-    read: Callable[[], dict[str, tuple[int, int]]], reviewers: int | None, now: float
+    read: Callable[[], dict[str, tuple[int, int, str]]],
+    reviewers: int | None,
+    now: float,
+    idle: Idle | None = None,
 ) -> list[Signal]:
     """Claims rename entries. Compare two listings of this queue before reporting."""
     for _attempt in range(3):
@@ -251,16 +249,35 @@ def read_queue(
         raise OSError("Review queue changed during collection")
     claimed, unclaimed = [], []
     seen = set()
+    completed: dict[str, str] = {}
     requests: list[Signal] = []
     recent = 0
     oldest = 0.0
-    for name, (_inode, mtime_ns) in sorted(files.items()):
+    # Compare request times, even for a newer claimed or completed head. A
+    # slow result for an older head never supersedes a newer request.
+    newest: dict[str, int] = {}
+    for name, (_, modified, _) in files.items():
+        if match := REQUEST.fullmatch(name[:-5].partition(".claimed-")[0]):
+            newest[match[1]] = max(newest.get(match[1], 0), modified)
+    for name, (_inode, mtime_ns, tab) in sorted(files.items()):
         age = max(0.0, now - mtime_ns / 1e9)
         if name.endswith(".result.json"):
             recent += int(age < 3600)
             continue
         base, _, who = name[:-5].partition(".claimed-")
-        if base + ".result.json" in files:
+        if result := files.get(base + ".result.json"):
+            if base in completed:
+                if completed[base] != tab:
+                    raise OSError("Conflicting requesters in review queue")
+                continue
+            completed[base] = tab
+            if tab and idle and tab in idle:
+                address, since = idle[tab]
+                if since * 1_000_000 < result[1] <= now * 1e9:
+                    requests.append((Kind.REVIEW_RESULT_UNREAD, f"{base} {address}"))
+            continue
+        match = REQUEST.fullmatch(base)
+        if match and newest[match[1]] > mtime_ns:
             continue
         if base in seen:
             raise OSError("Conflicting claims in review queue")

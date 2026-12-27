@@ -85,6 +85,12 @@ run = "python3 -I -B tasks/py/doctor_checks.py agent-tab-health"
 timeout = "180s"
 hint = "Close landed tabs and review changed hooks before restarting the affected tab. Run `mise run doctor:explain agent-tab-health` or `mise run doctor:matrix` to inspect WARN lines for context pressure and weekly quota."
 
+[doctor.checks.fleet-watch-last-run]
+description = "On the Mac host and pc, the latest local fleet:watch scan completed within ten minutes"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else mise run -q fleet:watch --check; fi'
+hint = "Check the global/fleet-watch pitchfork job on Mac or dev.mise.fleet-watch.timer on pc. See docs/fleet-watch.md."
+timeout = "30s"
+
 [doctor.checks.agents-config-links]
 description = "No dangling symlink under ~/.config/agents (the retired managed ~/.config/agents/AGENTS.md link left orphaned when the canonical file moved to ~/.agents/AGENTS.md)"
 run = "python3 -I -B tasks/py/doctor_checks.py agents-config-links"
