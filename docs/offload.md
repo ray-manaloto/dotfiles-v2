@@ -111,8 +111,7 @@ unverified personal OAuth apps). Do not use a Service Account (0 GB personal Dri
 
 ### Part B — Store Secrets in Doppler and Mint Token
 
-Run from the Mac host after the PR lands (replicates to `pc` via Doppler config `pc` / `dev_personal`
-references):
+On the Mac, store all three values only in Doppler `dotfiles/dev_personal`. Keep them off pc (D372).
 
 1. Copy the Client ID to clipboard and store it: `pbpaste | mise run secret:set RCLONE_GDRIVE_CLIENT_ID`
 
@@ -128,8 +127,8 @@ references):
 
    Then: `pbpaste | mise run secret:set RCLONE_GDRIVE_TOKEN`
 
-4. Verify on Mac and `pc`:
-   `mise run offload:quota --json && ssh -o BatchMode=yes pc 'mise run offload:quota --json'`
+4. Verify on the Mac with `mise run offload:quota --refresh`. In [Testing](https://developers.google.com/identity/protocols/oauth2#expiration),
+   renew after seven days by repeating step 3 with `mise run secret:set RCLONE_GDRIVE_TOKEN --replace`.
 
 ## Restore
 
@@ -145,9 +144,18 @@ fnox --non-interactive -c ~/.config/fnox/config.toml -P gdrive --no-defaults exe
 '
 ```
 
+**Plan archives (D368, D369, D372).** `mise run backup:plans` retries hourly from 06:00 on pc and 06:37 on the Mac through 23:59. Both keep 14 daily and six monthly copies per origin in `~/backups/mac-plan-files`.
+Only the Mac uploads `plans` and `first-plans` to `Offload/mac/plans/`. `mise run backup:plans check` flags missing or stale (48h) copies and expired sign-in. Disk backups continue.
+
+Owner only, with Python 3.15, age and age-keygen. Use a local archive, an exact relative file or folder and a new destination.
+`check` reports counts and a verdict. All modes decode Keychain hex and accept a key, key file, hex or base64 on stdin.
 Decrypt `.age` archives on the Mac using the Keychain `AGE_PRIVATE_KEY` (or via stdin from your
 backed-up Doppler `AGE_PRIVATE_KEY`):
 
 ```sh
-security find-generic-password -s dotfiles-fnox -a AGE_PRIVATE_KEY -w | age -d -i - -o "./<name>.tar.zst" "./<name>.tar.zst.age"
+python3 -I ~/.config/mise/lib/offload/restore.py check "$archive"
+python3 -I ~/.config/mise/lib/offload/restore.py list "$archive"
+python3 -I ~/.config/mise/lib/offload/restore.py restore "$archive" "$member" ./new-directory
+# Without the Mac, on trusted Linux outside pc, enter Doppler's AGE_PRIVATE_KEY line at the hidden prompt.
+systemd-ask-password 'Recovery key' | python3 -I ~/.config/mise/lib/offload/restore.py check "$archive"
 ```

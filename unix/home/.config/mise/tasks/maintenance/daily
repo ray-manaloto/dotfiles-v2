@@ -56,6 +56,9 @@ if [[ ${usage_scheduled:-false} == "true" ]]; then
 	# Every hour, before the due gate and its lock: a silent peer or failed scheduled workflow (docs/shipping/lockstep-sync.md).
 	if [[ ${target} != vm && ${usage_dry_run:-false} != "true" ]]; then
 		python3 -I -B "${lib_dir}/../../../../../tasks/py/tell_owner.py" --hourly || echo "maintenance:daily: tell_owner --hourly failed" >&2
+		if [[ ${target} == pc ]] && ((10#$(date +%H) >= 6)); then
+			mise -C ~ run -q backup:plans scheduled || echo "maintenance:daily: plan backup failed" >&2
+		fi
 	fi
 fi
 

@@ -7,6 +7,7 @@
   "additionalProperties": false,
   "required": ["$schema", "age_recipient", "remote_name", "remote_root", "limits", "rules"],
   "properties": {
+    "plans": { "$ref": "#/$defs/PlanBackup" },
     "$schema": {
       "type": "string",
       "minLength": 1
@@ -38,6 +39,20 @@
     }
   },
   "$defs": {
+    "PlanBackup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mac", "pc", "include", "exclude", "max_bytes", "days", "months"],
+      "properties": {
+        "mac": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "pc": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "include": { "type": "string", "minLength": 1 },
+        "exclude": { "type": "string", "minLength": 1 },
+        "max_bytes": { "type": "integer", "minimum": 1, "maximum": 5000000 },
+        "days": { "type": "integer", "minimum": 1 },
+        "months": { "type": "integer", "minimum": 1 }
+      }
+    },
     "OffloadHost": {
       "type": "string",
       "description": "Fleet host allowed to execute offload rules: bare-metal Mac host or pc.",

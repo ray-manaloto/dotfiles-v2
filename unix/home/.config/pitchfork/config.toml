@@ -26,6 +26,11 @@ cron = { schedule = "0 17 3 * * *", retrigger = "finish" }
 run = 'command -v mise >/dev/null || . "$HOME/.config/pitchfork/mise-missing.sh" || exit 78; mise -C ~ run host:reclaim --scheduled --enforce-cap'
 mise = true
 cron = { schedule = "0 41 4 * * *", retrigger = "finish" }
+
+[daemons.plan-backup]
+run = 'command -v mise >/dev/null || . "$HOME/.config/pitchfork/mise-missing.sh" || exit 78; mise -C ~ run backup:plans scheduled'
+mise = true
+cron = { schedule = "0 37 6-23 * * *", retrigger = "finish" }
 # {% endif %}
 
 # Hourly trigger for the daily maintenance umbrella (host:prune --apply plus agentsview retention). The
