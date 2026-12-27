@@ -114,9 +114,12 @@ def test_a_timeout_ends_the_whole_process_tree(tmp_path: Path) -> None:
     assert (
         time.monotonic() - start < 10
     )  # a surviving child would hold stdout open for 30 s
-    _, alive = psutil.wait_procs(
-        [psutil.Process(pid) for pid in [int((tmp_path / "pid").read_text())] if psutil.pid_exists(pid)], timeout=5
-    )  # fmt: skip
+    pid = int((tmp_path / "pid").read_text())
+    try:
+        child = psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        return  # The child exited before we could wait for it.
+    _, alive = psutil.wait_procs([child], timeout=5)
     assert not alive
 
 
