@@ -380,3 +380,87 @@ def test_unclosed_brace_run_answers_fast(env: dict) -> None:
 def test_oversized_gh_command_is_refused(env: dict) -> None:
     assert denied(run(env, "gh pr view 1 --json " + "a" * 20000))
     assert run(env, "echo " + "a" * 20000) == {}
+
+
+def test_agy_harness_mode_contract_and_fail_closed(env: dict, tmp_path: Path) -> None:
+    py = "/usr/bin/python3" if os.access("/usr/bin/python3", os.X_OK) else "python3"
+
+    def run_agy(raw_stdin: str, *, proc_cwd: Path | None = None) -> dict:
+        out = subprocess.run(
+            [py, "-I", "-B", str(GUARD), "--harness", "agy"],
+            input=raw_stdin,
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(proc_cwd or tmp_path),
+            check=True,
+            timeout=15,
+        )
+        return json.loads(out.stdout)
+
+    def agy_call(cmd: str, cwd: str | None) -> str:
+        payload: dict = {
+            "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}
+        }
+        if cwd is not None:
+            payload["cwd"] = cwd
+        return json.dumps(payload)
+
+    assert run_agy(agy_call("gh issue create -t hi -b ok", env["WORK"])) == {
+        "decision": "allow"
+    }
+    assert run_agy(agy_call("gh issue comment 1 -F body.md", env["WORK"])) == {
+        "decision": "allow"
+    }
+    res_close = run_agy(agy_call("gh pr close 1 -d", env["WORK"]))
+    assert res_close["decision"] == "deny" and "delete" in res_close["reason"]
+    res_outside = run_agy(agy_call("gh issue comment 1 -F /etc/passwd", env["WORK"]))
+    assert res_outside["decision"] == "deny"
+    # Empty/missing cwd on agy must NOT fall back to the hook process's cwd (~/.gemini/config).
+    (tmp_path / "secret.md").write_text("cfg\n")
+    assert (
+        run_agy(agy_call("gh issue comment 1 -F secret.md", ""), proc_cwd=tmp_path)[
+            "decision"
+        ]
+        == "deny"
+    )
+    assert (
+        run_agy(agy_call("gh issue comment 1 -F secret.md", None), proc_cwd=tmp_path)[
+            "decision"
+        ]
+        == "deny"
+    )
+    # A call can name its own working directory: files resolve there, and only the workspace is publishable.
+    work = Path(env["WORK"])
+    (work / "sub").mkdir()
+    (work / "sub/only-here.md").write_text("ok\n")
+    for own, cmd, decision in (
+        (str(work / "sub"), "gh issue comment 1 -F only-here.md", "allow"),
+        ("sub", "gh issue comment 1 -F only-here.md", "allow"),
+        ("", "gh issue comment 1 -F only-here.md", "deny"),
+        ("sub", "gh issue comment 1 -F body.md", "deny"),
+        ("sub", f"gh issue comment 1 -F {work / 'body.md'}", "allow"),
+        ("/etc", "gh issue comment 1 -F hostname", "deny"),
+        ("/etc", "gh pr view 1", "allow"),
+        (7, "gh pr view 1", "deny"),
+    ):
+        call = json.loads(agy_call(cmd, env["WORK"]))
+        call["toolCall"]["args"]["Cwd"] = own
+        assert run_agy(json.dumps(call))["decision"] == decision, (own, cmd)
+    # Empty, whitespace, malformed JSON, or non-object payload fails closed on agy.
+    assert run_agy("")["decision"] == "deny"
+    assert run_agy("   \n")["decision"] == "deny"
+    assert run_agy("{not-json")["decision"] == "deny"
+    assert run_agy("[]")["decision"] == "deny"
+    # --harness=agy equals form keeps agy deny schema on CLI error.
+    bad_cli = subprocess.run(
+        [py, "-I", "-B", str(GUARD), "--harness=agy", "--bad-flag"],
+        input="{}",
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(tmp_path),
+        check=True,
+        timeout=15,
+    )
+    assert json.loads(bad_cli.stdout)["decision"] == "deny"

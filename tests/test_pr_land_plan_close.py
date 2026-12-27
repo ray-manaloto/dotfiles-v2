@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tasks_py_loader import load_module
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HELPER = REPO_ROOT / "tasks/py/plan_close.py"
@@ -46,6 +47,17 @@ Phase 2
 | Error | Resolution |
 |-------|------------|
 """
+
+
+def test_find_scripts_uses_latest_usable_cache(tmp_path, monkeypatch):
+    monkeypatch.delenv("PWF_SCRIPTS_DIR", raising=False)
+    base = tmp_path / ".codex/plugins/cache/planning-with-files/planning-with-files"
+    for version in ("2.9.0", "2.10.0", "2.11.0"):
+        scripts = base / version / "scripts"
+        scripts.mkdir(parents=True)
+        if version != "2.11.0":
+            (scripts / "phase-status.sh").touch()
+    assert load_module("plan_close").find_scripts(tmp_path) == base / "2.10.0/scripts"
 
 
 def _attest(plan_dir: Path) -> None:

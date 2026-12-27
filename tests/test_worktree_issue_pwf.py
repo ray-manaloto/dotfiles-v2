@@ -14,6 +14,8 @@ import unittest
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKTREE_NEW = REPO_ROOT / "tasks" / "worktree" / "new"
 PWF_STATUS = (
@@ -114,6 +116,74 @@ def _init_temp_git_repo(root: Path, env: dict[str, str]) -> Path:
 def _write_exec(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
     path.chmod(0o755)
+
+
+def _status(root: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    # Keep the unrelated Learn ledger probe outside this fixture.
+    script = root / "tasks/pwf/status"
+    script.parent.mkdir(parents=True)
+    script.symlink_to(PWF_STATUS)
+    isolated = {"HOME": str(root), "PATH": os.environ["PATH"], "usage_here": "true"}
+    return subprocess.run(
+        ["bash", str(script)],
+        cwd=root,
+        env={**isolated, **env},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+
+@pytest.mark.parametrize(
+    ("config", "inherited", "expected"),
+    [
+        ("""[other]\nPLAN_ID="first"\n[env]\nPLAN_ID='second'""", "", "second"),
+        ('[env]\nPLAN_ID="local"', "inherited", "local"),
+        ('PLAN_ID="wrong"', "", "(unset)"),
+        ("[env]", "inherited", "inherited"),
+    ],
+)
+def test_status_uses_env_table_pin(tmp_path, config, inherited, expected):
+    (tmp_path / "mise.local.toml").write_text(config)
+    result = _status(tmp_path, PLAN_ID=inherited)
+    assert result.returncode == 0, result.stderr
+    assert f"PLAN_ID:      {expected}" in result.stdout
+
+
+def test_status_honors_explicit_root_and_plan_together(tmp_path):
+    (tmp_path / "mise.local.toml").write_text('[env]\nPLAN_ID="local"')
+    root = tmp_path / "external"
+    plan = root / ".planning/remote"
+    plan.mkdir(parents=True)
+    (plan / "task_plan.md").touch()
+    result = _status(tmp_path, PLAN_ID="remote", PWF_PLAN_ROOT=str(root))
+    assert result.returncode == 0 and str(plan) in result.stdout
+
+
+def test_status_rejects_duplicate_pin(tmp_path):
+    (tmp_path / "mise.local.toml").write_text('[env]\nPLAN_ID="a"\nPLAN_ID="b"')
+    result = _status(tmp_path, PLAN_ID="inherited")
+    assert result.returncode != 0
+    assert "mise.local.toml" in result.stderr and "[env]" in result.stderr
+    assert "PLAN_ID:" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("output", "code", "expected"), [("ok", 0, 0), ("FAIL x", 0, 1), ("partial", 2, 2)]
+)
+def test_status_doctor_propagates_errors(tmp_path, output, code, expected):
+    cache = tmp_path / ".codex/plugins/cache/planning-with-files/planning-with-files"
+    for version in ("2.9.0", "2.10.0"):
+        scripts = cache / version / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "resolve-plan-dir.sh").write_text("echo optional >&2; exit 1\n")
+        (scripts / "plan-doctor.sh").write_text(
+            f"echo '{output}'; echo diagnostic >&2; exit {code}\n"
+        )
+    result = _status(tmp_path, usage_doctor="true")
+    assert result.returncode == expected
+    assert "codex-cache v2.10.0" in result.stdout and output in result.stdout
+    assert "diagnostic" in result.stderr and "optional" not in result.stderr
 
 
 class WorktreeIssuePwfTests(unittest.TestCase):

@@ -24,6 +24,11 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib")
+)
+import agent_allowance
+
 TASKS = Path(__file__).resolve().parents[1]
 GIT_TIMEOUT_S = 60
 CODEX_TIMEOUT_S = 600
@@ -338,14 +343,9 @@ def read_allowance(root: Path) -> dict[str, tuple[str, str]]:
     """{ai: (yes, no or unknown, reason)} from one `env:quota` reading; an AI without a usable answer is unknown."""
     found = {}
     try:
-        _, out, _ = launch(
-            [str(TASKS / "env/quota")],
-            root,
-            90,
-            usage_json="true",
-            usage_harness=",".join(REVIEWERS),
-        )
-        for row in json.loads(out)["readings"]:
+        for row in agent_allowance.readings(
+            TASKS, list(REVIEWERS), lambda cmd: launch(cmd, root, 90)[:2]
+        ):
             quota = row["quota"]
             until = f", resets {quota['resets_at']}" if quota.get("resets_at") else ""
             found[row["harness"]] = (quota["can_review"], f"{quota['reason']}{until}")

@@ -121,6 +121,15 @@ def test_only_fresh_numbers_with_enough_left_are_a_yes(
     assert reading.percent_left == min(lefts, default=None)
 
 
+def test_fresh_quota_is_independent_of_the_review_minimum():
+    small = _probe_claude(_claude_usage(99))
+    assert small.fresh and small.may_try and small.can_review.value == "unknown"
+    assert not _probe_claude(_claude_usage(9, age=600)).fresh
+    assert not _probe_claude(_claude_usage(100, age=600)).fresh
+    assert not _probe_claude(_claude_usage(9, age=20), online=False).fresh
+    assert not quota.failed("failed").fresh
+
+
 # ------------------------------------------------------------------- claude
 
 
@@ -384,7 +393,13 @@ def _agy_reply(gemini: float, other: float, **overrides: Any) -> dict[str, Any]:
 
 
 def test_agy_has_one_reading_per_model_group() -> None:
-    readings = quota.parse_agy_usage(_agy_reply(0.0, 0.3), now=NOW)
+    reply = _agy_reply(0.0, 0.3)
+    reply["command"]["data"]["groups"][0]["description"] = (
+        "Models within this group: Gemini Neon, Orchestrator (Neon)"
+    )
+    readings = quota.parse_agy_usage(reply, now=NOW)
+    assert readings[0].group_models == ["Gemini Neon", "Orchestrator (Neon)"]
+    assert "Orchestrator (Neon)" not in readings[1].group_models
     assert [(r.group, r.can_review.value, r.percent_left) for r in readings] == [
         ("Gemini Models", "no", 0),
         ("Claude and GPT models", "yes", 30),
@@ -401,6 +416,14 @@ def test_agy_has_one_reading_per_model_group() -> None:
 def test_agy_parser_rejects_token_spending_reply() -> None:
     with pytest.raises(ValueError):
         quota.parse_agy_usage(_agy_reply(1, 1, num_turns=1), now=NOW)
+
+
+def test_agy_five_hour_limit_overrides_a_full_week():
+    reply = _agy_reply(1, 1)
+    reply["command"]["data"]["groups"][0]["buckets"][1]["remaining_fraction"] = 0
+    limited, other = quota.parse_agy_usage(reply, now=NOW)
+    assert limited.fresh and not limited.may_try and limited.percent_left == 0
+    assert other.may_try and other.percent_left == 50
 
 
 def test_probe_agy_stubs_browser_and_disables_update(tmp_path: Path) -> None:

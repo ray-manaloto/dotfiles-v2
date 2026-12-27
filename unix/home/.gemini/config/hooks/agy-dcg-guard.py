@@ -54,6 +54,10 @@ def _recovery_or_deny(cmd: str, reason: str) -> int:
     return _deny(reason)
 
 
+# agy runs the tool when the hook itself times out (10 s in hooks.json), so dcg gets clearly less.
+DCG_TIMEOUT = 6
+
+
 def _resolve_dcg_bin() -> str | None:
     mise_data = os.environ.get("MISE_DATA_DIR") or os.path.expanduser(
         "~/.local/share/mise"
@@ -106,7 +110,7 @@ def main() -> int:
             text=True,
             capture_output=True,
             env=sub_env,
-            timeout=10,
+            timeout=DCG_TIMEOUT,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
