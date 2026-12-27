@@ -1,6 +1,7 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 # Caller workflow for the reusable OpenAI Responses API PR reviewer & fixer (D343).
 # Public repositories ONLY while OpenAI org API data sharing is enabled (owner decision pending).
+# Free-credit wall: keys in openai-pr-review / openai-pr-fix MUST be in a zero-purchased-credit OpenAI project (auto-reload OFF).
 name: AI PR Review & Fix
 
 on:
@@ -54,7 +55,8 @@ jobs:
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.head_branch != github.event.repository.default_branch) ||
+      github.event.workflow_run.head_branch != github.event.repository.default_branch &&
+      !startsWith(github.event.workflow_run.head_branch, 'mise/upgrade-')) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
       github.event.issue.state == 'open' && startsWith(github.event.comment.body, '/ai-fix') &&
       (github.event.comment.author_association == 'OWNER' ||
@@ -71,5 +73,7 @@ jobs:
       pr_number: ${{ inputs.pr_number }}
       finding_id: ${{ inputs.finding_id }}
       required_checks: Changes|Lint and gates|Pytest shard 1|Pytest shard 2|Pytest shard 3|Pytest shard 4|Bootstrap Convergence|Image Build (linux/amd64)|Image Build (linux/arm64)|Compose Config
+      fix_allow_prefixes: tests/|unix/home/.config/mise/lib/|tasks/py/
+      verify_command: python3 -I -B tasks/py/pep758_guard.py && python3 -I -B tasks/py/isolated_import_lint.py && find tasks/py unix/home/.config/mise/lib -name '*.py' -exec python3 -I -B tasks/py/schema_first_ast.py {} + && python3 -I -B -m compileall -q tasks/py unix/home/.config/mise/lib tests
       autofix_app_client_id: ${{ vars.AUTOFIX_APP_CLIENT_ID }}
     secrets: {OPENAI_FIX_API_KEY: '${{ secrets.OPENAI_FIX_API_KEY }}', AUTOFIX_APP_PRIVATE_KEY: '${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}'}
