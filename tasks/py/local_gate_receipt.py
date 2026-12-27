@@ -252,36 +252,56 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
 
 
 def validate_hk_plan(env: dict[str, str], repo_root: Path) -> None:
-    result = subprocess.run(
-        ["hk", "check", "--all", "--plan", "--json"],
-        env=env,
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    plan = json.loads(result.stdout)
-    skipped = [
-        step["name"]
-        for step in plan["steps"]
-        if step["status"] == "skipped"
-        and any(
-            reason["kind"]
-            in {
-                "cli_exclude",
-                "env_exclude",
-                "config_exclude",
-                "profile_exclude",
-                "missing_required_env",
-            }
-            for reason in step["reasons"]
+    command = ["hk", "check", "--all", "--plan", "--json"]
+    hint = f"Run `{' '.join(command)}` in the worktree to inspect the plan."
+    try:
+        result = subprocess.run(
+            command, env=env, cwd=repo_root, capture_output=True, text=True, check=True
         )
-    ]
+        plan = json.loads(result.stdout)
+    except (OSError, subprocess.CalledProcessError, ValueError, RecursionError):
+        sys.exit(f"Cannot read the hk check plan. {hint}")
+    steps = plan.get("steps") if isinstance(plan, dict) else None
+    if not isinstance(steps, list) or not steps:
+        sys.exit(f"Missing or empty hk check plan. {hint}")
+
+    # hk can report positive matches alongside a skip. Only file selection
+    # and false conditions explain a skip without weakening the gate.
+    matches = {
+        "filter_match",
+        "profile_include",
+        "condition_true",
+        "condition_unknown",
+        "cli_include",
+    }
+    allowed_skips = {"filter_no_match", "no_files", "condition_false"}
+    skipped = []
+    for step in steps:
+        if (
+            not isinstance(step, dict)
+            or not isinstance(step.get("name"), str)
+            or not step["name"].strip()
+            or step.get("status") not in ("included", "skipped")
+            or not isinstance(step.get("reasons"), list)
+            or any(
+                not isinstance(reason, dict) or not isinstance(reason.get("kind"), str)
+                for reason in step["reasons"]
+            )
+        ):
+            sys.exit(f"Malformed step in the hk check plan. {hint}")
+        causes = {reason["kind"] for reason in step["reasons"]} - matches
+        if step["status"] == "skipped":
+            if not causes or not causes <= allowed_skips:
+                skipped.append(step["name"])
+        elif causes:
+            sys.exit(f"Inconsistent included step in the hk check plan. {hint}")
+    if sum(step["name"] == "pytest" for step in steps) != 1:
+        sys.exit(f"The hk check plan must list pytest exactly once. {hint}")
     if skipped:
         sys.exit(
             "hk plan excludes required checks "
             + ", ".join(sorted(skipped))
-            + ". No local gates receipt issued."
+            + f". {hint}"
         )
 
 

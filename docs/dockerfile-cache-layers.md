@@ -6,10 +6,23 @@ a task-only edit from reinstalling every locked tool. **Decision: no change.** T
 measured ceiling is about 70 s of a 680 s rebuild, and the layer key would have to
 track inputs the install reads indirectly.
 
-## Measurements
+## Local image export
+
+`container:up` and `cpp:cert --build` load the image into the selected Docker
+engine with `--output=type=docker,compression=zstd`. This is the explicit form
+of `--load` with zstd for new layers. Existing gzip layers can be reused.
+The [pc comparison](https://github.com/ray-manaloto/dotfiles-v2/issues/1538)
+measured 26.6 s for default zstd versus 102.7 s for gzip on a 686 MB change.
+
+Local builds skip the SBOM scan (D143), so `sbom_present: false` is expected
+in their inventory. Older records can still show `true`.
+Keep `--provenance=mode=max` because lock-step reads the invocation in
+`buildx.build.provenance` to check the image against the requested inputs.
+
+## Historical measurements
 
 Mac (`desktop-linux`, arm64), a throwaway `docker-container` buildx builder, scratch
-tags, and the exact `docker buildx build` flags of `tasks/container/up`
+tags, and the then-current `docker buildx build` flags of `tasks/container/up`
 (`--progress=plain --load --sbom=true --provenance=mode=max`, apt cache arg included).
 Host load at build start was 19 to 30 under a gate slot. Bytes are the builder container's network RX.
 

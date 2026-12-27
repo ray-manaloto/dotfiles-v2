@@ -373,10 +373,11 @@ def test_pressure_signals_block_admission_with_a_clear_reason(
 ) -> None:
     slots = tmp_path / "slots"
     marker = tmp_path / "ran"
-    res = gate(slots, 5, "--timeout", "1", "--", "touch", str(marker), **extra)
+    res = gate(slots, 5, "--timeout", "0", "--", "touch", str(marker), **extra)
     assert res.returncode == 75 and not marker.exists()
     assert needle in res.stderr and "Remediation" in res.stderr
     assert "bg:heavy" in res.stderr
+    assert "gate:slot: waiting " not in res.stderr
 
 
 def test_load_alone_never_blocks_by_default_and_psi_below_limit_admits(
@@ -1225,7 +1226,19 @@ def test_kill_probe_is_green_on_the_flock_facade() -> None:
     assert res.returncode == 0, res.stderr
 
 
-def test_kill_probe_is_red_on_the_old_mkdir_design() -> None:
+def test_kill_probe_is_red_on_the_old_mkdir_design(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The mkdir fixture counts one-second polls itself. Skip just those sleeps,
+    # keeping the probe's long-lived child real for both SIGKILL scenarios.
+    real_sleep = shutil.which("sleep")
+    assert real_sleep is not None
+    sleep = tmp_path / "sleep"
+    sleep.write_text(
+        f'#!/bin/sh\n[ "$1" = 1 ] || exec {shlex.quote(real_sleep)} "$@"\n'
+    )
+    sleep.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
     res = subprocess.run(
         [sys.executable, "-I", "-B", str(PROBE), "--impl", str(MKDIR_FIXTURE)],
         capture_output=True,
@@ -1236,7 +1249,10 @@ def test_kill_probe_is_red_on_the_old_mkdir_design() -> None:
     assert res.returncode == 1, (
         "the probe must still fail on the mkdir design it replaced"
     )
-    assert "stale lane" in res.stderr, res.stderr  # the right violation, not a crash
+    failures = res.stderr.splitlines()
+    assert len(failures) == 2, res.stderr
+    assert "exited 75, not 0 (stale lane)" in failures[0]
+    assert "exited 75, not 0 (lane never freed)" in failures[1]
 
 
 def test_status_does_not_create_an_explicit_missing_dir(tmp_path: Path) -> None:

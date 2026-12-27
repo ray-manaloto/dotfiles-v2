@@ -438,9 +438,11 @@ def test_privacy_sanitizer_strips_paths_users_hostnames_tailnet_and_tokens() -> 
     assert clean_harness.skills == ["~/.agents/skills/fnox", "<tailnet-host>"]
 
 
+@pytest.mark.parametrize("with_sbom", [False, True])
 def test_collect_inventory_all_targets_writes_sanitized_json_and_history(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    with_sbom: bool,
 ) -> None:
     fake_home = tmp_path / "Users" / "alice"
     skills_dir = fake_home / ".agents" / "skills"
@@ -454,6 +456,9 @@ def test_collect_inventory_all_targets_writes_sanitized_json_and_history(
 
     state_dir = tmp_path / "state" / "dotfiles-v2" / "inventory"
     state_dir.mkdir(parents=True)
+    materials = [{"uri": "pkg:docker/ubuntu@26.10"}]
+    if with_sbom:
+        materials.append({"uri": "pkg:docker/docker/buildkit-syft-scanner@stable-1"})
     for tgt in ("pc", "mac"):
         (state_dir / f"buildx-{tgt}.metadata.json").write_text(
             json.dumps(
@@ -468,10 +473,7 @@ def test_collect_inventory_all_targets_writes_sanitized_json_and_history(
                     },
                     "buildx.build.provenance": {
                         "buildType": "https://mobyproject.org/buildkit@v1",
-                        "materials": [
-                            {"uri": "pkg:docker/docker/buildkit-syft-scanner@stable-1"},
-                            {"uri": "pkg:docker/ubuntu@26.10"},
-                        ],
+                        "materials": materials,
                     },
                 }
             ),
@@ -510,7 +512,7 @@ def test_collect_inventory_all_targets_writes_sanitized_json_and_history(
         assert meta is not None
         assert meta.inspected is True
         assert meta.buildx_metadata_present is True
-        assert meta.sbom_present is True
+        assert meta.sbom_present is with_sbom
         assert meta.provenance_present is True
         assert meta.provenance_build_type == "https://mobyproject.org/buildkit@v1"
 
@@ -908,11 +910,9 @@ def test_parallel_container_up_and_env_doctor_and_buildx_flags() -> None:
     container_up = (REPO_ROOT / "tasks" / "container" / "up").read_text(
         encoding="utf-8"
     )
+    # test_container_up_preflight checks export and attestation flags on both daemons' argv.
     for required in (
         "docker buildx build",
-        "--load",
-        "--sbom=true",
-        "--provenance=mode=max",
         "--metadata-file",
         "buildx-pc.metadata.json",
         "buildx-mac.metadata.json",
