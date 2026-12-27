@@ -316,6 +316,7 @@ def run_apply(
     (tmp_path / "stamp").write_text("100")
     stub(bindir, "flock", f"exit {flock_rc}")
     stub(bindir, "sudo", 'shift; exec "$@"')
+    stub(bindir, "sysctl", f'echo "sysctl $*" >> "{calls}"')
     # The first `plan -J` returns plan0, later ones the next fixture (the last repeats).
     stub(
         bindir,
@@ -760,6 +761,31 @@ def test_a_failed_restart_stays_queued_until_it_succeeds(
     assert result.returncode == 0, result.stderr
     assert "systemctl reload-or-restart -- smartd.service" in calls
     assert queue.read_text().strip() == ""
+
+
+def test_bridge_module_and_value_are_live_before_the_slots_return(
+    tmp_path: Path, host: Path
+) -> None:
+    plan = {
+        "resources": [
+            res("file", "/etc/sysctl.d/90-dotfiles-dev.conf", "update"),
+            res("file", "/etc/modules-load.d/br_netfilter.conf", "create"),
+        ]
+    }
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        plans=(plan, CLEAN_PLAN),
+        active="systemd-modules-load.service systemd-sysctl.service",
+    )
+    assert result.returncode == 0, result.stderr
+    # Our own sysctl file only: systemd-sysctl itself is never restarted.
+    assert calls[-4:] == [
+        "systemctl reload-or-restart -- systemd-modules-load.service",
+        "sysctl -p /etc/sysctl.d/90-dotfiles-dev.conf",
+        "systemctl start gha-slot@glaze.service",
+        "systemctl start gha-slot@dotfiles.service",
+    ]
 
 
 def test_a_dead_queued_unit_is_dropped_instead_of_wedging_every_apply(

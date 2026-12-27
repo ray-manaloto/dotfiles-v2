@@ -567,8 +567,39 @@ def test_workstation_sysctls_match_doctor(pc_stack_doctor: ModuleType) -> None:
         "kernel.yama.ptrace_scope",
         "kernel.kptr_restrict",
         "kernel.io_uring_disabled",
+        "net.bridge.bridge-nf-call-iptables",
     )
     assert settings == {key: pc_stack_doctor.KERNEL[key] for key in keys}
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("1", None),
+        ("0", "bridge-nf-call-iptables is 0, expected 1"),
+        (None, "bridge-nf-call-iptables is missing (br_netfilter is not loaded)"),
+    ],
+)
+def test_kernel_watch_names_a_wrong_or_missing_bridge_value(
+    pc_stack_doctor: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    value: str | None,
+    message: str | None,
+) -> None:
+    """The stub acts like sysctl: it prints the keys it has and exits 1 when one does not exist."""
+    values = pc_stack_doctor.KERNEL | {"net.bridge.bridge-nf-call-iptables": value}
+    shown = tmp_path / "values"
+    shown.write_text("".join(f"{k} = {v}\n" for k, v in values.items() if v))
+    stub = tmp_path / "sysctl"
+    stub.write_text(f"#!/bin/sh\ncat '{shown}'\nexit {int(value is None)}\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    if message is None:
+        assert "settings match" in pc_stack_doctor.kernel_watch()
+    else:
+        with pytest.raises(ValueError, match=re.escape(message)):
+            pc_stack_doctor.kernel_watch()
 
 
 def test_rr_zen_helper_matches_upstream_release() -> None:

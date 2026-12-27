@@ -13,7 +13,8 @@
 # unknown resource), 7 a gha-slot ActiveEnterTimestamp moved, 8 drift remains after apply, 9 a bootstrap stage failed, 75 another
 # pc:sync/pc:apply-system holds the lock. Restarts: mise files do not notify services, so after the apply the
 # task runs `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
-# (smartd, scrutiny, hw-watch, hw-heartbeat and pc-silent timers). Runner units and cooling units are never restarted.
+# (smartd, scrutiny, hw-watch, hw-heartbeat and pc-silent timers; systemd-modules-load for br_netfilter; for
+# systemd-sysctl it loads only 90-dotfiles-dev.conf). Runner units and cooling units are never restarted.
 set -euo pipefail
 
 host="${usage_host:-pc}"
@@ -323,7 +324,10 @@ if ((files_ok)); then
 			continue
 		fi
 		echo "restart: $u (active before, its file changed)"
-		if sudo -n systemctl reload-or-restart -- "$u" </dev/null; then
+		rerun=(systemctl reload-or-restart -- "$u")
+		# A full systemd-sysctl run re-applies every sysctl file (systemd's sets rp_filter on all interfaces): load ours only.
+		[[ $u != systemd-sysctl.service ]] || rerun=(sysctl -p /etc/sysctl.d/90-dotfiles-dev.conf)
+		if sudo -n "${rerun[@]}" </dev/null; then
 			drop_pending "$u"
 		else
 			apply_rc=$?
