@@ -1,14 +1,12 @@
-"""Offline unit tests for .github/ai-pr/agent.py logic."""
+"""Offline tests for .github/ai-pr/agent.py: who may start it, what a model sees, what happens without credit, and
+what a fix may change. No test reaches a network."""
 
 from __future__ import annotations
 
+import base64
 import importlib.util
-import io
 import json
 import subprocess
-import urllib.error
-import urllib.request
-import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -21,473 +19,473 @@ assert _SPEC and _SPEC.loader
 agent: Any = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(agent)
 
-ALLOW = ("app/", "tasks/py/", "tests/")
+REPO = "ray-manaloto/dotfiles-v2"
+HEAD = "a" * 40
+LIB = "unix/home/.config/mise/lib/"
+FAKE_KEY = "sk-" + "proj-" + "AbCdEf1234567890"
+FINDING = {
+    "file": "a.py",
+    "line": 2,
+    "severity": "high",
+    "title": "Crash for @owner <!-- x",
+    "trigger": "an empty input list",
+    "consequence": "raises an IndexError",
+    "fix_hint": "",
+}
 
 
-def _pr(
-    repo: str = "ray-manaloto/dotfiles-v2",
-    ref: str = "wt/x",
-    private: Any = False,
-) -> dict[str, Any]:
-    return {
+def make_pr(**changes: Any) -> dict[str, Any]:
+    repo = {"full_name": REPO, "visibility": "public", "default_branch": "main"}
+    pr = {
+        "number": 7,
         "state": "open",
         "draft": False,
+        "auto_merge": None,
         "user": {"login": "dev"},
-        "head": {
-            "ref": ref,
-            "sha": "a" * 40,
-            "repo": {"full_name": repo, "private": private},
-        },
-        "base": {
-            "ref": "main",
-            "sha": "b" * 40,
-            "repo": {
-                "private": private,
-                "default_branch": "main",
-                "owner": {"login": "dev", "type": "User"},
-            },
-        },
+        "head": {"ref": "wt/x", "sha": HEAD, "repo": dict(repo)},
+        "base": {"ref": "main", "sha": "b" * 40, "repo": dict(repo)},
     }
+    for path, value in changes.items():
+        *parents, last = path.split("__")
+        spot: Any = pr
+        for key in parents:
+            spot = spot[key]
+        spot[last] = value
+    return pr
 
 
-def test_cost_per_run_fit_and_billing_month_spend() -> None:
-    u1 = {
-        "input_tokens": 100_000,
-        "output_tokens": 2_000,
-        "input_tokens_details": {"cached_tokens": 50_000},
-    }
-    assert agent.estimate_cost_usd(u1) == pytest.approx(0.125)
-    assert agent.estimate_cost_usd(
-        {"input_tokens": 300_000, "output_tokens": 1_000}
-    ) == pytest.approx(1.215)
-    assert agent.estimate_cost_usd({}) is None
-    assert agent.estimate_cost_usd({"input_tokens": True, "output_tokens": 1}) is None
-    assert agent._pos_float("nan", 1.0) is None
-    assert agent._pos_float("0", 1.0) is None
-    # Per-run cap enforces worst-case 1-token/byte input+output AND allowlisted model BEFORE calling OpenAI.
-    assert agent.fit_output_tokens(0.01, "i", "x" * 6_000, 4096) is None
-    assert (
-        agent.fit_output_tokens(0.50, "i", "x" * 6_000, 4096, "unknown-model") is None
-    )
-    assert agent.estimate_cost_usd(u1, "unknown-model") is None
-    fit = agent.fit_output_tokens(0.50, "i", "x" * 6_000, 4096)
-    assert fit is not None and 256 <= fit <= 4096
-    # Billing month relies on trusted workflow_id + spend.json["month"] (handles month-end upload drift).
-    arts = [
+class GitHub:
+    """Stands in for `gh api`: answers by the end of the path and records what was sent."""
+
+    def __init__(self, answers: dict[str, Any]) -> None:
+        self.answers = answers
+        self.sent: list[tuple[tuple[str, ...], Any]] = []
+
+    def __call__(self, *args: str, data: Any = None) -> str:
+        if data is not None:
+            self.sent.append((args, data))
+        path = args[-1].split("?")[0]
+        hits = [k for k in self.answers if path.endswith(k)]
+        if not hits:
+            raise agent.Skip(f"HTTP 404 {path}")
+        got = self.answers[max(hits, key=len)]
+        if isinstance(got, str):
+            return got
+        return json.dumps([got] if "--slurp" in args else got)
+
+
+@pytest.fixture
+def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+    """Run one command; returns its outputs, the step summary and the fake GitHub."""
+
+    def go(
+        command: str, answers: dict[str, Any], **env: str
+    ) -> tuple[dict[str, Any], str, GitHub]:
+        hub = GitHub(answers)
+        out, summary = tmp_path / "out", tmp_path / "summary"
+        out.write_text("")
+        summary.write_text("")
+        monkeypatch.setattr(agent, "gh_text", hub)
+        base = {
+            "GITHUB_REPOSITORY": REPO,
+            "GITHUB_OUTPUT": str(out),
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "PR_NUMBER": "7",
+            "ACTOR": "dev",
+            "ALLOWED_BOTS": "app[bot]",
+            "FIX_PREFIXES": LIB,
+            "REQUIRED_CHECKS": "Lint and gates",
+        }
+        for key, value in {**base, **env}.items():
+            monkeypatch.setenv(key, value)
+        assert agent.main([command]) == 0
+        lines = out.read_text().splitlines()
+        return (
+            {k: json.loads(v) for k, v in (x.split("=", 1) for x in lines)},
+            summary.read_text(),
+            hub,
+        )
+
+    return go
+
+
+def provide(monkeypatch: pytest.MonkeyPatch, **answers: Any) -> list[str]:
+    """Replace the providers; a string is the reason why one is not available. Returns who was asked."""
+    asked: list[str] = []
+
+    def make(name: str, answer: Any) -> tuple[str, Any]:
+        def call(
+            _env: Any, _prompt: str, data: str, _schema: Any
+        ) -> tuple[str, int, int]:
+            asked.append(name)
+            assert FAKE_KEY not in data
+            if isinstance(answer, str):
+                raise agent.Unavailable(answer)
+            return json.dumps(answer), 10, 5
+
+        return name, call
+
+    monkeypatch.setattr(agent, "PROVIDERS", [make(n, a) for n, a in answers.items()])
+    return asked
+
+
+ADMIN = {"collaborators/dev/permission": {"permission": "admin"}}
+PATCH = "@@ -1,2 +1,3 @@\n a\n+b\n c"
+
+
+def pr_answers(path: str = "a.py", **changes: Any) -> dict[str, Any]:
+    files = [
+        {"filename": path, "patch": PATCH, "status": "modified"},
+        {"filename": "uv.lock", "patch": PATCH, "status": "modified"},
         {
-            "id": 1,
-            "expired": False,
-            "created_at": "2027-01-01T00:00:05Z",
-            "workflow_run": {"id": 10},
-        },
-        {
-            "id": 2,
-            "expired": False,
-            "created_at": "2026-12-10T00:00:00Z",
-            "workflow_run": {"id": 99},
-        },
-        {
-            "id": 3,
-            "expired": False,
-            "created_at": "2026-11-30T23:59:59Z",
-            "workflow_run": {"id": 10},
-        },
-        {
-            "id": 4,
-            "expired": True,
-            "created_at": "2026-12-10T00:00:00Z",
-            "workflow_run": {"id": 10},
+            "filename": "b.py",
+            "patch": f"@@ -1 +1 @@\n+k = '{FAKE_KEY}'",
+            "status": "modified",
         },
     ]
-    assert agent.monthly_spend(
-        arts,
-        77,
-        "2026-12",
-        1,
-        0.50,
-        25.0,
-        lambda rid: 77 if rid == 10 else 88,
-        lambda aid: 0.125 if aid == 1 else 0.0,
-    ) == pytest.approx(0.625)
+    return {
+        **ADMIN,
+        "pulls/7": make_pr(**changes),
+        "pulls/7/files": files,
+        "pulls/7/commits": [],
+    }
+
+
+# ---------------------------------------------------------------- credit
 
 
 @pytest.mark.parametrize(
-    ("status", "body", "ok"),
+    ("path", "claude", "openai", "asked", "text"),
     [
-        (402, "pay", True),
-        (429, '{"code":"insufficient_quota"}', True),
-        (429, "rate limit", False),
-        (500, "server error", False),
+        (
+            "a.py",
+            {"findings": [FINDING]},
+            {"findings": []},
+            ["Claude"],
+            "read by Claude.",
+        ),
+        (
+            "hk.pkl",
+            {"findings": []},
+            {"findings": []},
+            ["Claude", "OpenAI"],
+            "read by Claude and OpenAI.",
+        ),
+        (
+            "a.py",
+            "HTTP 400 credit",
+            {"findings": []},
+            ["Claude", "OpenAI"],
+            "Not available: Claude.",
+        ),
+        (
+            "hk.pkl",
+            {"findings": []},
+            "HTTP 429",
+            ["Claude", "OpenAI"],
+            "Not available: OpenAI.",
+        ),
     ],
 )
-def test_quota_server_error_and_missing_usage_fallback(
-    status: int, body: str, ok: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_who_reviews(
+    run: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    claude: Any,
+    openai: Any,
+    asked: list[str],
+    text: str,
 ) -> None:
-    assert agent.is_quota_error(status, body) is ok
-    out_file = tmp_path / "gh_out.txt"
-    monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
-    monkeypatch.setattr(agent, "_req", lambda *a, **kw: (status, body))
-    parsed, cost, msg = agent._billed_call(
-        "k", "gpt-6.2-sol", 0.5, tmp_path, "i", "p", "r", agent.REVIEW_SCHEMA, 512
+    got = provide(monkeypatch, Claude=claude, OpenAI=openai)
+    out, _, _ = run("review", pr_answers(path))
+    assert got == asked
+    body = out["review"]["body"]
+    assert text in body
+    assert "`uv.lock` (lock file)" in body and "`b.py` (looks like a secret)" in body
+
+
+def test_no_credit_anywhere_is_quiet(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    provide(monkeypatch, Claude="HTTP 400 credit", OpenAI="HTTP 429 quota")
+    out, summary, _ = run("review", pr_answers())
+    assert out == {}
+    assert "HTTP 400 credit" in summary and "no provider was available" in summary
+
+
+def test_provider_error_hides_accounts_and_keys() -> None:
+    raw = json.dumps(
+        {
+            "error": {
+                "code": "invalid_api_key",
+                "message": f"Bad key {FAKE_KEY} in org-AbC123",
+            }
+        }
     )
-    assert parsed is None and msg
-    if ok:
-        assert cost == 0.0 and "exhausted" in msg
-        assert out_file.read_text(encoding="utf-8").splitlines()[-1] == "called=false"
-    else:
-        # Non-quota HTTP 429/500 skips quietly while retaining per_run fallback spend.
-        assert cost == pytest.approx(0.5) and "unavailable" in msg
-        assert '"usd": 0.5' in (tmp_path / "spend.json").read_text(encoding="utf-8")
+    assert (
+        agent._why(401, raw.encode())
+        == "HTTP 401 invalid_api_key: Bad key [secret] in [id]"
+    )
+    assert agent._why(502, b"<html>") == "HTTP 502"
 
 
-def test_missing_usage_and_per_run_skip_before_call(
+def test_claude_sign_in_and_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str, Any]] = []
+    reply = {
+        "stop_reason": "end_turn",
+        "content": [{"type": "thinking"}, {"type": "text", "text": "{}"}],
+    }
+
+    def http(url: str, token: str, body: Any = None, **_: str) -> dict[str, Any]:
+        calls.append((url, token, body))
+        return [{"value": "jwt"}, {"access_token": "short"}, reply][len(calls) - 1]
+
+    monkeypatch.setattr(agent, "http", http)
+    env = {
+        "ANTHROPIC_FEDERATION_RULE_ID": "r",
+        "ANTHROPIC_ORGANIZATION_ID": "o",
+        "ANTHROPIC_SERVICE_ACCOUNT_ID": "s",
+        "ANTHROPIC_WORKSPACE_ID": "w",
+        "CLAUDE_MODEL": "m",
+    }
+    with pytest.raises(agent.Unavailable, match="not set up"):
+        agent.ask_claude(env, "p", "d", {})
+    env |= {
+        "ACTIONS_ID_TOKEN_REQUEST_URL": "https://gh.example/t?v=1",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "gh",
+    }
+    assert agent.ask_claude(env, "p", "d", {})[0] == "{}"
+    assert calls[0][:2] == (
+        "https://gh.example/t?v=1&audience=https%3A%2F%2Fapi.anthropic.com",
+        "gh",
+    )
+    assert calls[1][2]["assertion"] == "jwt" and calls[2][1] == "short"
+    assert "tools" not in calls[2][2]
+    reply["stop_reason"] = "max_tokens"
+    calls.clear()
+    with pytest.raises(agent.Unavailable, match="max_tokens"):
+        agent.ask_claude(env, "p", "d", {})
+
+
+# ---------------------------------------------------------------- who and what
+
+
+@pytest.mark.parametrize(
+    ("changes", "env", "why"),
+    [
+        ({"head__repo__visibility": "private"}, {}, "public"),
+        ({"base__repo__visibility": "internal"}, {}, "public"),
+        ({"head__repo": None}, {}, "public"),
+        ({"head__repo__full_name": "stranger/dotfiles-v2"}, {}, "fork"),
+        ({"draft": True}, {}, "draft"),
+        ({}, {"ACTOR": "stranger"}, "404"),
+        ({}, {"ACTOR": "other[bot]"}, "not trusted"),
+        ({"user__login": "other[bot]"}, {}, "not trusted"),
+        ({}, {"PR_NUMBER": ""}, "number"),
+    ],
+)
+def test_not_reviewed(
+    run: Any, monkeypatch: pytest.MonkeyPatch, changes: Any, env: Any, why: str
+) -> None:
+    asked = provide(monkeypatch, Claude={"findings": []})
+    out, summary, _ = run("review", pr_answers(**changes), **env)
+    assert out == {} and asked == [] and why in summary
+
+
+def test_write_access_is_not_enough(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = provide(monkeypatch, Claude={"findings": []})
+    run(
+        "review",
+        {**pr_answers(), "collaborators/dev/permission": {"permission": "write"}},
+    )
+    assert asked == []
+
+
+def test_limit_keeps_risky_files() -> None:
+    files = [
+        {"filename": "a.py", "patch": PATCH},
+        {"filename": "hk.pkl", "patch": PATCH},
+    ]
+    patches, lines, left_out = agent.pick_patches(files, limit=40)
+    assert [p["file"] for p in patches] == ["hk.pkl"] and lines == {"hk.pkl": {2}}
+    assert patches[0]["patch"].split("\n")[2] == "L2: +b"
+    assert len(left_out) == 1 and "`a.py` (over the limit" in left_out[0]
+
+
+def test_only_real_findings_and_safe_text() -> None:
+    raw = [
+        FINDING,
+        {**FINDING, "line": 3},
+        {**FINDING, "trigger": "x"},
+        {**FINDING, "file": "c.py"},
+        "x",
+    ]
+    body = agent.render_review(
+        HEAD, [("Claude", {"findings": raw})], [], {"a.py": {2}}, []
+    )
+    assert body.count("- **F") == 1 and "`a.py:2`" in body
+    assert "@owner" not in body and "<!-- x" not in body
+    assert "[secret]" in agent.plain(f"leaks {FAKE_KEY}")
+
+
+def test_comment_passes_pr_finish_and_is_updated_in_place(run: Any) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "pr_finish", agent.ROOT / "tasks/py/pr_finish.py"
+    )
+    assert spec and spec.loader
+    pr_finish: Any = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pr_finish)
+    body = agent.render_review(
+        HEAD, [("Claude", {"findings": [FINDING]})], [], {"a.py": {2}}, []
+    )
+    ours = {
+        "id": 5,
+        "user": {"login": "github-actions[bot]", "type": "Bot"},
+        "body": body,
+    }
+    assert pr_finish.pending_bot_comments([ours], []) == []
+
+    other = {"id": 4, "user": {"login": "stranger"}, "body": body}
+    review = json.dumps({"pr": 7, "head": HEAD, "body": "new"})
+    answers = {
+        "pulls/7": make_pr(),
+        "issues/7/comments": [other, ours],
+        "issues/comments/5": {},
+    }
+    _, _, hub = run("comment", answers, REVIEW=review)
+    assert [(a[1], a[2].split("/")[-1], d) for a, d in hub.sent] == [
+        ("PATCH", "5", {"body": "new"})
+    ]
+    _, summary, hub = run(
+        "comment", {**answers, "pulls/7": make_pr(head__sha="c" * 40)}, REVIEW=review
+    )
+    assert hub.sent == [] and "newer commit" in summary
+
+
+# ---------------------------------------------------------------- fix
+
+TARGET = f"{LIB}tool.py"
+EDIT = {"path": TARGET, "old": "y = 2", "new": "y = 3"}
+
+
+def fix_answers(text: str = "x = 1\ny = 2\n", **changes: Any) -> dict[str, Any]:
+    jobs = {"jobs": [{"id": 3, "name": "Lint and gates", "conclusion": "failure"}]}
+    return {
+        **pr_answers(TARGET, **changes),
+        "contents/" + TARGET: {"content": base64.b64encode(text.encode()).decode()},
+        "runs/9/jobs": jobs,
+        "jobs/3/logs": f"\x1b[31mboom\x1b[0m {FAKE_KEY}",
+        "graphql": {"data": {"createCommitOnBranch": {"commit": {"oid": "d" * 40}}}},
+    }
+
+
+def test_fix_from_failed_check_to_commit(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provide(monkeypatch, Claude={"summary": "fix y [skip ci] @dev", "edits": [EDIT]})
+    out, _, _ = run("propose", fix_answers(), RUN_ID="9", RUN_SHA=HEAD)
+    assert out["fix"]["edits"] == [EDIT] and out["fix"]["head"] == HEAD
+    _, summary, hub = run("publish", fix_answers(), FIX=json.dumps(out["fix"]))
+    change = hub.sent[0][1]["variables"]["i"]
+    assert (
+        change["expectedHeadOid"] == HEAD and change["branch"]["branchName"] == "wt/x"
+    )
+    assert change["message"]["headline"] == "fix(ai): fix y skip ci dev"
+    assert (
+        base64.b64decode(change["fileChanges"]["additions"][0]["contents"])
+        == b"x = 1\ny = 3\n"
+    )
+    assert "dddddddddd" in summary
+
+
+@pytest.mark.parametrize(
+    ("changes", "env", "why"),
+    [
+        ({"auto_merge": {"method": "squash"}}, {}, "auto-merge"),
+        ({"head__ref": "mise/upgrade-apt"}, {}, "update branches"),
+        ({"head__ref": "main"}, {}, "base branch"),
+        ({}, {"RUN_SHA": "c" * 40}, "older commit"),
+        ({}, {"REQUIRED_CHECKS": "Other"}, "no check"),
+        ({}, {"FIX_PREFIXES": "app/"}, "no file"),
+        ({}, {"RUN_ID": "", "COMMENT_BODY": "/ai-fixup"}, "the command is"),
+        ({}, {"RUN_ID": "", "COMMENT_BODY": "/ai-fix F1"}, "no such finding"),
+    ],
+)
+def test_no_fix(
+    run: Any, monkeypatch: pytest.MonkeyPatch, changes: Any, env: Any, why: str
+) -> None:
+    asked = provide(monkeypatch, Claude={"summary": "", "edits": [EDIT]})
+    answers = {**fix_answers(**changes), "issues/7/comments": []}
+    out, summary, _ = run("propose", answers, **{"RUN_ID": "9", "RUN_SHA": HEAD, **env})
+    assert out == {} and asked == [] and why in summary
+
+
+def test_two_fixer_commits_are_the_end(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = provide(monkeypatch, Claude={"summary": "", "edits": [EDIT]})
+    commits = [{"author": {"login": agent.FIX_BOT}}] * 2
+    run(
+        "propose",
+        {**fix_answers(), "pulls/7/commits": commits},
+        RUN_ID="9",
+        RUN_SHA=HEAD,
+    )
+    assert asked == []
+
+
+def test_fix_one_finding_of_this_commit(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    two = {"findings": [FINDING, {**FINDING, "title": "Second thing"}]}
+    body = agent.render_review(HEAD, [("Claude", two)], [], {"a.py": {2}}, [])
+    seen: list[str] = []
+
+    def call(_env: Any, _prompt: str, data: str, _schema: Any) -> tuple[str, int, int]:
+        seen.append(json.loads(data)["report"])
+        return json.dumps({"summary": "s", "edits": [EDIT]}), 1, 1
+
+    monkeypatch.setattr(agent, "PROVIDERS", [("Claude", call)])
+    thread = [{"id": 1, "user": {"login": agent.REVIEW_BOT}, "body": body}]
+    out, _, _ = run(
+        "propose",
+        {**fix_answers(), "issues/7/comments": thread},
+        COMMENT_BODY="/ai-fix f2",
+    )
+    assert out["fix"] and "Second thing" in seen[0] and "Crash" not in seen[0]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {**EDIT, "path": "tasks/py/pr_finish.py"},
+        {**EDIT, "path": f"{LIB}../../x.py"},
+        {**EDIT, "path": f"{LIB}hook_guard.py"},
+        {**EDIT, "path": f"{LIB}data.json"},
+        {**EDIT, "old": "="},
+        {**EDIT, "old": ""},
+        {**EDIT, "new": FAKE_KEY},
+        {"path": TARGET},
+    ],
+)
+def test_refused_edits(edit: dict[str, str]) -> None:
+    with pytest.raises(agent.Skip):
+        agent.apply_edits([edit], lambda _: "x = 1\ny = 2\n", [LIB])
+
+
+def test_apply_writes_plain_files_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    called = False
-
-    def boom(*a: Any, **kw: Any) -> Any:
-        nonlocal called
-        called = True
-        return (
-            200,
-            {
-                "status": "completed",
-                "usage": {},
-                "output": [
-                    {"content": [{"type": "output_text", "text": '{"findings":[]}'}]}
-                ],
-            },
-        )
-
-    monkeypatch.setattr(agent, "_req", boom)
-    # Huge input with tiny per_run skips BEFORE invoking _req.
-    p0, c0, m0 = agent._billed_call(
-        "k",
-        "gpt-6.2-sol",
-        0.01,
-        tmp_path,
-        "i",
-        "x" * 20_000,
-        "r",
-        agent.REVIEW_SCHEMA,
-        512,
-    )
-    assert not called and p0 is None and c0 == 0.0 and m0 and "per-run cap" in m0
-    # HTTP 200 with empty usage retains per_run fallback cost.
-    p1, c1, m1 = agent._billed_call(
-        "k", "gpt-6.2-sol", 0.5, tmp_path, "i", "p", "r", agent.REVIEW_SCHEMA, 512
-    )
-    assert called and p1 == {"findings": []} and c1 == pytest.approx(0.5) and m1 is None
-
-
-@pytest.mark.parametrize(
-    ("path", "allowed"),
-    [
-        ("tasks/py/foo.py", True),
-        ("tests/test_x.py", True),
-        ("unix/home/.config/mise/assets/claude/settings-common.json", False),
-        ("mise/conf.d/doctor-repo.toml", False),
-        ("tasks/pr/ship", False),
-        ("AGENTS.md", False),
-        (".GitHub/workflows/ci.yml", False),
-        ("tasks/py/secret_helper.py", False),
-    ],
-)
-def test_allowlist_fix_paths_pem_and_summary(
-    path: str, allowed: bool, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    assert agent.is_allowed_fix_path(path, ALLOW) is allowed
-    assert not agent.is_allowed_fix_path("tasks/py/foo.py", ())
-    assert not agent.is_protected_path("AGENTS.md", for_fix=False)
-    assert agent.is_protected_path("AGENTS.md", for_fix=True)
-    # parse_fix_prefixes must never mangle traversal, absolute, or .github prefixes.
-    assert agent.parse_fix_prefixes("../tests/|/tasks/py/|.github/workflows/") == ()
-    assert agent.parse_fix_prefixes("./tests/|tasks/py") == ("tests/", "tasks/py/")
-    pem = (
-        "-----BEGIN "
-        + "PRIVATE KEY-----\nMIIE_FAKE_BODY\n-----END "
-        + "PRIVATE KEY-----"
-    )
-    assert agent.PEM_KEY_RE.search(pem)
-    assert "MIIE_FAKE_BODY" not in agent.SECRET_RE.sub("[REDACTED]", pem)
-    res = agent.sanitize_summary(
-        "fix bug\n[skip  ci] [skip\u00a0ci] [skip[skip ci]ci] ping @@someone\nTrailer: x"
-    )
-    assert res == "fix bug ping user Trailer: x"
-    res2 = agent.sanitize_summary("fix [sk[skip ci]ip ci] @@org/team")
-    assert "[skip ci]" not in res2.lower() and "@" not in res2
-    tok = "sk-" + "proj-" + "AbCdEf1234567890"
-    with pytest.raises(ValueError, match="secret"):
-        agent.sanitize_summary(f"leak {tok}")
-    # Repo token formats (Tailscale, Doppler, Bearer) must all be caught by SECRET_RE.
-    for fake in (
-        "tskey-" + "auth-kAbCd1234",
-        "dp.st." + "prd.AbCdEf1234",
-        "Bearer " + "AbCdEf0123456789_xyz987",
-    ):
-        assert agent.SECRET_RE.search(fake), f"missed {fake[:8]}"
-    # _zip_usd fails closed on non-dict JSON or missing/null month, returns 0.0 only on other valid month.
-    for raw, exp in (
-        ("[]", 0.5),
-        ('{"usd": 0.1}', 0.5),
-        ('{"month": null, "usd": 0.1}', 0.5),
-        ('{"month": "2026-11", "usd": 0.1}', 0.0),
-    ):
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr("spend.json", raw)
-        raw_zip = buf.getvalue()
-        monkeypatch.setattr(agent, "gh", lambda *a, _b=raw_zip, **kw: (200, _b))
-        assert agent._zip_usd("o/r", 1, "t", "2026-12", 0.5) == pytest.approx(exp)
-
-
-def test_annotate_filter_skipped_and_extract_finding() -> None:
-    patch = "@@ -1,3 +1,4 @@\n a\n-old\n\\ No newline at end of file\n+++count;\n+c\n"
-    ann, lines = agent.annotate_patch(patch)
-    assert lines == {2, 3} and "L2: +++count;" in ann and "L3: +c" in ann
-    raw = [
-        {
-            "id": "1",
-            "severity": "high",
-            "file": "./a.py",
-            "line": 2,
-            "title": "Crash",
-            "trigger": "empty input list",
-            "consequence": "raises IndexError",
-            "fix_hint": "guard empty",
-        },
-        {
-            "id": "2",
-            "severity": "high",
-            "file": "a.py",
-            "line": 99,
-            "title": "Off",
-            "trigger": "always happens",
-            "consequence": "not on diff",
-            "fix_hint": "",
-        },
-    ]
-    kept, dropped = agent.filter_findings(raw, {"a.py": lines})
-    assert (
-        [f["id"] for f in kept] == ["F1"] and kept[0]["file"] == "a.py" and dropped == 1
-    )
-    body = agent.format_review(
-        "a" * 40,
-        kept,
-        0.0123,
-        "gpt-6.2-sol",
-        skipped=[(".github/ci.yml", "protected path")],
-        dropped=dropped,
-    )
-    assert "Skipped files (1):" in body and "Filtered out 1 model finding" in body
-    f1 = agent.extract_finding_block(body, "F1")
-    assert "**F1 [high]" in f1 and "Skipped files" not in f1
-    assert agent.extract_finding_block(body, "F9") == ""
-    partial_clean = agent.format_review(
-        "a" * 40, [], 0.01, "gpt-6.2-sol", skipped=[("x.bin", "no diff patch")]
-    )
-    assert (
-        "partial review" in partial_clean
-        and "No high/medium findings with" not in partial_clean
-    )
-
-
-def test_patch_hunk_counts_literal_pathspecs_and_load_guard(tmp_path: Path) -> None:
-    sub = tmp_path / "app" / "[id]"
-    sub.mkdir(parents=True)
-    (sub / "page.py").write_text("x = 1\ny = 2", encoding="utf-8")
-    rel = "app/[id]/page.py"
-    patch, digest = agent.build_patch(
-        [{"path": rel, "old": "y = 2", "new": "y = 3"}], {rel: "x = 1\ny = 2"}, ALLOW
-    )
-    assert len(digest) == 64 and agent.NO_NEWLINE in patch
-    assert agent.verify_patch(patch, ALLOW, tmp_path) == [rel]
-    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
-    subprocess.run(
-        ["git", "--literal-pathspecs", "-C", str(tmp_path), "add", "--", rel],
-        check=True,
-    )
-    agent._git(
-        tmp_path,
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@t",
-        "commit",
-        "-q",
-        "-m",
-        "init",
-    )
-    agent._check_index_modes(tmp_path, [rel])
-    pdir = tmp_path / "_patch"
-    pdir.mkdir()
-    (pdir / "fix.patch").write_text(patch, encoding="utf-8")
-    (pdir / "meta.json").write_text(json.dumps({"sha256": digest}), encoding="utf-8")
-    with pytest.raises(ValueError, match="digest"):
-        agent._load_patch(pdir, ALLOW, expected_sha256="")
-    assert agent._load_patch(pdir, ALLOW, expected_sha256=digest)[0]["sha256"] == digest
-    agent._git(tmp_path, "apply", "--index", str(pdir / "fix.patch"))
-    agent._verify_staged_diff(tmp_path, [rel], ALLOW)
-    smuggled = (
-        f"diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
-        "--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -1 +1 @@\n-a\n+b\n"
-    )
-    with pytest.raises(ValueError, match="unexpected line"):
-        agent.verify_patch(smuggled, ALLOW)
-    with pytest.raises(ValueError, match="non-LF"):
-        agent.verify_patch(
-            f"diff --git a/{rel} b/{rel}\r\n--- a/{rel}\n+++ b/{rel}\n@@ -1 +1 @@\n-a\n+b\n",
-            ALLOW,
-        )
-
-
-def test_redirect_gh_all_and_auto_merge_fail_closed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    req = urllib.request.Request(
-        "https://api.github.com/x",
-        headers={"Authorization": "Bearer tok", "X-GitHub-Api-Version": "2022-11-28"},
-    )
-    nxt = agent._SafeRedirect(True).redirect_request(
-        req, None, 302, "Found", {}, "https://blob.example/z"
-    )
-    assert (
-        nxt is not None
-        and not nxt.has_header("Authorization")
-        and not nxt.has_header("X-github-api-version")
-    )
-    with pytest.raises(urllib.error.HTTPError):
-        agent._SafeRedirect(False).redirect_request(
-            req, None, 302, "Found", {}, "https://evil.example/x"
-        )
-    monkeypatch.setattr(
-        agent, "gh", lambda *a, **kw: (200, {"total_count": 1200, "workflow_runs": []})
-    )
-    with pytest.raises(RuntimeError, match="truncated"):
-        agent.gh_all("/x", "t", "workflow_runs")
-    monkeypatch.setattr(
-        agent,
-        "gh",
-        lambda *a, **kw: (200, {"data": {"disablePullRequestAutoMerge": None}}),
-    )
-    assert not agent._disable_auto_merge("o/r", {"node_id": "PR_1"}, "t")
-    monkeypatch.setattr(
-        agent,
-        "gh",
-        lambda *a, **kw: (
-            200,
-            {"data": {"disablePullRequestAutoMerge": {"pullRequest": {"id": "PR_1"}}}},
-        ),
-    )
-    assert agent._disable_auto_merge("o/r", {"node_id": "PR_1"}, "t")
-
-
-def test_attempts_public_upgrade_exclusion_and_actor_eligibility(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    arts = [
-        {"expired": False, "workflow_run": {"id": 1}},
-        {"expired": False, "workflow_run": {"id": 2}},
-        {"expired": False, "workflow_run": {"id": 999}},
-        {"expired": True, "workflow_run": {"id": 1}},
-    ]
-    assert agent.count_attempts(arts, 77, lambda rid: 77 if rid in (1, 2) else 88) == 2
-    assert "Image Build (linux/amd64)" in agent.parse_checks(
-        "Lint and gates|Image Build (linux/amd64)|Compose Config"
-    )
-    cur = _pr(ref="mise/upgrade-apt", private=False)
-    perms = {"dev": "admin", "other_admin": "admin", "writer": "write"}
-    monkeypatch.setattr(
-        agent,
-        "gh",
-        lambda path, tok, *a, **kw: (
-            (200, cur)
-            if "/pulls/" in path
-            else (200, {"permission": perms.get(path.split("/")[-2], "none")})
-        ),
-    )
-    # Fixer excludes mise/upgrade-* branches (so daily apt mirror builds never stall), review allows them.
-    assert (
-        agent.eligible_pr(
-            "ray-manaloto/dotfiles-v2",
-            1,
-            "t",
-            allow_draft=True,
-            bots=set(),
-            actor="dev",
-            for_fix=True,
-        )
-        is None
-    )
-    assert (
-        agent.eligible_pr(
-            "ray-manaloto/dotfiles-v2",
-            1,
-            "t",
-            allow_draft=False,
-            bots=set(),
-            actor="dev",
-            for_fix=False,
-        )
-        is cur
-    )
-    cur = _pr(ref="wt/ok", private=True)
-    assert (
-        agent.eligible_pr(
-            "ray-manaloto/dotfiles-v2",
-            1,
-            "t",
-            allow_draft=False,
-            bots=set(),
-            actor="dev",
-        )
-        is None
-    )
-    cur = _pr(ref="wt/ok", private=False)
-    cur["base"]["repo"]["visibility"] = "internal"
-    assert (
-        agent.eligible_pr(
-            "ray-manaloto/dotfiles-v2",
-            1,
-            "t",
-            allow_draft=False,
-            bots=set(),
-            actor="dev",
-        )
-        is None
-    )
-    cur = _pr(ref="wt/ok", private=False)
-    # Non-owner admin collaborator is rejected on a personal repo; owner passes.
-    assert (
-        agent.eligible_pr(
-            "ray-manaloto/dotfiles-v2",
-            1,
-            "t",
-            allow_draft=False,
-            bots=set(),
-            actor="other_admin",
-        )
-        is None
-    )
-    assert (
-        agent.eligible_pr(
-            "ray-manaloto/dotfiles-v2",
-            1,
-            "t",
-            allow_draft=False,
-            bots=set(),
-            actor="writer",
-        )
-        is None
-    )
-    assert (
-        agent.eligible_pr(
-            "ray-manaloto/dotfiles-v2",
-            1,
-            "t",
-            allow_draft=False,
-            bots=set(),
-            actor="dev",
-        )
-        is cur
-    )
+    file = tmp_path / TARGET
+    file.parent.mkdir(parents=True)
+    file.write_bytes(b"x = 1\r\ny = 2")
+    git = ["git", "-C", str(tmp_path)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "--", TARGET], check=True)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setenv("PR_DIR", str(tmp_path))
+    monkeypatch.setenv("FIX", json.dumps({"edits": [EDIT]}))
+    monkeypatch.setenv("FIX_PREFIXES", LIB)
+    assert agent.main(["apply"]) == 0
+    assert file.read_bytes() == b"x = 1\r\ny = 3"
+    file.write_bytes(b"y = 2")
+    subprocess.run([*git, "update-index", "--chmod=+x", "--", TARGET], check=True)
+    assert agent.main(["apply"]) == 3

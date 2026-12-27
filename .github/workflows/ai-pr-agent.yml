@@ -1,9 +1,9 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
-# Reusable OpenAI Responses API PR reviewer & fixer (D343, amends D10, D259).
-# Public repositories ONLY while OpenAI org API data sharing is enabled (owner decision pending).
-# Free-credit wall (docs/api-credits.md): OPENAI_REVIEW_API_KEY and OPENAI_FIX_API_KEY MUST belong
-# to an OpenAI project with zero purchased credit, auto-reload OFF, and a hard project monthly cap.
-# Key-holding jobs run zero PR code; fix-verify runs PR code with zero secrets; fix-publish uses only the App key.
+# Reusable PR reviewer and fixer on plan credit (D343): Claude first, OpenAI for risky files or as stand-in.
+# Public repositories only: OpenAI may train on what it gets (docs/api-credits.md).
+# Claude needs no stored key: the job trades its GitHub identity for a 10-minute token. Each provider's own monthly
+# spend limit bounds the cost. A job with a model credential never checks out PR code; `verify` runs PR code and has
+# no credential; only `publish` can write to the branch, and it has no model credential.
 name: AI PR Agent (Reusable)
 
 on:
@@ -12,14 +12,13 @@ on:
       mode: {required: true, type: string, description: review or fix}
       pr_number: {required: false, type: string, default: ''}
       finding_id: {required: false, type: string, default: ''}
-      model: {required: false, type: string, default: gpt-6.2-sol}
-      monthly_budget_usd: {required: false, type: string, default: '25.0'}
-      per_run_budget_usd: {required: false, type: string, default: '0.50'}
+      claude_model: {required: false, type: string, default: claude-sonnet-5-6}
+      openai_model: {required: false, type: string, default: gpt-6.2-sol}
       review_environment: {required: false, type: string, default: openai-pr-review}
       fix_environment: {required: false, type: string, default: openai-pr-fix}
       allowed_bots: {required: false, type: string, default: 'ray-manaloto-mise-upgrade[bot],ray-manaloto-agents[bot],ray-manaloto-autofix[bot]'}
-      required_checks: {required: false, type: string, default: '*'}
-      fix_allow_prefixes: {required: false, type: string, default: ''}
+      required_checks: {required: false, type: string, default: '', description: 'Names of the CI jobs the fixer works on, separated by |'}
+      fix_prefixes: {required: false, type: string, default: '', description: 'Folders the fixer may change, each ending in / and separated by |'}
       verify_command: {required: false, type: string, default: ''}
       autofix_app_client_id: {required: false, type: string, default: ''}
     secrets:
@@ -35,160 +34,143 @@ defaults:
 jobs:
   review:
     name: Advisory AI review
-    if: ${{ inputs.mode == 'review' && github.run_attempt == '1' && github.event.repository.private == false && github.event.repository.visibility == 'public' }}
+    if: ${{ inputs.mode == 'review' && github.event.repository.visibility == 'public' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     environment: ${{ inputs.review_environment }}
     permissions:
       contents: read
-      pull-requests: read # read PR metadata and bounded file patches
-      actions: read # validate monthly spend artifacts and active runs
-    outputs: {has_comment: '${{ steps.run.outputs.has_comment }}'}
+      pull-requests: read # the PR and its diff
+      id-token: write # sign in to Anthropic without a stored key
+    outputs: {review: '${{ steps.run.outputs.review }}'}
     steps:
+      - &engine
+        name: Get the engine from the commit of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ray-manaloto/dotfiles-v2
+          ref: ${{ job.workflow_sha }}
+          path: engine
+          persist-credentials: false
+          sparse-checkout: |
+            .github/ai-pr
+            tasks/py
       - id: run
-        env: {ENGINE_SHA: '${{ job.workflow_sha }}', GH_TOKEN: '${{ github.token }}', OPENAI_API_KEY: '${{ secrets.OPENAI_REVIEW_API_KEY }}', PR_NUMBER: '${{ inputs.pr_number || github.event.pull_request.number }}', ACTOR: '${{ github.actor }}', MODEL: '${{ inputs.model }}', MONTHLY_BUDGET_USD: '${{ inputs.monthly_budget_usd }}', PER_RUN_BUDGET_USD: '${{ inputs.per_run_budget_usd }}', ALLOWED_BOTS: '${{ inputs.allowed_bots }}', OUT_DIR: '${{ runner.temp }}/ai-pr-review'}
-        run: |
-          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= checkout -q --detach FETCH_HEAD; }; then
-            printf 'AI review skipped: could not fetch pinned engine.\n' >> "${GITHUB_STEP_SUMMARY}"
-            exit 0
-          fi
-          python3 -I -B _engine/.github/ai-pr/agent.py review
-      - if: ${{ always() && steps.run.outputs.called == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: 'ai-pr-spend-${{ steps.run.outputs.spend_month }}', path: '${{ runner.temp }}/ai-pr-review/spend.json', retention-days: 35, if-no-files-found: error}
-      - if: ${{ steps.run.outputs.has_comment == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: 'ai-pr-review-${{ github.run_id }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/ai-pr-review/review.json', retention-days: 1, if-no-files-found: error}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_REVIEW_API_KEY }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          CLAUDE_MODEL: ${{ inputs.claude_model }}
+          OPENAI_MODEL: ${{ inputs.openai_model }}
+          ALLOWED_BOTS: ${{ inputs.allowed_bots }}
+          ACTOR: ${{ github.actor }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
+        run: python3 -I -B engine/.github/ai-pr/agent.py review
 
   comment:
-    name: Upsert review comment
+    name: Update the review comment
     needs: review
-    if: ${{ needs.review.outputs.has_comment == 'true' && github.run_attempt == '1' }}
+    if: ${{ needs.review.outputs.review != '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
-    permissions:
-      pull-requests: write # update the single sticky review comment in place
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: {name: 'ai-pr-review-${{ github.run_id }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/ai-pr-review'}
-      - env: {ENGINE_SHA: '${{ job.workflow_sha }}', GH_TOKEN: '${{ github.token }}', OUT_DIR: '${{ runner.temp }}/ai-pr-review'}
-        run: |
-          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= checkout -q --detach FETCH_HEAD; }; then
-            printf 'AI review comment skipped: could not fetch pinned engine.\n' >> "${GITHUB_STEP_SUMMARY}"
-            exit 0
-          fi
-          python3 -I -B _engine/.github/ai-pr/agent.py comment
-
-  fix-gate:
-    name: Gate fixer and reserve attempt
-    if: ${{ inputs.mode == 'fix' && github.run_attempt == '1' && github.event.repository.private == false && github.event.repository.visibility == 'public' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    concurrency:
-      group: ai-pr-fix-gate-${{ github.repository }}
-      cancel-in-progress: false
     permissions:
       contents: read
-      pull-requests: read # verify PR eligibility and fetch allowlisted file blobs
-      actions: read # read failed job logs, attempt count, and monthly spend
-    outputs: {proceed: '${{ steps.gate.outputs.proceed }}', head_sha: '${{ steps.gate.outputs.head_sha }}'}
+      pull-requests: write # the one review comment
     steps:
-      - id: gate
-        env: {ENGINE_SHA: '${{ job.workflow_sha }}', GH_TOKEN: '${{ github.token }}', PR_NUMBER: '${{ inputs.pr_number || github.event.issue.number }}', WORKFLOW_RUN_ID: '${{ github.event.workflow_run.id }}', COMMENT_ID: '${{ github.event.comment.id }}', FINDING_ID: '${{ inputs.finding_id }}', MONTHLY_BUDGET_USD: '${{ inputs.monthly_budget_usd }}', PER_RUN_BUDGET_USD: '${{ inputs.per_run_budget_usd }}', ALLOWED_BOTS: '${{ inputs.allowed_bots }}', REQUIRED_CHECKS: '${{ inputs.required_checks }}', FIX_ALLOW_PREFIXES: '${{ inputs.fix_allow_prefixes }}', VERIFY_COMMAND: '${{ inputs.verify_command }}', ACTOR: '${{ github.actor }}', OUT_DIR: '${{ runner.temp }}/ai-pr-gate'}
-        run: |
-          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= checkout -q --detach FETCH_HEAD; }; then
-            printf 'AI fix skipped: could not fetch pinned engine.\n' >> "${GITHUB_STEP_SUMMARY}"
-            exit 0
-          fi
-          python3 -I -B _engine/.github/ai-pr/agent.py fix-gate
-      - if: ${{ steps.gate.outputs.proceed == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: 'ai-pr-fix-attempt-${{ steps.gate.outputs.pr_number }}', path: '${{ runner.temp }}/ai-pr-gate/attempt.json', retention-days: 90, if-no-files-found: error}
-      - if: ${{ steps.gate.outputs.proceed == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: 'ai-pr-fix-context-${{ github.run_id }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/ai-pr-gate/context.json', retention-days: 1, if-no-files-found: error}
+      - *engine
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW: ${{ needs.review.outputs.review }}
+        run: python3 -I -B engine/.github/ai-pr/agent.py comment
 
-  fix-propose:
-    name: Propose fix patch (no PR code)
-    needs: fix-gate
-    if: ${{ needs.fix-gate.outputs.proceed == 'true' && github.run_attempt == '1' }}
+  propose:
+    name: Propose a fix (no PR code)
+    if: >-
+      ${{ inputs.mode == 'fix' && github.event.repository.visibility == 'public' &&
+      inputs.fix_prefixes != '' && inputs.verify_command != '' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     environment: ${{ inputs.fix_environment }}
-    permissions: {}
-    outputs: {has_patch: '${{ steps.run.outputs.has_patch }}'}
+    permissions:
+      contents: read
+      pull-requests: read # the PR, its files and its review comment
+      actions: read # the log of the failed job
+      id-token: write # sign in to Anthropic without a stored key
+    outputs: {fix: '${{ steps.run.outputs.fix }}'}
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: {name: 'ai-pr-fix-context-${{ github.run_id }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/ai-pr-ctx'}
+      - *engine
       - id: run
-        env: {ENGINE_SHA: '${{ job.workflow_sha }}', OPENAI_API_KEY: '${{ secrets.OPENAI_FIX_API_KEY }}', MODEL: '${{ inputs.model }}', PER_RUN_BUDGET_USD: '${{ inputs.per_run_budget_usd }}', FIX_ALLOW_PREFIXES: '${{ inputs.fix_allow_prefixes }}', CTX_DIR: '${{ runner.temp }}/ai-pr-ctx', OUT_DIR: '${{ runner.temp }}/ai-pr-patch'}
-        run: |
-          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= checkout -q --detach FETCH_HEAD; }; then
-            printf 'AI fix skipped: could not fetch pinned engine.\n' >> "${GITHUB_STEP_SUMMARY}"
-            exit 0
-          fi
-          python3 -I -B _engine/.github/ai-pr/agent.py fix-propose
-      - if: ${{ always() && steps.run.outputs.called == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: 'ai-pr-spend-${{ steps.run.outputs.spend_month }}', path: '${{ runner.temp }}/ai-pr-patch/spend.json', retention-days: 35, if-no-files-found: error}
-      - if: ${{ steps.run.outputs.has_patch == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: 'ai-pr-fix-patch-${{ github.run_id }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/ai-pr-patch', retention-days: 7, if-no-files-found: error}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_FIX_API_KEY }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          CLAUDE_MODEL: ${{ inputs.claude_model }}
+          OPENAI_MODEL: ${{ inputs.openai_model }}
+          ALLOWED_BOTS: ${{ inputs.allowed_bots }}
+          ACTOR: ${{ github.actor }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          FINDING_ID: ${{ inputs.finding_id }}
+          REQUIRED_CHECKS: ${{ inputs.required_checks }}
+          FIX_PREFIXES: ${{ inputs.fix_prefixes }}
+        run: python3 -I -B engine/.github/ai-pr/agent.py propose
 
-  fix-verify:
-    name: Verify fix patch (no secrets)
-    needs: [fix-gate, fix-propose]
-    if: ${{ needs.fix-propose.outputs.has_patch == 'true' && github.run_attempt == '1' }}
+  verify:
+    name: Test the fix (no secrets)
+    needs: propose
+    if: ${{ needs.propose.outputs.fix != '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
-    outputs: {verified: '${{ steps.verify.outputs.verified }}', sha256: '${{ steps.verify.outputs.sha256 }}'}
+    # The outcome of the step, not an output: PR code runs in it and could write an output itself.
+    outputs: {result: '${{ steps.test.outcome }}'}
     steps:
+      - *engine
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {ref: '${{ needs.fix-gate.outputs.head_sha }}', path: pr, submodules: false, persist-credentials: false}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: {name: 'ai-pr-fix-patch-${{ github.run_id }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/ai-pr-patch'}
-      - id: verify
-        env: {ENGINE_SHA: '${{ job.workflow_sha }}', PR_DIR: '${{ github.workspace }}/pr', PATCH_DIR: '${{ runner.temp }}/ai-pr-patch', FIX_ALLOW_PREFIXES: '${{ inputs.fix_allow_prefixes }}', VERIFY_COMMAND: '${{ inputs.verify_command }}'}
+        with: {ref: '${{ fromJSON(needs.propose.outputs.fix).head }}', path: pr, persist-credentials: false}
+      - id: test
+        continue-on-error: true # a fix that fails its test is dropped, not reported as a red check
+        env:
+          PR_DIR: ${{ github.workspace }}/pr
+          FIX: ${{ needs.propose.outputs.fix }}
+          FIX_PREFIXES: ${{ inputs.fix_prefixes }}
+          VERIFY_COMMAND: ${{ inputs.verify_command }}
         run: |
-          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= checkout -q --detach FETCH_HEAD; }; then
-            printf 'AI fix verify skipped: could not fetch pinned engine.\n' >> "${GITHUB_STEP_SUMMARY}"
-            exit 0
-          fi
-          python3 -I -B _engine/.github/ai-pr/agent.py fix-verify
+          python3 -I -B engine/.github/ai-pr/agent.py apply
+          cd pr
+          timeout 300 bash -eo pipefail -c "${VERIFY_COMMAND}"
 
-  fix-publish:
-    name: Publish fix commit via App
-    needs: fix-verify
-    if: ${{ needs.fix-verify.outputs.verified == 'true' && needs.fix-verify.outputs.sha256 != '' && github.run_attempt == '1' }}
+  publish:
+    name: Commit the fix through the App
+    needs: [propose, verify]
+    if: ${{ needs.verify.outputs.result == 'success' && inputs.autofix_app_client_id != '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     environment: ${{ inputs.fix_environment }}
-    permissions: {}
+    permissions:
+      contents: read
     steps:
-      - id: check
-        env: {APP_ID: '${{ inputs.autofix_app_client_id }}', APP_KEY: '${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}'}
-        run: |
-          if [[ -n "${APP_ID}" && -n "${APP_KEY}" ]]; then
-            echo has_app=true >> "${GITHUB_OUTPUT}"
-          else
-            echo has_app=false >> "${GITHUB_OUTPUT}"
-            printf 'AI fix publish skipped: autofix App credentials not configured.\n' >> "${GITHUB_STEP_SUMMARY}"
-          fi
+      - *engine
       - id: app
-        if: ${{ steps.check.outputs.has_app == 'true' }}
-        continue-on-error: true
+        continue-on-error: true # without the App's key the fix is dropped quietly
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with: {client-id: '${{ inputs.autofix_app_client_id }}', private-key: '${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}', permission-contents: write, permission-pull-requests: write}
-      - if: ${{ steps.check.outputs.has_app == 'true' && steps.app.outcome == 'success' && steps.app.outputs.token != '' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: {name: 'ai-pr-fix-patch-${{ github.run_id }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/ai-pr-patch'}
-      - if: ${{ steps.check.outputs.has_app == 'true' && steps.app.outcome == 'success' && steps.app.outputs.token != '' }}
-        env: {ENGINE_SHA: '${{ job.workflow_sha }}', APP_TOKEN: '${{ steps.app.outputs.token }}', PATCH_DIR: '${{ runner.temp }}/ai-pr-patch', FIX_ALLOW_PREFIXES: '${{ inputs.fix_allow_prefixes }}', VERIFIED_SHA256: '${{ needs.fix-verify.outputs.sha256 }}'}
-        run: |
-          if [[ ! "${ENGINE_SHA}" =~ ^[0-9a-f]{40}$ ]] || ! { git init -q _engine && git -C _engine sparse-checkout set .github/ai-pr && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= fetch -q --depth=1 --filter=blob:none -- https://github.com/ray-manaloto/dotfiles-v2.git "${ENGINE_SHA}" && git -C _engine -c core.hooksPath=/dev/null -c core.symlinks=false -c credential.helper= checkout -q --detach FETCH_HEAD; }; then
-            printf 'AI fix publish skipped: could not fetch pinned engine.\n' >> "${GITHUB_STEP_SUMMARY}"
-            exit 0
-          fi
-          python3 -I -B _engine/.github/ai-pr/agent.py fix-publish
+        with:
+          client-id: ${{ inputs.autofix_app_client_id }}
+          private-key: ${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
+      - if: ${{ steps.app.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          FIX: ${{ needs.propose.outputs.fix }}
+          FIX_PREFIXES: ${{ inputs.fix_prefixes }}
+        run: python3 -I -B engine/.github/ai-pr/agent.py publish

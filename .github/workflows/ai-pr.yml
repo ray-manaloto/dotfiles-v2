@@ -1,7 +1,5 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
-# Caller workflow for the reusable OpenAI Responses API PR reviewer & fixer (D343).
-# Public repositories ONLY while OpenAI org API data sharing is enabled (owner decision pending).
-# Free-credit wall: keys in openai-pr-review / openai-pr-fix MUST be in a zero-purchased-credit OpenAI project (auto-reload OFF).
+# Starts the reusable PR reviewer and fixer (ai-pr-agent.yml, D343). Advice only: it never blocks a merge.
 name: AI PR Review & Fix
 
 on:
@@ -9,7 +7,7 @@ on:
     types: [opened, ready_for_review, synchronize]
     branches: [main]
     paths: ['**', '!docs/**', '!**/*.md', '**/AGENTS.md', '**/SKILL.md', '**/CLAUDE.md', '**/REVIEW.md']
-  workflow_run: # zizmor: ignore[dangerous-triggers] Fixer gates on API state; only secret-free fix-verify runs PR code.
+  workflow_run: # zizmor: ignore[dangerous-triggers] Only the job without secrets runs PR code.
     workflows: [CI]
     types: [completed]
   issue_comment: {types: [created]}
@@ -21,62 +19,59 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: >-
-    ai-pr-${{ github.event_name }}-${{ inputs.mode || github.event_name }}-${{
-    (github.event_name == 'issue_comment' && !((github.event.comment.body == '/ai-fix' ||
-    startsWith(github.event.comment.body, '/ai-fix ')) &&
-    (github.event.comment.author_association == 'OWNER' ||
-    github.event.comment.user.login == 'ray-manaloto-agents[bot]' ||
-    github.event.comment.user.login == 'ray-manaloto-mise-upgrade[bot]')))
-    && github.run_id || github.event.pull_request.number || github.event.issue.number ||
-    github.event.workflow_run.head_branch || inputs.pr_number }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
-
+# Both callers grant what any job of the reusable workflow asks for: GitHub compares the two before it looks at a
+# job's `if`. Each job there takes only its own part.
 jobs:
   review:
     name: AI PR Review
+    # Update PRs are reviewed once, when they open: their bot rebuilds the branch many times a day.
     if: >-
-      ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && (
-      (github.event_name == 'pull_request_target' && !github.event.pull_request.draft &&
+      ${{ (github.event_name == 'pull_request_target' && !github.event.pull_request.draft &&
+      !(github.event.action == 'synchronize' && startsWith(github.event.pull_request.head.ref, 'mise/upgrade-')) &&
       github.event.pull_request.head.repo.full_name == github.repository) ||
-      (github.event_name == 'workflow_dispatch' && inputs.mode == 'review')) }}
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'review') }}
+    concurrency: # a new push replaces the review of the old one
+      group: ai-pr-review-${{ github.event.pull_request.number || inputs.pr_number }}
+      cancel-in-progress: true
     permissions:
       contents: read
-      pull-requests: write # upsert sticky advisory review comment
-      actions: read # validate monthly spend artifacts and active runs
+      actions: read # the log of the failed job
+      pull-requests: write # the one review comment
+      id-token: write # sign in to Anthropic without a stored key
     uses: $/.github/workflows/ai-pr-agent.yml
     with: {mode: review, pr_number: '${{ inputs.pr_number }}'}
     secrets: {OPENAI_REVIEW_API_KEY: '${{ secrets.OPENAI_REVIEW_API_KEY }}'}
 
   fix:
     name: AI PR Fixer
+    # The engine checks that a commenter is an admin or one of our Apps. The list here only keeps strangers from
+    # starting a runner: GitHub reports the owner of this organization repository as CONTRIBUTOR, not OWNER.
     if: >-
-      ${{ github.event.repository.private == false && github.event.repository.visibility == 'public' && (
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' &&
+      ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.head_branch != github.event.repository.default_branch &&
       !startsWith(github.event.workflow_run.head_branch, 'mise/upgrade-')) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
-      github.event.issue.state == 'open' &&
-      (github.event.comment.body == '/ai-fix' || startsWith(github.event.comment.body, '/ai-fix ')) &&
-      (github.event.comment.author_association == 'OWNER' ||
-      github.event.comment.user.login == 'ray-manaloto-agents[bot]' ||
-      github.event.comment.user.login == 'ray-manaloto-mise-upgrade[bot]')) ||
-      (github.event_name == 'workflow_dispatch' && inputs.mode == 'fix')) }}
+      github.event.issue.state == 'open' && startsWith(github.event.comment.body, '/ai-fix') &&
+      (contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]'), github.event.comment.author_association) ||
+      github.event.comment.user.login == 'ray-manaloto-agents[bot]')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'fix') }}
+    concurrency:
+      group: ai-pr-fix-${{ github.event.workflow_run.head_branch || github.event.issue.number || inputs.pr_number }}
+      cancel-in-progress: false
     permissions:
       contents: read
-      pull-requests: write # reusable workflow union (fix jobs restrict to read or none)
-      actions: read # read failed job logs, attempts, and monthly spend
+      actions: read # the log of the failed job
+      pull-requests: write # the one review comment
+      id-token: write # sign in to Anthropic without a stored key
     uses: $/.github/workflows/ai-pr-agent.yml
     with:
       mode: fix
       pr_number: ${{ inputs.pr_number }}
       finding_id: ${{ inputs.finding_id }}
-      # Narrowed to Lint and gates + unix/home/.config/mise/lib/ so the fixer cannot edit verifier scripts in tasks/py/ or weaken tests/.
       required_checks: Lint and gates
-      fix_allow_prefixes: unix/home/.config/mise/lib/
+      # Neither the checks in tasks/py/ nor tests/, so the fixer cannot weaken what judges its fix.
+      fix_prefixes: unix/home/.config/mise/lib/
       verify_command: python3 -I -B tasks/py/pep758_guard.py && python3 -I -B tasks/py/isolated_import_lint.py && find unix/home/.config/mise/lib -name '*.py' -exec python3 -I -B tasks/py/schema_first_ast.py {} + && python3 -I -B -m compileall -q unix/home/.config/mise/lib
       autofix_app_client_id: ${{ vars.AUTOFIX_APP_CLIENT_ID }}
     secrets: {OPENAI_FIX_API_KEY: '${{ secrets.OPENAI_FIX_API_KEY }}', AUTOFIX_APP_PRIVATE_KEY: '${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}'}
