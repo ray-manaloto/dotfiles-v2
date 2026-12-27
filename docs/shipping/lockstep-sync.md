@@ -202,8 +202,9 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   5 minutes, `unix/home/.config/pitchfork/config.toml`, Mac host) runs `mise run sync:watch`: one `git ls-remote origin main`;
   when `main` moved it appends a `dev.dotfiles-v2.main.changed` event (CloudEvents JSON: `data.sha`, `data.previous_sha`) and,
   unless that sha is already covered, calls `sync:all --trigger` (coalesced, CI-gated). The watcher ignores older
-  `last-success.json` entries marked `explicit_targets` because those runs skipped project discovery. The
-  `sync-watch-fallback` cron (every 2 hours) also retriggers when the last success still does not cover `main`, which retries a failed
+  `last-success.json` entries marked `explicit_targets` because those runs skipped project discovery. If the watcher
+  already saw a successful commit before receipts recorded `ci_gate`, the event tick stays idle. The
+  `sync-watch-fallback` cron (every 2 hours) checks CI coverage even for that commit and retries a failed
   run. Latency for any merge to `main`, landed or not: the sync starts within 5 minutes, then waits for that sha's main CI;
   a failed run is retried within 2 hours (event mode never retriggers a sha it already triggered). `mise run sync:now` is the on-demand one-liner (`sync:watch --force`). `gh event listen` only streams pull-request
   resources, so it cannot see a push to `main`; a GitHub webhook needs a public ingress and a secret (owner step, not done).

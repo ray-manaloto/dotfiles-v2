@@ -149,10 +149,12 @@ def check(
         state = read_json(state_path)
         seen = str(state.get("seen_sha", ""))
         triggered = str(state.get("triggered_sha", ""))
-        good = covered_sha(
-            read_json(lockstep_dir() / "last-success.json"),
-            require_ci=os.environ.get("DOTFILES_LOCKSTEP_REQUIRE_CI") != "0",
-        )
+        saved = read_json(lockstep_dir() / "last-success.json")
+        # A seen legacy success keeps the event tick idle for landing. The fallback
+        # still requests CI proof, as does a newly observed SHA.
+        legacy_idle = mode == "event" and sha == seen and "ci_gate" not in saved
+        require_ci = os.environ.get("DOTFILES_LOCKSTEP_REQUIRE_CI") != "0"
+        good = covered_sha(saved, require_ci=require_ci and not legacy_idle)
         emit_event, trigger = decide(sha, seen, triggered, good, mode)
         sys.stdout.write(
             f"sync:watch: {ref}={sha[:12]} seen={seen[:12] or 'none'} synced={good[:12] or 'none'} "

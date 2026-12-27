@@ -77,6 +77,24 @@ def test_fallback_requires_matching_ci_proof(tmp_path, monkeypatch, capsys, gate
         assert f"trigger={require_ci == '1'}" in capsys.readouterr().out
 
 
+def test_seen_legacy_success_stays_idle_until_fallback(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_REQUIRE_CI", "1")
+    monkeypatch.setattr(sync_watch, "remote_sha", lambda *_: A)
+    saved = sync_watch.lockstep_dir() / "last-success.json"
+    saved.parent.mkdir(parents=True)
+    saved.write_text(json.dumps({"sha": A}))
+    state = event_source.events_dir() / "sync-watch.json"
+    state.write_text(json.dumps({"seen_sha": A}))
+    for mode, trigger in (("event", False), ("fallback", True)):
+        assert sync_watch.check(tmp_path, "main", mode, dry_run=True) == 0
+        assert f"event=False trigger={trigger}" in capsys.readouterr().out
+    for extra in ({"explicit_targets": True}, {"ci_gate": "bypassed"}):
+        saved.write_text(json.dumps({"sha": A, **extra}))
+        assert sync_watch.check(tmp_path, "main", "event", dry_run=True) == 0
+        assert "event=False trigger=True" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("mode", ["event", "fallback"])
 def test_watch_ignores_historical_explicit_success(tmp_path, monkeypatch, capsys, mode):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
