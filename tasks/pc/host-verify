@@ -22,12 +22,18 @@ if ! status="$(mise -C "$HOME" dot status --json </dev/null 2>/dev/null)"; then
 fi
 bad="$(printf '%s' "${status}" | python3 -I -B -c '
 import json, sys
-d = json.load(sys.stdin)
-for e in [e for k in ("files", "edits") for e in d.get(k) or []]:
+from itertools import chain
+data = json.load(sys.stdin)
+groups = [data.get(k, []) for k in ("files", "edits")] if isinstance(data, dict) else []
+if not any(groups) or not all(isinstance(g, list) for g in groups):
+    sys.exit(1)
+for e in chain.from_iterable(groups):
+    if not isinstance(e, dict) or not isinstance(e.get("state"), str) or not e["state"].strip():
+        sys.exit(1)
     if e.get("state") in ("missing", "differs", "source_missing"):
         print("%s=%s" % (e.get("target"), e.get("state")))
 ')" || {
-	echo 'host-verify: cannot parse `mise dot status --json`' >&2
+	echo 'host-verify: missing or invalid dotfile inventory, inspect `mise -C ~ dot status --json`' >&2
 	exit 1
 }
 if [[ -n ${bad} ]]; then

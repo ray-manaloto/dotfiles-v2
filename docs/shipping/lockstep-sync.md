@@ -7,9 +7,13 @@ The lead host is the only owner (#940): inside a guest (`container=docker` or th
 checks use) `trigger` prints one line saying so and marks nothing, starts no runner and prints no sync warnings, `sync:all`
 and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not applicable.
 
+Both the strict Mac check and `pc` host verification require a successful `mise -C ~ dot status --json` with at least
+one managed entry across `files` and `edits`. Each collection present must be a list of entries with a state.
+If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is loaded on the target.
+
 - **What it runs:** per target, concurrently with a buffered log each: `mac` runs `host:trust`, `reviewer_plugins.py sync`, then
   `land-dotfiles --apply --strict` (applies declared dotfiles from the main checkout and fails while any is missing or drifted, or
-  when the check cannot run), then `bootstrap:skills` (drops the skill links of a removed tool); `pc` is `pc:sync` (bootstrap, then `tasks/pc/host-verify`: fails while any declared dotfile is missing, differs or has no source, or a locked global tool is not installed; `env:doctor --target pc-host` runs the same check); `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
+  when the check cannot run), then `claude-mirrors` and `bootstrap:skills` (drops the skill links of a removed tool); `pc` is `pc:sync` (bootstrap, then `tasks/pc/host-verify`: fails while any declared dotfile is missing, differs or has no source, or a locked global tool is not installed; `env:doctor --target pc-host` runs the same check); `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
   `vm:sync --ref main`; each runs `env:doctor --target <t>`. The VM and shared containers run
   `mise doctor project` inside that probe. Both hosts also run it as a separate required step in their managed checkout.
   The Mac first runs `host:prune --staging-only --apply` so newly unreferenced staging directories need not wait
@@ -50,6 +54,12 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
     - `mise ls --missing` lists no locked tool.
 
     The target's `status` and `rc` are the rollout verdict. The receipt status, `last-success`, `sync:red` and the leaf's exit code read only rollout.
+
+    On the Mac, `claude-mirrors` runs the main checkout's `claude_mirrors.py apply` immediately after dotfiles.
+    The log and `targets.mac.rollout.claude_mirrors` record its `add` and `remove` lists, relative to `~/.claude`.
+    A shared skill that depends on a proposed removal stops this step before any links change. Personal directories
+    stay in place and appear in the log. On refusal, `sync:all --status` shows `rollout.reason` and the remaining
+    sync steps in `rollout.not_run`. The subsequent tool skill refresh still runs on success and only warns on failure.
 
   - **Health** (shown, never blocks): the Mac staging prune, the host `mise doctor project` steps, `env:doctor` or
     the guest `mise doctor project`, and Mac image housekeeping. It runs only after the rollout passes (`not-run`
