@@ -251,6 +251,27 @@ def test_the_override_passes_a_running_sync_only_for_the_red_run_it_names(tmp_pa
     assert not ok and "--red-sync-reason needs" in line
 
 
+@pytest.mark.parametrize("prior", [None, "ok", "failed"])
+def test_an_active_red_rollout_cannot_supply_the_override_id(tmp_path, prior):
+    state = seed(tmp_path)
+    if prior:
+        last = receipt("finished", prior, 0, **{**BASE_OK, "pc": prior})
+        (state / "last.json").write_text(json.dumps(last))
+    meta = _during_health()
+    live = meta["rollout"]
+    live.update(status="failed", error="shared push job failed")
+    (state / "runner.json").write_text(json.dumps(meta))
+
+    allowed, detail = sr.gate("", "", state, True)
+    assert not allowed and live["run_id"] in detail and "--red-sync-run" not in detail
+    assert not sr.gate(live["run_id"], REASON, state, True)[0]
+    assert sr.gate("finished", REASON, state, True)[0] is (prior == "failed")
+
+    # The runner can still hold the lock for advisory work after publication.
+    (state / "last.json").write_text(json.dumps(live))
+    assert sr.gate(live["run_id"], REASON, state, True)[0]
+
+
 def test_the_override_does_not_pass_a_running_sync_after_a_green_verdict_or_no_receipt(
     tmp_path,
 ):

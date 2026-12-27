@@ -210,6 +210,8 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   A newer `partial` or `synced-unverified` run blocks even with explicit targets. Run `mise run sync:all` from the up-to-date main checkout.
   The `sync-red` doctor check skips guests and hosts without local sync history. It warns while a runner is live.
   The standalone `sync:red` command exits nonzero until it can prove the rollout.
+  During health, a lead override still has to name the last **finished** red run (D155).
+  A red rollout becomes eligible only when its completed receipt is published.
   After main advances, the post-land doctor can flag stale proof before the next sync starts.
   See [the merge gate](pr-finish.md#pr-finish) for the override and revert path.
 - **Doctor:** the `lockstep-sync` check FAILS when the last all-target sync is more than

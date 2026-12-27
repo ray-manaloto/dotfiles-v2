@@ -99,13 +99,17 @@ def _current_holds() -> str:
     return f"held: {', '.join(sorted(held)) or 'none'}"
 
 
-def _running(state: Path) -> dict:
+def _running(state: Path, detail: str = "") -> dict:
     meta = lockstep_sync.read_json(state / "runner.json") or {}
     sha = str(meta.get("sha") or "unknown")
+    summary = f"lock-step sync running at {sha[:12]} ({_current_holds()})"
+    if not detail:
+        detail = "Wait for a full rollout verdict (`mise run sync:all --status`), then re-run pr:finish"
     return {
         "kind": "running",
         "sha": sha,
-        "detail": f"lock-step sync running at {sha[:12]} ({_current_holds()}). Wait for a full rollout verdict (`mise run sync:all --status`), then re-run pr:finish",
+        "summary": summary,
+        "detail": f"{summary}. {detail}",
     }
 
 
@@ -181,7 +185,11 @@ def verdict(
             "kind": "not-proven",
             "detail": f"NOT PROVEN: no full sync of main recorded here ({_current_holds()}), {FULL_SYNC}",
         }
-    return _result(row, head)
+    result = _result(row, head)
+    if active and result["kind"] != "pass":
+        # Show the failure, but only a finished receipt can name the red run for a D155 override.
+        return _running(state, result["detail"])
+    return result
 
 
 def _result(row: dict, head: str | None) -> dict:
@@ -267,8 +275,8 @@ def gate(
 ) -> tuple[bool, str]:
     """(allowed, line to print). The lead flag passes only for exactly the current red run and a real reason.
 
-    Until the active rollout has a verdict, only an override naming the last finished red run
-    can pass. A full green rollout at the current tip passes even during health."""
+    A full green rollout at the current tip passes even during health. Otherwise an active
+    sync can only be overridden by naming the last finished red run."""
     v = verdict(state, running)
     if v["kind"] == "pass":
         return True, f"lock-step sync: {v['detail']}"
@@ -281,7 +289,7 @@ def gate(
         )  # the last finished verdict, ignoring the running sync
         if finished["kind"] != "red":
             return False, refusal(v)
-        note = f" ({v['detail'].split('. Wait for a full rollout')[0]})"
+        note = f" ({v['summary']})"
         v = finished
     if v["kind"] == "red" and run:
         if run != v["run_id"]:
