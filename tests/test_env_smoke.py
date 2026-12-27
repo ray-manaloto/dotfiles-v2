@@ -2607,3 +2607,21 @@ def test_resolve_binary_harness_install_dirs_and_model_fallbacks(
     )
     assert out.status == EnvSmokeStatus.OK
     assert out.model == quota.HERMES_FALLBACK_MODEL
+
+
+def test_resolve_state_dir_rules(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    rel = Path("rel/state")
+    assert cli.resolve_env_smoke_state_dir(rel) is rel
+    assert cli.resolve_env_smoke_state_dir() == tmp_path / "dotfiles-v2"
+    assert not (tmp_path / "dotfiles-v2").exists()
+    monkeypatch.setenv("XDG_STATE_HOME", "  ~/data  ")
+    assert cli.resolve_env_smoke_state_dir() == home / "data" / "dotfiles-v2"
+    default = home / ".local" / "state" / "dotfiles-v2"
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    assert cli.resolve_env_smoke_state_dir() == default
+    for blank in ("", "   "):
+        monkeypatch.setenv("XDG_STATE_HOME", blank)
+        assert cli.resolve_env_smoke_state_dir() == default
