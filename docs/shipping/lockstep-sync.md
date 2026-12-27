@@ -99,8 +99,13 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   claim the marker. A later land or watch tick preserves a pending force request from `sync:hold --off` or `sync:now`.
   The runner fetches before checking a repeat. It skips only when the marker's full SHA matches the refreshed
   `origin/main` and `last.json` and `last-success.json` record the same successful run with no held or explicitly
-  selected targets. A forced request, a pending Mac or pc container recreate, or a failed fetch or sync keeps the
-  normal run and CI checks. Newer lands coalesce into one run against the latest `main`. When the checkout has `gate:slot`, only
+  selected targets. When CI is required, both the watcher and the runner also require `ci_gate` to record a
+  successful push or merge queue run for that commit. A manual, bypassed or missing verdict sends the request
+  through the CI gate. When rechecking such a success at the same tip, the runner checks CI once, even with
+  a hold, pending recreate or later skipped or targeted run. Pending, cancelled or unreadable CI releases the
+  merge gate until fallback. Red CI records a skip. Green CI runs the rollout, including any catch-up work.
+  The next verified full success covers repeats even with an export warning. New or forced work and failed
+  fetches keep the normal wait. Newer lands coalesce into one run against the latest `main`. When the checkout has `gate:slot`, only
   the triggered `ctr-mac` target takes a lane, and only for `container:up`. Other targets can finish even
   if admission fails. If a Mac image builds but setup fails, lockstep retains its verified build metadata
   and retries setup with the same immutable image while its inputs still match.
@@ -158,10 +163,11 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
 - **Receipt and state:** `~/.local/state/dotfiles-v2/lockstep/` (`$XDG_STATE_HOME`; the runner, `--status`, the
   `lockstep-sync` doctor check and `sync_red` all resolve it through one function, `state_dir()`). `runner.log` rotates to
   `runner.log.1` past 8 MiB. A `runner.lock` that exists but cannot be probed reports "cannot tell whether a lock-step
-  runner is alive" and fails the doctor check, never "no runner is alive". Files: `last.json`, `last-success.json`
-  (an `ok` run on `main` that covers all five fixed targets, each synced or deliberately held; the receipt's `held`
-  names the held ones and `sync:all --status` prints `held: ctr-mac`), `receipts/<run_id>.json` (schema `schemas/lockstep_receipt.schema.json`)
-  and per-run logs. `pc:sync`, `container:sync` and `vm:sync` take `--sha <40-hex>` and the runner passes the verified sha to
+  runner is alive" and fails the doctor check, never "no runner is alive". The state directory holds `last.json`,
+  `receipts/<run_id>.json` (schema `schemas/lockstep_receipt.schema.json`) and per-run logs. Only an `ok` run on
+  `main` that covers all five fixed targets without `--targets` updates `last-success.json`. Deliberately held targets
+  count toward coverage. The receipt lists them under `held` and `sync:all --status` prints `held: ctr-mac`.
+  `pc:sync`, `container:sync` and `vm:sync` take `--sha <40-hex>` and the runner passes the verified sha to
   each: the leaf checks out exactly that commit (it must be an ancestor of `origin/<ref>`, else the leaf fails closed; a checkout already past it, e.g. after `*:up`, stays put), even
   when `origin` has moved on; without `--sha` they track the branch tip as before. Status `synced-unverified` is the
   defensive path: the main checkout the `mac` target syncs from is not at the verified sha (`synced_sha` names it; receipt
@@ -173,6 +179,7 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   the hold file (`<state>/hold`) that this command writes. `mise run sync:hold --off` clears it.
   `DOTFILES_LOCKSTEP_HOLD=1` affects only a sync process that receives it directly. `dotfiles-sanctioned` drops the variable.
   By default, `--on` holds `pc` and `ctr-pc` (which drives Docker on `pc`). An empty hold file also holds both targets.
+  Holding just `pc` with `--targets pc` also holds `ctr-pc` and every project guest on that host.
   Use `--targets` to select other targets and `--reason` to record why. Other targets still sync. An otherwise successful
   run is `ok`, so `last-success` advances and the age/behind warnings stop. The receipt lists `held` and the runner
   reports `HELD`. A run where every target is held is `partial`.
@@ -200,8 +207,10 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
 - **Auto trigger (event source):** nothing has to land through `pr:land` any more. The `sync-watch` pitchfork cron (every
   5 minutes, `unix/home/.config/pitchfork/config.toml`, Mac host) runs `mise run sync:watch`: one `git ls-remote origin main`;
   when `main` moved it appends a `dev.dotfiles-v2.main.changed` event (CloudEvents JSON: `data.sha`, `data.previous_sha`) and,
-  unless that sha is already the last all-target success, calls `sync:all --trigger` (coalesced, CI-gated). The
-  `sync-watch-fallback` cron (every 2 hours) also retriggers when the last success still differs from `main`, which retries a failed
+  unless that sha is already covered, calls `sync:all --trigger` (coalesced, CI-gated). The watcher ignores older
+  `last-success.json` entries marked `explicit_targets` because those runs skipped project discovery. If the watcher
+  already saw a successful commit before receipts recorded `ci_gate`, the event tick stays idle. The
+  `sync-watch-fallback` cron (every 2 hours) checks CI coverage even for that commit and retries a failed
   run. Latency for any merge to `main`, landed or not: the sync starts within 5 minutes, then waits for that sha's main CI;
   a failed run is retried within 2 hours (event mode never retriggers a sha it already triggered). `mise run sync:now` is the on-demand one-liner (`sync:watch --force`). `gh event listen` only streams pull-request
   resources, so it cannot see a push to `main`; a GitHub webhook needs a public ingress and a secret (owner step, not done).
