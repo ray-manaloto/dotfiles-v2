@@ -74,6 +74,8 @@ def test_render_skips_carved_out_allows_and_lists_inner_wildcard_denies(
         ("cd x && git push $(cat b)", True),
         ("A=1 B=$(x) fnox get K", True),
         ("if sudo doppler run $(x); then", True),
+        ('bash -lc "git push $(cat b)"', True),
+        ("timeout 5 git push $(cat b)", True),
         ("rg -n 'git push' $(git ls-files docs)", False),
         ('git commit -m "explain git push" $(x)', False),
     ):

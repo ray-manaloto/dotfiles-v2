@@ -177,7 +177,8 @@ def at_command_position(regex: str | None) -> str | None:
     if regex is None:
         return None
     start = (
-        r"(?:^|[;&|(`{\n]|\b(?:then|do|else|sudo|env|command|exec|xargs|time|nohup)\b)"
+        r"(?:^|[;&|\x28`{\n]|-[a-z]*c\s+[\x22']|\btimeout\s+\S+"
+        r"|\b(?:then|do|else|sudo|env|command|exec|xargs|time|nohup)\b)"
         r"\s*(?:\w+=\S*\s+)*"
     )
     return regex.replace(r".*\b", ".*" + start, 1)
