@@ -101,16 +101,6 @@ def texts_from_git(repo, ref):
     return commit, texts
 
 
-def texts_from_dir(root):
-    texts = {}
-    for rel in FLOOR_FILES:
-        try:
-            texts[rel] = (Path(root) / rel).read_text(encoding="utf-8")
-        except OSError as exc:
-            raise RuntimeError(f"cannot read {rel} in {root}") from exc
-    return texts
-
-
 def running_version(executable):
     """The version a mise binary reports. A non-zero exit or an unexpected line is an error."""
     try:
