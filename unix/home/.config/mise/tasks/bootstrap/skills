@@ -8,16 +8,16 @@ if [[ ${MISE_CONFIG_DIR:-} == "/tmp/phase1b" ]]; then
 	exit 0
 fi
 
-# A sandboxed install (MISE_DATA_DIR pointing at a scratch data dir) still fires the global
+# A sandboxed install (MISE_DATA_DIR or XDG_DATA_HOME pointing at a scratch dir) still fires the global
 # postinstall hook with the real HOME. Syncing then would repoint or prune ~/.agents/skills into
 # that throwaway data dir, and the links break when it is removed (seen 2026-11-28). Only sync
 # for the data dir that owns ~/.agents/skills: the user default, or /opt/mise in containers.
-xdg_data_home="${XDG_DATA_HOME:-${HOME}/.local/share}"
-default_data_dir="${xdg_data_home%/}/mise"
-data_dir="${MISE_DATA_DIR:-${default_data_dir}}"
+# ~/.agents/skills is under HOME, so its owner is too, whatever XDG_DATA_HOME says (#1657).
+default_data_dir="${HOME}/.local/share/mise"
+data_dir="${MISE_DATA_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/mise}"
 data_dir="${data_dir%/}"
 if [[ ${data_dir} != "${default_data_dir}" && ${data_dir} != /opt/mise ]]; then
-	echo "bootstrap:skills: skipped; MISE_DATA_DIR=${data_dir} is not the data dir that owns ~/.agents/skills" >&2
+	echo "bootstrap:skills: skipped; mise data dir ${data_dir} is not the data dir that owns ~/.agents/skills" >&2
 	exit 0
 fi
 # Likewise for the global config: with XDG_CONFIG_HOME, MISE_CONFIG_DIR, MISE_GLOBAL_CONFIG_FILE or

@@ -5,6 +5,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 TASK = (
     Path(__file__).resolve().parents[1]
     / "unix"
@@ -17,7 +19,8 @@ TASK = (
 )
 
 
-def test_bootstrap_skills_skips_a_sandbox_data_dir(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["MISE_DATA_DIR", "XDG_DATA_HOME"])
+def test_bootstrap_skills_skips_a_sandbox_data_dir(tmp_path: Path, name: str) -> None:
     home = tmp_path / "home"
     skills = home / ".agents" / "skills"
     skills.mkdir(parents=True)
@@ -26,6 +29,10 @@ def test_bootstrap_skills_skips_a_sandbox_data_dir(tmp_path: Path) -> None:
     (skills / "fnox").symlink_to(target)
     (skills / ".mise-skills.json").write_text("{}", encoding="utf-8")
 
+    managed = home / ".config" / "mise"
+    managed.mkdir(parents=True)
+    (managed / "config.toml").write_text("", encoding="utf-8")
+
     # A sandbox under the home folder, not a temp dir, is skipped too.
     sandbox = home / "dev" / "tmp" / "x-mise"
     proc = subprocess.run(
@@ -33,14 +40,14 @@ def test_bootstrap_skills_skips_a_sandbox_data_dir(tmp_path: Path) -> None:
         env={
             "HOME": str(home),
             "PATH": "/usr/bin:/bin",
-            "MISE_DATA_DIR": str(sandbox),
+            name: str(sandbox),
         },
         capture_output=True,
         text=True,
         check=True,
         stdin=subprocess.DEVNULL,
     )
-    assert "skipped" in proc.stderr
+    assert "skipped; mise data dir" in proc.stderr
     assert (skills / "fnox").readlink() == target
     assert (skills / ".mise-skills.json").is_file()
     assert not sandbox.exists()
