@@ -349,11 +349,12 @@ require_workspace_origin() {
 	if [[ -n ${project_workspace_helper:-} ]]; then
 		# One docker exec instead of two (runs while the guest is paused too).
 		# shellcheck disable=SC2016
-		"${pc_docker[@]}" exec -w /workspace "${project_workspace_helper}" /bin/bash -euo pipefail -c '
+		"${project_workspace_git_limit[@]}" "${pc_docker[@]}" exec -w /workspace "${project_workspace_helper}" /bin/bash -euo pipefail -c '
 			top="$(git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false rev-parse --show-toplevel)" &&
 				origin="$(git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false config --local --get-all remote.origin.url)" &&
 				[[ ${top} == /workspace && ${origin} == "$1" ]]
 		' bash "${repo_url}" </dev/null || {
+			case $? in 124 | 137) return 124 ;; esac
 			echo "container:sync: /workspace must be the dotfiles-v2 checkout with its expected local origin" >&2
 			return 1
 		}
@@ -391,12 +392,13 @@ sync_project() {
 	fetch_ref=""
 	fetch_done=false
 	checkout_started=false
+	helper_stop_requested=false
 	project_workspace_helper=""
 	project_workspace_helper_name=""
 	project_workspace_helper_was_dead=false
 	trap finish_project_sync EXIT
-	trap 'exit 130' INT
-	trap 'exit 143' TERM
+	trap 'cancel_project_sync 130' INT
+	trap 'cancel_project_sync 143' TERM
 	local identity status remote_home volume fetched blob
 	identity="$("${pc_docker[@]}" container inspect --format '{{.Id}}|{{.Image}}|{{.State.Status}}' "${name}")"
 	IFS='|' read -r guest_id rollback_image status <<<"${identity}"
@@ -405,7 +407,7 @@ sync_project() {
 		return 1
 	fi
 	require_project_owner "${guest_id}" "${pc_docker[@]}"
-	rollback_image="$(project_helper_image "${rollback_image}" "${pc_docker[@]}")" || return 1
+	rollback_image="$(project_helper_image "${rollback_image}" "${project_workspace_control[@]}" "${pc_docker[@]}")" || return 1
 	check_runtime "${guest_id}" "${pc_docker[@]}"
 	remote_home="$(ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"
 	[[ ${remote_home} == /* ]]
@@ -437,19 +439,27 @@ sync_project() {
 	# tip even when --sha pins an older commit; the doctor's drift row already retries that case. A separate, non-fatal
 	# fetch: a stale ref that blocks the name (refs/remotes/origin/<ref>/x) must not abort the sync before checkout; the
 	# check then fails loudly on the old base, and the warning names the cause.
-	project_workspace_git fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance "${repo_url}" "+${ref}:refs/remotes/origin/${ref}" ||
+	project_workspace_git fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance "${repo_url}" "+${ref}:refs/remotes/origin/${ref}" || {
+		# A timeout can leave Git running in the helper. Do not start checkout in that case.
+		case $? in 124 | 137) return 124 ;; esac
 		echo "container:sync: WARN could not update refs/remotes/origin/${ref} in the guest; dev-root-literals compares with the old ref" >&2
+	}
 	fetch_done=true
 	fetched="$(project_workspace_git rev-parse --verify "${fetch_ref}^{commit}")"
 	workspace_sha="$(project_workspace_git rev-parse --verify "${sha:-${fetched}}^{commit}")"
-	if ! project_workspace_git merge-base --is-ancestor "${workspace_sha}" "${fetched}"; then
+	project_workspace_git merge-base --is-ancestor "${workspace_sha}" "${fetched}" || {
+		case $? in 124 | 137) return 124 ;; esac
 		echo "container:sync: cannot verify ${workspace_sha} is on ${ref}" >&2
 		return 1
-	fi
-	local policy expected
+	}
+	local policy expected git_rc
 	for policy in host-equivalent.jq persistent-mounts.jq; do
 		expected="$(git hash-object -- "${policy_copy_dir}/${policy}")"
-		if ! blob="$(project_workspace_git rev-parse --verify "${workspace_sha}:docker/ubuntu/${policy}")" || [[ ${blob} != "${expected}" ]]; then
+		blob="$(project_workspace_git rev-parse --verify "${workspace_sha}:docker/ubuntu/${policy}")" || {
+			case $? in 124 | 137) return 124 ;; esac
+			blob=""
+		}
+		if [[ ${blob} != "${expected}" ]]; then
 			echo "container:sync: selected revision has a different or missing ${policy}; inspect its policy and preserve existing data before rebuilding" >&2
 			project_rebuild_help "${workspace_sha}"
 			return 1
@@ -463,7 +473,11 @@ sync_project() {
 	bootstrap_pending=true
 	bootstrap_in_flight=true
 	project_workspace_git show "${workspace_sha}:unix/home/.config/mise/config.toml" |
-		floor_only=true bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}" || rc=$?
+		floor_only=true bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}" || {
+			# A downstream preflight failure can hide the Git client's timeout.
+			rc=$? git_rc=${PIPESTATUS[0]}
+			case ${git_rc} in 124 | 137) return 124 ;; esac
+		}
 	if ((rc == 0 || rc == 5)); then
 		# The guest shell ran to its own exit: nothing is left running in the guest.
 		bootstrap_pending=false
@@ -484,7 +498,7 @@ sync_project() {
 	# shellcheck disable=SC2034 # consumed by sync_project_workspace
 	workspace_offline=true
 	require_workspace_origin
-	sync_project_workspace check "${rollback_image}" "${pc_docker[@]}"
+	sync_project_workspace check "${rollback_image}" "${project_workspace_git_limit[@]}" "${pc_docker[@]}"
 	remember_workspace "${rollback_image}"
 	# Run checkout and drop fetch_ref inside the running helper, then stop and remove it without
 	# --force before unpause. Non-forced removal proves no helper process can still change files.
@@ -493,12 +507,14 @@ sync_project() {
 	project_workspace_git checkout --no-overwrite-ignore -q -B "${ref}" "${workspace_sha}" || checkout_rc=$?
 	if ((checkout_rc != 0)); then
 		echo "container:sync: project workspace checkout failed (status ${checkout_rc})" >&2
+		case ${checkout_rc} in 124 | 137) return "${checkout_rc}" ;; esac
 		return 1
 	fi
 	if [[ -n ${fetch_ref} ]]; then
 		project_workspace_git update-ref -d "${fetch_ref}"
 		fetch_ref=""
 	fi
+	helper_stop_requested=true
 	stop_project_workspace_helper
 	bootstrap_pending=true
 	workspace_before=""
@@ -538,21 +554,45 @@ sync_project() {
 	printf 'container:sync: step total %ds\n' "$((SECONDS - sync_total_start))" >&2
 }
 
+cancel_project_sync() {
+	# The rollout can SIGKILL this group in nine seconds, sooner than even the exec
+	# drain may finish. Retain the lock without waiting or touching a possible writer.
+	if [[ -n ${project_workspace_helper} || -n ${project_workspace_helper_name} ]]; then
+		trap '' INT TERM
+		trap - EXIT
+		project_lock_quiesce
+		echo "container:sync: interrupted with workspace helper ${project_workspace_helper:-${project_workspace_helper_name}} on ${host}" >&2
+		if retain_project_lock; then
+			# shellcheck disable=SC2154 # set by take_project_lock
+			echo "container:sync: retained ${project_lock_path} on ${host} (owner ${project_lock_owner}); verify helper, workspace and guest state before recovery" >&2
+		fi
+		rm -rf "${policy_copy_dir:?}"
+	fi
+	exit "$1"
+}
+
 finish_project_sync() {
 	local rc=$? can_resume=true state probe_out helper_was_dead=false git_locks=""
+	# The client timed out. Do not turn that into a successful teardown on a second try.
+	if ((rc == 124)) && [[ -n ${project_workspace_helper} || -n ${project_workspace_helper_name} ]]; then
+		echo "container:sync: workspace helper request timed out" >&2
+		cancel_project_sync "${rc}"
+	fi
 	project_lock_quiesce # recovery below must not be interrupted by the lock monitor
 	# Before checkout starts (and once fetch has finished), the helper has no background writer:
 	# clean up fetch_ref inside it so a pre-checkout failure needs no second container.
-	if [[ -n ${fetch_ref} && -n ${project_workspace_helper} && ${fetch_done} == true && ${checkout_started} != true ]]; then
+	if [[ -n ${fetch_ref} && -n ${project_workspace_helper} && ${fetch_done} == true && ${checkout_started} != true && ${rc} != 137 ]]; then
 		if project_workspace_git update-ref -d "${fetch_ref}"; then
 			fetch_ref=""
+		elif [[ $? == 124 || $? == 137 ]]; then
+			cancel_project_sync 124
 		fi
 	fi
 	# Stop and remove the workspace helper without --force before any rollback or unpause. If removal
 	# fails (or a pending helper's state is unreadable), a helper process may still be changing files:
 	# keep the guest paused and retain the lock.
 	if [[ -n ${project_workspace_helper} || -n ${project_workspace_helper_name} ]]; then
-		if ! stop_project_workspace_helper; then
+		if [[ ${helper_stop_requested:-false} == true ]] || ! stop_project_workspace_helper "${rc}"; then
 			echo "container:sync: could not confirm workspace helper stopped and removed on ${host}; verify it and /workspace before recovery" >&2
 			can_resume=false
 			rc=1
@@ -560,7 +600,7 @@ finish_project_sync() {
 			helper_was_dead="${project_workspace_helper_was_dead:-false}"
 		fi
 	fi
-	if [[ ${pause_requested} == true ]]; then
+	if [[ ${pause_requested} == true && ${can_resume} == true ]]; then
 		if ! state="$("${pc_docker[@]}" container inspect --format '{{.State.Paused}}' "${guest_id}")" || [[ ${state} != true && ${state} != false ]]; then
 			echo "container:sync: pause state unknown; inspect ${guest_id} on ${host} and verify /workspace before resuming any processes" >&2
 			paused=false
@@ -582,7 +622,7 @@ finish_project_sync() {
 					can_resume=false
 					rc=1
 				elif [[ ${checkout_started} == true && ${helper_was_dead} == true ]]; then
-					if ! git_locks="$("${pc_docker[@]}" exec -w /workspace "${project_workspace_helper}" /bin/bash -euo pipefail -c 'find /workspace/.git -name "*.lock" -print' </dev/null)"; then
+					if ! git_locks="$("${project_workspace_git_limit[@]}" "${pc_docker[@]}" exec -w /workspace "${project_workspace_helper}" /bin/bash -euo pipefail -c 'find /workspace/.git -name "*.lock" -print' </dev/null)"; then
 						echo "container:sync: could not verify /workspace/.git lock files after unexpected helper exit; leaving ${guest_id} paused for recovery" >&2
 						can_resume=false
 						rc=1
@@ -590,11 +630,14 @@ finish_project_sync() {
 						echo "container:sync: workspace helper died during checkout leaving git lock file(s) in /workspace/.git (${git_locks//$'\n'/, }); leaving ${guest_id} paused for recovery" >&2
 						can_resume=false
 						rc=1
-					elif [[ -n ${fetch_ref} ]] && project_workspace_git update-ref -d "${fetch_ref}"; then
-						fetch_ref=""
 					fi
-				elif [[ -n ${fetch_ref} ]] && project_workspace_git update-ref -d "${fetch_ref}"; then
-					fetch_ref=""
+				fi
+				if [[ ${can_resume} == true && -n ${fetch_ref} ]]; then
+					if project_workspace_git update-ref -d "${fetch_ref}"; then
+						fetch_ref=""
+					elif [[ $? == 124 || $? == 137 ]]; then
+						cancel_project_sync 124
+					fi
 				fi
 				if ! stop_project_workspace_helper; then
 					echo "container:sync: could not confirm rollback helper stopped and removed on ${host}; leaving ${guest_id} paused for recovery" >&2
@@ -612,6 +655,16 @@ finish_project_sync() {
 			can_resume=false
 			rc=1
 		fi
+	fi
+	if [[ -n ${fetch_ref} && ${can_resume} == true ]]; then
+		# Bound the last one-shot helper too. Do not unpause while it may still be writing.
+		local -a guest_docker=("${pc_docker[@]}")
+		local -a pc_docker=("${project_workspace_git_limit[@]}" "${guest_docker[@]}")
+		if ! project_workspace_git update-ref -d "${fetch_ref}"; then
+			can_resume=false
+			rc=1
+		fi
+		pc_docker=("${guest_docker[@]}")
 	fi
 	if [[ ${paused} == true && ${can_resume} == true ]] && ! "${pc_docker[@]}" unpause "${guest_id}" >/dev/null; then
 		echo "container:sync: verify /workspace and resume ${guest_id} on ${host} before retrying" >&2
@@ -636,7 +689,6 @@ finish_project_sync() {
 		fi
 		echo "container:sync: setup incomplete at ${workspace_sha}; after recovery run mise run container:sync --host ${host} --project ${project_repo} --ref ${ref} --sha ${workspace_sha}" >&2
 	fi
-	if [[ -n ${fetch_ref} && ${can_resume} == true ]]; then project_workspace_git update-ref -d "${fetch_ref}" || rc=1; fi
 	if [[ ${can_resume} == true ]]; then
 		release_project_lock || rc=1
 	else
