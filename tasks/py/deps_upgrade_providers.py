@@ -485,7 +485,7 @@ def commits(provider):
 
 
 APM_CATALOG_FILE = "unix/home/.config/mise/assets/apm/apm.yml"
-# What bootstrap:apm installs. It names upstream plugins until ray-manaloto/skills releases catalog-live (#1610).
+# What bootstrap:apm installs. It may name no release tag: deleting its catalog-live line switches the plugins off (#1610).
 APM_LIVE_FILE = "unix/home/.config/mise/assets/apm/live/apm.yml"
 APM_CATALOG_REPO = "ray-manaloto/skills"
 APM_CATALOG_PATTERN = (
@@ -513,6 +513,8 @@ def apm_catalog_plan(texts, latest):
 
 def apm_catalog_apply(texts, changes):
     for change in changes:
+        if change["name"] != APM_CATALOG_REPO:
+            continue
         to = change["to"]
         texts[change["path"]] = replace_once(
             texts[change["path"]],

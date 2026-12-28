@@ -249,7 +249,8 @@ def test_apm_catalog_moves_each_file_that_names_the_catalog():
     texts[prov.APM_LIVE_FILE] = "    - ray-manaloto/skills/catalog-live#v1.1.0\n"
     plan = prov.apm_catalog_plan(texts, latest)
     assert [c["path"] for c in plan] == [prov.APM_CATALOG_FILE, prov.APM_LIVE_FILE]
-    done = prov.apm_catalog_apply(dict(texts), plan)
+    other = {"name": "somebody/else", "path": prov.APM_LIVE_FILE, "to": "9.9.9"}
+    done = prov.apm_catalog_apply(dict(texts), [*plan, other])
     assert done == {
         prov.APM_CATALOG_FILE: "    - ray-manaloto/skills/catalog#v1.2.0\n",
         prov.APM_LIVE_FILE: "    - ray-manaloto/skills/catalog-live#v1.2.0\n",
