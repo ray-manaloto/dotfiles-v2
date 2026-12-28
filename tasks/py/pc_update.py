@@ -1638,7 +1638,23 @@ def verification(report: dict, checkout: str) -> None:
     }
     # Closing the descriptor releases the verification marker even on an interrupted run.
     with open(os.path.join(STATE_DIR, "verifying.lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        # The doctor briefly takes a shared lock. Still run both checks if the marker stays busy.
+        deadline = time.monotonic() + 1
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    step(
+                        report,
+                        "verification-lock",
+                        "failed",
+                        "timed out waiting for verifying.lock",
+                    )
+                    break
+                time.sleep(min(0.05, remaining))
         for name, argv in commands.items():
             rc, out = sh(argv, timeout=900, env={**os.environ, "MISE_YES": "1"})
             report["verification"][name] = {

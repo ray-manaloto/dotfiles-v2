@@ -484,6 +484,37 @@ def test_finish_removes_the_recovery_record_after_a_clean_run(monkeypatch, tmp_p
     assert not Path(state_path).exists()
 
 
+def test_busy_verification_marker_times_out_but_both_checks_run(monkeypatch, tmp_path):
+    monkeypatch.setattr(pu, "STATE_DIR", str(tmp_path))
+    waits = []
+    clock = SimpleNamespace(
+        monotonic=iter([0, 0, 5]).__next__, sleep=waits.append, time_ns=pu.time.time_ns
+    )
+    monkeypatch.setattr(pu, "time", clock)
+    monkeypatch.setattr(pu, "sh", lambda argv, **kw: (int("pc:doctor" in argv), ""))
+    flock = pu.fcntl.flock
+
+    def nonblocking(lock, mode):
+        # Never let a regression block the test behind our own shared lock.
+        assert mode == pu.fcntl.LOCK_EX | pu.fcntl.LOCK_NB
+        flock(lock, mode)
+
+    report = pu.new_report("run", "fixture")
+    with (tmp_path / "verifying.lock").open("a") as reader:
+        flock(reader, pu.fcntl.LOCK_SH | pu.fcntl.LOCK_NB)
+        monkeypatch.setattr(pu.fcntl, "flock", nonblocking)
+        pu.verification(report, str(tmp_path))
+
+    assert len(waits) == 1 and 0 < waits[0] < 5
+    assert [(s["name"], s["status"]) for s in report["steps"]] == [
+        ("verification-lock", "failed"),
+        ("pc-doctor", "failed"),
+        ("ready-table", "ok"),
+    ]
+    assert "verifying.lock" in report["steps"][0]["detail"]
+    assert pu.failed_verification_note(report) == " (verification failed: pc-doctor)"
+
+
 def test_notice_names_the_verification_that_failed():
     report = pu.new_report("run", "20261214T000001")
     report["verification"] = {

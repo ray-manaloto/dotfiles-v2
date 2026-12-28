@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -12,6 +13,14 @@ from fleet.watch_rules import Idle, Kind, read_queue
 
 # Run the same read-only code even in guests with an older checkout.
 _LIST = Path(watch_queue_files.__file__).read_text()
+
+
+class _GuestError(OSError):
+    """A reason safe to print in the service log, without subprocess output."""
+
+
+class _Paused(_GuestError):
+    """Docker refused to start exec while this container was paused."""
 
 
 def idle_requesters(tabs, info, local: core.FleetHost | None = None) -> dict[str, Idle]:
@@ -48,11 +57,17 @@ def _entries(target: core.Target, container_id: str) -> dict[str, tuple[int, int
         "-c",
         _LIST,
     ]
-    rc, out, _ = core.default_runner(target.argv(argv), 15)
+    rc, out, err = core.default_runner(target.argv(argv), 15)
     if rc == 75:
         raise FileNotFoundError("Queue changed during guest read")
+    if rc == 1 and err.startswith(
+        f"Error response from daemon: Container {container_id} is paused,"
+    ):
+        raise _Paused("container paused")
+    if rc == 124:
+        raise _GuestError("docker exec timed out")
     if rc:
-        raise OSError("Guest listing failed")
+        raise _GuestError(f"docker exec failed (exit {rc})")
     files = {}
     if out and not out.endswith("\0"):
         raise ValueError("Incomplete queue listing")
@@ -83,7 +98,7 @@ def _check_project(target: core.Target, cid: str, name: str) -> None:
     ]
     rc, label, _ = core.default_runner(target.argv(argv), 15)
     if rc or label.rstrip("\n") != "ray-manaloto/" + name.removeprefix("proj-"):
-        raise OSError("Unverified project guest")
+        raise _GuestError("unverified project guest")
 
 
 def guest_queues(
@@ -94,9 +109,35 @@ def guest_queues(
     idle: dict[str, Idle] | None = None,
     local_only: bool = False,
 ) -> None:
-    """Use Docker's full ID so a recreated guest cannot take over a pending read."""
+    """Pin reads to full IDs. Only scheduled (local-only) scans wait for a pause."""
     if local not in {core.FleetHost.MAC, core.FleetHost.PC}:
         return
+    paused = []
+
+    def read_guest(target, name, cid, requesters, *, retry=False):
+        subject = f"{target.host.value}/{name}"
+        try:
+            if name.startswith("proj-") and not retry:
+                _check_project(target, cid, name)
+            # Herdr's host-level reviewer count cannot establish a guest's capacity.
+            for kind, detail in read_queue(
+                partial(_entries, target, cid), None, now, requesters
+            ):
+                emit(kind, subject, detail)
+        except (OSError, ValueError, OverflowError) as exc:
+            if local_only and not retry and isinstance(exc, _Paused):
+                paused.append((target, name, cid, requesters))
+                return
+            message = f"Review queue unavailable for {subject}"
+            if local_only:
+                reason = (
+                    str(exc)
+                    if isinstance(exc, _GuestError)
+                    else "invalid or unstable listing"
+                )
+                message += f": {reason}"
+            error(message)
+
     hosts = (
         [local]
         if local_only or local == core.FleetHost.PC
@@ -120,18 +161,14 @@ def guest_queues(
                 or not re.fullmatch(r"proj-[a-z0-9][a-z0-9-]*", name)
             ):
                 continue
-            subject = f"{host.value}/{name}"
             cid = row.get("ID")
             if not isinstance(cid, str) or not re.fullmatch("[a-f0-9]{64}", cid):
-                error(f"Invalid container ID for {subject}")
+                error(f"Invalid container ID for {host.value}/{name}")
                 continue
-            try:
-                if name.startswith("proj-"):
-                    _check_project(target, cid, name)
-                # Herdr's host-level reviewer count cannot establish a guest's capacity.
-                for kind, detail in read_queue(
-                    partial(_entries, target, cid), None, now, requesters
-                ):
-                    emit(kind, subject, detail)
-            except (OSError, ValueError, OverflowError):
-                error(f"Review queue unavailable for {subject}")
+            read_guest(target, name, cid, requesters)
+    if paused:
+        # The rollout normally pauses a guest for 8 to 9 seconds. Wait once for
+        # the whole batch, then take two fresh listings of each original ID.
+        time.sleep(12)
+        for guest in paused:
+            read_guest(*guest, retry=True)
