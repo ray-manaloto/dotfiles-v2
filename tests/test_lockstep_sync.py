@@ -92,7 +92,7 @@ if [ -n "$FAKE_HANDSHAKE" ]; then
   [ $# -ge "$FAKE_HANDSHAKE" ] && printf '\\n%.0s' "$@" > "$FAKE_DIR/handshake"
   wait_line "$FAKE_DIR/handshake" -t 10 || { echo "no siblings started ($key)" >&2; exit 99; }
 fi
-if [ -p "$FAKE_DIR/block" ]; then
+if [ -e "$FAKE_DIR/block" ]; then
   wait_line "$FAKE_DIR/block" || { echo "the test is gone ($key)" >&2; exit 98; }
 fi
 [ -e "$FAKE_DIR/advanced" ] && [ -e "$FAKE_DIR/rc-after-$key" ] && exit "$(cat "$FAKE_DIR/rc-after-$key")"
