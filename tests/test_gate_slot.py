@@ -1842,7 +1842,7 @@ def test_a_waiting_gate_is_refused_when_the_disk_fills(tmp_path: Path) -> None:
         "--",
         "sh",
         "-c",
-        f"while [ ! -e {flag} ]; do sleep 0.1; done",
+        f"while [ ! -e {flag} ] && kill -0 {os.getpid()}; do sleep 0.1; done",
         DOTFILES_GATE_LANE_COUNT="1",
     )
     try:
