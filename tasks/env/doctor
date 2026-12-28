@@ -792,15 +792,18 @@ check_pc_host() {
 	reviewer_plugins_row "pc-host" "${plugins_rc}" "${plugins_out}" "reviewer plugins drift; run \`mise run bootstrap:reviewer-plugins\` on ${host}"
 }
 
-# Bound the whole target, including ssh, Docker and Tart calls. The worker
-# inherits the one host snapshot and never repeats quota or origin lookups.
-run_doctor_target() {
-	local rc=0
-	timeout -k 5 900 /bin/bash "${BASH_SOURCE[0]}" --doctor-worker "$1" || rc=$?
-	if [[ ${rc} == 124 || ${rc} == 137 ]]; then
-		printf 'FAIL  %-6s  target timeout\n' "$1"
-	fi
-	return "${rc}"
+# Keep timeout's process group so the deadline reaches transport children.
+# Wait in the caller so a cancellation trap can signal timeout even for one target.
+start_doctor_target() {
+	timeout -k 5 900 /bin/bash "${BASH_SOURCE[0]}" --doctor-worker "$1" &
+	pids+=("$!")
+}
+
+cancel_targets() {
+	trap '' HUP INT TERM
+	kill -TERM "${pids[@]-}" 2>/dev/null || true
+	wait
+	exit 1
 }
 
 if [[ ${1:-} == --doctor-worker ]]; then
@@ -850,28 +853,36 @@ want_main_sha="$(GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10' tim
 host_harness_versions="$(bash -c "${harness_probe}" 2>/dev/null </dev/null)" || host_harness_versions=""
 
 export skip_claude skip_opencode skip_zcode want_main_sha host_harness_versions
+pids=()
+trap cancel_targets HUP INT TERM
 if [[ ${target} == all ]]; then
 	tmp_dir="$(mktemp -d)"
 	trap 'rm -rf "${tmp_dir:-}"' EXIT
 	targets=(mac-host pc-host mac-ctr pc-ctr vm)
-	pids=()
 	for label in "${targets[@]}"; do
-		run_doctor_target "${label}" >"${tmp_dir}/${label}" 2>&1 &
-		pids+=("$!")
-	done
-	for i in "${!targets[@]}"; do
-		label="${targets[i]}"
-		rc=0
-		wait "${pids[i]}" || rc=$?
-		printf '=== env:doctor [%s] (rc=%d) ===\n' "${label}" "${rc}"
-		cat "${tmp_dir}/${label}"
-		if [[ ${rc} -ne 0 ]]; then
-			fail_count=$((fail_count + 1))
-		fi
+		start_doctor_target "${label}" >"${tmp_dir}/${label}" 2>&1
 	done
 else
-	run_doctor_target "${target}" || fail_count=1
+	targets=("${target}")
+	start_doctor_target "${target}"
 fi
+for i in "${!targets[@]}"; do
+	label="${targets[i]}"
+	rc=0
+	wait "${pids[i]}" || rc=$?
+	unset 'pids[i]'
+	if [[ ${target} == all ]]; then
+		printf '=== env:doctor [%s] (rc=%d) ===\n' "${label}" "${rc}"
+		cat "${tmp_dir}/${label}"
+	fi
+	if [[ ${rc} == 124 || ${rc} == 137 ]]; then
+		printf 'FAIL  %-6s  target timeout\n' "${label}"
+	fi
+	if [[ ${rc} -ne 0 ]]; then
+		fail_count=$((fail_count + 1))
+	fi
+done
+trap - HUP INT TERM
 
 if [[ ${smoke} == "true" && -n ${eligible} ]]; then
 	if mise run env:smoke --harness "${eligible}" </dev/null; then

@@ -21,6 +21,8 @@ def problems(data: object) -> list[str]:
     if not isinstance(data, dict) or data.keys().isdisjoint(GROUPS):
         return ["invalid dotfile inventory"]
     errors = []
+    if not data.get("files") and not data.get("edits"):
+        errors.append("empty dotfile inventory")
     for kind in GROUPS:
         rows = data.get(kind, [])
         if not isinstance(rows, list):
