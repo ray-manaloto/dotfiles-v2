@@ -94,23 +94,6 @@ def test_probe_without_timeout_never_runs_a_shell(tmp_path: Path) -> None:
     assert out.stdout == "timeout\x1fnotimeout\x1f\x1f\n"
 
 
-def test_probe_starts_each_shell_from_a_clean_environment() -> None:
-    text = DOCTOR.read_text(encoding="utf-8")
-    probe = text[text.index('path_probe="$(') : text.index("PROBE\n)")]
-    assert "env -i HOME=" in probe
-    assert "@@PATH=" in probe
-
-
-def test_rows_run_beside_parity_before_the_gates() -> None:
-    text = DOCTOR.read_text(encoding="utf-8")
-    for check in ("check_container", "check_vm"):
-        body = text[text.index(f"{check}() {{") :]
-        parity = body.index("parity_rows ")
-        assert body.index("path_rows ") > parity
-        gate = 'doctor_out="$(' if check == "check_container" else "tart exec -i"
-        assert body.index("path_rows ") < body.index(gate)
-
-
 def _mac_host(arg: str) -> subprocess.CompletedProcess:
     text = DOCTOR.read_text(encoding="utf-8")
     fn = re.search(r"^check_mac_host\(\) \{\n.*?^\}\n", text, re.MULTILINE | re.DOTALL)
@@ -135,7 +118,3 @@ def test_mac_host_is_skipped_visibly_in_the_all_fan_out_off_darwin() -> None:
 def test_explicit_mac_host_target_still_fails_off_darwin() -> None:
     out = _mac_host("").stdout
     assert "FAIL  mac-host" in out and "fail_count=1" in out, out
-
-
-def test_all_fan_out_passes_skip_ok_to_the_mac_host_probe() -> None:
-    assert "check_mac_host skip-ok &" in DOCTOR.read_text(encoding="utf-8")

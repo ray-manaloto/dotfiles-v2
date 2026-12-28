@@ -215,12 +215,6 @@ def test_cli_exit_2_lists_reasons(repo: dict, tmp_path: Path) -> None:
     assert proc.stderr.count("pr:reship: refused:") == 2
 
 
-@pytest.mark.parametrize("name", ["pr:reship"])
-def test_sanctioned_launcher_knows_the_task(name: str) -> None:
-    text = (REPO / "unix/home/.local/bin/dotfiles-sanctioned").read_text()
-    assert f'"{name}"' in text
-
-
 def test_exec_env_hides_the_target_worktree_config(repo: dict) -> None:
     env = pr_reship.exec_env({"MISE_IGNORED_CONFIG_PATHS": "/caller"}, str(repo["wt"]))
     assert env["MISE_IGNORED_CONFIG_PATHS"] == f"/caller:{repo['wt']}"

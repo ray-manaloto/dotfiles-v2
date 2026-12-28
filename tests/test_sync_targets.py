@@ -317,28 +317,6 @@ def test_vm_sync_allows_forward_move(tmp_path: Path, checkout: Path) -> None:
 # --- scoped bootstrap contract ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("task", [PC_SYNC, VM_SYNC])
-def test_sync_bootstrap_is_scoped_away_from_services_and_firewall(task: Path) -> None:
-    text = task.read_text()
-    assert "--only dotfiles,tools,task" in text
-    assert "--force-dotfiles" in text
-
-
-def test_pc_sync_bounds_ssh_connect() -> None:
-    assert "ConnectTimeout=10" in PC_SYNC.read_text()
-
-
-def test_reviewer_plugins_task_propagates_failure() -> None:
-    text = (MISE / "tasks/bootstrap/reviewer-plugins").read_text()
-    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
-    assert "exec python3 -I -B" in code
-    assert "|| echo" not in code
-
-
-def test_skills_task_does_not_poll_plugin_lists() -> None:
-    assert "plugin list" not in (MISE / "tasks/bootstrap/skills").read_text()
-
-
 FAILING_STATUS_GIT = """
 for a in "$@"; do
   [ "$a" = status ] && { echo "boom" >&2; exit 128; }

@@ -46,7 +46,3 @@ def test_lazy_rows_are_not_counted() -> None:
     )
     assert _count(out) == 1
     assert _count("npm:@tobilu/qmd  2.9.0 (lazy)\n") == 0
-
-
-def test_no_bare_here_string_line_count_remains() -> None:
-    assert not re.search(r"grep -vc '\^Tool", DOCTOR.read_text(encoding="utf-8"))

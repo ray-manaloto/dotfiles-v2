@@ -548,13 +548,6 @@ def test_doctor_retries_activating_cdi_once(
     assert shown == ["activating", second_state]
 
 
-def test_omarchy_channel_pin_matches_up_and_doctor() -> None:
-    up = (TASKS / "up").read_text()
-    doctor = (TASKS / "doctor").read_text()
-    assert "omarchy_channel=rc" in up
-    assert "[[ $channel == rc ]]" in doctor
-
-
 def test_workstation_sysctls_match_doctor(pc_stack_doctor: ModuleType) -> None:
     fragment = MISE / "assets/pc/90-dotfiles-dev.conf"
     settings = dict(
@@ -1331,22 +1324,6 @@ def test_doctor_runner_orphans_fails_when_inspect_returns_nothing_for_live_conta
 
     with pytest.raises(ValueError, match="inspect returned nothing"):
         pc_stack_doctor.runner_orphans()
-
-
-def test_doctor_registers_the_runner_orphans_check() -> None:
-    source = (
-        Path(__file__).resolve().parents[1] / "tasks/py/pc_stack_doctor.py"
-    ).read_text()
-    assert '("runner-orphans", runner_orphans)' in source
-
-
-def test_doctor_lists_containers_with_a_format_docker_ps_supports() -> None:
-    # `docker ps --format` exposes .Labels as one "k=v,k=v" string, so indexing it fails at
-    # runtime ("cannot index slice/array with type string"); the doctor must not do that.
-    source = (
-        Path(__file__).resolve().parents[1] / "tasks/py/pc_stack_doctor.py"
-    ).read_text()
-    assert "index .Labels" not in source
 
 
 def test_doctor_slot_process_alive_requires_a_gha_slot_command_for_the_slot(

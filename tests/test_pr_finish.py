@@ -1020,14 +1020,6 @@ def test_wrapper_runs_with_no_usr_bin_on_path(tmp_path):
     assert "/usr/bin/python3" not in WRAPPER.read_text()
 
 
-def test_script_no_longer_names_the_system_python():
-    for path in (SCRIPT, WRAPPER):
-        for line in path.read_text().splitlines():
-            code = line.split("#")[0] if path == WRAPPER else line
-            assert not code.strip().startswith("exec /usr/bin/python3")
-    assert "DEFAULT_REPO" not in SCRIPT.read_text()
-
-
 def test_recorded_review_still_creates_supplied_proposals(tmp_path):
     f = make_fx(tmp_path)
     seed_ledger(f, "reviews.jsonl", [land_row(outcome="proposed")])

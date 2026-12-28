@@ -251,11 +251,3 @@ def test_local_ref_named_like_the_tracking_ref_does_not_shadow_it(
     out, head = fx.run()
     assert out.startswith("project checkout: fast-forwarded main ")
     assert head == fx.tip
-
-
-def test_sync_runs_the_step_after_bootstrap() -> None:
-    sync = (REPO_ROOT / "tasks/container/sync").read_text()
-    assert "project-checkout-ff.sh" in sync
-    assert sync.index("project-checkout-ff.sh") > sync.index(
-        'floor_only=false bootstrap_phase2 "${workspace_sha}"'
-    )

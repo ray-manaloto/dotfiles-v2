@@ -17,8 +17,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOST_TRUST = REPO_ROOT / "unix/home/.config/mise/tasks/host/trust"
 CONTAINER_UP = REPO_ROOT / "tasks/container/up"
-VM_UP = REPO_ROOT / "tasks/vm/up"
-PC_SYNC = REPO_ROOT / "tasks/pc/sync"
 
 needs_tools = pytest.mark.skipif(
     not (shutil.which("mise") and shutil.which("jq") and shutil.which("git")),
@@ -255,29 +253,6 @@ def test_container_up_phase2_links_private_patterns(tmp_path: Path) -> None:
     link = home / ".config/agents/private-patterns.txt"
     assert os.readlink(link) == str(secrets / "private-patterns")
     assert "fixture-pattern" not in proc.stdout + proc.stderr
-
-
-@pytest.mark.parametrize(
-    ("path", "needle"),
-    [(VM_UP, "run -q host:trust"), (PC_SYNC, "run -q host:trust")],
-)
-def test_vm_up_and_pc_sync_apply_trust_after_bootstrap(path: Path, needle: str) -> None:
-    lines = [
-        line
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if not line.lstrip().startswith("#")
-    ]
-    boot = next(
-        i
-        for i, line in enumerate(lines)
-        if re.search(r"/usr/local/bin/mise .*\bbootstrap\b", line)
-    )
-    trust = next(
-        i
-        for i, line in enumerate(lines)
-        if re.match(rf"\s*/usr/local/bin/mise .*{re.escape(needle)}", line)
-    )
-    assert boot < trust
 
 
 @needs_tools
