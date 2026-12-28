@@ -13,8 +13,9 @@ updates it after each push, and never blocks a merge.
   limit is set at the provider: the spend limit of the Anthropic workspace `github-reviews`, and the hard limit
   of the OpenAI project.
 - **Fixer:** after a failed `Lint and gates` or Python test job, or on `/ai-fix` or `/ai-fix F1`, it proposes a small change,
-  tests it in a job without secrets, and commits it through the `ray-manaloto-autofix` App. At most two commits per
-  PR, only in the folders that `ai-pr.yml` names, never when auto-merge is on.
+  checks it in a job without secrets, and commits it through the `ray-manaloto-autofix` App. That check is quick and
+  static; whether a failed test passes now shows only in the CI run of the new commit. At most two commits per PR,
+  only in the folders that `ai-pr.yml` names, never when auto-merge is on.
 
 The parts: `ai-pr.yml` starts it, `ai-pr-agent.yml` is the reusable workflow, `.github/ai-pr/agent.py` does the work.
 

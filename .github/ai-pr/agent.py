@@ -72,9 +72,10 @@ SECRET_RE = re.compile(
     r"|\bdp\.st\.[A-Za-z0-9_.-]{4,}"
     r"|\bBearer\s+(?!\$|\{|<)[A-Za-z0-9._~+/=-]{20,}"
     r"|://[^/\s:@]{1,64}:[^/\s@]{8,}@"
-    # Not `\b`: the name may follow an underscore, as in DB_PASSWORD. A call such as `token = read_token(env)` is code.
+    # Not `\b`: the name may follow an underscore, as in DB_PASSWORD. A call such as
+    # `token = read_token(env)` is code, but a quoted value is a value, brackets or not.
     r"|(?<![A-Za-z0-9])(?:password|passwd|client_secret|api_?key|access_token|auth_token|secret_access_key|secret_key|token)"
-    r'["\']?\s*[:=]\s*["\']?(?![\w.]+[(\[])[A-Za-z0-9_+./=-]{12,}',
+    r'["\']?\s*[:=]\s*(?:["\']|(?![\w.]+[(\[]))[A-Za-z0-9_+./=-]{12,}',
     re.IGNORECASE,
 )
 ACCOUNT_RE = re.compile(

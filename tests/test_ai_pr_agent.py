@@ -387,10 +387,17 @@ def test_our_app_may_start_a_review(run: Any, monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.parametrize(
-    "name", ["password", "DB_PASSWORD", "OPENAI_API_KEY", "GITHUB_TOKEN"]
+    "line",
+    [
+        "password=not-a-" + "real-one",
+        "DB_PASSWORD=not-a-" + "real-one",
+        "OPENAI_API_KEY=not-a-" + "real-one",
+        "GITHUB_TOKEN=not-a-" + "real-one",
+        "password = 'notareal" + "password(1'",
+    ],
 )
-def test_a_named_secret_is_not_sent(name: str) -> None:
-    patch = f"@@ -1 +1 @@\n+{name}=" + "not-a-" + "real-one"
+def test_a_named_secret_is_not_sent(line: str) -> None:
+    patch = f"@@ -1 +1 @@\n+{line}"
     sent, _, left_out = agent.pick_patches([{"filename": "a.py", "patch": patch}])
     assert sent == [] and "secret" in left_out[0]
 
