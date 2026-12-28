@@ -86,6 +86,10 @@ class FleetAdmission(BaseModel):
         populate_by_name=True,
         frozen=True,
     )
+    linux_full_suite_limit: Annotated[StrictInt, Field(ge=1, le=12)]
+    """
+    Number of full pytest suites allowed at once across Linux projects on a host.
+    """
     psi_cpu_max: Annotated[StrictFloat, Field(ge=0.0)]
     """
     Hold while Linux CPU PSI some avg10 is at or above this percent.

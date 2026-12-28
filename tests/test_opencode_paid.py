@@ -1333,6 +1333,19 @@ def test_supervised_tui_connects_to_server(tmp_path, monkeypatch):
     assert "password=set" in (calls / "opencode.password").read_text()
 
 
+def test_resume_requires_the_supervised_server(tmp_path, monkeypatch):
+    _home, _calls = prepare(tmp_path, monkeypatch, supervised=True)
+    flags = {"dry_run": "true", "session": "ses_saved"}
+    proc = run_task(flags)
+    assert proc.returncode == 0
+    assert "--server http://127.0.0.1:49375 --session ses_saved" in proc.stdout
+    assert run_task({**flags, "restart": "true"}).returncode == 2
+    monkeypatch.setenv("INFO_FAIL", "1")
+    proc = run_task(flags)
+    assert proc.returncode != 0
+    assert "standalone" not in proc.stdout
+
+
 def test_supervised_tui_without_password_falls_back_to_standalone(
     tmp_path, monkeypatch
 ):

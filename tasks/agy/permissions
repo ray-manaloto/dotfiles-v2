@@ -17,12 +17,20 @@ So:
   denies more than Claude's exact form, never less.
 - deny, hidden-execution lines: every Claude gh deny also renders as one whitespace-free raw-line regex
   (`command(regex:.*\bgh\s+secret.*)`, word-bounded so prose such as "through secret" in a heredoc does not match), so `echo $(gh secret list)` is denied too.
+- The AGY_ONLY_DENY prefixes (git push, doppler, fnox, ...) render as raw-line regexes too, except those in
+  PROSE_OR_READ.
 - A Claude deny with an inner wildcard (`gh api*git/refs* -X*`), a leading flag (`gh -R o/r secret set`) or an
-  environment prefix (`GH_HOST=x gh ...`) has no plain-line agy form. Those rules are listed by this task (also
-  under `--check`), and on plain lines such a command is left to agy's own review: it is never allowed here.
-- allow: omit prefixes overlapping a Claude ask or deny, and keep publication commands that need
-  the file guard out of the allow list until #1154 (D185).
-- ask: not rendered. A declared ask array would replace the Mac host's live ask list.
+  environment prefix (`GH_HOST=x gh ...`) has no plain-line agy form, and neither has a prefix that ends in `=`
+  (`export GH_HOST=*`), because agy compares whole tokens. Those rules are listed by this task (also under
+  `--check`).
+- allow: omit prefixes overlapping a Claude ask or deny.
+- ask: not rendered as ask. A declared ask array would replace the Mac host's live ask list, and nobody answers
+  an unattended session, so a Claude ask with only a trailing `*` renders as a deny.
+
+Nothing prompts under toolPermission "always-proceed" (#1113). What these rules cannot express is decided by two
+PreToolUse hooks that parse the command: `agy-autonomy-guard.py` (git push, gh, `gh api` writes, secret files) and
+`gh-flag-guard.py --harness agy` (files that gh publishes, #1154). agy runs a command whose hook crashed or timed
+out (#1112), so the plain prefixes here stay as the second layer.
 
 AGY_ONLY_DENY and AGY_ONLY_ALLOW carry rules that Claude enforces another way (its autoMode `hard_deny`
 prose) or that the Mac host's agy already had before they were declared here.
@@ -43,19 +51,6 @@ CLAUDE = ASSETS / "claude/settings-common.json"
 AGY = ASSETS / "gemini/antigravity-settings.json"
 GH_RULE = re.compile(r"(^|[\s=(-])gh(\s|\*|$)|GH_HOST")
 
-# Claude checks these file paths in gh-flag-guard. Retiring its asks must not grant
-# the corresponding commands to agy before it has the same guard (#1154).
-PUBLISH_WITH_FILE = (
-    "gh discussion",
-    "gh issue comment",
-    "gh issue create",
-    "gh issue edit",
-    "gh pr comment",
-    "gh pr create",
-    "gh pr edit",
-    "gh pr review",
-)
-
 AGY_ONLY_DENY = (
     # Claude autoMode hard_deny: "gh repo delete, repository visibility changes, or GitHub Actions secret writes".
     # agy cannot single out `--visibility`, so every `gh repo edit` is denied.
@@ -64,6 +59,13 @@ AGY_ONLY_DENY = (
     # Claude denies `gh pr merge *--admin*`, which agy cannot express; agents never merge (the lead runs
     # pr:finish, whose own gh call is not an agent command), so agy denies every `gh pr merge`.
     "command(gh pr merge)",
+    # Pushes go through pr:ship, and agents never read Doppler values. These prefixes and the leading repo flag
+    # hold when agy-autonomy-guard.py, which decides every other form, crashes or times out.
+    "command(git push)",
+    "command(gh -R)",
+    "command(gh --repo)",
+    "command(doppler run)",
+    "command(doppler secrets)",
     # Declared from the Mac host's live agy settings (2026-12-20), where they were set by hand.
     "command(sudo)",
     "command(fnox get)",
@@ -76,6 +78,9 @@ AGY_ONLY_DENY = (
     "command(fnox list --values)",
     "command(fnox env)",
 )
+
+# No raw-line form: "sudo" is a word of ordinary text, and `$(gh -R o/r pr view 5)` is an ordinary read.
+PROSE_OR_READ = ("command(sudo)", "command(gh -R)", "command(gh --repo)")
 
 # Declared from the Mac host's live agy settings (2026-12-20): read-only commands and MCP tools.
 AGY_ONLY_ALLOW = (
@@ -167,6 +172,18 @@ def raw_line_regex(claude_rule: str) -> str | None:
     )
 
 
+def at_command_position(regex: str | None) -> str | None:
+    """The regex, but only where a command can start: `rg 'git push' $(...)` searches for the words."""
+    if regex is None:
+        return None
+    start = (
+        r"(?:^|[;&|\x28`{\n]|-[a-z]*c\s+[\x22']|\btimeout\s+\S+"
+        r"|\b(?:then|do|else|sudo|env|command|exec|xargs|time|nohup)\b)"
+        r"\s*(?:\w+=\S*\s+)*"
+    )
+    return regex.replace(r".*\b", ".*" + start, 1)
+
+
 def literal_head(claude_rule: str) -> str:
     """The literal text before a Claude rule's first wildcard."""
     return (_body(claude_rule) or "").split("*", 1)[0].rstrip()
@@ -182,20 +199,25 @@ def render() -> tuple[list[str], list[str], list[str]]:
     unexpressed: list[str] = []
     for rule in gh["deny"]:
         prefix = agy_prefix(rule)
-        if (
-            prefix is None
-            or prefix.startswith(("-", "GH_HOST", "* "))
-            or "=" in prefix.split()[0]
-        ):
+        if prefix is not None and prefix.endswith("="):
+            prefix = None  # agy compares whole tokens: `GH_HOST=` never matches `GH_HOST=host`
+        if prefix is None or "=" in prefix.split()[0]:
             unexpressed.append(rule)
         if prefix is not None and f"command({prefix})" not in deny:
             deny.append(f"command({prefix})")
-    for rule in gh["deny"]:
-        regex = raw_line_regex(rule)
+    for rule in perms.get("ask", []):
+        prefix = agy_prefix(rule)
+        if prefix is not None and f"command({prefix})" not in deny:
+            deny.append(f"command({prefix})")
+    hidden = [
+        at_command_position(raw_line_regex(f"Bash({r[len('command(') : -1]}*)"))
+        for r in AGY_ONLY_DENY
+        if r not in PROSE_OR_READ
+    ]
+    for regex in hidden + [raw_line_regex(rule) for rule in gh["deny"]]:
         if regex is not None and regex not in deny:
             deny.append(regex)
     heads = [h for h in (literal_head(r) for r in gh["ask"] + gh["deny"]) if h]
-    heads.extend(PUBLISH_WITH_FILE)
     allow: list[str] = list(AGY_ONLY_ALLOW)
     for rule in gh["allow"]:
         prefix = agy_prefix(rule)
@@ -242,7 +264,7 @@ def main() -> int:
 def _report_unexpressed(unexpressed: list[str]) -> None:
     sys.stdout.write(
         f"agy:permissions: {len(unexpressed)} Claude gh deny rules have no plain-line agy form "
-        "(denied on hidden-execution lines only; otherwise left to agy's review):\n"
+        "(denied on hidden-execution lines; on plain lines agy-autonomy-guard.py decides them):\n"
     )
     for rule in unexpressed:
         sys.stdout.write(f"  {rule}\n")

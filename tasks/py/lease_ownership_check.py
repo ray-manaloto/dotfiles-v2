@@ -36,7 +36,7 @@ def main() -> int:
     )
     if sweep.returncode != 0:
         sys.stderr.write(
-            sweep.stdout.strip() or "an expired live lease is still running"
+            sweep.stderr.strip() or sweep.stdout.strip() or "lease sweep failed"
         )
         sys.stderr.write("\n")
         return 1

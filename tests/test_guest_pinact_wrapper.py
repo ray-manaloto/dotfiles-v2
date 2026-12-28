@@ -139,8 +139,8 @@ def test_pinact_wrapper_never_runs_on_a_stored_gh_login(tmp_path: Path) -> None:
         ),
         (
             "config.vm.toml",
-            '"gh", "pinact", "vb"',
-            '"gh", "vb"',
+            '  "pinact",\n',
+            "",
             "shims.exclude omits 'pinact'",
         ),
         (

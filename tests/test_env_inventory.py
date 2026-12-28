@@ -30,7 +30,6 @@ from dotfiles_py.generated.env_inventory_schema import (
 from env_inventory import (
     build_privacy_context,
     collect_inventory,
-    collect_target_inventory,
     sanitize_model,
     sanitize_text,
     validate_no_privacy_leaks,
@@ -921,17 +920,7 @@ def test_parallel_container_up_and_env_doctor_and_buildx_flags() -> None:
     ):
         assert required in container_up, f"Missing {required!r} in tasks/container/up"
 
-    env_doctor = (REPO_ROOT / "tasks" / "env" / "doctor").read_text(encoding="utf-8")
-    for required in (
-        "log_pc=",
-        "log_mac=",
-        "log_vm=",
-        'wait "${pid_pc}"',
-        'wait "${pid_mac}"',
-        'wait "${pid_vm}"',
-        "[[ ${fail_count} -eq 0 ]]",
-    ):
-        assert required in env_doctor, f"Missing {required!r} in tasks/env/doctor"
+    # test_doctor_host_snapshot_before_parallel_targets exercises the doctor fan-out.
 
 
 def test_vm_home_probe_failure_is_visible_and_guesses_no_account_home(
@@ -950,7 +939,7 @@ def test_vm_home_probe_failure_is_visible_and_guesses_no_account_home(
     ctx = build_privacy_context(
         ssh_host="pc", runner=runner, extra_homes=[], extra_users=[]
     )
-    inv = collect_target_inventory(
+    inv, _, _ = collector_mod._collect_target_inventory_with_discovered(
         InventoryTargetKind.VM,
         state_dir=tmp_path / "state",
         repo_root=tmp_path / "repo",

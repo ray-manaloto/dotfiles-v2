@@ -242,13 +242,7 @@ def build_command(
             cmd = [binary, "exec"]
             if skill_check:
                 cmd.append("--json")
-            cmd += [
-                "-m",
-                model,
-                "-c",
-                'model_reasoning_effort="low"',
-                "--ephemeral",
-            ]
+            cmd += ["-m", model, "--effort", "low", "--ephemeral"]
             if skill_check:
                 cmd += [
                     "-s",
