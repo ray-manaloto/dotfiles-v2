@@ -1,19 +1,45 @@
 #!/usr/bin/env bash
-#MISE description="Install native herdr-core (hc) CLI idempotently"
+#MISE description="Install or upgrade native herdr-core for kept-terminal recovery"
 set -euo pipefail
 
-mkdir -p "${HOME}/.local/bin"
-if [[ ! -x "${HOME}/.local/bin/hc" ]]; then
-	if [[ ${MISE_OFFLINE:-0} == "1" || ${MISE_OFFLINE:-} == "true" ]]; then
-		echo "SKIP  bootstrap:herdr-core: ~/.local/bin/hc absent in offline mode"
-		exit 0
-	fi
+hc="$HOME/.local/bin/hc"
+minimum=0.1.23 # First release with OSC 7577.
+current() {
+	local version
+	version="$(timeout -k 2 10 "${hc}" --version </dev/null)" || {
+		rc=$?
+		echo "hc --version failed or timed out" >&2; exit "${rc}"
+	}
+	[[ ${version} =~ ^hc\ [0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+		echo "Cannot identify installed hc version" >&2; exit 1
+	}
+	[[ "$(printf '%s\n' "${minimum}" "${version#hc }" | sort -V | head -1)" == "${minimum}" ]] || return 1
+	# Preserve the first rollout boundary across idempotent syncs.
+	mkdir -p "${XDG_STATE_HOME:-${HOME}/.local/state}/herdr-resume-installed" || exit 1
+	printf '%s\n' "${version}"
+}
+
+if [[ -x ${hc} ]] && current; then
+	exit 0
+fi
+if [[ ${MISE_OFFLINE:-0} == 1 || ${MISE_OFFLINE:-} == true ]]; then
+	echo "SKIP  bootstrap:herdr-core: hc ${minimum} or newer needed, offline"
+	exit 0
+fi
+if [[ -x ${hc} ]]; then
+	# Native update hands off live terminals. Stop/start would end them.
+	timeout -k 10 180 "${hc}" update --version "${minimum}" </dev/null >/dev/null || {
+		rc=$?
+		echo "hc update failed or timed out" >&2; exit "${rc}"
+	}
+else
+	mkdir -p "$HOME/.local/bin"
 	script="$(mktemp)"
 	trap 'rm -f "${script}"' EXIT
 	curl -fsSLo "${script}" https://releases.herdr.dev/core/install.sh --retry 5 --retry-all-errors --retry-max-time 120 --max-time 120 -w '%{stderr}%{url} HTTP %{http_code}\n'
 	test -s "${script}"
 	PATH="${HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin" sh "${script}" </dev/null
 fi
-if [[ -x "${HOME}/.local/bin/hc" ]]; then
-	"${HOME}/.local/bin/hc" --version </dev/null
-fi
+current || {
+	echo "Herdr installation did not reach ${minimum}" >&2; exit 1
+}

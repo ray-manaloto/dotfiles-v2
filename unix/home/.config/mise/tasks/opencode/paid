@@ -4,6 +4,7 @@
 #USAGE flag "--yes" help="Skip the restart confirmation prompt"
 #USAGE flag "--dry-run" help="Validate and print the planned command without running it"
 #USAGE flag "--profile <name>" default="opencode-paid" help="fnox profile"
+#USAGE flag "--session <id>" help="Reconnect to a saved session on the supervised server"
 set -euo pipefail
 
 cfg="${HOME}/.config/fnox/opencode-paid.toml"
@@ -30,6 +31,9 @@ die() {
 	exit "${2:-1}"
 }
 
+if [[ -n ${usage_session:-} && ${usage_restart:-false} == true ]]; then
+	die "--session cannot be combined with --restart" 2
+fi
 [[ -x ${opencode_bin} ]] || die "missing OpenCode binary at ${opencode_bin} (run: mise run bootstrap:opencode)"
 [[ ${verify_timeout} =~ ^[0-9]+$ ]] || die "OPENCODE_PAID_VERIFY_TIMEOUT must be a whole number of seconds (got '${verify_timeout}')" 2
 # Bash reads a leading-zero number as octal (08/09 are arithmetic errors); force decimal.
@@ -447,6 +451,9 @@ if [[ ${usage_restart:-false} != true ]]; then
 	launch_cmd=()
 	if sup_password && [[ -n "$(info_at "${server_url}" 5)" ]]; then
 		launch_cmd=("${opencode_bin}" --server "${server_url}")
+		[[ -z ${usage_session:-} ]] || launch_cmd+=(--session "${usage_session}")
+	elif [[ -n ${usage_session:-} ]]; then
+		die "cannot resume: the supervised server is unavailable" 1
 	else
 		launch_cmd=("${fnox_cmd[@]}" proxy run -- "${opencode_bin}" --standalone)
 	fi
