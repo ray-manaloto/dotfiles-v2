@@ -33,7 +33,11 @@ def test_real_tool_dirs_prefers_pin_over_stale_real_binary_on_path(
     _tool(pinned / "shipkit", "echo 0.1.2")
     _tool(
         fake_mise / "mise",
-        f'[ "$1 $2" = "which shipkit" ] && echo "{pinned}/shipkit"',
+        f'[ "$1 $2" = "which shipkit" ] && [ -d "$MISE_STATE_DIR" ] && echo "{pinned}/shipkit"',
+    )
+    # Never the caller's state folder: each checkout would leave records there (#1563).
+    monkeypatch.setenv(
+        "MISE_STATE_DIR", str(tmp_path / "host-state-that-must-not-be-used")
     )
     monkeypatch.setenv("PATH", f"{stale}:{fake_mise}:/usr/bin:/bin")
     conftest = _load_conftest()

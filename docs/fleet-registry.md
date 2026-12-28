@@ -170,6 +170,11 @@ on that config and then removes the wrapper. Until `mise trust <config>`, `mise 
 `mise env` and `mise ls` leave its config out without an error (#1606). When the origin is missing or on no public
 forge (it may be a copy of our own checkout), or `trusted_config_paths` covers the clone, it only drops mise's record of
 the config, which returns when mise runs there again.
+`host:prune` also drops mise's records of configs in scratch folders (`~/dev/tmp`, `/tmp`, `/dev/shm`, `$TMPDIR` and
+`~/.cache/gate-remote.*`), here and after every land (`--staging-only`), because `mise doctor` and `mise prune` read each
+one. A copy is recorded again when mise runs there. A daily prune may remove a tool version that only a scratch copy
+uses; `mise install` there brings it back. The row `tracked-configs` fails above 4,000 records and names the biggest
+folders (#1563).
 `host:prune` collects every failed step (`mise prune --configs`, cache prune, reshim) and exits
 non-zero at the end instead of aborting the later sections. It fails closed when the native prune
 probe or its reference check is blocked, so the schedule surfaces the break instead of skipping it;

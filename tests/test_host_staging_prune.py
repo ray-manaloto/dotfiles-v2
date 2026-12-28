@@ -1227,6 +1227,53 @@ def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
     assert [p.name for p in wrappers.iterdir()] == ["jq"], out
 
 
+def test_host_prune_untracks_scratch_copies_and_nothing_else(tmp_path: Path) -> None:
+    """A scratch copy loses only its record; someone else's clone with wrappers waits for the wrapper step (#1563)."""
+    home, tracked = tmp_path / "home", tmp_path / "state/tracked-configs"
+    tracked.mkdir(parents=True)
+    wrappers = '[wrappers.cargo]\ncommand = "cargo"\n'
+    for name, place, text, origin in (
+        ("copy", "dev/tmp/a", wrappers, "/workspace"),
+        ("probe", "dev/tmp/b", "", None),
+        ("gate", ".cache/gate-remote.x", "", None),
+        ("foreign", "dev/tmp/c", wrappers, "https://github.com/jdx/mise.git"),
+        ("project", "dev/github/p", "", None),
+        ("near", "dev/tmpfiles", "", None),
+    ):
+        config = home / place / "mise.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(text)
+        if origin:
+            git = ["git", "-C", str(config.parent)]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "remote", "add", "origin", origin], check=True)
+        (tracked / name).symlink_to(config)
+    (home / "declared.toml").write_text("")
+    (home / "dev/tmp/linked.toml").symlink_to(home / "declared.toml")
+    (tracked / "linked").symlink_to(home / "dev/tmp/linked.toml")
+    everything = sorted(p.name for p in tracked.iterdir())
+
+    for apply, left in (
+        ("false", everything),
+        ("true", ["foreign", "near", "project"]),
+    ):
+        subprocess.run(
+            ["bash", str(_repo_root() / "unix/home/.config/mise/tasks/host/prune")],
+            env={
+                "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+                "HOME": str(home),
+                "MISE_DATA_DIR": str(tmp_path / "data"),
+                "MISE_STATE_DIR": str(tmp_path / "state"),
+                "usage_apply": apply,
+                "usage_staging_only": "true",
+            },
+            capture_output=True,
+            check=False,
+        )
+        assert sorted(p.name for p in tracked.iterdir()) == left
+    assert (home / "dev/tmp/b/mise.toml").is_file()
+
+
 def test_host_hygiene_probe_timeout_fails_and_says_it_timed_out(
     tmp_path: Path, monkeypatch
 ) -> None:
