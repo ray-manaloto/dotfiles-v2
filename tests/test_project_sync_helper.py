@@ -329,6 +329,14 @@ container)
 			echo "Error response from daemon: No such container: ${target}" >&2
 			exit 1
 		fi
+		if [[ ${fmt} == '{{.State.Status}}|{{.State.StartedAt}}|{{.Id}}' ]]; then
+			cid="$(cat "${FAKE_STATE}/names/${target}")"
+			printf '%s|%s\n' "${FAKE_START_STATE}" "${cid}"
+			if [[ ${FAKE_LATE_START:-0} == 1 ]]; then
+				printf 'running\n' >"${FAKE_STATE}/containers/${cid}"
+			fi
+			exit "${FAKE_INSPECT_RC:-0}"
+		fi
 		# Helper running + active exec count inspect.
 		if [[ ${fmt} == '{{.State.Running}}|{{len .ExecIDs}}' ]]; then
 			if [[ -n ${FAKE_INSPECT_ERROR:-} ]]; then
@@ -424,6 +432,10 @@ run)
 		if [[ -n ${cname} ]]; then
 			printf '%s\n' "${cid}" >"${FAKE_STATE}/names/${cname}"
 			printf '%s\n' "${cname}" >"${FAKE_STATE}/containers/${cid}.name"
+		fi
+		if [[ -n ${FAKE_START_STATE:-} && ${paused_now} == "${FAKE_START_PAUSED:-false}" ]]; then
+			printf '%s\n' "${FAKE_START_STATE%%|*}" >"${FAKE_STATE}/containers/${cid}"
+			exit "${FAKE_START_RC:-124}"
 		fi
 		if [[ ${FAKE_DROP_SSH_AT:-} == helper-start-after-create && ! -f "${FAKE_STATE}/tripped_start" ]]; then
 			: >"${FAKE_STATE}/tripped_start"
@@ -631,6 +643,7 @@ rm)
 		echo "Error response from daemon: No such container: ${cid}" >&2
 		exit 1
 	fi
+	[[ ${FAKE_RM_SILENT:-0} != 1 ]] || exit 0
 	printf '%s\n' "${cid}"
 	exit 0
 	;;
@@ -1105,6 +1118,80 @@ def test_missing_workspace_volume_fails_closed(tmp_path: Path) -> None:
     assert rig.lock_retained()
     assert "could not inspect pending workspace helper" in res.stderr
     assert rig.surviving_containers() == []
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_slow_helper_start(tmp_path: Path, rollback: bool) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    real_timeout = shutil.which("timeout")
+    assert real_timeout
+    _exe(
+        rig.bin_dir / "timeout",
+        r"""#!/usr/bin/env bash
+# Model a 40s create + start without waiting for the wall clock.
+if [[ "$*" == *"docker run -d "* ]]; then
+    (( $4 >= 40 )) || exit 124
+    echo "$4" >>"$FAKE_STATE/start_limits"
+elif [[ "$*" == *"docker stop "* || "$*" == *"docker rm "* ]]; then
+    [[ $4 == 30 ]] || exit 98
+fi
+exec "$REAL_TIMEOUT" "$@"
+""",
+    )
+    res = rig.run_sync(REAL_TIMEOUT=real_timeout, FAKE_FAIL_CHECKOUT=str(int(rollback)))
+    assert (res.returncode != 0) == rollback, res.stderr
+    assert not rig.lock_retained() and not rig.guest_paused(), res.stderr
+    assert rig.workspace_head() == (rig.commit_a if rollback else rig.commit_b)
+    assert (rig.state / "start_limits").read_text().splitlines() == ["180"] * (
+        2 if rollback else 1
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "fault", "outcome"),
+    [
+        ("created|0001-01-01T00:00:00Z", {}, "removed"),
+        ("created|", {}, "removed"),
+        ("running|2026-01-01T00:00:00Z", {}, "untouched"),
+        ("created|2026-01-01T00:00:00Z", {}, "untouched"),
+        ("created", {}, "untouched"),
+        ("created|", {"FAKE_INSPECT_RC": "1"}, "untouched"),
+        ("created|", {"FAKE_LATE_START": "1"}, "unconfirmed"),
+        ("created|", {"FAKE_DROP_SSH_AT": "rm-after-remove"}, "unconfirmed"),
+        ("created|", {"FAKE_RM_SILENT": "1"}, "unconfirmed"),
+        ("running|", {"FAKE_START_RC": "137"}, "untouched"),
+    ],
+)
+def test_helper_start_timeout(
+    tmp_path: Path, state: str, fault: dict[str, str], outcome: str
+) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    res = rig.run_sync(FAKE_START_STATE=state, **fault)
+    assert res.returncode == 124, res.stderr
+    assert rig.lock_retained() == (outcome != "removed"), res.stderr
+    assert not rig.guest_paused() and rig.workspace_head() == rig.commit_a
+    calls = rig.docker_calls()
+    assert any("container inspect" in c and "dotfiles-sync-helper-" in c for c in calls)
+    assert not any(c.startswith(("stop ", "pause ")) for c in calls)
+    removed = [c for c in calls if c.startswith("rm ")]
+    assert removed == ([] if outcome == "untouched" else [f"rm {1:064x}"])
+    if outcome == "removed":
+        assert not rig.surviving_containers()
+    assert "helper-start timed out after 180s" in res.stderr
+
+
+@pytest.mark.parametrize("state", ["created|", "running|"])
+def test_rollback_helper_start_timeout_keeps_pause_and_lock(
+    tmp_path: Path, state: str
+) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    res = rig.run_sync(
+        FAKE_FAIL_CHECKOUT="1", FAKE_START_PAUSED="true", FAKE_START_STATE=state
+    )
+    assert res.returncode != 0
+    assert rig.lock_retained() and rig.guest_paused()
+    assert rig.surviving_containers() == ([] if state == "created|" else [f"{2:064x}"])
+    assert "helper-start timed out after 180s" in res.stderr
 
 
 @pytest.mark.parametrize("stays_down", ["0", "1"])
