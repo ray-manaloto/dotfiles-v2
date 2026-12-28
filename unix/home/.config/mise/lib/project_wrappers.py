@@ -31,6 +31,8 @@ _FORGE_ORIGIN = re.compile(
     r"^(?:(?:https?|ssh|git)://)?(?:github\.com|gitlab\.com|codeberg\.org)[/:]",
     re.IGNORECASE,
 )
+# Every GitHub account of the owner; keep it in step with owner_re in tasks/host/trust.
+_OWNER_ACCOUNTS = (PROJECT_OWNER, "sortakool")
 OWNED, NOT_OWNED, UNKNOWN = "owned", "not-owned", "unknown"
 
 
@@ -97,10 +99,10 @@ def shown_origin(url: str | None) -> str:
 
 
 def is_foreign_remote(origin: str | None) -> bool:
-    """True when *origin* surely is someone else's repository: on a public forge, our owner name nowhere in it."""
-    return bool(_FORGE_ORIGIN.match(shown_origin(origin))) and (
-        PROJECT_OWNER not in str(origin).lower()
-    )
+    """True when *origin* surely is someone else's repository: on a public forge, no account of ours in it."""
+    # Without the login name: it says nothing about whose repository it is.
+    url = shown_origin(origin).lower()
+    return bool(_FORGE_ORIGIN.match(url)) and not any(a in url for a in _OWNER_ACCOUNTS)
 
 
 def config_wrappers(config: Path) -> set[str]:

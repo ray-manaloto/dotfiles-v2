@@ -103,7 +103,7 @@ def test_a_folder_with_content_is_left_alone_and_reported(guest: Guest) -> None:
     guest.fallback.chmod(0o755)
     (guest.fallback / "installs").mkdir()
     rc, err = guest.repair()
-    assert rc == 1 and "not empty, left alone" in err
+    assert rc == 1 and "not an empty folder, left alone" in err
     assert (guest.fallback / "installs").is_dir() and not guest.fallback.is_symlink()
     assert "is not the link to" in guest.check()[1]
 

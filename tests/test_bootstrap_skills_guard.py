@@ -99,3 +99,40 @@ def test_bootstrap_skills_accepts_the_managed_config_by_identity(
             stdin=subprocess.DEVNULL,
         )
         assert "global mise config" not in proc.stderr, (override, proc.stderr)
+
+
+def test_agentsview_wrapper_works_before_mise_has_made_the_global_link(
+    tmp_path: Path,
+) -> None:
+    """bootstrap:skills runs in mise's postinstall hook; on a first install the link comes only after it (#1606)."""
+    wrapper = TASK.parents[2] / "assets/agentsview/agentsview-wrapper.sh"
+    tool = tmp_path / "data/installs/github-kenn-io-agentsview"
+    found = tmp_path / "which"  # what the stand-in mise answers
+    for path, body in (
+        (tmp_path / "bin/mise", f"cat '{found}'"),
+        (tool / "1/agentsview", "echo installed"),
+        (tmp_path / "command-wrappers/bin/agentsview", "echo loop"),
+    ):
+        path.parent.mkdir(parents=True)
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+
+    def run(answer: Path) -> tuple[int, str]:
+        found.write_text(f"{answer}\n")
+        proc = subprocess.run(
+            ["bash", str(wrapper), "--version"],
+            env={
+                "HOME": str(tmp_path),
+                "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
+                "MISE_DATA_DIR": str(tmp_path / "data"),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc.returncode, proc.stdout
+
+    assert run(tool / "1/agentsview") == (0, "installed\n")
+    # Never the wrapper that calls this script again, and never a guess.
+    assert run(tmp_path / "command-wrappers/bin/agentsview") == (127, "")
+    assert run(tmp_path / "missing") == (127, "")

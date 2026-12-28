@@ -5,8 +5,13 @@ set -euo pipefail
 # install (docs/harness-config.md, "Hooks skip the mise shims").
 bin="${MISE_DATA_DIR:-${HOME}/.local/share/mise}/installs/github-kenn-io-agentsview/global/agentsview"
 if [[ ! -x ${bin} ]]; then
-	echo "agentsview-wrapper: ${bin} is missing (run: mise -C ~ install github:kenn-io/agentsview)" >&2
-	exit 127
+	# mise makes the link after the global postinstall hook, so on a first install bootstrap:skills gets here.
+	found="$(mise which --tool github:kenn-io/agentsview agentsview 2>/dev/null || true)"
+	if [[ ! -x ${found} || ${found} == */command-wrappers/* || ${found} == */.local/bin/* ]]; then
+		echo "agentsview-wrapper: ${bin} is missing (run: mise -C ~ install github:kenn-io/agentsview)" >&2
+		exit 127
+	fi
+	bin="${found}"
 fi
 
 orig_server="${AGENTSVIEW_SERVER-}"

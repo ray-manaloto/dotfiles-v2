@@ -35,8 +35,9 @@ Every start through a mise shim reads all config files and resolves the whole to
 - Codex reads `~/.codex/.env` at start and hands it to its hooks. mise keeps one block there with `TE_PYTHON`, and leaves
   the rest of the file alone. planning-with-files names `python3` itself in its Codex hooks, so those still use the shim.
 - The `agentsview`, `vb` and `board` wrappers in `~/.local/bin` run the tool through the same link. A missing link is an
-  error with the install command; they no longer search for another installed version. mise moves the link after the
-  `postinstall` hook, so right after an agentsview update `bootstrap:skills` still writes the previous version's skill
+  error with the install command; they no longer search for another installed version. mise makes and moves the link
+  after the `postinstall` hook. So `agentsview` asks `mise which` when the link is missing, which `bootstrap:skills`
+  needs on a first install, and right after an agentsview update `bootstrap:skills` still writes the previous version's skill
   text; `mise run bootstrap:skills` refreshes it.
 - A shim also passes mise's `[env]` on. The only value a managed Claude hook needs from it is `DOTFILES_SCRATCH_ROOT`
   (`gh-flag-guard`), so the same file sets it.

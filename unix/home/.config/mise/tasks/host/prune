@@ -149,7 +149,7 @@ from mise_staging_prune import (
     prune_staging,
     install_reference_reasons,
 )
-from project_wrappers import NOT_OWNED, UNKNOWN, config_origin, config_wrappers, is_foreign_remote, shown_origin
+from project_wrappers import NOT_OWNED, UNKNOWN, config_origin, config_wrappers, is_foreign_remote
 
 mise_dir = home / ".config" / "mise"
 state_dir = Path(os.environ.get("MISE_STATE_DIR", str(home / ".local" / "state" / "mise")))
@@ -423,12 +423,14 @@ declared_wrappers, used_tools, foreign_wrappers = load_declared_wrappers_and_plu
 
 # 2. Orphaned command-wrappers/bin/*
 # Every reshim writes the wrappers of all tracked configs, so removing the file alone brings it back (#1606). mise's
-# own ignore list takes a clone out of that for good; `mise trust <config>` undoes it. Only the tracked link goes, until
+# own ignore list takes a clone out of that for good; a trusted_config_paths entry for its folder undoes that for good
+# (after a plain `mise trust <config>` the next prune ignores it again). Only the tracked link goes, until
 # mise runs there again, when the tree may be an export or copy of our own repo that must keep working (its
 # origin is missing or on no public forge), and when trusted_config_paths covers it, because that overrides the list.
 def trusted_roots() -> list[Path] | None:
     try:
-        raw = subprocess.check_output(["mise", "-C", str(home), "settings", "get", "trusted_config_paths"], text=True)
+        cmd = ["mise", "-C", str(home), "settings", "get", "trusted_config_paths"]
+        raw = subprocess.check_output(cmd, text=True, timeout=120)
         return [Path(os.path.expanduser(p)).resolve() for p in json.loads(raw)]
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
         return None  # undecided: untrack only
@@ -442,14 +444,14 @@ restoring = [
 roots = trusted_roots() if restoring else None
 for link, config, orphans, origin in restoring:
     ignore = is_foreign_remote(origin) and roots is not None and not any(config.is_relative_to(r) for r in roots)
-    detail = f"{config} (origin {shown_origin(origin)}; wrappers {orphans})"
+    detail = f"{config} (wrappers {orphans})"  # no origin: it may name a private host
     if not apply:
         print(f"WOULD {'IGNORE' if ignore else 'UNTRACK'} mise config: {detail}")
     elif not ignore:
         link.unlink(missing_ok=True)
         print(f"UNTRACKED mise config: {detail}; it counts again once mise runs there, unless miserc.toml ignores the path")
-    elif run_step("mise trust --ignore", ["mise", "-C", str(home), "trust", "--ignore", str(config)]):
-        print(f"IGNORED mise config: {detail}; undo: mise trust {config}")
+    elif run_step("mise trust --ignore", ["mise", "-C", str(home), "trust", "--ignore", str(config)], timeout=120):
+        print(f"IGNORED mise config: {detail}; to use mise there, add its folder to trusted_config_paths")
 if wrappers_dir.is_dir():
     for entry in sorted(wrappers_dir.iterdir()):
         if entry.name in declared_wrappers:

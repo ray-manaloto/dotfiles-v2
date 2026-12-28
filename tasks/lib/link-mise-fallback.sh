@@ -15,8 +15,9 @@ if [ -L "${dir}" ]; then
 	exit 1
 fi
 if [ -e "${dir}" ] && ! rmdir "${dir}" 2>/dev/null; then
-	echo "link-mise-fallback: ${dir} is not empty, left alone; see mise run doctor:explain mise-fallback-dir" >&2
+	echo "link-mise-fallback: ${dir} is not an empty folder, left alone; see mise run doctor:explain mise-fallback-dir" >&2
 	exit 1
 fi
+mkdir -p "${HOME}/.local/share"
 ln -sfn /opt/mise "${dir}"
 echo "link-mise-fallback: linked ${dir} to /opt/mise" >&2

@@ -1161,7 +1161,7 @@ def test_host_hygiene_wrappers_from_live_tracked_configs_are_declared(
 
 @pytest.mark.parametrize(
     ("trusted_paths", "ignored_repos"),
-    [('["~/trusted"]', ["theirs"]), ("unreadable", [])],
+    [('["~/trusted"]', ["signed", "theirs"]), ("unreadable", [])],
 )
 def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
     tmp_path: Path, trusted_paths: str, ignored_repos: list[str]
@@ -1175,6 +1175,8 @@ def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
     for repo, name, url in (
         ("ours", "jq", "https://github.com/ray-manaloto/cpp-core.git"),
         ("theirs", "cargo", "https://github.com/jdx/mise.git"),
+        ("signed", "fd", "ssh://ray-manaloto@github.com/sharkdp/fd.git"),
+        ("second", "bat", "git@github.com:Sortakool/x.git"),
         ("export", "pinact", None),
         ("copy", "hk", "/workspace"),
         ("ssh", "uv", "pc:/workspace"),
