@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/fleet_watch_parking.schema.json",
+  "title": "FleetWatchParking",
+  "$ref": "#/$defs/FleetWatchParking",
+  "$defs": {
+    "WaitForPR": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pr"],
+      "properties": {
+        "pr": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_.-]+#[1-9][0-9]*$"
+        }
+      }
+    },
+    "WaitForQuota": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["quota"],
+      "properties": {
+        "quota": { "$ref": "env_smoke.schema.json#/$defs/EnvSmokeHarness" }
+      }
+    },
+    "WaitForOwner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["owner", "at"],
+      "properties": {
+        "owner": { "type": "string", "pattern": "\\S" },
+        "at": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "WaitUntil": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["until", "why"],
+      "properties": {
+        "until": { "type": "integer", "minimum": 1 },
+        "why": { "type": "string", "pattern": "\\S" }
+      }
+    },
+    "ParkedTab": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tab", "reason"],
+      "properties": {
+        "tab": { "type": "string", "pattern": "^(mac|pc)/t[a-z0-9]+$" },
+        "reason": {
+          "oneOf": [
+            { "$ref": "#/$defs/WaitForPR" },
+            { "$ref": "#/$defs/WaitForQuota" },
+            { "$ref": "#/$defs/WaitForOwner" },
+            { "$ref": "#/$defs/WaitUntil" }
+          ]
+        }
+      }
+    },
+    "FleetWatchParking": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "others": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^(mac|pc)/t[a-z0-9]+$" },
+          "default": []
+        },
+        "parked": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ParkedTab" },
+          "default": []
+        }
+      }
+    }
+  }
+}
