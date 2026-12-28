@@ -6,6 +6,7 @@ import json
 import re
 import sys
 import time
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -57,7 +58,7 @@ def process(
         token = ref_publish.mint_token(f"gh-{repository.split('/')[1]}")
         api = ref_publish.github_api(token)
 
-        def runs(query: str = "") -> list[dict]:
+        def runs(query: str) -> Iterator[dict]:
             return recent_runs(
                 lambda page: (
                     api(f"{path}{query}&per_page={PAGE_SIZE}&page={page}").stdout
@@ -65,28 +66,40 @@ def process(
                 dispatch_actor_id=AGENTS_ID,
             )
 
+        def history() -> Iterator[dict]:
+            # Reruns keep their original creation time for up to 30 days. Two
+            # windows fit even two starts per hour below GitHub's 1,000-row cap.
+            today = now.date()
+            yield from runs(f"&created=%3E%3D{today - timedelta(days=15)}")
+            yield from runs(
+                f"&created={today - timedelta(days=31)}..{today - timedelta(days=16)}"
+            )
+
+        def jobs(run_id: int, attempt: int) -> str:
+            url = f"{root}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+            return api(url).stdout
+
         step = "read workflow starts"
-        rows = runs()
-        last = max(
-            (stamp for row in rows if (stamp := started(row)) is not None), default=None
-        )
+        previous = set()
+        since = now - (timedelta(hours=2) if check else timedelta(minutes=45))
+        for row in history():
+            if not check:
+                previous.add(row["id"])
+                if row["status"] in ACTIVE:
+                    return True, "already running or queued"
+            stamp = started(row, since=since, fetch_jobs=jobs)
+            if stamp is not None:
+                if check:
+                    return True, f"started at {stamp.isoformat()}"
+                if stamp > since:
+                    return True, "started within 45 minutes"
         if check:
-            if last is None:
-                return False, "no start recorded"
-            if now - last > timedelta(hours=2):
-                return False, f"last start {last.isoformat()} is over two hours old"
-            return True, f"last start {last.isoformat()}"
-        if any(row["status"] in ACTIVE for row in rows):
-            return True, "already running or queued"
-        if last is not None and now - last < timedelta(minutes=45):
-            return True, "started within 45 minutes"
-        # A rerun can be older than the first page by creation time.
-        if runs("&status=in_progress"):
+            return False, "no start within the last two hours"
+        if any(runs("&status=in_progress")):
             return True, "already running"
         step = "verify the default branch"
         if api(root, "--jq", ".default_branch").stdout.strip() != ref:
             return False, "default branch is not main"
-        previous = {row["id"] for row in rows}
         step = "send repository_dispatch"
         api(
             f"{root}/dispatches",
@@ -100,14 +113,13 @@ def process(
         step = "confirm the dispatched run"
         for _ in range(12):
             time.sleep(5)
-            for row in runs("&event=repository_dispatch"):
+            for row in runs(f"&event=repository_dispatch&created=%3E%3D{now.date()}"):
                 if row["id"] in previous or row["event"] != "repository_dispatch":
                     continue
-                if (stamp := started(row)) is not None and stamp >= now.replace(
-                    microsecond=0
-                ):
-                    if row["status"] == "completed" and row["conclusion"] != "success":
-                        return False, "dispatched run did not succeed"
+                if row["status"] == "completed" and row["conclusion"] != "success":
+                    return False, "dispatched run did not succeed"
+                stamp = started(row, since=now.replace(microsecond=0), fetch_jobs=jobs)
+                if stamp is not None:
                     return True, f"started at {stamp.isoformat()}"
         return False, "event accepted but no new start observed in 60 seconds"
     except (ref_publish.Refused, OSError, ValueError, TypeError, KeyError):

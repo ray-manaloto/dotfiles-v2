@@ -1,16 +1,17 @@
 """Read GitHub Actions workflow start times from the REST runs endpoint."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime
 
 ACTIVE = {"in_progress", "queued", "waiting", "pending", "requested"}
 PAGE_SIZE = 100
 
 
-def recent_runs(fetch: Callable[[int], str], *, dispatch_actor_id: int) -> list[dict]:
-    """Read through rejected or skipped events until a page contains an actual start."""
-    runs = []
+def recent_runs(
+    fetch: Callable[[int], str], *, dispatch_actor_id: int
+) -> Iterator[dict]:
+    """Yield eligible attempts in creation order, which can differ from start order."""
     # GitHub caps a filtered workflow search at 1,000 results. An inconclusive search must not justify a POST.
     for page in range(1, 1000 // PAGE_SIZE + 1):
         data = json.loads(fetch(page))
@@ -18,31 +19,30 @@ def recent_runs(fetch: Callable[[int], str], *, dispatch_actor_id: int) -> list[
         total = data["total_count"]
         if not isinstance(batch, list) or not isinstance(total, int) or total < 0:
             raise ValueError
-        accepted = [
-            row
-            for row in batch
-            if row["event"] != "repository_dispatch"
-            or row["actor"]["id"] == dispatch_actor_id
-        ]
-        runs.extend(accepted)
-        if any(started(row) is not None for row in accepted):
-            return runs
+        for row in batch:
+            if (
+                row["event"] != "repository_dispatch"
+                or row["actor"]["id"] == dispatch_actor_id
+            ):
+                yield row
         seen = (page - 1) * PAGE_SIZE + len(batch)
         if total <= seen < 1000:
-            return runs
+            return
         if len(batch) != PAGE_SIZE:
             raise ValueError
     raise ValueError
 
 
-def started(row: dict) -> datetime | None:
-    """Return the attempt's start time. A queued run is active but hasn't started."""
+def started(
+    row: dict, *, since: datetime, fetch_jobs: Callable[[int, int], str]
+) -> datetime | None:
+    """Return a start in the requested interval, checking cancelled attempts for work."""
     if row["status"] not in ACTIVE | {"completed"}:
         raise ValueError
-    if (
-        row["status"] in {"queued", "pending", "requested"}
-        or row["conclusion"] == "skipped"
-    ):
+    if row["status"] in {"queued", "pending", "requested"} or row["conclusion"] in {
+        "skipped",
+        "startup_failure",
+    }:
         return None
     stamp = row["run_started_at"]
     if stamp is None and (
@@ -52,4 +52,21 @@ def started(row: dict) -> datetime | None:
     value = datetime.fromisoformat(stamp)
     if value.tzinfo is None:
         raise ValueError
+    if value < since:
+        return None
+    if row["conclusion"] == "cancelled":
+        # GitHub can stamp a queued cancellation even when no runner got a job.
+        # Other attempts of this run can have jobs, so inspect this attempt alone.
+        run_id, attempt = row["id"], row["run_attempt"]
+        if any(type(n) is not int or n < 1 for n in (run_id, attempt)):
+            raise ValueError
+        data = json.loads(fetch_jobs(run_id, attempt))
+        jobs = data["jobs"]
+        if not isinstance(jobs, list) or len(jobs) != data["total_count"]:
+            raise ValueError
+        if not any(
+            job["conclusion"] != "skipped" and job["runner_id"] and job["started_at"]
+            for job in jobs
+        ):
+            return None
     return value

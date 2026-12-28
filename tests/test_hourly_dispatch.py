@@ -18,9 +18,11 @@ FAKE = "test" + "-lease"
 def run(minutes, **overrides):
     return {
         "id": 1,
+        "run_attempt": 1,
         "event": "schedule",
         "status": "completed",
         "conclusion": "success",
+        "created_at": (NOW - timedelta(minutes=minutes)).isoformat(),
         "run_started_at": (NOW - timedelta(minutes=minutes)).isoformat(),
         **overrides,
     }
@@ -37,6 +39,7 @@ def api(tmp_path, monkeypatch):
     state = SimpleNamespace(
         rows=[],
         active=[],
+        jobs={"jobs": [], "total_count": 0},
         after=[dispatched(id=2)],
         branch="main",
         leases=[],
@@ -72,6 +75,12 @@ def api(tmp_path, monkeypatch):
             return subprocess.CompletedProcess(cmd, 0, "")
         if cmd[5:] == ["--jq", ".default_branch"]:
             return subprocess.CompletedProcess(cmd, 0, state.branch)
+        if "/attempts/" in path:
+            assert (
+                path
+                == "repos/ray-manaloto/demo/actions/runs/42/attempts/3/jobs?per_page=100"
+            )
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(state.jobs))
         assert "/actions/workflows/build.yml/runs?branch=main&" in path
         if "status=in_progress" in path:
             rows = state.active
@@ -80,6 +89,10 @@ def api(tmp_path, monkeypatch):
         else:
             rows = state.rows
         params = parse_qs(urlsplit(path).query)
+        if "created" in params:
+            query = params["created"][0]
+            low, _, high = query.removeprefix(">=").partition("..")
+            rows = [r for r in rows if low <= r["created_at"][:10] <= (high or "9999")]
         size = int(params["per_page"][0])
         start = (int(params.get("page", ["1"])[0]) - 1) * size
         response = {
@@ -134,6 +147,41 @@ def test_older_in_progress_rerun_suppresses_post(api):
     api.active = [run(180, status="in_progress", conclusion=None)]
     assert hourly.process(**TARGET, check=False, now=NOW)[0]
     assert api.posts == []
+
+
+@pytest.mark.parametrize("queued", [True, False])
+@pytest.mark.parametrize("days", [2, 29])
+def test_rerun_created_before_the_first_page_still_counts(api, queued, days):
+    earlier = run(5, id=42, run_attempt=3, created_at=run(days * 1440)["created_at"])
+    if queued:
+        earlier.update(status="queued", conclusion=None)
+    api.rows = [run(200 + i, id=100 + i) for i in range(100)] + [earlier]
+    assert hourly.process(**TARGET, check=True, now=NOW)[0] is not queued
+    assert hourly.process(**TARGET, check=False, now=NOW)[0]
+    assert not api.posts
+
+
+@pytest.mark.parametrize("conclusion", ["startup_failure", "cancelled"])
+def test_a_timestamp_without_a_job_is_not_a_start(api, conclusion):
+    api.rows = [run(5, id=42, run_attempt=3, conclusion=conclusion), run(190)]
+    assert not hourly.process(**TARGET, check=True, now=NOW)[0]
+    assert hourly.process(**TARGET, check=False, now=NOW)[0]
+    assert len(api.posts) == 1
+
+
+def test_cancelled_attempt_needs_a_runner_and_complete_job_evidence(api):
+    api.rows = [run(5, id=42, run_attempt=3, conclusion="cancelled")]
+    job = {"started_at": NOW.isoformat(), "conclusion": "cancelled", "runner_id": 17}
+    api.jobs = {"jobs": [job], "total_count": 1}
+    assert hourly.process(**TARGET, check=True, now=NOW)[0]
+    assert hourly.process(**TARGET, check=False, now=NOW)[0]
+    api.jobs["total_count"] = 2
+    assert not hourly.process(**TARGET, check=False, now=NOW)[0]
+    assert not api.posts
+    api.jobs["total_count"] = 1
+    job["runner_id"] = None
+    assert hourly.process(**TARGET, check=False, now=NOW)[0]
+    assert len(api.posts) == 1
 
 
 @pytest.mark.parametrize("rows", [[], [run(45)], [run(1, conclusion="skipped")]])
