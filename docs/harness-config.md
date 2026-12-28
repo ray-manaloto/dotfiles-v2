@@ -293,6 +293,48 @@ like `NVIDIA_API_KEY`: a `[proxy]` rule injects the authorization header for
 `env`/`apiKey` reference is OpenCode's provider contract, not an fnox injection promise: fnox
 keeps the secret at `env = false`, and the proxy rule supplies the header at request time.
 
+## Restoring Herdr agent tabs
+
+Use `hc` 0.1.23 or newer and a kept terminal. After sync, run `mise run bootstrap:herdr-core` on each target
+and check `hc --version`. Native update keeps live processes. A terminal opened on an older core needs a
+planned handoff before the hooks can register a command. Leave working tabs alone. Check Codex hook trust
+after applying the managed files.
+
+For a new project Codex tab on pc, keep the usual name, space label and start options. Launch with
+`hc run --on pc --keep --no-parent --outlive-parent --bg -- herdr-resume docker proj-example /build/research codex --no-daemon`.
+The helper runs the client in a kept guest terminal as `dev` and attaches through `docker exec -it`.
+The pc record names the original container ID and guest tab. The conversation stays in the guest.
+Recovery only attaches to that guest tab. Guest Herdr reuses its live process or resumes its saved conversation
+after a stop. If the guest starts later, the pc tab waits. A replacement container needs a new launch.
+
+Closing just the pc tab can leave the guest agent and a viewer running. Exit the agent inside the guest
+to end the session. Before handing off an older raw Docker launch, check for a surviving agent in the guest.
+Never start a second copy of a running conversation.
+
+Run `mise run doctor:explain herdr-agent-resume` on each target. It names local tab addresses and tools
+without a usable stored command, including an unprotected guest behind an attachment. Check both ends
+of a project tab. The first successful `bootstrap:herdr-core` version check marks rollout on that target.
+An uncovered tab started earlier gets a `NOTE` until its handoff. Later starts and unknown start times
+fail the check. An attachment always requires a protected guest. Never paste the terminal registry
+into a report. It holds private signing data.
+A saved conversation is required. Herdr suppresses repeated recovery if a restored terminal is lost
+again within ten seconds.
+
+The [MIT source](https://github.com/mikhailsal/herdr-agent-resume/tree/24e4f61164304ac7c3f08c4e80615a64810a2269)
+and the adapted files are identified in `unix/home/.gemini/config/hooks/LICENSE.herdr-resume`.
+The hook keeps the launch directory and supported options and omits the opening prompt. If any option
+or config override cannot be replayed safely, it skips registration. Keep such tabs for manual handoff.
+For the supervised OpenCode server, recovery uses the global `opencode:paid --session <id>` task.
+It fails if that server is unavailable. The hook never saves arbitrary server URLs or credentials.
+Remove each integration when the client reports an equivalent OSC 7577 command on both start and resume.
+
+| Client | Native behavior needed to retire the hook |
+| --- | --- |
+| Claude Code | Resume the saved transcript with the same project, name, permission mode and Remote Control choice. |
+| Codex | Resume the same thread with `--no-daemon`, the selected model and reasoning effort even under full access. |
+| Antigravity | Restore the conversation ID, model and mode, including a resumed conversation before its next prompt. |
+| OpenCode | Update the selected root session when switching tabs and keep `--standalone` when used. |
+
 ## What the check accepts
 
 `assets/harness-config.json` (schema `schemas/harness_config.schema.json`) lists:
