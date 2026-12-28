@@ -968,6 +968,85 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check =
       #"rc=0; f=tasks/doctor/guest-ship-route; rg -q -F 'mise -C "$repo_dir" exec -- sh -c "$LAND_ROUTE"' "$f" || { echo "route-check-activation: $f no longer runs LAND_ROUTE through mise exec from the project checkout" >&2; rc=1; }; v="$(rg -o -N '"github:ray-manaloto/shipkit" = \{ version = "([^"]+)"' -r '$1' unix/home/.config/mise/config.toml || true)"; [ -n "$v" ] && rg -q -F "is shipkit $v's landing" "$f" || { echo "route-check-activation: $f copies the landing allowlist of a shipkit other than the pinned ${v:-<unreadable>}; re-read shipkit src/lib/process.cpp build_env, update the list and the version in its comment" >&2; rc=1; }; for g in $(rg -l -i -P '^# ?MISE description=.*\b(ship|land)(s|ing)?\b' tasks/doctor); do rg -q -P 'mise -C "\$\{?[A-Za-z_]+\}?" (exec|run) ' "$g" || { echo "route-check-activation: $g claims a ship or land route but never runs it through mise exec or mise run" >&2; rc=1; }; done; exit $rc"#
   }
+  // Text that a script must or must never contain. Each line: must|never,
+  // file, PCRE over the whole file, reason. rg exits 0 on a match and 1 on none; a missing file or a bad pattern fails.
+  ["task-script-contracts"] = new Step {
+    glob =
+      List(
+        "hk.pkl",
+        "tasks/**",
+        "unix/home/.config/mise/**",
+        "unix/home/.local/bin/dotfiles-sanctioned",
+      )
+    check =
+      #"""
+      rc=0
+      c() {
+        n=0
+        rg -q -U --pcre2 -e "$3" "$2" || n=$?
+        case "$1$n" in must0 | never1) ;; *) printf '%s\n' "task-script-contracts: $2: $4 ($1 match, rg exit $n): $3" >&2; rc=1 ;; esac
+      }
+      c never tasks/sync/hold 'default="pc"|usage_targets:-pc' 'the shim must not override the default (pc, ctr-pc) of lockstep_sync.py'
+      c never tasks/py/pr_finish.py '^\s*exec /usr/bin/python3|DEFAULT_REPO' 'no system python and no built-in repository'
+      c never tasks/pr/finish '^\s*exec /usr/bin/python3' 'no system python'
+      c never tasks/pc/sync '--only (?!dotfiles,tools,task(?![a-z,-]))[a-z]' 'system parts belong to pc:apply-system'
+      c must tasks/pc/sync '^\s*--config-dir (?=.*--only dotfiles,tools,task(?![a-z,-])).*--force-dotfiles' 'the bootstrap stays away from services and firewall'
+      c must tasks/vm/sync '^\s*--only dotfiles,tools,task(?![a-z,-])(?:.*\\\n)+?.*--force-dotfiles' 'the bootstrap stays away from services and firewall'
+      c must tasks/pc/sync '^ssh_opts=.*ConnectTimeout=10' 'an unreachable pc must not hang the sync'
+      c never tasks/pc/up '--only' 'pc:up only installs mise and hands over to pc:sync'
+      c must tasks/pc/up 'tasks/host/mise-install' 'pc:up installs mise through the shared installer'
+      c must tasks/pc/up '^exec mise run pc:sync --host "\$host"\s*\z' 'pc:up ends in pc:sync'
+      c never unix/home/.config/mise/tasks/host/mise-install 'apply-system' 'the installer never applies system parts'
+      c must tasks/pc/apply-system '(?s)^mise bootstrap --only files --yes.*^\s*mise bootstrap --only services,firewall --yes' 'files come before services and firewall'
+      c never tasks/pc/apply-system '--only (?!(files|services|firewall|linux-systemd-units)(?:,(?1))*(?![a-z,-]))|--force-dotfiles' 'only system parts here'
+      c must tasks/api/review '(?s)"\$\{ledger_cli\[@\]\}" run --pool anthropic --budget-usd "\$\{usage_max_budget_usd.*proxy run --' 'paid runs go through the ledger, fnox inside it'
+      c must tasks/api/code '(?s)"\$\{ledger_cli\[@\]\}" run --pool openai --budget-usd "\$\{usage_budget_usd.*proxy run --' 'paid runs go through the ledger, fnox inside it'
+      c must unix/home/.local/bin/dotfiles-sanctioned '"pr:reship"' 'the launcher knows pr:reship'
+      c must tasks/pc/up 'omarchy_channel=rc' 'pc:doctor expects the rc channel'
+      c must tasks/pc/doctor '\[\[ \$channel == rc \]\]' 'pc:up sets the rc channel'
+      c must tasks/py/pc_stack_doctor.py '\("runner-orphans", runner_orphans\)' 'the check is registered'
+      c never tasks/py/pc_stack_doctor.py 'index \.Labels' 'docker ps gives .Labels as one string, so indexing it fails'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^warm\(\) \{(?=(?:(?!^\}).)*--label "gha-slot\.service-slot=\$SLOT")(?=(?:(?!^\}).)*"\$\{warm_labels\[@\]\}")(?:(?!^\}).)*"\$\{OWNER_ARGS\[@\]\}"' 'the warm container carries the slot and owner labels'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*WARM_SERVICE_ROUND=\$managed_service_round warm' 'a service round marks its warm step'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*"\$\{OWNER_ARGS\[@\]\}"' 'the job container carries the owner labels'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*\[\[ \$\(</proc/self/cgroup\) == \*/"gha-slot@\$SLOT\.service" \]\](?:(?!^test_run\(\)).)*if \[\[ "\$managed_service_round" == 1 \]\]; then(?:(?!^test_run\(\)).)*args\+=\(--label "gha-slot\.service-slot=\$SLOT"\)' 'the slot label needs the cgroup check first'
+      c never unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!"gha-slot@\$SLOT\.service"|^test_run\(\)).)*args\+=\(--label "gha-slot\.service-slot=' 'the slot label needs the cgroup check first'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*elif \[\[ "\$REPO" == toolchains \]\]; then' 'toolchains has its own branch'
+      c never unix/home/.config/mise/assets/pc/gha-slot '(?s)^memory_bytes\(\) \{(?:(?!^once\(\)).)*systemctl start' 'the budget check only reads'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^memory_bytes\(\) \{(?:(?!^once\(\)).)*systemctl show --property=MemoryMax --value ghajobs\.slice' 'the budget check reads the limit of the slice'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^volume_helper_limits\(\) \{(?=(?:(?!^\}).)*--memory 512m --memory-swap 512m)(?:(?!^\}).)*--pids-limit 64' 'volume helpers have limits'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^ensure_volumes\(\) \{(?:(?:(?!^wipe\(\)).)*--cgroup-parent ghajobs\.slice "\$\{helper_limits\[@\]\}"){2}' 'both volume helpers use the limits and the slice'
+      c never unix/home/.config/mise/assets/pc/gha-slot '(?s)\A(?:(?!^set -euo pipefail).)*gha-slot compiler-once' 'the help names the qualification task instead'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)\A(?=.*warms legacy slots; toolchains must be warmed and qualified separately).*mise run pc:qualify-once toolchains' 'the help gives the qualification order'
+      c must unix/home/.config/mise/tasks/bootstrap/reviewer-plugins '^[^#\n]*exec python3 -I -B' 'a failure reaches the caller'
+      c never unix/home/.config/mise/tasks/bootstrap/reviewer-plugins '^(?!\s*#).*\|\| echo' 'a failure reaches the caller'
+      c never unix/home/.config/mise/tasks/bootstrap/skills 'plugin list' 'the skills task does not poll plugin lists'
+      c must tasks/container/sync '(?s)\A(?:(?!project-checkout-ff\.sh).)*floor_only=false bootstrap_phase2 "\$\{workspace_sha\}".*project-checkout-ff\.sh' 'the project fast-forward follows the bootstrap'
+      c never tasks/vm/up '(?s)\A(?:(?!^[^#\n]*/usr/local/bin/mise [^\n]*\bbootstrap\b).)*^\s*/usr/local/bin/mise [^\n]*run -q host:trust' 'trust follows the bootstrap'
+      c never tasks/pc/sync '(?s)\A(?:(?!^[^#\n]*/usr/local/bin/mise [^\n]*\bbootstrap\b).)*^\s*/usr/local/bin/mise [^\n]*run -q host:trust' 'trust follows the bootstrap'
+      c must tasks/vm/up '^(?!\s*#).*/usr/local/bin/mise .*\bbootstrap\b(?s:.*)^\s*/usr/local/bin/mise .*run -q host:trust' 'trust follows the bootstrap'
+      c must tasks/pc/sync '^(?!\s*#).*/usr/local/bin/mise .*\bbootstrap\b(?s:.*)^\s*/usr/local/bin/mise .*run -q host:trust' 'trust follows the bootstrap'
+      c must tasks/container/up '(?s)\A(?=.*docker buildx build)(?=.*--metadata-file)(?=.*buildx-pc\.metadata\.json)(?=.*buildx-mac\.metadata\.json)(?=.*"\$\{build_args\[@\]:1\}").*run_all_containers' 'pc and mac build side by side, each with its own metadata'
+      c must tasks/pc/sync '(?s)\A(?:(?!target="\$checkout/).)*^\s*mise_floor_guard /usr/local/bin/mise "\$checkout/unix/home/\.config/mise/config\.toml" pc:up.*target="\$checkout/' 'the floor guard precedes the first mise use'
+      c must tasks/vm/sync '(?s)\A(?:(?!if \[\[ -e "\$\{HOME\}/\.config/mise").)*^\s*mise_floor_guard /usr/local/bin/mise "\$\{co\}/unix/home/\.config/mise/config\.toml" vm:up.*if \[\[ -e "\$\{HOME\}/\.config/mise"' 'the floor guard precedes the first mise use'
+      c must tasks/container/sync '(?s)\A(?:(?!MISE_LOCKED=1 /bin/bash -c "\$3").)*^\s*mise_floor_guard mise /workspace/unix/home/\.config/mise/config\.toml "container:up \$4" self-update.*MISE_LOCKED=1 /bin/bash -c "\$3"' 'the floor guard precedes the first mise use'
+      c never tasks/pc/sync '(?s)mise-floor-guard:begin.*mise-floor-guard:begin' 'one guard block only'
+      c never tasks/vm/sync '(?s)mise-floor-guard:begin.*mise-floor-guard:begin' 'one guard block only'
+      c never tasks/container/sync '(?s)mise-floor-guard:begin.*mise-floor-guard:begin' 'one guard block only'
+      c must tasks/env/doctor 'timeout -k 5 65 "\$@"' 'the client deadline is 65 s'
+      c must tasks/env/doctor '(?s)(?:^\s*reflection_row [^\n]*timeout -k 5 55 .*){3}' 'container, VM and Mac stop before the client deadline'
+      c never tasks/env/doctor '^\s*reflection_row (?!.*timeout -k 5 55 )' 'every target stops before the client deadline'
+      c must tasks/container/up '(?s)run -q host:trust </dev/null\n\t\t# Create and check SCCACHE_DIR.*\[ -f /workspace/tasks/container/sccache-cache \].*run -q container:sccache-cache </dev/null' 'trust, then the cache check, and only when the ref ships it'
+      c must tasks/container/sync '(?s)run -q host:trust </dev/null\n\t\t# Create and check SCCACHE_DIR.*\[ -f /workspace/tasks/container/sccache-cache \].*run -q container:sccache-cache </dev/null' 'trust, then the cache check, and only when the ref ships it'
+      c never tasks/container/up '(?s)container:sccache-cache.*container:sccache-cache' 'one cache check only'
+      c never tasks/container/sync '(?s)container:sccache-cache.*container:sccache-cache' 'one cache check only'
+      c must tasks/env/doctor '(?s)path_probe="\$\((?=(?:(?!^PROBE$).)*env -i HOME=)(?:(?!^PROBE$).)*@@PATH=' 'each shell starts from a clean environment'
+      c must tasks/env/doctor '(?s)^check_container\(\) \{(?:(?!doctor_out="\$\(|path_rows ).)*parity_rows (?:(?!doctor_out="\$\().)*path_rows .*doctor_out="\$\(' 'rows come before the gate that can fail'
+      c must tasks/env/doctor '(?s)^check_vm\(\) \{(?:(?!tart exec -i|path_rows ).)*parity_rows (?:(?!tart exec -i).)*path_rows .*tart exec -i' 'rows come before the gate that can fail'
+      c never tasks/env/doctor 'grep -vc \x27\^Tool' 'a bare here-string counts its blank line'
+      exit $rc
+      """#
+  }
 }
 
 local const pytestStep: Step = new Step {
@@ -1219,6 +1298,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["credential-helper-path"] = fastSteps["credential-helper-path"]
   ["wrapper-name-callers"] = fastSteps["wrapper-name-callers"]
   ["route-check-activation"] = fastSteps["route-check-activation"]
+  ["task-script-contracts"] = fastSteps["task-script-contracts"]
 }
 
 // Leaf keys: `name` for a Step, `group/sub-step` for each member of a Group.
