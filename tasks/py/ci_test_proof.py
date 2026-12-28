@@ -54,13 +54,7 @@ def inventory(path: Path) -> dict[tuple[str, str], str]:
 
 def check_skip(node: str, reason: str) -> None:
     test = node.removeprefix("tests/")
-    if SKIPS.get(test) == reason or (
-        test == "test_claude_where.py::test_cached_run_latency_budget"
-        and re.fullmatch(
-            r"host too busy for a timing budget \(load/cpu \d+\.\d\); median \d+ms",
-            reason,
-        )
-    ):
+    if SKIPS.get(test) == reason:
         sys.stdout.write(f"Skipped {node}: {reason}\n")
         return
     raise ValueError(f"unexpected pytest skip: {node}: {reason}")

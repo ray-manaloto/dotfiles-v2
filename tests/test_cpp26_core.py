@@ -2085,7 +2085,7 @@ def test_mac_hardware_probes_report_unsupported(tmp_path: Path) -> None:
         env={**os.environ, "CERT_TARGET": "mac"},
         check=True,
         capture_output=True,
-        timeout=30,
+        timeout=120,  # 16 s alone, over 30 s on a loaded host
     )
     checks = json.loads(report.read_text())["checks"]
     assert [row["id"] for row in checks] == ["R2", "R8", "R9", "R10"]
