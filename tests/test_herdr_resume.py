@@ -181,6 +181,62 @@ def test_launch_permissions_survive_foreground_argv_rewrite(resume, terminal):
     assert resume.report.call_args.args[2][2:4] == ["--permission-mode", "plan"]
 
 
+@pytest.mark.parametrize("rearmed", [True, False], ids=["recovered", "shell"])
+@pytest.mark.parametrize(
+    ("tool", "flags"),
+    [
+        ("claude", ["--permission-mode", "plan"]),
+        ("codex", ["--no-daemon", "-s", "read-only", "-a", "untrusted"]),
+        ("agy", ["--mode", "plan"]),
+        ("opencode", ["--standalone"]),
+    ],
+)
+def test_session_change_keeps_options_recorded_before_title_rewrite(
+    resume, terminal, tool, flags, rearmed
+):
+    # Herdr records the shell on recovery and when a shell starts the client.
+    terminal["argv"][:] = ["zsh"]
+    pid = 321 if rearmed else 234
+    terminal["foreground"] = {"pid": pid, "argv": [tool]}
+    if not rearmed:
+        resume.os.getppid = lambda: pid
+        resume.capture.side_effect = [
+            json.dumps(terminal),
+            f"321 pts/3 {tool}",
+            "1 pts/3 zsh",
+        ]
+    saved = ["exec", tool, *flags, resume.RESUME[tool], "first-id"]
+    record = {"owner": {"pid": pid, "start": 42}, "argv": [resume.BIN, *saved]}
+    resume.registry.return_value["t1"]["resume"].update(
+        rearmed=rearmed, words={str(pid): {"record": record}}
+    )
+    resume.hook(tool, {"session_id": "second-id"})
+    assert resume.report.call_args.args[2] == [*saved[:-1], "second-id"]
+
+
+@pytest.mark.parametrize(
+    "problem", ["pending", "other-pid", "gone", "other-tool", "attach", "incomplete"]
+)
+def test_restored_client_needs_its_own_live_record(resume, terminal, problem):
+    terminal["argv"][:] = ["zsh"]
+    terminal["foreground"] = {"pid": 321, "argv": ["claude"]}
+    record = {
+        "owner": {"pid": 234 if problem == "other-pid" else 321, "start": 42},
+        "argv": ["herdr-resume", "exec", "claude", "--resume", "first-id"],
+        "gone_since": 42 if problem == "gone" else None,
+    }
+    if problem == "other-tool":
+        record["argv"] = ["herdr-resume", "exec", "codex", "resume", "first-id"]
+    elif problem == "attach":
+        record["argv"] = ["herdr-resume", "attach", "a" * 64, "t2", "claude"]
+    elif problem == "incomplete":
+        record["argv"] = ["herdr-resume", "exec", "claude", "--resume"]
+    words = {} if problem == "pending" else {"321": {"record": record}}
+    resume.registry.return_value["t1"]["resume"].update(rearmed=True, words=words)
+    resume.hook("claude", {"session_id": "second-id"})
+    resume.report.assert_not_called()
+
+
 @pytest.mark.parametrize("project", [None, "/project"])
 def test_hook_keeps_launch_directory_after_cd(resume, terminal, monkeypatch, project):
     if project:

@@ -142,7 +142,8 @@ def hook(tool, event):
     address = os.environ["HC_TERMINAL_ID"]
     row = registry()[address]
     current = json.loads(capture(HC, "get", address, "--json"))
-    if not row["keep"] or current["pid"] != row["pid"]:
+    resume = row.get("resume")
+    if not row["keep"] or not resume or current["pid"] != row["pid"]:
         return
     fg = current.get("foreground") or current
     program, *args = fg["argv"]
@@ -153,11 +154,30 @@ def hook(tool, event):
         if fg["pid"] != row["pid"]:
             return
         args = row["argv"][1:]
+    else:
+        # Herdr records the shell's argv on recovery, too. Keep the launch
+        # options saved by rearm() or the first hook across client title changes.
+        word = resume.get("words", {}).get(str(fg["pid"]), {})
+        record = word.get("record")
+        if record and record["argv"][:2] == [BIN, "exec"]:
+            saved = record["argv"]
+            if (
+                record.get("gone_since") is not None
+                or record["owner"]["pid"] != fg["pid"]
+                or len(saved) < 5
+                or saved[2] != tool
+                or saved[-2] != RESUME[tool]
+            ):
+                return
+            args = saved[3:-2]
+        elif resume.get("rearmed"):
+            # Do not overwrite a pending or unrelated recovery record.
+            return
     tty = owner_tty(fg["pid"], row["pid"])
     # Codex and OpenCode remove the inherited token. Use only this terminal's record.
     argv = ["exec", tool, *options(tool, args), RESUME[tool], sid]
     project = os.environ.get("CLAUDE_PROJECT_DIR") if tool == "claude" else None
-    report(fg["pid"], tty, argv, row["resume"]["token"], project or row["cwd"])
+    report(fg["pid"], tty, argv, resume["token"], project or row["cwd"])
     return True
 
 
