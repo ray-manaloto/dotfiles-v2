@@ -207,6 +207,82 @@ def test_active_rollout_must_prove_this_run_and_the_live_main(
         assert row["run_id"] in detail and "pc" in detail
 
 
+@pytest.mark.parametrize(
+    ("run", "jobs", "allowed"),
+    [
+        ({"status": "completed", "conclusion": "success"}, [], True),
+        ({"status": "completed", "conclusion": "failure"}, ["export"], True),
+        ({"status": "in_progress", "conclusion": None}, [], False),
+        ({"status": "in_progress", "conclusion": None}, ["export"], False),
+        ({"status": "in_progress", "conclusion": None}, None, False),
+        ({}, [], False),
+        (None, [], False),
+    ],
+    ids=[
+        "green",
+        "export-failed",
+        "going",
+        "going-export-failed",
+        "jobs-unreadable",
+        "not-visible",
+        "unreadable",
+    ],
+)
+def test_a_live_rollout_waits_for_health_while_the_push_run_can_still_fail(
+    tmp_path, monkeypatch, run, jobs, allowed
+):
+    ls = sr.lockstep_sync
+    sha = "a" * 40
+    rows = [{"name": n, "conclusion": "success"} for n in ls.CI_IMAGE_GATE_OTHER_NEEDS]
+    if jobs:
+        rows.append({"name": ls.CI_EXPORT_JOB_NAMES[0], "conclusion": "failure"})
+    listed = [{"id": 7, "head_sha": sha, **run}] if run else []
+
+    def gh(root, path):
+        if "/jobs" in path:
+            return None if jobs is None else {"jobs": rows}
+        return None if run is None else {"workflow_runs": listed}
+
+    monkeypatch.setattr(ls, "_gh_json", gh)
+    blocking, warnings = ls.push_run_report(tmp_path, sha, "main")
+    assert not blocking
+    meta = _during_health()
+    meta["rollout"]["ci_gate"] = " ".join(["merge_group ci run 1", *warnings])
+    state = seed(tmp_path)
+    (state / "runner.json").write_text(json.dumps(meta))
+    ok, line = sr.gate("", "", state, True)
+    assert ok is allowed, line
+    assert allowed or "push CI was not proven" in line
+
+    # The finished receipt keeps the owner's ruling (D155): these are warnings, not blockers.
+    (state / "last.json").write_text(json.dumps(meta["rollout"]))
+    assert sr.gate("", "", state, False)[0]
+
+
+@pytest.mark.parametrize("read", [1, 2])
+def test_a_run_that_ends_red_during_the_read_hides_an_older_success(
+    tmp_path, monkeypatch, read
+):
+    state = seed(tmp_path, receipt("prior", "ok", 0, **BASE_OK))
+    meta = _during_health()
+    (state / "runner.json").write_text(json.dumps(meta))
+    red = {**meta["rollout"], "status": "failed", "error": "shared push job failed"}
+    active, reads, latest = [True], [], sr._latest
+
+    def ends_after_the_read(path):
+        row = latest(path)
+        reads.append(row)
+        if len(reads) == read:
+            (state / "last.json").write_text(json.dumps(red))
+            active[0] = False
+        return row
+
+    monkeypatch.setattr(sr, "_latest", ends_after_the_read)
+    monkeypatch.setattr(sr.lockstep_sync, "runner_active", lambda: active[0])
+    v = sr.verdict(state)
+    assert (v["kind"], v.get("run_id")) == ("red", red["run_id"])
+
+
 def test_only_the_doctor_can_warn_on_a_missing_live_verdict(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.delenv("CI", raising=False)

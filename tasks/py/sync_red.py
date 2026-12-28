@@ -123,7 +123,9 @@ def _candidate(
     # Preserve the damaged-history refusal. The runner can change while reading the archive.
     finished = _latest(state)
     if running is None:
-        active = lockstep_sync.runner_active()
+        was_active, active = active, lockstep_sync.runner_active()
+        if was_active and not active:
+            finished = _latest(state)  # it ended after the read above
     if not active:
         return finished, False
     live = lockstep_sync.runner_rollout(state)
@@ -151,6 +153,12 @@ def _candidate(
             ):
                 return None, True
     return live, True
+
+
+def _push_run_open(row: dict) -> bool:
+    """A push job can still fail during health. Only the image cache export warnings are advisory."""
+    warnings = str(row.get("ci_gate") or "").split("WARNING: ")[1:]
+    return any(not w.rstrip().endswith("advisory)") for w in warnings)
 
 
 def verdict(
@@ -189,6 +197,11 @@ def verdict(
     if active and result["kind"] != "pass":
         # Show the failure, but only a finished receipt can name the red run for a D155 override.
         return _running(state, result["detail"])
+    if active and _push_run_open(row):
+        return _running(
+            state,
+            "Main's push CI was not proven at the rollout verdict. Wait for the health checks to end, then re-run pr:finish",
+        )
     return result
 
 

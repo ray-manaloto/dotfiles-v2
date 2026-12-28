@@ -205,7 +205,8 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   reports `HELD`. A run where every target is held is `partial`.
 - **Merge proof (#939, #963, #1589).** `mise run sync:red` and `pr:finish` check the rollout against the live remote head.
   During a run they require that run's own rollout receipt, including every discovered project guest. An older
-  success cannot stand in for a missing verdict. Health can still be running. Once the runner releases its lock,
+  success cannot stand in for a missing verdict. Health can still be running. If main's push run was unfinished, unreadable or
+  not visible at the rollout verdict, a job in it can still fail: merges then wait until health ends. Once the runner releases its lock,
   only the completed receipts count, even if an abrupt exit left `runner.json` on disk.
   Only `ok` with every fixed target and every discovered project guest `ok` or explicitly `held` passes; it reads each
   target's rollout verdict only, so a red health verdict never blocks a merge. The verdict lists holds.
