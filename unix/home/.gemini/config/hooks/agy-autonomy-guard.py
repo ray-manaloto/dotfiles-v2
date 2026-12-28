@@ -1220,11 +1220,17 @@ def _spread(text: str, here: str) -> list[str]:
     unknown."""
     if text.startswith("file://"):
         text = text[len("file://") :]
+    text = re.sub(
+        ANY + r"\.\.(?=/|$)", ANY + "/..", text
+    )  # `**/..`: ANY holds the slash
     first = UNKNOWNS.search(text)
     cut = first.start() if first else len(text)
     up = text.rfind("/..")
     if up >= cut:  # the unknown part and `..` can lead anywhere
-        return [ANY + text[up + 3 :].casefold()]
+        # Also without each `<folder>/..`: `~/.config/*/../fno*` is `~/.config/fno*`.
+        plain = os.path.normpath(text)
+        more = _spread(plain, here) if plain != text else []
+        return [ANY + text[up + 3 :].casefold(), *more]
     slash = text.rfind("/", 0, cut) + 1
     folder, rest = os.path.expanduser(text[:slash]), text[slash:]
     if rest.startswith((ANY, "~")) and not folder:
@@ -1907,11 +1913,20 @@ class CommandCheck:
             v
             for w in words[1:]
             if finds or w.globby
-            for v in self._values(w)
+            for text in self._values(w)
+            for v in (_braces(text) if w.globby else [text])
             if v[:1] != "-"
         ]
         for folder in folders:
-            for path in _resolve(folder, [self.here] if self.here else []):
+            paths = _resolve(folder, [self.here] if self.here else [])
+            if not finds:  # a link can lead to the secret folder
+                paths += [
+                    os.path.join(f, os.path.basename(p))
+                    for p in paths
+                    if not re.search(r"[*?\[]", os.path.dirname(p))
+                    for f in sorted(_forms(os.path.dirname(p)))
+                ]
+            for path in paths:
                 if finds:
                     why = _exposes(path, False)
                 else:
