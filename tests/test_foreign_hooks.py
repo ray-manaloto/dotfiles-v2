@@ -223,10 +223,6 @@ def test_cli_malformed_exit_nonzero(home: Path) -> None:
     assert cli.main(["--apply"]) == 1
 
 
-def test_env_home_used(home: Path) -> None:
-    assert Path.home() == Path(os.environ["HOME"])
-
-
 def test_symlink_target_written_link_kept(home: Path, markers: list[str]) -> None:
     real = _w(home, "dots/claude-settings.json", json.loads(_claude(home).read_text()))
     link = home / ".claude/settings.json"

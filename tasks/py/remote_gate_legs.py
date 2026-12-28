@@ -125,7 +125,7 @@ def doctor_summary_error(doctor_rc: str, log: str) -> str:
     return ""
 
 
-def evaluate(results: Path, head: str) -> list[str]:
+def evaluate(results: Path, head: str, focus: str = "") -> list[str]:
     """Every reason the downloaded results do not qualify `head`; empty means all remote legs passed."""
     try:
         result = parse_result((results / "result.txt").read_text())
@@ -163,8 +163,10 @@ def evaluate(results: Path, head: str) -> list[str]:
             error = "remote hk junit missing or unparsable"
         if error:
             reasons.append(error)
-        if result.get("pytest_receipt") != head:
-            reasons.append("remote full pytest did not qualify this commit")
+        focused = focus and result.get("pytest_focused") == focus.strip()
+        if result.get("pytest_receipt") != head and not focused:
+            kind = "focused" if focus else "full"
+            reasons.append(f"remote {kind} pytest did not qualify this commit")
     try:
         log = (results / "doctor.log").read_text(errors="replace")
     except OSError:
@@ -273,6 +275,7 @@ def run_remote_legs(
     workdir: Path,
     run: Run = subprocess.run,
     out=print,
+    focus: str = "",
 ) -> tuple[list[str], str]:
     """Transfer exactly `head`, run the legs in a per-run guest scratch, download the results.
 
@@ -295,7 +298,9 @@ def run_remote_legs(
         )
     out(f"remote legs: guest={guest} scratch={scratch}")
     try:
-        return legs_in_scratch(repo_root, head, guest, scratch, workdir, run, out)
+        return legs_in_scratch(
+            repo_root, head, guest, scratch, workdir, run, out, focus
+        )
     except RemoteLegsError as exc:
         raise RemoteLegsError(f"{exc} (guest scratch kept: {guest}:{scratch})") from exc
 
@@ -308,6 +313,7 @@ def legs_in_scratch(
     workdir: Path,
     run: Run,
     out,
+    focus: str = "",
 ) -> tuple[list[str], str]:
     basis = "none"
     main = run(
@@ -383,6 +389,7 @@ def legs_in_scratch(
             head,
             ",".join(MAC_ONLY_STEPS),
             basis,
+            focus.split()[1] if focus else "none",
         ],
         run,
         stdin=GUEST_SCRIPT.read_text(),
@@ -395,7 +402,7 @@ def legs_in_scratch(
         f"results download (guest run rc {ran.returncode})",
         300,
     )
-    reasons = evaluate(results, head)
+    reasons = evaluate(results, head, focus)
     if ran.returncode != 0:
         reasons.append(
             f"guest run script exited {ran.returncode}: {ran.stderr.strip()[-300:]}"

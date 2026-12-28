@@ -38,13 +38,18 @@ _WARNING = re.compile(
 
 # A row of a JSON dump: `"key": value`
 _JSON_ROW = re.compile(r'^"[^"]+":\s')
+_BUILD_REF = re.compile(r'"buildx\.build\.ref": "[^"/\s]+/[^"/\s]+/[^"/\s]+",?')
+
+
+def _log_text(raw: str) -> str:
+    """Strip the GitHub log envelope, keeping BuildKit progress distinct from action output."""
+    row = _ROW.match(raw.rstrip("\n"))
+    return _ANSI.sub("", row.group(1) if row else raw).strip()
 
 
 def message(raw: str) -> str | None:
     """The log text of one row, or None for a blank row."""
-    row = _ROW.match(raw.rstrip("\n"))
-    text = _ANSI.sub("", row.group(1) if row else raw.rstrip("\n")).strip()
-    return _BUILDKIT.sub("", text) or None
+    return _BUILDKIT.sub("", _log_text(raw)) or None
 
 
 def warnings_in(lines: list[str]) -> list[str]:
@@ -62,11 +67,21 @@ def warnings_in(lines: list[str]) -> list[str]:
 
 
 def image_built(lines: list[str]) -> bool:
-    """True when the log records a finished image build (the build step prints its image digest)."""
-    return any(
-        (text := message(raw)) and text.startswith('"containerimage.digest"')
-        for raw in lines
-    )
+    """Require a digest, or result metadata for an explicitly cache-only build."""
+    cache_only = in_metadata = False
+    for raw in lines:
+        text = _log_text(raw)
+        if text.startswith('"containerimage.digest"'):
+            return True
+        if text.startswith("outputs: "):
+            cache_only = text == "outputs: type=cacheonly"
+        # The action can print a Reference even on failure. Buildx only writes
+        # the metadata file after a successful build.
+        if text.startswith("##[group]") or text == "##[endgroup]":
+            in_metadata = text == "##[group]Metadata"
+        if cache_only and in_metadata and _BUILD_REF.fullmatch(text):
+            return True
+    return False
 
 
 def load_allowlist(root: Path) -> list[tuple[re.Pattern[str], str]]:

@@ -4,8 +4,9 @@
 Writes GitHub step outputs: ``docs_only`` (every changed path is documentation, so the
 heavy jobs are skipped), ``image`` (a path the image build or the compose validation consumes
 changed) and ``reason``. Only a conclusive diff sets ``classified=true``, allowing a main push
-to look for prior queue checks. Any doubt (unknown event, no base, git failure, empty diff) fails
-open: everything runs. Stdlib only (Python 3.9 syntax) so the bare runner python works.
+to look for prior queue checks. Any doubt (unknown event, no base, git failure, empty diff,
+unknown image inputs) fails open: everything runs. Stdlib only (Python 3.9 syntax) so the bare
+runner python works.
 """
 
 from __future__ import annotations
@@ -194,10 +195,17 @@ def classify(
             "reason": "classifier or workflow changed, running everything",
         }
     triggers = image_triggers(root)
+    # Unknown inputs come before the docs decision: a root *.md may be read by a recipe this
+    # parser cannot prove, and the link and deletion readers must not select a lighter path.
+    # Unclassified, so a main push cannot reuse prior queue checks (#1207).
+    if triggers is None:
+        return {
+            "docs_only": False,
+            "image": True,
+            "reason": f"cannot derive image inputs from {DOCKERFILE}, running everything",
+        }
     # A root *.md the Dockerfile COPYs is an image input before it is documentation.
-    reads_image = triggers is not None and any(
-        is_image_trigger(p, triggers) for p in paths
-    )
+    reads_image = any(is_image_trigger(p, triggers) for p in paths)
     docs_only = all(is_light_docs(p) for p in paths) and not reads_image
     if docs_only and base is not None and diff_adds_links(base, paths):
         return {
@@ -212,12 +220,6 @@ def classify(
             "docs_only": False,
             "image": False,
             "reason": f"{len(paths)} root markdown file(s), at least one deleted",
-        }
-    if triggers is None and not docs_only:
-        return {
-            "docs_only": False,
-            "image": True,
-            "reason": f"cannot derive image inputs from {DOCKERFILE}, running everything",
         }
     image = (not docs_only) and reads_image
     return {

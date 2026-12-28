@@ -50,22 +50,10 @@ from dotfiles_py.generated.deps_apt_pin_schema import (
     AptPinSummary,
 )
 from dotfiles_py.logging import configure_logging, get_logger
+from dotfiles_py.paths import state_dir as resolve_apt_pin_state_dir
 from dotfiles_py.time_ns import now_ns_pair
 
 logger = get_logger("deps_apt_pin")
-
-
-def resolve_apt_pin_state_dir(override: Path | None = None) -> Path:
-    """Resolve `$XDG_STATE_HOME/dotfiles-v2` cleanly."""
-    if override is not None:
-        return override
-    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
-    base = (
-        Path(os.path.expanduser(xdg_state))
-        if xdg_state
-        else Path.home() / ".local" / "state"
-    )
-    return base / "dotfiles-v2"
 
 
 def _configure_logging(

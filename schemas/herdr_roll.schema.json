@@ -189,6 +189,10 @@
           "type": ["integer", "null"],
           "default": null
         },
+        "codex_home": {
+          "type": ["string", "null"],
+          "default": null
+        },
         "status_state": {
           "type": ["string", "null"],
           "default": null

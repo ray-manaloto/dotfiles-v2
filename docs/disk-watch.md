@@ -29,9 +29,19 @@ The sunset monitrc's absolute floors stay as well: alerts under 150 and 100 GiB 
 | `space usage >= 95 %` | `monit:alert`, `disk:snapshot` | every 60 and 30 cycles |
 | `space free < 150 GB`, `< 100 GB` | `monit:alert` (and `disk:snapshot` under 100) | every 240 (and 30) cycles |
 | `check program disk-log` | `disk:log` every cycle (task file run directly, 90 s timeout); `monit:alert` if it exits 1; `monit:probe-slow` (status above 1, which includes the timeout kill, status 9) | every 240 cycles |
-| `swap usage > 25% for 5 cycles` | `monit:alert` (swap lives on the data volume; it held 40 GB on 2026-12-02) | every 240 cycles |
+| `swap usage > 10 GB for 5 cycles` | `monit:alert` shows current swap use and free disk space | every 240 cycles |
 
-A timeout or kill of `disk:log` means the host is overloaded, not that the disk is filling (2026-12-04: seven kills at load 120 on 12 cores raised seven disk alerts at 81% used). `monit:probe-slow` posts a differently titled warning at most once per 3.5 hours and records `probe-slow.json` (load average, cores, events since the last warning); the doctor's `host-load` check warns when the 1-minute load exceeds twice the cores and names the busiest worktrees. `py:test`, the hk pytest steps and the pre-push pytest run inside a shared `gate:slot` lane (`DOTFILES_GATE_NO_AUTO_SLOT=1` opts out), so concurrent agents cannot each start a full-core `-n auto`.
+macOS grows swap in steps. When 2 GB of 3 GB is in use, a percentage alarm can ring even with 515 GB of disk
+free. The absolute limit catches sustained growth like the 40 GB that swap occupied on the data volume on 2026-12-02.
+
+An interrupted `disk:log` cannot tell how full the disk is now. On 2026-12-04, seven kills at load 120 on 12 cores
+raised seven disk alerts at 81% used. `monit:probe-slow` now shows **Mac overloaded** at most once per 3.5 hours.
+The warning starts with load and cores, then gives the free space from the last complete sample if available.
+`probe-slow.json` keeps the raw Monit description and the count of events since the last warning.
+
+The doctor's `host-load` check warns when the 1-minute load exceeds twice the cores and names the busiest worktrees.
+`py:test`, the hk pytest steps and the pre-push pytest run inside a shared `gate:slot` lane
+(`DOTFILES_GATE_NO_AUTO_SLOT=1` opts out), so concurrent agents cannot each start a full-core `-n auto`.
 
 monit's `GB` is 1024^3 bytes. Its `space free` is `f_bavail`, the space a normal user can write
 (`src/device/sysdep_DARWIN.c`). Its percent can differ from `df`'s `used/(used+avail)` by the volume's reserved blocks.

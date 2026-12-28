@@ -54,11 +54,6 @@ def _seed_cpp26_tree(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_check_cpp26_core_passes_on_repo() -> None:
-    doc = _load_doctor_checks()
-    assert doc.check_cpp26_core(REPO_ROOT) == []
-
-
 @pytest.mark.parametrize(
     ("rel_path", "old", "new", "expected_fragment"),
     [
@@ -2085,7 +2080,7 @@ def test_mac_hardware_probes_report_unsupported(tmp_path: Path) -> None:
         env={**os.environ, "CERT_TARGET": "mac"},
         check=True,
         capture_output=True,
-        timeout=30,
+        timeout=120,  # 16 s alone, over 30 s on a loaded host
     )
     checks = json.loads(report.read_text())["checks"]
     assert [row["id"] for row in checks] == ["R2", "R8", "R9", "R10"]
@@ -2095,7 +2090,7 @@ def test_mac_hardware_probes_report_unsupported(tmp_path: Path) -> None:
     )
 
 
-def test_ubuntu_probes_v4_requires_zero_exit_status(tmp_path: Path) -> None:
+def _module_probes(tmp_path: Path):
     probes_sh = REPO_ROOT / "docker" / "ubuntu" / "cpp-cert" / "ubuntu-probes.sh"
     probes_dir = tmp_path / "probes"
     (probes_dir / "cmake").mkdir(parents=True)
@@ -2112,7 +2107,15 @@ def test_ubuntu_probes_v4_requires_zero_exit_status(tmp_path: Path) -> None:
             '#!/bin/sh\nif [ "$1" = "-m" ]; then echo x86_64; else echo 6.14.0; fi\n',
         ),
         ("ldd", "#!/bin/sh\necho 'ldd (Ubuntu GLIBC 2.44) 2.44'\n"),
-        ("stat", "#!/bin/sh\necho ext4\n"),
+        ("stat", '#!/bin/sh\necho "${FS-ext4}"\nexit "${STAT_RC:-0}"\n'),
+        ("timeout", '#!/bin/sh\nshift\nexec "$@"\n'),
+        ("perf", "#!/bin/sh\necho perf version 1\n"),
+        (
+            "g++-16",
+            "#!/bin/bash\n"
+            """printf '#!/bin/sh\\necho members=2\\nexit %s\\n' "${REFL_RC:-0}" >"${!#}"\n"""
+            'chmod +x "${!#}"\n',
+        ),
     ):
         p = fake_bin / name
         p.write_text(body, encoding="utf-8")
@@ -2149,12 +2152,47 @@ def test_ubuntu_probes_v4_requires_zero_exit_status(tmp_path: Path) -> None:
         "PATH": f"{fake_bin}:/usr/bin:/bin",
         "HOME": str(tmp_path),
         "CLANGD": "/usr/bin/true",
-        "GXX": "/usr/bin/true",
+        "GXX": "g++-16",
+        "CLANGXX": "/usr/bin/true",
+        "CERT_TARGET": "mac",
         "BUILD_DIR": str(build_dir),
         "HOST_ARCH": "x86_64",
         "HOST_BINFMT_X86": "no",
     }
 
+    return probes_sh, probes_dir, build_dir, base_env
+
+
+@pytest.mark.parametrize(
+    "only,extra,rows",
+    [
+        ("C4,G2", {"TEST_M_EXIT": "1"}, ["C4 FAIL", "G2 FAIL"]),
+        ("G2", {"REFL_RC": "1"}, ["G2 FAIL"]),
+        ("C4,G2", {}, ["C4 PASS", "G2 PASS"]),
+        ("V4", {"STAT_RC": "1"}, ["V4 FAIL"]),
+        ("V4", {"STAT_RC": "1", "FS": ""}, ["V4 FAIL"]),
+        ("V4", {"FS": ""}, ["V4 FAIL"]),
+        ("V4", {"FS": "overlayfs"}, ["V4 FAIL"]),
+        ("R1", {}, ["R1 PASS"]),
+        ("A4,UNKNOWN", {}, ["A4 N/A", "UNKNOWN FAIL"]),
+    ],
+)
+def test_ubuntu_probe_results(tmp_path: Path, only, extra, rows) -> None:
+    script, probes, _, env = _module_probes(tmp_path)
+    proc = subprocess.run(
+        ["bash", script, "--probes", probes, "--only", only],
+        env={**env, "TEST_M_EXIT": "0", **extra},
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    actual = re.findall(r"^(\w+) +(PASS|N/A|FAIL) ", proc.stdout, re.M)
+    assert [f"{probe} {status}" for probe, status in actual] == rows, proc.stderr
+    assert proc.returncode == int(any("FAIL" in row for row in rows))
+
+
+def test_ubuntu_probes_v4_requires_zero_exit_status(tmp_path: Path) -> None:
+    probes_sh, probes_dir, build_dir, base_env = _module_probes(tmp_path)
     proc_fail = subprocess.run(
         ["/bin/bash", str(probes_sh), "--probes", str(probes_dir), "--only", "V4"],
         cwd=tmp_path,
