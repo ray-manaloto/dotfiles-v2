@@ -1,10 +1,10 @@
-// hk-config v3.0.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
+// hk-config v3.2.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
 amends
-  "hk:/git/github.com/ray-manaloto/hk-config@7e2e6552f3bb9657499b6fec8488d5c9bb821356/presets.pkl"
+  "hk:/git/github.com/ray-manaloto/hk-config@57e122ff2c3b4118b63d7ee0a57d164f24dafb82/presets.pkl"
 
 import "hk:/Builtins.pkl"
 import
-  "hk:/git/github.com/ray-manaloto/hk-config@7e2e6552f3bb9657499b6fec8488d5c9bb821356/helpers.pkl"
+  "hk:/git/github.com/ray-manaloto/hk-config@57e122ff2c3b4118b63d7ee0a57d164f24dafb82/helpers.pkl"
 
 recheck_after_fix = true
 
@@ -1127,6 +1127,10 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   // and CI `check --all` have nothing to compare; every shipped PR passes pre-push.
   ["verification-budget"] = new Step {
     check = "bash tasks/pr/verification-budget"
+  }
+  // #1615: no new one-off script and no new copy of shared code. Like verification-budget it reads the pushed commits.
+  ["script-reuse"] = (helpers.lintSteps()["script-reuse"] as Step) {
+    env { ["SCRIPT_REUSE_LIBRARY"] = #"^tasks/(lib|py)/|(^|/)libs?/"# }
   }
   ["test-altitude"] = fastSteps["test-altitude"]
   ["usage-flag-parity"] = fastSteps["usage-flag-parity"]
