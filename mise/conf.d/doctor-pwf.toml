@@ -41,14 +41,14 @@ if [ -z "${PLAN_ID:-}" ]; then
   exit 0
 fi
 rel_json="$HOME/.local/share/agy-pwf/current/.agy-pwf-release.json"
-test -f "$rel_json"
-pkg_rel="$(sed -n 's/.*"skill_pkg_rel"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$rel_json" | head -n 1)"
+pkg_rel="$(jq -er '.skill_pkg_rel | select(type == "string" and length > 0)' "$rel_json")" || exit 1
 pwf_dir="$HOME/.local/share/agy-pwf/current/$pkg_rel"
-resolved="$(sh "$pwf_dir/scripts/resolve-plan-dir.sh")"
-test -n "$resolved" && test -f "$resolved/task_plan.md"
-! sh "$pwf_dir/scripts/plan-doctor.sh" | grep -q "^FAIL "
+resolved="$(sh "$pwf_dir/scripts/resolve-plan-dir.sh")" || exit 1
+test -n "$resolved" && test -f "$resolved/task_plan.md" || exit 1
+rows="$(sh "$pwf_dir/scripts/plan-doctor.sh")" || exit 1
+printf '%s\n' "$rows" | awk '$1 == "PASS" && NF > 1 {ok=1} $1 == "FAIL" {print; bad=1} END {exit (!ok || bad)}'
 '''
-hint = "Run 'mise run worktree:new <slug>' or verify .planning/$PLAN_ID. Details: `mise run doctor:explain pwf-worktree-plan`."
+hint = 'Verify .planning/$PLAN_ID. After intentional task_plan.md edits run sh ~/.local/share/agy-pwf/current/.agents/skills/planning-with-files/scripts/attest-plan.sh --target "$PLAN_ID". Details: `mise run doctor:explain pwf-worktree-plan`.'
 
 [doctor.checks.pwf-plan-close]
 description = "plan_close honors the installed planning-with-files writer: checked phases close, a carried-forward phase stays open, a rerun is idempotent and a stale attestation is repaired"

@@ -122,6 +122,22 @@ def test_smoke_row_passes_on_ready_and_ships_reflection_text(tmp_path: Path) -> 
     assert "FOLLOWUP-CHECK-RAN" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        # docker exec can deliver stderr after the last line of stdout.
+        ('echo "cpp:smoke: READY"\necho "g++: 16"\n', "PASS  mac-host"),
+        ('echo "not cpp:smoke: READY"\necho done\n', "WARN  mac-host"),
+        ('echo "cpp:smoke: READY soon"\n', "WARN  mac-host"),
+        ('echo "cpp:smoke: READY"\nexit 1\n', "WARN  mac-host"),
+    ],
+)
+def test_smoke_row_wants_ready_as_a_whole_line(
+    tmp_path: Path, body: str, expected: str
+) -> None:
+    assert _run(_smoke_script(tmp_path, body)).stdout.startswith(expected)
+
+
 def test_smoke_row_aborts_before_any_write_when_mktemp_fails(tmp_path: Path) -> None:
     sentinel = tmp_path / "smoke-ran"
     scratch = tmp_path / "scratch"

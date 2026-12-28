@@ -8,16 +8,21 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
+from functools import cache
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest import mock
 
 import pytest
 from stage1_research import ALTITUDE as ALTITUDE_
+from stage1_research import REUSE
 from stage1_research import ROUTES as ROUTES_
 from stage1_research import research as stage1_research
 
@@ -294,6 +299,10 @@ def test_full_code_review_and_post_review_verification_gate() -> None:
         stop_block = guard._run_hook(stop_payload, event="stop")
         assert stop_block.get("decision") == "continue"
         assert guard._run_hook(stop_payload, event="stop") == {}
+        with mock.patch.object(guard, "_receipt_path", return_value=transcript):
+            bad = dict(stop_payload, artifactDirectoryPath=str(root / "damaged"))
+            reason = guard._run_hook(bad, event="stop")["reason"]
+            assert "receipt store" in reason and "edited in this turn" in reason
 
         guard._record_receipt(repo, "HEAD", "reviewed stop-check commit")
         guard._verify_receipt(
@@ -852,18 +861,31 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+@pytest.fixture(scope="module")
+def repo_seed(tmp_path_factory: pytest.TempPathFactory) -> Callable[[], Path]:
+    # Build once per worker, after the function-scoped home isolation takes effect.
+    @cache
+    def build() -> Path:
+        seed = tmp_path_factory.mktemp("guard-history")
+        _git(seed, "init", "-q", ".")
+        _git(seed, "commit", "-q", "--allow-empty", "-m", "base")
+        (seed / "f.txt").write_text("x", encoding="utf-8")
+        _git(seed, "add", "f.txt")
+        _git(seed, "commit", "-q", "-m", "fix")
+        (seed / "g.txt").write_text("y", encoding="utf-8")
+        _git(seed, "add", "g.txt")
+        _git(seed, "commit", "-q", "-m", "other")
+        return seed
+
+    return build
+
+
 @pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo_seed: Callable[[], Path]
+) -> Path:
     monkeypatch.setenv("PLAN_ID", "p")
-    _git(tmp_path, "init", "-q", ".")
-    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "base")
-    (tmp_path / "f.txt").write_text("x", encoding="utf-8")
-    _git(tmp_path, "add", "f.txt")
-    _git(tmp_path, "commit", "-q", "-m", "fix")
-    (tmp_path / "g.txt").write_text("y", encoding="utf-8")
-    _git(tmp_path, "add", "g.txt")
-    _git(tmp_path, "commit", "-q", "-m", "other")
-    return tmp_path
+    return shutil.copytree(repo_seed(), tmp_path, dirs_exist_ok=True, symlinks=True)
 
 
 def _head(repo: Path) -> str:
@@ -899,6 +921,7 @@ def _block(head: str, *rounds: list[dict[str, Any]], **over: Any) -> dict[str, A
         "reviewer": "independent",
         "research": _research(),
         "verification_altitude": dict(ALTITUDE_),
+        "reuse": dict(REUSE),
         "rounds": [
             {"round": idx, "findings": findings}
             for idx, findings in enumerate(rounds, 1)
@@ -919,6 +942,46 @@ def _record(guard: ModuleType, repo: Path, text: str) -> dict[str, Any]:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return guard._validate_review_report(repo, str(rel), _head(repo))
+
+
+def test_stage1_hashes_the_validated_bytes(repo: Path, monkeypatch) -> None:
+    guard = _load_guard()
+    cr = _report(_block(_head(repo), [])).replace("\n", "\r")
+    with pytest.raises(RuntimeError, match="has 2"):
+        _record(guard, repo, cr.replace("\r", "\r\n") + cr)
+
+    def swap_after_check(rel, block, sha, root, validate=guard._check_findings_block):
+        result = validate(rel, block, sha, root)
+        (repo / rel).write_text(_report(_block(sha, [_finding(disposition="open")])))
+        return result
+
+    monkeypatch.setattr(guard, "_check_findings_block", swap_after_check)
+    assert _record(guard, repo, cr)["sha256"] == hashlib.sha256(cr.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "data",
+    [b"{", b'{"receipts":{"broken":{}}}', b'{"receipts":{},"receipts":{}}', None],
+)
+def test_record_preserves_unreadable_store(repo: Path, monkeypatch, data) -> None:
+    guard = _load_guard()
+    path = guard._receipt_path(repo / ".git")
+    if data is None:
+        guard._record_receipt(repo, "HEAD^", "other worktree")
+        data = path.read_bytes()
+        monkeypatch.setattr(Path, "read_text", mock.Mock(side_effect=PermissionError))
+    else:
+        path.write_bytes(data)
+    with pytest.raises(RuntimeError, match="receipt store"):
+        guard._record_receipt(repo, "HEAD", "new")
+    assert path.read_bytes() == data
+
+
+def test_unavailable_receipt_lock(tmp_path: Path) -> None:
+    guard = _load_guard()
+    (tmp_path / f".{guard.RECEIPT_FILENAME}.lock").mkdir()
+    with pytest.raises(RuntimeError, match="receipt store"):
+        guard._load_receipts(tmp_path)
 
 
 def test_stage1_schema_copy_in_hook_matches_the_schema_file() -> None:
@@ -1299,6 +1362,7 @@ def test_stage1_the_migration_command_writes_a_report_that_records(repo: Path) -
     data = json.loads(text[start:end])
     data["research"] = _research()
     data["verification_altitude"] = dict(ALTITUDE_)
+    data["reuse"] = dict(REUSE)
     report.write_text(text[:start] + json.dumps(data) + text[end:], encoding="utf-8")
     recorded = _cli(
         repo, "--record", "--review-report", printed.group(2), "--summary", "s"
@@ -1325,6 +1389,8 @@ def test_stage1_print_template_to_stdout_is_a_valid_block(repo: Path) -> None:
     data["research"] = _research()
     assert data["verification_altitude"] == {"result": "TODO", "note": "TODO"}
     data["verification_altitude"] = dict(ALTITUDE_)
+    assert data["reuse"] == {"result": "TODO"}
+    data["reuse"] = dict(REUSE)
     assert guard._check_findings_block("t.md", json.dumps(data), head)["open"] == 0
     assert _cli(repo, "--print-template", "--head", "abc").returncode == 1
 
@@ -1367,6 +1433,48 @@ def test_stage1_missing_verification_altitude_is_refused(
     del data["verification_altitude"]
     with pytest.raises(RuntimeError, match="verification_altitude: missing"):
         _record(_load_guard(), repo, _report(data))
+
+
+@pytest.mark.parametrize(
+    ("reuse", "match"),
+    [
+        ({"result": "TODO"}, r"\$\.reuse: result still the TODO"),
+        ({"result": "none"}, r"\$\.reuse\.result"),
+        (
+            {"result": "new-code", "needed": "n", "shared": "s"},
+            r"\$\.reuse\.tools: required",
+        ),
+        (None, r"\$\.reuse: missing"),
+    ],
+)
+def test_stage1_reuse_is_required_and_checked(
+    repo: Path, reuse: Any, match: str
+) -> None:
+    data = _block(_head(repo), [])
+    data["reuse"] = reuse
+    if reuse is None:
+        del data["reuse"]
+    with pytest.raises(RuntimeError, match=match):
+        _record(_load_guard(), repo, _report(data))
+
+
+@pytest.mark.parametrize(("age", "accepted"), [(-1, True), (0, False)])
+def test_stage1_missing_reuse_only_warns_on_a_branch_from_before_the_item(
+    repo: Path, capsys: pytest.CaptureFixture[str], age: int, accepted: bool
+) -> None:
+    guard = _load_guard()
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    for offset in (age, 3600):  # the newer commit must not decide
+        when = f"{int(guard.STAGE1_REUSE_SINCE.timestamp()) + offset} +0000"
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "work", f"--date={when}")
+    data = _block(_head(repo), [])
+    del data["reuse"]
+    if accepted:
+        assert _record(guard, repo, _report(data))["open"] == 0
+        assert "warning: " in capsys.readouterr().err
+    else:
+        with pytest.raises(RuntimeError, match=r"\$\.reuse: missing"):
+            _record(guard, repo, _report(data))
 
 
 def _research_fails(repo: Path, research: Any, match: str) -> None:
@@ -1833,12 +1941,34 @@ def _stage2(repo: Path, *runs: str, red: str = "") -> tuple[bool, str]:
     return True, ""
 
 
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_stage2_requires_checked_out_commit(prepush_repo: Path, when: str) -> None:
+    guard = _load_guard()
+    repo = prepush_repo  # Clears inherited Git variables before the test commit.
+    ref, cmd = "HEAD^", "test -f app.py"
+    if when == "during":
+        ref = "HEAD"
+        cmd = "git -c user.name=t -c user.email=a@b.c commit --allow-empty -m moved && test -f app.py"
+    sha = guard._record_receipt(repo, ref, "review")["commit_sha"]
+    with pytest.raises(RuntimeError, match="HEAD"):
+        guard._verify_receipt(
+            repo, ref, runs=[cmd], evidence="", proof="observed result text"
+        )
+    assert "verification" not in guard._load_receipts(repo / ".git")[sha]
+
+
 @pytest.mark.parametrize(
     "command",
     [
         "bash always0.sh",
         "true",
         "make check || true",
+        "test -f absent || echo false",
+        "test -f absent || echo false && echo done",
+        "test -f absent || true || false",
+        "test -f absent || echo exit 1",
+        'test -f absent || exit "0"',
+        "test -f absent || exit 256",
         "pytest -q; exit 0",
         "pytest -q | tail -3",
         "set +e; pytest -q",
@@ -1861,6 +1991,10 @@ def test_stage2_refuses_commands_that_cannot_fail(repo: Path, command: str) -> N
         "bash good.sh",
         "bash viaexit.sh",
         "test -f f.txt",
+        "test -f f.txt || \\\n  false",
+        'test -f f.txt || exit "$?"',
+        "test -f f.txt || (exit 1)",
+        "test -f absent || test -f f.txt || exit 1",
         "grep -q . f.txt",
         "set -o pipefail; test -f f.txt | tail -1",
     ],
@@ -1895,6 +2029,8 @@ def test_stage2_opaque_command_needs_a_red_run_that_fails(repo: Path) -> None:
         "echo start && hk check --all",
         "pytest -q && echo ok",
         "pytest -q || exit 1",
+        "pytest -q || exit 1 && echo done",
+        "(cd sub && pytest -q || exit 1)",
     ],
 )
 def test_stage2_classifies_real_checks_after_an_echo_as_verifiers(
@@ -1930,6 +2066,23 @@ def test_stage2_ignores_quoted_operators_and_comments(
 _BRANCH = "wt/demo"
 _REF = f"refs/heads/{_BRANCH}"
 _P1 = {"priority": "P1", "file": "app.py", "line": 2, "title": "Handle empty inputs"}
+
+
+@pytest.mark.parametrize("space", ["\u00a0", "\u2028"])
+def test_push_unicode_ref_needs_review(prepush_repo: Path, space: str) -> None:
+    ref = f"{_REF}{space}x"
+    line = f"{ref} {_head(prepush_repo)} {ref} {'0' * 40}\n"
+    rc, messages = _load_guard()._check_push(prepush_repo, line)
+    assert rc == 1 and "no Stage 1" in messages[0]
+
+
+def test_push_needs_repository_and_valid_input(repo: Path) -> None:
+    guard = _load_guard()
+    line = f"{_REF} {_head(repo)} {_REF} {'0' * 40}\n"
+    assert guard._check_push(repo / "absent", line)[0] == 1
+    assert guard._check_push(repo, "malformed\n")[0] == 1
+    assert guard._check_push(repo, line.replace(_head(repo), "invalid"))[0] == 1
+    assert guard._check_push(repo, "") == (0, [])
 
 
 def _prepush_path(repo: Path) -> Path:

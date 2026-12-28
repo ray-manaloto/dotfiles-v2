@@ -8,13 +8,18 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
 import shutil
 import subprocess
+import sys
+from contextlib import chdir
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from proc_group import run_in_group
-from stage1_research import ALTITUDE, research
+from stage1_research import ALTITUDE, REUSE, research
 from tasks_py_loader import load_module
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +35,7 @@ GIT_HOOK_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 UNCACHED_TEST_ENV = (
     "CI",
     "DOTFILES_PR_BASE",
+    "DOTFILES_PREPUSH_REVIEW",  # pr:ship exports it, and its own gates run this suite
     "SHIPKIT_BASE",
     "PYTEST_ADDOPTS",
     "PYTEST_PLUGINS",
@@ -77,10 +83,16 @@ def _env(tmp_path: Path) -> dict[str, str]:
 
 
 class Repo:
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, seed: Repo | None = None) -> None:
         self.env = _env(tmp_path)
         self.origin = tmp_path / "origin.git"
         self.work = tmp_path / "work"
+        if seed is not None:
+            # Tests push to the bare repo as well as changing the working copy.
+            shutil.copytree(seed.origin, self.origin, symlinks=True)
+            shutil.copytree(seed.work, self.work, symlinks=True)
+            self.git("remote", "set-url", "origin", str(self.origin))
+            return
         subprocess.run(
             ["git", "init", "-q", "--bare", "-b", "main", str(self.origin)],
             check=True,
@@ -132,6 +144,7 @@ class Repo:
             "reviewer": "test",
             "research": research(),
             "verification_altitude": ALTITUDE,
+            "reuse": REUSE,
             "rounds": [{"round": 1, "findings": findings}],
         }
         rel = f".planning/{PLAN}/reviews/{name}"
@@ -170,9 +183,14 @@ class Repo:
         )  # fmt: skip
 
 
+@pytest.fixture(scope="module")
+def repo_seed(tmp_path_factory: pytest.TempPathFactory) -> Repo:
+    return Repo(tmp_path_factory.mktemp("ship-history"))
+
+
 @pytest.fixture
-def repo(tmp_path: Path) -> Repo:
-    return Repo(tmp_path)
+def repo(tmp_path: Path, repo_seed: Repo) -> Repo:
+    return Repo(tmp_path, repo_seed)
 
 
 @pytest.mark.parametrize(
@@ -572,10 +590,11 @@ def gate_tools(repo: Repo, tmp_path: Path):
         "CI": "",
     }
     env.pop("HK")
+    script = str(ROOT / "tasks/py/local_gate_receipt.py")
 
     def run(mode: str, refs: str = "") -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["python3", "-I", "-B", str(ROOT / "tasks/py/local_gate_receipt.py"), mode],
+            ["python3", "-I", "-B", script, mode],
             cwd=repo.work,
             env=env,
             text=True,
@@ -585,7 +604,22 @@ def gate_tools(repo: Repo, tmp_path: Path):
         )
 
     def call(mode: str, refs: str = "") -> int:
-        return run(mode, refs).returncode
+        # Exercise the real entry point without a fresh interpreter per status check.
+        # Keep suite (which can exec) and diagnostics in their own processes.
+        if mode not in {"run", "check", "push"}:
+            return run(mode, refs).returncode
+        with (
+            chdir(repo.work),
+            patch.dict(os.environ, env, clear=True),
+            patch.object(sys, "argv", [script, mode]),
+            patch.object(sys, "stdin", StringIO(refs)),
+            pytest.raises(SystemExit) as stopped,
+        ):
+            runpy.run_path(script, run_name="__main__")
+        code = stopped.value.code
+        if isinstance(code, int):
+            return code
+        return 0 if code is None else 1  # sys.exit("diagnostic") exits with 1.
 
     uv = tools / "uv"
     count = tmp_path / "pytest-runs"
@@ -595,6 +629,52 @@ def gate_tools(repo: Repo, tmp_path: Path):
     )
     uv.chmod(0o755)
     return run, call, env, count, junit, plan, env_plan, tools
+
+
+@pytest.mark.parametrize("mode", ["check", "push", "run"])
+def test_empty_hk_plan_cannot_reuse_local_gates(repo, gate_tools, mode):
+    run, _, _, _, _, plan, env_plan, _ = gate_tools
+    head = repo.git("rev-parse", "HEAD")
+    (repo.work / ".git/dotfiles-local-gates-v2").write_text(head + "\n")
+    refs = f"refs/heads/demo {head} refs/heads/demo {head}\n"
+    env_plan["steps"][0].update(
+        status="skipped", reasons=[{"kind": "condition_true"}, {"kind": "no_files"}]
+    )
+    plan.write_text(json.dumps(env_plan))
+    assert run(mode, refs).returncode == 0
+
+    plan.write_text(json.dumps({**env_plan, "steps": []}))
+    refused = run(mode, refs)
+    assert refused.returncode != 0
+    assert "hk check --all --plan --json" in refused.stderr
+
+
+def test_unreadable_hk_plan_names_the_diagnostic(repo, gate_tools):
+    _, _, env, _, _, plan, env_plan, _ = gate_tools
+    validate = load_module("local_gate_receipt").validate_hk_plan
+    ruff, suite = env_plan["steps"]
+    invalid_steps = [
+        None,
+        [ruff],
+        [suite, suite],
+        [suite, None],
+        [suite, dict(ruff, name=" ")],
+        [suite, dict(ruff, status="unknown")],
+        [suite, dict(ruff, reasons=None)],
+        [suite, dict(ruff, status="skipped", reasons=[])],
+        [suite, dict(ruff, status="skipped", reasons=[{"kind": []}])],
+        [suite, dict(ruff, status="skipped", reasons=[{"kind": "unknown"}])],
+        [suite, dict(ruff, reasons=[{"kind": "config_exclude"}])],
+    ]
+    for payload in [b"{", b"\xff", b"null", b"{}"] + [
+        json.dumps({**env_plan, "steps": steps}).encode() for steps in invalid_steps
+    ]:
+        plan.write_bytes(payload)
+        with pytest.raises(SystemExit, match="hk check --all --plan --json"):
+            validate(env, repo.work)
+    plan.unlink()  # The plan command itself fails.
+    with pytest.raises(SystemExit, match="hk check --all --plan --json"):
+        validate(env, repo.work)
 
 
 def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
@@ -803,6 +883,130 @@ def test_local_gates_require_full_pytest_doctor_and_clean_exact_commit(
     untracked.unlink()
     assert call("check") == 0
     repo.commit("new-head.txt", "new head\n")
+    assert call("check") != 0
+
+
+def test_focused_gates_run_the_fitting_tests_and_never_the_full_receipt(
+    repo: Repo, tmp_path: Path, gate_tools
+) -> None:
+    run, call, env, count, junit, _, _, tools = gate_tools
+    scope = load_module("pytest_scope")
+    env["DOCTOR_RESULT"] = "pass"
+    junit.write_text(
+        '<testsuite><testcase name="pytest" classname="hk.check"/></testsuite>'
+    )
+    # Let the hk stand-in run the real pytest step, and record what pytest was asked to run.
+    (tools / "hk").rename(tools / "hk-answers")
+    (tools / "hk").write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" --junit-xml "*) '
+        f'python3 -I -B "{ROOT}/tasks/py/local_gate_receipt.py" suite || exit 1 ;; esac\n'
+        'exec hk-answers "$@"\n'
+    )
+    (tools / "hk").chmod(0o755)
+    (tools / "uv").write_text(
+        '#!/bin/sh\ntest -z "$DOTFILES_PYTEST_BASIS$DOTFILES_GATE_FULL" || exit 9\n'
+        'echo "$*" >> "$SUITE_LOG"\n'
+        'case " $* " in\n'
+        '  *" -m macos_host --collect-only "*) echo tests/test_two.py::test_mac ;;\n'
+        '  *" -m macos_host "*) for last; do :; done\n'
+        '    echo "<testsuite><testcase name=\'test_mac\'>$MAC_CASE</testcase></testsuite>" > "$last" ;;\n'
+        'esac\nexit "${UV_RC:-0}"\n'
+    )
+    fitting, other = "tests/test_one.py", "tests/test_two.py"
+    for name in (*scope.GUEST, scope.CI_PROOF, fitting, other):
+        path = repo.work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("one.py\n" if name == fitting else "\n")
+        repo.git("add", name)
+    repo.git("commit", "-q", "-m", "tests")
+    repo.git("push", "-q", "origin", "HEAD:main")
+    head = repo.commit("one.py", "changed\n")
+    git_dir = repo.work / ".git"
+    full = [git_dir / f"dotfiles-local-{leg}-v2" for leg in ("gates", "pytest")]
+    focused = [git_dir / scope.GATES_RECEIPT, git_dir / scope.SUITE_RECEIPT]
+
+    env["UV_RC"] = "1"
+    assert call("run") != 0 and call("check") != 0
+    assert not any(path.exists() for path in full + focused)
+    env["UV_RC"] = "0"
+    count.unlink()
+
+    # Exercise automatic admission on the resolved modules. A request for
+    # a full lock would fail because its directory is an ordinary file.
+    env.update(
+        DOTFILES_GATE_NO_AUTO_SLOT="0",
+        DOTFILES_GATE_TEST_HOOKS="1",
+        DOTFILES_GATE_SLOTS_DIR=str(tmp_path / "lanes"),
+        DOTFILES_GATE_FULL_DIR=str(junit),
+        DOTFILES_GATE_MAX_WAIT="0",
+        DOTFILES_GATE_PSI_CPU="1",
+        DOTFILES_GATE_PSI_MEM="1",
+        DOTFILES_GATE_MEM_AVAILABLE="50",
+        DOTFILES_GATE_DISK_USED="10",
+        DOTFILES_GATE_MEMPRESSURE="1",
+        DOTFILES_GATE_CPU_AVAILABLE="50",
+    )
+    passed = run("run")
+    env["DOTFILES_GATE_NO_AUTO_SLOT"] = "1"
+    assert passed.returncode == 0, passed.stderr
+    fits = f"1 modules fit the change, {len(scope.GUEST)} always run here"
+    assert fits in passed.stdout
+    assert f"focused pytest and repo doctor passed for {head}" in passed.stdout
+    ran = count.read_text().split()
+    assert {word for word in ran if word.startswith("tests/")} == {
+        *scope.GUEST,
+        fitting,
+    }
+    assert all(path.exists() for path in focused)
+    assert not any(path.exists() for path in full)
+
+    assert call("run") == 0 and call("check") == 0
+    # On a real Mac the Mac-only leg calls pytest too.
+    runs = [x for x in count.read_text().splitlines() if "-m macos_host" not in x]
+    assert len(runs) == 1
+    task, main = "refs/heads/wt/demo", "refs/heads/main"
+    assert call("push", f"{task} {head} {task} {'0' * 40}\n") == 0
+    assert call("push", f"{task} {head} {main} {'0' * 40}\n") != 0
+    env["DOTFILES_PR_BASE"] = "wt/other"
+    assert call("check") != 0
+    env.pop("DOTFILES_PR_BASE")
+
+    # CI has no Mac: there a focused run also owes the Mac-only tests, and their failure leaves no receipt.
+    script = ROOT / "tasks/py/local_gate_receipt.py"
+    as_mac = (
+        "import runpy, sys; sys.platform = 'darwin'; "
+        f"sys.argv = [{str(script)!r}, 'run']; runpy.run_path(sys.argv[0], run_name='__main__')"
+    )
+    for case, ok in (("<failure/>", False), ("", True)):
+        for path in focused:
+            path.unlink(missing_ok=True)
+        mac = subprocess.run(
+            ["python3", "-I", "-B", "-c", as_mac],
+            cwd=repo.work,
+            env={**env, "MAC_CASE": case},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert (mac.returncode == 0) == ok, mac.stderr
+        assert focused[0].exists() == ok
+    assert "macos_host leg: 1 tests" in mac.stdout
+
+    # A pass of the focused tests never answers for the whole suite.
+    assert call("suite") == 0
+    assert not count.read_text().splitlines()[-1].count("tests/")
+    assert full[1].read_text() == head + "\n" and not full[0].exists()
+    for path in (*focused, full[1]):
+        path.unlink()
+    env["DOTFILES_GATE_FULL"] = "1"
+    forced = run("run")
+    assert forced.returncode == 0 and "requested with --full" in forced.stdout
+    assert not count.read_text().splitlines()[-1].count("tests/")
+    assert all(path.exists() for path in full)
+    assert not any(path.exists() for path in focused)
+    env.pop("DOTFILES_GATE_FULL")
+    repo.commit("one.py", "again\n")
     assert call("check") != 0
 
 
@@ -1583,6 +1787,14 @@ def test_ready_check_distinguishes_a_proven_merge_from_missing_evidence(repo, tm
     assert warnings(*([dict(row, isDraft=True)] * 500))[0].startswith(
         "WARN ready-pr-receipts: 500"
     )
+    repo.record(head, None)
+    stacked = dict(row, baseRefName="wt/parent")
+    assert not warnings(row, stacked)
+    report = repo.work / f".planning/{PLAN}/reviews/stage1.md"
+    report.write_text("edited after review")
+    assert len(warnings(row, stacked)) == 2
+    report.unlink()
+    assert "#7 wt/demo" in warnings(row)[0]
     ledger = repo.work / ".git/agy-code-review-receipt.json"
     ledger.write_text(json.dumps({"receipts": {head: None}}))
     invalid = warnings(row, dict(other, number=8))
@@ -1807,6 +2019,7 @@ def test_merge_uses_this_worktrees_plan_not_the_newest_receipt(
         "reviewer": "test",
         "research": research(),
         "verification_altitude": ALTITUDE,
+        "reuse": REUSE,
         "rounds": [{"round": 1, "findings": []}],
     }
     report = f".planning/{OTHER_PLAN}/reviews/stage1.md"

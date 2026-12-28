@@ -67,7 +67,9 @@ def matrix_env(tmp_path: Path) -> dict[str, str]:
     (bin_dir / "mise").write_text(
         "#!/bin/sh\n"
         'case "${1:-} ${2:-}" in\n'
-        '  "doctor project") echo "4 passed, 0 failed" ;;\n'
+        '  "doctor project")\n'
+        '    if [ -n "${MATRIX_TIMEOUT:-}" ]; then echo "ERROR slow timed out"; exit 1; fi\n'
+        '    echo "4 passed, 0 failed" ;;\n'
         '  "which shipkit") exit 1 ;;\n'
         '  "run -q") exit 0 ;;\n'
         "  *) exit 0 ;;\n"
@@ -98,6 +100,11 @@ def _run_matrix(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
         check=False,
         timeout=30,
     )
+
+
+def test_matrix_names_timed_out_checks(matrix_env: dict[str, str]) -> None:
+    result = _run_matrix({**matrix_env, "MATRIX_TIMEOUT": "1"})
+    assert result.returncode and "ERROR slow timed out" in result.stdout
 
 
 def test_matrix_prints_advisory_warnings_and_preserves_success(

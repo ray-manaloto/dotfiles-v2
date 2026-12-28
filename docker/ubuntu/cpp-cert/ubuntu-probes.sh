@@ -53,7 +53,12 @@ done
 	exit 2
 }
 
+[[ -z ${only_raw} || ${only_raw} =~ ^[A-Z]+[0-9]*(,[A-Z]+[0-9]*)*$ ]] || {
+	echo "ubuntu-probes: use comma-separated IDs or sections with --only (e.g. A3,DB,C4)" >&2
+	exit 2
+}
 only=",${only_raw},"
+reported=","
 L="${CLANGXX:-clang++-23}"
 G="${GXX:-g++-16}"
 CLANGD="${CLANGD:-$(command -v clangd || true)}"
@@ -91,16 +96,13 @@ results_jsonl="${PROBE}/results.jsonl"
 : >"${results_jsonl}"
 
 want() {
-	[[ ${only} == ",," ]] && return 0
-	local IFS=, tok
-	for tok in ${only_raw}; do
-		[[ $1 == "${tok}" || $1 == "${tok}"[0-9]* ]] && return 0
-	done
-	return 1
+	# Match the entire ID or its section. R1 must not select R10.
+	[[ ${only} == ",," || ${only} == *",$1,"* || ${only} == *",${1%%[0-9]*},"* ]]
 }
 
 res() {
 	local id="$1" st="$2" msg="$3" ev
+	reported+="${id},${id%%[0-9]*},"
 	ev="$(printf '%s' "${msg}" | tr '\n\t' '  ' | tr -s ' ' | cut -c1-240)"
 	printf '%-5s %-4s %s\n' "${id}" "${st}" "${ev}"
 	printf '%s\t%s\t%s\n' "${id}" "${st}" "${ev}" >>"${results_jsonl}"
@@ -502,12 +504,12 @@ else
 		lc="${L}"
 		lr="$(readlink -f "$(command -v "${L}")" 2>/dev/null || true)"
 		[[ ${L} == clang++-23 && ${lr} == /usr/lib/llvm-*/bin/* ]] && lc="${lr%/*}/clang++" # only the LLVM alias symlink is rewritten; a wrapper or other override stays as given
-		a="$(cmake_probe "${lc}" c4 -stdlib=libc++ || true)"
-		b="$(cmake_probe "${L}" c4b || true)"
-		u="$(cmake_probe clang++ c4u -stdlib=libc++ || true)"
+		a="$(cmake_probe "${lc}" c4 -stdlib=libc++)" || a="rc=$?"
+		b="$(cmake_probe "${L}" c4b)" || b="rc=$?"
+		u="$(cmake_probe clang++ c4u -stdlib=libc++)" || u="rc=$?"
 		[[ ${a} == *"${CMAKE_PROBE_OK}"* && ${b} == *"${CMAKE_PROBE_OK}"* && ${u} == *"${CMAKE_PROBE_OK}"* ]] &&
 			res C4 PASS "import std + named module ok across clang++-23 (libc++ & libstdc++) and unversioned clang++" ||
-			res C4 FAIL "libc++: ${a}; libstdc++: ${b}; alias clang++: ${u}"
+			res C4 FAIL "Retry mise run cpp:cert --container NAME --only C4. libc++: ${a}; libstdc++: ${b}; alias clang++: ${u}"
 	fi
 
 	if want C5; then
@@ -578,11 +580,11 @@ else
 	fi
 
 	if want G2; then
-		r="$("${G}" -std=c++26 -freflection "${PROBE}/refl.cpp" -o "${PROBE}/g2" 2>&1 && "${PROBE}/g2" || true)"
-		m="$(cmake_probe "${G}" g2 || true)"
+		r="$("${G}" -std=c++26 -freflection "${PROBE}/refl.cpp" -o "${PROBE}/g2" 2>&1 && "${PROBE}/g2")" || r="rc=$?"
+		m="$(cmake_probe "${G}" g2)" || m="rc=$?"
 		[[ ${r} == "members=2" && ${m} == *"${CMAKE_PROBE_OK}"* ]] &&
 			res G2 PASS "members=2; import std + named module ok" ||
-			res G2 FAIL "refl: '${r}'; cmake: '${m}'"
+			res G2 FAIL "Retry mise run cpp:cert --container NAME --only G2. refl: '${r}'; cmake: '${m}'"
 	fi
 
 	if want G4; then
@@ -1111,8 +1113,8 @@ if want V3; then
 fi
 
 if want V4; then
-	fs="$(stat -fc %T "${BUILD_DIR}" 2>/dev/null || true)"
-	if [[ -d ${BUILD_DIR} && -w ${BUILD_DIR} && ${fs} != overlay* ]]; then
+	fs="$(stat -fc %T "${BUILD_DIR}" 2>/dev/null)" || fs=""
+	if [[ -d ${BUILD_DIR} && -w ${BUILD_DIR} && -n ${fs} && ${fs} != overlay* ]]; then
 		V4_TMP="$(mktemp -d "${BUILD_DIR}/.v4_cm.XXXXXX" 2>/dev/null || true)"
 		out=""
 		m_rc=1
@@ -1129,7 +1131,7 @@ if want V4; then
 			res V4 PASS "BUILD_DIR ${BUILD_DIR} on ${fs} (non-overlayfs), writable, CMake build ok" ||
 			res V4 FAIL "BUILD_DIR ${BUILD_DIR} (${fs}) CMake probe failed (rc=${m_rc})"
 	else
-		res V4 FAIL "BUILD_DIR '${BUILD_DIR}' fs='${fs:-missing}' writable=$([[ -w ${BUILD_DIR} ]] && echo yes || echo no)"
+		res V4 FAIL "BUILD_DIR '${BUILD_DIR}' fs='${fs:-missing}' writable=$([[ -w ${BUILD_DIR} ]] && echo yes || echo no). Run stat -fc %T '${BUILD_DIR}'"
 	fi
 fi
 
@@ -1159,6 +1161,13 @@ if want V7; then
 	fi
 fi
 
+if [[ -n ${only_raw} ]]; then
+	known=${reported}
+	IFS=, read -r -a requested <<<"${only_raw}"
+	for tok in "${requested[@]}"; do
+		[[ ${known} == *",${tok},"* ]] || res "${tok}" FAIL "Unknown selection. Correct or remove ${tok} from --only."
+	done
+fi
 total=$((pass_cnt + fail_cnt + na_cnt))
 printf 'SUMMARY pass=%d fail=%d na=%d total=%d\n' "${pass_cnt}" "${fail_cnt}" "${na_cnt}" "${total}"
 

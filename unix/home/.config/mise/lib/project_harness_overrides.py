@@ -646,6 +646,15 @@ def check_opencode(
     mcp = _opt(data, "mcp", {})
     if expect(out, rel, mcp, dict, "mcp"):
         servers = dict(mcp)
+        if "timeout" in servers:
+            timeout = servers.pop("timeout")
+            if not isinstance(timeout, dict) or any(
+                key not in {"startup", "catalog", "execution"}
+                or type(value) is not int
+                or not 0 < value <= 2**53 - 1
+                for key, value in timeout.items()
+            ):
+                out.add(rel, "parse", "invalid mcp.timeout")
         nested = servers.get("servers")
         if isinstance(nested, dict) and not {"type", "command", "url"} & set(nested):
             del servers["servers"]

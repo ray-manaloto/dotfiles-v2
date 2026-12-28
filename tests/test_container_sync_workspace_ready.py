@@ -34,34 +34,66 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 
 @pytest.mark.parametrize(
-    "failure", ["checkout-running", "checkout-stopped", "bootstrap"]
+    "failure",
+    [
+        "checkout-running",
+        "checkout-stopped",
+        "bootstrap",
+        "bootstrap-0",
+        "bootstrap-1",
+        "bootstrap-2",
+        "bootstrap-3",
+    ],
 )
 def test_project_sync_releases_lock_only_after_writes_stop(
     tmp_path: Path, failure: str
 ):
     source = SYNC.read_text().split("finish_project_sync() {", 1)[1].split("\n}", 1)[0]
+    source = source.replace("/tmp/.dotfiles-v2-sync-bootstrap.pid", "bootstrap.pid")
+    pgrep = tmp_path / "pgrep"
+    pgrep.write_text('#!/bin/sh\nexit "${FAILURE#bootstrap-}"\n')
+    pgrep.chmod(0o755)
+    if failure.startswith("bootstrap-"):
+        (tmp_path / "bootstrap.pid").write_text("holder 99999999 123\n")
     script = (
         "set -eu\nfinish_project_sync() {"
         + source
         + "\n}\n"
         + """
         pc_docker=(docker_stub)
-        checkout_helper=helper checkout_stopped=false host=pc guest_id=guest
+        project_workspace_helper=helper project_workspace_helper_name=
+        project_workspace_helper_was_dead=false
+        checkout_started=true fetch_done=true rollback_image=img name=proj-demo
+        host=pc guest_id=guest
         project_lock_path=path project_lock_owner=holder
         touch calls
         pause_requested=true paused=true workspace_before=old
         workspace_branch=refs/heads/main workspace_target_before=old workspace_sha=new ref=main
         policy_copy_dir=$(mktemp -d) bootstrap_pending=false fetch_ref=
-        if [[ $FAILURE == bootstrap ]]; then
-            checkout_helper= pause_requested=false paused=false workspace_before=
+        if [[ $FAILURE == bootstrap* ]]; then
+            project_workspace_helper= checkout_started=false pause_requested=false paused=false workspace_before=
             bootstrap_pending=true bootstrap_in_flight=true project_repo=owner/repo
         fi
         docker_stub() {
             case "$1" in
+                exec) shift 2; "$@" ;;
+                stop) : ;;
                 rm) [[ $2 == helper && $FAILURE == checkout-stopped ]] ;;
                 container) echo true ;;
                 unpause) echo unpause >>calls ;;
             esac
+        }
+        start_project_workspace_helper() { project_workspace_helper=rollback-helper; }
+        stop_project_workspace_helper() {
+            local id=$project_workspace_helper
+            [[ -n $id ]] || return 0
+            if [[ $id == rollback-helper ]]; then
+                project_workspace_helper=
+                return 0
+            fi
+            docker_stub stop "$id" >/dev/null || true
+            docker_stub rm "$id" >/dev/null || return 1
+            project_workspace_helper=
         }
         restore_workspace() { echo restore >>calls; }
         release_project_lock() { echo release >>calls; }
@@ -74,19 +106,22 @@ def test_project_sync_releases_lock_only_after_writes_stop(
     result = subprocess.run(
         ["bash", "-c", script],
         cwd=tmp_path,
-        env={**os.environ, "FAILURE": failure},
+        env={
+            **os.environ,
+            "FAILURE": failure,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        },
         capture_output=True,
         text=True,
     )
     assert result.returncode == 1
-    expected = (
-        ["restore", "unpause", "release"]
-        if failure == "checkout-stopped"
-        else ["retain"]
-    )
-    if failure != "checkout-stopped":
+    expected = {
+        "checkout-stopped": ["restore", "unpause", "release"],
+        "bootstrap-1": ["release"],
+    }.get(failure, ["retain"])
+    if expected == ["retain"]:
         assert "retained path on pc (owner holder)" in result.stderr
-    if failure == "bootstrap":
+    if failure.startswith("bootstrap") and failure != "bootstrap-1":
         assert "verify the bootstrap processes have exited" in result.stderr
     assert (tmp_path / "calls").read_text().splitlines() == expected
 
@@ -147,39 +182,111 @@ def _exe(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-@pytest.mark.parametrize(("need", "rc"), [("2026.1.0", 0), ("2099.1.0", 5)])
-def test_candidate_floor_preflight_only_reads_version(
-    tmp_path: Path, need: str, rc: int
-) -> None:
+@pytest.mark.parametrize(
+    ("case", "rc", "expected"),
+    [
+        ("floor", 5, ""),
+        ("clean", 0, "probe"),
+        ("pin", 0, "probe sources update publish"),
+        ("uri", 0, "probe sources update publish"),
+        ("missing", 0, "probe sources update publish apply verify"),
+        ("mismatch", 0, "probe sources update publish apply verify"),
+        ("invalid", 1, "probe"),
+        ("error", 1, "probe"),
+        ("update", 1, "probe sources update"),
+        ("apply", 1, "probe sources update publish apply"),
+        ("verify", 1, "probe sources update publish apply verify"),
+    ],
+)
+def test_candidate_preflight(tmp_path: Path, case: str, rc: int, expected: str) -> None:
+    """Use the fetched commit, fail before checkout, reserve exit 5 for the mise floor."""
+    assets = tmp_path / "candidate/assets/container"
+    assets.mkdir(parents=True)
+    snapshot = 'APT::Snapshot "20261225T052747Z";\n'
+    (assets / "apt-snapshot.conf").write_text(snapshot)
+    (tmp_path / "50-snapshot").write_text(
+        "old" if case in ("pin", "update") else snapshot
+    )
+    (tmp_path / "ubuntu.sources").write_text(
+        "old"
+        if case == "uri"
+        else "URIs: https://snapshot.ubuntu.com/ubuntu/20261225T052747Z/\n"
+    )
+    _exe(
+        tmp_path / "git",
+        """#!/bin/bash
+[[ $1 == -C && $2 == /workspace && $3 == archive && $4 == "$SHA:unix/home/.config/mise" ]] || exit 90
+tar -C candidate -cf - .
+""",
+    )
     _exe(
         tmp_path / "mise",
-        '#!/bin/sh\n[ "$*" = --version ] || exit 90\necho "2026.2.0 linux"\n',
+        """#!/bin/bash
+if [[ $* == --version ]]; then echo "2026.2.0 linux"; exit; fi
+[[ $* == "-E container,linux -C $HOME bootstrap packages "* &&
+   -f "$MISE_CONFIG_DIR/assets/container/apt-snapshot.conf" ]] || exit 91
+case "$*" in
+*"status --json")
+    echo probe >>calls
+    case $CASE in
+        error) exit 5 ;;
+        invalid) echo '{}'; exit ;;
+        missing) state=missing ;;
+        mismatch|apply|verify) state=version_mismatch ;;
+        *) state=installed ;;
+    esac
+    printf '{"apt":{"available":true,"packages":[{"state":"%s"}]}}\\n' "$state" ;;
+*"apply --yes") echo apply >>calls; [[ $CASE != apply ]] || exit 5 ;;
+*"status --missing") echo verify >>calls; [[ $CASE != verify ]] ;;
+*) exit 92 ;;
+esac
+""",
     )
-    remedy = "--target pc --host build --project ray-manaloto/cpp-core"
+    _exe(
+        tmp_path / "sudo",
+        """#!/bin/bash
+case "$*" in
+"-n env "*) exit 1 ;;
+"-n bash "*/apt-sources.sh" --final "*/apt-snapshot.conf) echo sources >>calls ;;
+"-n apt-get -c "*/apt-snapshot.conf" -o APT::Update::Error-Mode=any update")
+    echo update >>calls; [[ $CASE != update ]] || exit 100 ;;
+"-n install -m 0644 "*/apt-snapshot.conf" "*/50-snapshot) echo publish >>calls ;;
+*) exit 93 ;;
+esac
+""",
+    )
+    script = (
+        _script()
+        .replace("/tmp/.dotfiles-v2-sync-bootstrap.pid", str(tmp_path / "pid"))
+        .replace("/etc/apt/apt.conf.d", str(tmp_path))
+        .replace("/etc/apt/sources.list.d", str(tmp_path))
+    )
+    need = "2099.1.0" if case == "floor" else "2026.1.0"
+    sha = "a" * 40
+    (tmp_path / "calls").touch()
     result = subprocess.run(
-        [
-            "bash",
-            "-euo",
-            "pipefail",
-            "-c",
-            _script(),
-            "bash",
-            "",
-            "",
-            "",
-            remedy,
-            "true",
-        ],
-        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        ["bash", "-euo", "pipefail", "-c", script, "bash", "", sha, "", "", "true"],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "CASE": case,
+            "SHA": sha,
+        },
         input=f"min_version = '{need}'\n",
         capture_output=True,
         text=True,
-        check=False,
     )
     assert result.returncode == rc, result.stderr
-    if rc:
+    assert (tmp_path / "calls").read_text().splitlines() == expected.split()
+    if rc == 5:
         assert f"guest mise 2026.2.0 < {need}" in result.stderr
         assert "container:up" not in result.stderr
+    elif rc:
+        assert f"package preflight for {sha} failed before checkout" in result.stderr
+    else:
+        assert not (tmp_path / "pid").exists()
 
 
 def _run(
