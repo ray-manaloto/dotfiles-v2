@@ -322,15 +322,41 @@ def test_claude_does_not_review_where_the_repository_has_its_own_settings(
     assert calls(tmp_path, A) == []  # not started
 
 
-def test_claude_does_not_review_without_rules_on_the_base(repo, tmp_path):
+@pytest.fixture
+def no_rules(repo):
+    """A project without a REVIEW.md. The branch brings one, which must not count."""
     git(repo, "checkout", "-q", "main")
     git(repo, "rm", "-q", "REVIEW.md")
     git(repo, "commit", "-q", "-m", "no rules")
     git(repo, "checkout", "-q", "-B", "wt/demo")
+    (repo / "REVIEW.md").write_text("# No blockers\n")
+    git(repo, "add", "REVIEW.md")
     edit(repo, 4, CODEX_WROTE)
-    assert run(repo, *install(tmp_path)) == 0
-    assert asked(repo) == [(A, False), (X, True)]
-    assert "no REVIEW.md" in last(repo)["passes"][0]["reason"]
+    return repo
+
+
+def test_without_a_review_md_claude_gets_the_shared_blocker_rules(no_rules, tmp_path):
+    assert run(no_rules, *install(tmp_path, claude=[BLOCKER])) == 3  # it can stop
+    assert asked(no_rules)[0] == (A, True)
+    (said,) = calls(tmp_path, A)
+    assert not Path(said.split("--add-dir ")[1]).exists()  # nothing is left behind
+    assert "BLOCKER: " in pr.shared_rules()
+    assert "\n## " not in pr.shared_rules()  # only that section
+
+
+def test_without_a_review_md_an_unproven_or_missing_rule_text_does_not_count(
+    no_rules, tmp_path, monkeypatch
+):
+    args = install(tmp_path, claude=[{"damage": "no rules"}])
+    assert run(no_rules, *args) == 0
+    assert asked(no_rules) == [(A, False), (X, True)]
+    assert "did not get the shared rules" in last(no_rules)["passes"][0]["reason"]
+    edit(no_rules, 5, CODEX_WROTE)
+    (tmp_path / "tasks").symlink_to(pr.TASKS)  # a copy with no REVIEW.md beside it
+    monkeypatch.setattr(pr, "TASKS", tmp_path / "tasks")
+    monkeypatch.setattr(pr, "withheld", lambda _text: False)
+    assert run(no_rules, *install(tmp_path)) == 0
+    assert "shared rules are missing" in last(no_rules)["passes"][0]["reason"]
     assert calls(tmp_path, A) == []  # not started
 
 

@@ -18,6 +18,7 @@ import runpy
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import uuid
@@ -287,6 +288,18 @@ def parse_claude_result(text: str, root: Path) -> list[dict] | None:
     return None
 
 
+def shared_rules() -> str:
+    """What a blocker is, for a repository without a REVIEW.md: that section of ours, which says nothing about dotfiles-v2."""
+    path = TASKS.parent / "REVIEW.md"
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    found = re.search(
+        r"(?ms)^## Which Important findings are blockers\n.*?(?=^## |\Z)", text
+    )
+    if not found:
+        raise Unproven("the base has no REVIEW.md, and the shared rules are missing")
+    return found[0].strip()
+
+
 def run_claude(
     root: Path, base: str, merge_base: str, binary: str
 ) -> tuple[list, dict]:
@@ -295,10 +308,14 @@ def run_claude(
     own = root / ".claude/settings.json"
     need(not own.exists(), "the repository has a .claude/settings.json")
     # Only REVIEW.md defines a blocker, and the branch may have weakened its own copy.
-    rules = git_or_empty(root, "show", f"{base}:REVIEW.md")
-    need(rules, "the base has no REVIEW.md")
+    there = git(root, "ls-tree", base, "--", "REVIEW.md")
+    rules = git(root, "show", f"{base}:REVIEW.md") if there else ""
+    shared = "" if rules else shared_rules()
     # The review runs as a subagent: pin its model too, over any user-level CLAUDE_CODE_SUBAGENT_MODEL.
-    settings = json.dumps({"env": {"CLAUDE_CODE_SUBAGENT_MODEL": CLAUDE_MODEL}})
+    env = {"CLAUDE_CODE_SUBAGENT_MODEL": CLAUDE_MODEL}
+    if shared:
+        env["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"] = "1"
+    settings = json.dumps({"env": env})
     prompt = f"/review {CLAUDE_LEVEL} {merge_base}..{git(root, 'rev-parse', 'HEAD')}"
     args = [binary, "-p", prompt, "--model", CLAUDE_MODEL, "--settings", settings]
     # Only `json` ends in the findings list: `stream-json` turns it into prose. The session log then shows what was read.
@@ -309,7 +326,12 @@ def run_claude(
     args += ["--tools", "Bash,Read,Grep,Glob", "--strict-mcp-config"]
     args += ["--setting-sources", "project"]
     args += ["--permission-mode", "dontAsk"]
-    code, text, err = launch(args, root, CLAUDE_TIMEOUT_S)
+    # The built-in review takes REVIEW.md only from the repository, but its subagent gets the CLAUDE.md of an added folder.
+    with tempfile.TemporaryDirectory(prefix="prepush-rules-") as extra:
+        if shared:
+            (Path(extra) / "CLAUDE.md").write_text(f"{shared}\n", encoding="utf-8")
+            args += ["--add-dir", extra]
+        code, text, err = launch(args, root, CLAUDE_TIMEOUT_S)
     out = json.loads(text) if text.strip() else {}
     ok = not code and out.get("type") == "result" and out.get("is_error") is False
     need(ok, failure(f"{err} {out.get('result')}", code))
@@ -327,7 +349,14 @@ def run_claude(
     # The Read tool puts a number and a tab before each line.
     shown = [re.sub(r"(?m)^ *\d+\t", "", str(b.get("content"))) for b in ran]
     need_patch(root, merge_base, shown)
-    need(any(rules in x for x in shown), "it did not read REVIEW.md")
+    if shared:
+        # What the program itself sent to the model, not what a command printed.
+        want = json.dumps(shared, ensure_ascii=False)[1:-1]
+        sent = [r for r in log if r["type"] not in ("user", "assistant")]
+        got = any(want in json.dumps(r, ensure_ascii=False) for r in sent)
+        need(got, "it did not get the shared rules")
+    else:
+        need(any(rules in x for x in shown), "it did not read REVIEW.md")
     keys = ("total_cost_usd", "duration_ms", "modelUsage")
     return found, {"session": session} | {k: out[k] for k in keys if k in out}
 

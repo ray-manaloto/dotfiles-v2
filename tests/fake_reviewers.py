@@ -144,7 +144,14 @@ def claude(step: dict, damage: str, patch: str, args: list[str]) -> int:
         {"type": "assistant", "message": {"content": [{"type": "tool_use"}]}},
         {"type": "user", "message": {"role": "user", "content": [read]}},
     ]
-    if damage != "no rules":
+    settings = json.loads(args[args.index("--settings") + 1])["env"]
+    if settings.get("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD") == "1":
+        # The subagent's first request holds the CLAUDE.md of an added folder.
+        added = Path(args[args.index("--add-dir") + 1], "CLAUDE.md").read_text()
+        context = [{"type": "text", "text": f"Contents of CLAUDE.md:\n\n{added}"}]
+        if damage != "no rules":
+            log.append({"type": "api-request-blob", "message": {"content": context}})
+    elif damage != "no rules":
         which = "HEAD" if damage == "own rules" else "main"
         rules = subprocess.run(
             ["git", "show", f"{which}:REVIEW.md"], capture_output=True
