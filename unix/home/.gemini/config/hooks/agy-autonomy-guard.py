@@ -621,6 +621,31 @@ SHOWS_NAMES = set(
         "[",
     ]
 )
+# These print the paths that they are given, or leave them in `$_`; `ls` does with `-d` or a wildcard.
+PRINTERS = {
+    ":",
+    "basename",
+    "dirname",
+    "du",
+    "echo",
+    "file",
+    "ls",
+    "printf",
+    "readlink",
+    "realpath",
+    "stat",
+    "true",
+}
+LS_NAMES = re.compile(r"-[a-zA-Z0-9]*d|--directory$")
+# What picks up a printed path further on in the command line.
+PICKS_UP = re.compile(
+    r"\b(?:xargs|cpio)\b|(?<!\S)-(?:T|@)|--files-from|\$_\b|\$\{_\W|\bprintf\s+-v"
+    r"|(?:^|[;|&({\n]|\b(?:do|then|while|until|if|command|builtin))\s*(?:\w+=\S*\s+)*(?:mapfile|parallel|read|readarray)\b"
+)
+CHANGES_FILES = re.compile(
+    r"\b(?:chmod|chown|cp|dd|install|ln|mv|rm|rsync|shred|tee|truncate|unlink)\b|\bsed\s+(?:-\S+\s+)*-i"
+)
+CHANGES_TEXT = re.compile(r"\b(?:awk|cut|gawk|perl|python3?|sed|tr)\b")
 CLOSERS = {"}", "done", "esac", "fi"}
 GROUPS = {"{": "}", "if": "fi", "case": "esac"}
 GROUPS.update(dict.fromkeys(["for", "select", "until", "while"], "done"))
@@ -1423,6 +1448,7 @@ class CommandCheck:
         self.functions: dict[str, tuple[set[str], dict[str, Any]]] = {}
         self.sizes = 0
         self.command = ""  # the complete command
+        self.captured = 0  # inside this many `$(...)`
         self.looks_back = True
         # dirs and here to restore after a command with its own folder (`git -C x`).
         self.lent: tuple[list[str], str] | None = None
@@ -1541,7 +1567,9 @@ class CommandCheck:
                             self._may_be([(folder, "") for folder in self.visited])
                 checked.add(id(w))
                 for sub in w.subs:
+                    self.captured += 1
                     self.check(sub, depth + 1)
+                    self.captured -= 1
             self.listed = listed if sep in ("|", "|&") else ""
             if not self.listed and any(w.text in TAKES_NAMES for w in argv):
                 for t in [*targets, *fed]:
@@ -1582,7 +1610,9 @@ class CommandCheck:
         for item in items:
             if not isinstance(item, str) and id(item) not in checked:
                 for sub in item.subs:
+                    self.captured += 1
                     self.check(sub, depth + 1)
+                    self.captured -= 1
 
     def _functions(self, commands: list[Any], between: list[str]) -> set[int]:
         """Remember the words of each function. Returns where functions are defined."""
@@ -1824,6 +1854,7 @@ class CommandCheck:
                 return
         self._word_paths(names, words, at)
         self._names_stay(names, words)
+        self._prints(names, words, max(at, default=0))
         if self.listed and {"xargs", "parallel"} & set(names):
             holder = self._holder(names, [w.text for w in words], max(at, default=0))
             for w in words[1:]:
@@ -1946,6 +1977,54 @@ class CommandCheck:
                 if why and not self._only_shows(self.command):
                     raise Refuse(f"{folder!r} {why}, and the command can use the names")
 
+    def _prints(self, names: list[str], words: list[Any], last: int) -> None:
+        """`echo ~/.config/fnox`: only when nothing on the command line picks the printed path up."""
+        if names[last] not in PRINTERS:
+            return
+        ls = names[last] == "ls"
+        whole = ls and any(LS_NAMES.match(w.text) for w in words[last + 1 :])
+        found = PICKS_UP.search(self.command)
+        saved = re.findall(r"(?:>|\btee\s+(?:-a\s+)?)\s*([^\s;|&<>()]+)", self.command)
+        picked = bool(found or self.captured) or any(
+            re.search(r"(?:\$\(|`)[^)`]*" + re.escape(name), self.command)
+            for name in saved
+        )
+        if not picked:
+            return
+        writes = CHANGES_FILES.search(
+            self.command, found.end() if found and not self.captured else 0
+        )
+        home = os.path.expanduser("~")
+        secret = [f for rel in SECRET_FOLDERS for f in _forms(os.path.join(home, rel))]
+        for w in words[last + 1 :]:
+            if ls and not (whole or w.globby):
+                continue
+            for text in self._values(w):
+                for one in _braces(text) if w.globby else [text]:
+                    if one[:1] == "-" or re.search(r"\s", one):
+                        continue
+                    for path in _resolve(one, [self.here] if self.here else []):
+                        path = "/" + os.path.normpath(path).lstrip("/")
+                        why = _exposes(path, False) or (
+                            _protected(path, True) if writes else None
+                        )
+                        if not why and w.globby:
+                            why = next(
+                                (
+                                    "matches a folder with secret files"
+                                    for f in secret
+                                    if fnmatch.fnmatchcase(
+                                        f.casefold(), path.casefold()
+                                    )
+                                    and f.count("/") == path.count("/")
+                                ),
+                                None,
+                            )
+                        if why and not self._only_shows(self.command):
+                            raise Refuse(
+                                f"{one!r} {why}, and the command can use the printed path"
+                            )
+
     def _only_shows(self, command: str) -> bool:
         """Does the command only show names, on the terminal?"""
         try:
@@ -1969,6 +2048,8 @@ class CommandCheck:
                     return False
             if texts and texts[0] not in SHOWS_NAMES:
                 return False
+            if texts[:1] == ["grep"] and any(w.dynamic or w.subs for w in words[1:]):
+                return False  # `grep x $D` reads the file that $D names
             if texts[:1] in (["sort"], ["uniq"]) and any(
                 t[:1] != "-" or re.match(r"-[a-zA-Z]*o|--o", t) for t in texts[1:]
             ):
@@ -2175,7 +2256,10 @@ class CommandCheck:
 
     def _names_from(self, body: str) -> str:
         """The pattern of the file names that a substitution such as `$(find x | head -1)` prints, or ``."""
-        if not LISTERS.search(body) and not re.search(r"\b(?:echo|printf|ls)\b", body):
+        if not LISTERS.search(body) and (
+            not re.search(r"\b(?:echo|printf|ls)\b", body)
+            or CHANGES_TEXT.search(body)  # `echo x | sed ...` prints another path
+        ):
             return ""
         listed = ""
         try:
@@ -2231,7 +2315,7 @@ class CommandCheck:
         elif name in NO_NAMES or "xargs" in names[: last + 1]:
             return listed if name == "ls" else ""
         elif name in ("echo", "printf") or (
-            name == "ls" and any(re.match(r"-[a-zA-Z]*d", t) for t in texts[last:])
+            name == "ls" and any(map(LS_NAMES.match, texts[last:]))
         ):
             for k in plain:
                 for text in self._marked(words[k]):
