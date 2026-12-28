@@ -35,6 +35,7 @@ GIT_HOOK_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 UNCACHED_TEST_ENV = (
     "CI",
     "DOTFILES_PR_BASE",
+    "DOTFILES_PREPUSH_REVIEW",  # pr:ship exports it, and its own gates run this suite
     "SHIPKIT_BASE",
     "PYTEST_ADDOPTS",
     "PYTEST_PLUGINS",

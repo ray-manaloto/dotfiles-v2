@@ -369,6 +369,8 @@ The [MIT source](https://github.com/mikhailsal/herdr-agent-resume/tree/24e4f6116
 and the adapted files are identified in `unix/home/.gemini/config/hooks/LICENSE.herdr-resume`.
 The hook keeps the launch directory and supported options and omits the opening prompt. If any option
 or config override cannot be replayed safely, it skips registration. Keep such tabs for manual handoff.
+Codex restores the thread's own model and effort, so the hook leaves both out, along with a profile that
+sets nothing else. It skips a missing profile and one that mixes them with other settings.
 For the supervised OpenCode server, recovery uses the global `opencode:paid --session <id>` task.
 It fails if that server is unavailable. The hook never saves arbitrary server URLs or credentials.
 Remove each integration when the client reports an equivalent OSC 7577 command on both start and resume.

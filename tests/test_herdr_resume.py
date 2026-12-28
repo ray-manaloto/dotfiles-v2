@@ -42,14 +42,14 @@ def resume():
                 'model_reasoning_effort="high"',
                 "prompt",
             ],
-            ["--no-daemon", "-m", "m", "-c", 'model_reasoning_effort="high"'],
+            ["--no-daemon"],
         ),
         (
             "codex",
-            ["resume", "--model", "m", "--last"],
-            ["--no-daemon", "--model", "m"],
+            ["resume", "--model", "m", "--last", "-a", "never"],
+            ["--no-daemon", "-a", "never"],
         ),
-        ("codex", ["resume", "--last", "-m", "m"], ["--no-daemon", "-m", "m"]),
+        ("codex", ["resume", "--last", "-m", "m"], ["--no-daemon"]),
         ("codex", ["prompt", "-s", "read-only"], ["--no-daemon", "-s", "read-only"]),
         (
             "claude",
@@ -97,6 +97,42 @@ def test_keep_launch_choices_without_replaying_prompt_or_config(
 def test_unrepresentable_launch_is_rejected_in_full(resume, tool, args):
     with pytest.raises(ValueError):
         list(resume.options(tool, args))
+
+
+@pytest.mark.parametrize(
+    ("settings", "kept"),
+    [
+        ('# opt in\n\nmodel = "old"\nmodel_reasoning_effort = "medium"\n', []),
+        ('sandbox_mode = "read-only"\n', ["-p", "custom"]),
+        ('model = "old"\nsandbox_mode = "read-only"\n', None),
+        ('sandbox_mode = "read-only"\n"model" = "old"\n', None),
+        (r'"mo\u0064el" = "old"' + '\nsandbox_mode = "read-only"\n', None),
+        (r'"model_reasoning_\u0065ffort" = "high"', None),
+        (None, None),
+    ],
+    ids=[
+        "choices",
+        "restriction",
+        "mixed",
+        "quoted-key",
+        "escaped-model",
+        "escaped-effort",
+        "missing",
+    ],
+)
+def test_profile_never_replays_an_old_model_or_loses_a_restriction(
+    resume, monkeypatch, tmp_path, settings, kept
+):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    if settings is not None:
+        (tmp_path / "custom.config.toml").write_text(settings)
+    args = ["-p", "custom", "-s", "read-only"]
+    if kept is None:
+        with pytest.raises((OSError, ValueError)):
+            list(resume.options("codex", args))
+    else:
+        want = ["--no-daemon", *kept, "-s", "read-only"]
+        assert list(resume.options("codex", args)) == want
 
 
 @pytest.fixture
