@@ -338,13 +338,14 @@ def test_codex_exhausted_or_disallowed_is_no_and_saved_resets_are_shown() -> Non
     assert disallowed.saved_reset_expires_at == iso_seconds(900)
 
 
-def test_codex_uses_the_measured_window_even_if_its_reset_has_passed() -> None:
+@pytest.mark.parametrize("reset_offset", [-1, 3600])
+def test_codex_uses_measured_window_on_either_side_of_reset(reset_offset: int) -> None:
     result = _codex_result(primary=100, secondary=20)
     primary = result["rateLimitsByLimitId"]["codex"]["primary"]
-    primary["resetsAt"] = _epoch(-1)
+    primary["resetsAt"] = _epoch(reset_offset)
     empty = quota.parse_codex_rate_limits(result, now=NOW)
     assert empty.fresh and not empty.may_try and empty.can_review.value == "no"
-    assert empty.resets_at == iso_seconds(-1)
+    assert empty.resets_at == iso_seconds(reset_offset)
 
     # A new balance can arrive before or after the provider changes the estimate.
     primary["usedPercent"] = 50
@@ -1062,10 +1063,13 @@ def test_zcode_quota_codes_do_not_override_success_or_other_harnesses() -> None:
     assert hermes_ok.status == EnvSmokeStatus.OK
 
 
-def test_stale_claude_zero_allows_one_smoke_attempt_and_handles_a_live_limit() -> None:
+@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+def test_stale_claude_zero_allows_one_smoke_attempt_and_handles_a_live_limit(
+    apostrophe: str,
+) -> None:
     stale = _probe_claude(_claude_usage(100, age=301))
     assert not stale.fresh and stale.can_review.value == "unknown"
-    notice = "You've hit your limit · resets later"
+    notice = f"You{apostrophe}ve hit your limit · resets later"
     outcome, calls = _run_one(
         EnvSmokeHarness.CLAUDE, _result(exit_code=1, stderr=notice), reading=stale
     )

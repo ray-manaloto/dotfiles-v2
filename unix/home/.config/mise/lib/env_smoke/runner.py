@@ -68,7 +68,8 @@ _ZCODE_QUOTA_RE = re.compile(
     re.IGNORECASE,
 )
 _CLAUDE_QUOTA_RE = re.compile(
-    r"^You['']ve hit your limit(?:\s*·\s*resets\b|\s*$)", re.IGNORECASE | re.MULTILINE
+    r"^You['\u2019]ve hit your limit(?:\s*·\s*resets\b|\s*$)",
+    re.IGNORECASE | re.MULTILINE,
 )
 _MCP_KINDS = frozenset({"mcp_tool_call", "mcp_tool_use", "mcptoolcall", "mcp_call"})
 _MCP_TOOL_NAMES = frozenset({"call_mcp_tool"})
