@@ -598,7 +598,8 @@ development values and the job fence's bridge value) and loads it at once. The p
    `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
    queued, the next `--apply` retries them (even on a clean plan) and drops each entry only when its restart
    succeeds. A changed `90-dotfiles-dev.conf` is queued as `systemd-sysctl.service`, but the task only runs
-   `sysctl -p` on that file, because a full run re-applies every sysctl file (systemd's sets `rp_filter` on all interfaces).
+   `sysctl -p` on that file: a full run re-applies every sysctl file (systemd's sets `rp_filter` on all interfaces).
+   Both systemd units are queued even when they failed at boot.
    It never restarts `gha-fence` or the cooling units.
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.

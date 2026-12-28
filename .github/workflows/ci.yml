@@ -239,6 +239,8 @@ jobs:
           retry=(-o Acquire::Retries=8 -o Acquire::Retries::Delay::Maximum=60)
           sudo apt-get update -qq "${retry[@]}"
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${retry[@]}" iptables smartmontools
+          # The net.bridge key in 90-dotfiles-dev.conf exists only while this module is loaded.
+          sudo modprobe br_netfilter
 
       # hk keeps the shared hk-config settings after this fetch; hk check, its pkl step and the doctor reuse them.
       - name: Fetch the shared hk settings

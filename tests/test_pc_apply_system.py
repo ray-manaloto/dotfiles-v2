@@ -763,9 +763,13 @@ def test_a_failed_restart_stays_queued_until_it_succeeds(
     assert queue.read_text().strip() == ""
 
 
-def test_bridge_module_and_value_are_live_before_the_slots_return(
-    tmp_path: Path, host: Path
+@pytest.mark.parametrize(
+    "active", ["systemd-modules-load.service systemd-sysctl.service", ""]
+)
+def test_bridge_module_then_value_are_loaded_before_the_slots_return(
+    tmp_path: Path, host: Path, active: str
 ) -> None:
+    """Also when both units failed at boot (not active)."""
     plan = {
         "resources": [
             res("file", "/etc/sysctl.d/90-dotfiles-dev.conf", "update"),
@@ -776,7 +780,7 @@ def test_bridge_module_and_value_are_live_before_the_slots_return(
         tmp_path,
         allow="true",
         plans=(plan, CLEAN_PLAN),
-        active="systemd-modules-load.service systemd-sysctl.service",
+        active=active,
     )
     assert result.returncode == 0, result.stderr
     # Our own sysctl file only: systemd-sysctl itself is never restarted.
