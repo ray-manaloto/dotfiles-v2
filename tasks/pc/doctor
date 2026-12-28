@@ -43,7 +43,7 @@ version=$(/usr/bin/tailscale version)
 version=${version%%$'\n'*}
 result=0
 # timer-health checks the local service. Check the actual starts too, even when GitHub accepted the event.
-if ! timeout 90s mise exec -- python3 -I -B "$HOME/dev/dotfiles-v2/tasks/py/hourly_dispatch.py" --check; then
+if ! timeout 90s mise exec -- sh -c 'exec python3 -I -B "${DOTFILES_V2_ROOT:?}/tasks/py/hourly_dispatch.py" --check'; then
 	printf 'FAIL  hourly-dispatch: check dev.mise.hourly-dispatch-timer.timer and its service journal\n' >&2
 	result=1
 fi
