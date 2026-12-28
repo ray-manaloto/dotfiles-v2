@@ -314,14 +314,16 @@ container)
 		if [[ ${FAKE_INSPECT_WARNING:-0} == 1 ]]; then
 			echo "WARNING: fixture CLI configuration" >&2
 		fi
+		if [[ ! -f "${FAKE_STATE}/containers/${target}" && ! -f "${FAKE_STATE}/names/${target}" ]]; then
+			# On pc, formatted inspect prints a newline even for a missing ID.
+			printf '%s\n' "${FAKE_MISSING_STDOUT:-}"
+			echo "Error response from daemon: No such container: ${target}" >&2
+			exit 1
+		fi
 		# Helper running + active exec count inspect.
 		if [[ ${fmt} == '{{.State.Running}}|{{len .ExecIDs}}' ]]; then
 			if [[ -n ${FAKE_INSPECT_ERROR:-} ]]; then
 				echo "${FAKE_INSPECT_ERROR}" >&2
-				exit 1
-			fi
-			if [[ ! -f "${FAKE_STATE}/containers/${target}" ]]; then
-				echo "Error: No such container: ${target}" >&2
 				exit 1
 			fi
 			cstate="$(cat "${FAKE_STATE}/containers/${target}")"
@@ -344,15 +346,11 @@ container)
 				printf '%s\n' "${target}"
 				exit 0
 			fi
-			if [[ -f "${FAKE_STATE}/names/${target}" ]]; then
-				cat "${FAKE_STATE}/names/${target}"
-				exit 0
-			fi
-			echo "Error: No such container: ${target}" >&2
-			exit 1
+			cat "${FAKE_STATE}/names/${target}"
+			exit 0
 		fi
-		echo "Error: No such container: ${target}" >&2
-		exit 1
+		echo "fake-docker: unexpected helper inspect format: ${fmt}" >&2
+		exit 95
 	fi
 	exit 99
 	;;
@@ -580,7 +578,7 @@ rm)
 		exit 1
 	fi
 	if [[ ! -f "${FAKE_STATE}/containers/${cid}" ]]; then
-		echo "Error: No such container: ${cid}" >&2
+		echo "Error response from daemon: No such container: ${cid}" >&2
 		exit 1
 	fi
 	state="$(cat "${FAKE_STATE}/containers/${cid}")"
@@ -1054,6 +1052,7 @@ def test_removed_helper_is_confirmed_by_full_id(tmp_path: Path, fault: str) -> N
         FAKE_DROP_SSH_AT="rm-after-remove" if fault != "rm-gone" else "",
         FAKE_RM_GONE="1" if fault == "rm-gone" else "0",
         FAKE_FAIL_CHECKOUT="1" if recovering else "0",
+        FAKE_MISSING_STDOUT=" \t" if recovering else "",
     )
     assert (res.returncode != 0) == recovering, res.stderr
     assert not rig.guest_paused(), res.stderr
@@ -1164,11 +1163,18 @@ exec "$REAL_TIMEOUT" "$@"
     assert not any(c.startswith("unpause ") for c in rig.docker_calls())
 
 
+@pytest.mark.parametrize(
+    "fault",
+    [
+        {"FAKE_RM_FAILS": "1"},
+        {"FAKE_DROP_SSH_AT": "rm-after-remove", "FAKE_MISSING_STDOUT": "true|0"},
+    ],
+)
 def test_helper_cannot_be_removed_keeps_guest_paused_and_lock_retained(
-    tmp_path: Path,
+    tmp_path: Path, fault: dict[str, str]
 ) -> None:
     rig = ProjectSyncRig(tmp_path)
-    res = rig.run_sync(FAKE_RM_FAILS="1")
+    res = rig.run_sync(**fault)
     assert res.returncode != 0
     assert rig.guest_paused()
     assert rig.lock_retained()

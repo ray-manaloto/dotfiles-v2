@@ -98,9 +98,10 @@ start_project_workspace_helper() {
 }
 
 # A transport error can quote Docker output. Accept only the daemon's complete answer
-# for our immutable ID, with the Docker CLI's not-found exit status.
+# for our immutable ID, with the Docker CLI's not-found exit status. Formatted
+# inspect may still print a blank line on stdout.
 workspace_helper_missing() {
-	[[ $1 =~ ^[0-9a-f]{64}$ && $2 == 1 && -z $3 &&
+	[[ $1 =~ ^[0-9a-f]{64}$ && $2 == 1 && $3 =~ ^[[:space:]]*$ &&
 		($4 == "Error: No such container: $1" || $4 == "Error response from daemon: No such container: $1") ]]
 }
 
