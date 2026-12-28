@@ -1109,15 +1109,8 @@ def test_image_cache_only_exports_from_the_export_job():
         sum(line.lstrip().startswith("cache-to:") for line in workflow.splitlines())
         == 1
     )
+    # The image-build-cache doctor check pins both branches of cache-to.
     export_condition = "env.IMAGE_CACHE_EXPORT == 'true'"
-    options = "mode=max,image-manifest=true,oci-mediatypes=true"
-    dispatch = f"format('type=registry,ref={ref}:{{0}}-{{1}}-{{2}},{options},ignore-error=false', matrix.scope, github.run_id, github.run_attempt)"
-    push = f"format('type=registry,ref={ref}:{{0}},{options},ignore-error=true', matrix.scope)"
-    assert [line for line in inputs if line.startswith("cache-to:")] == [
-        "cache-to: ${{ "
-        + f"{export_condition} && (github.event_name == 'workflow_dispatch' && {dispatch} || {push})"
-        + " || '' }}"
-    ]
     history = steps.split("id: history-report", 1)[1].split("\n      - ", 1)[0]
     assert "CACHE_EXPORT_CONFIGURED: ${{ " + export_condition + " }}" in history
     assert '--cache-export-configured "${CACHE_EXPORT_CONFIGURED}"' in history
