@@ -155,7 +155,8 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   new file mode and a major version still wait. A release named after its year, as mise's, has no major. The
   required checks build only `docker/ubuntu/Dockerfile` and run `ci.yml`: a bad pin in the other two Dockerfiles, or in
   a workflow that a pull request does not start (`mise-upgrade`, `apt-mirror`, `health`, `webclaw-browser-release`),
-  shows only after the merge.
+  shows only after the merge. `Verify actions.lock`, the job that checks each action commit against its repository, is
+  not a required check: the merge does not wait for it, and a red one does not stop it.
 - **Tool entries.** A `[tools.<name>]` table comes last in the file and so on `PATH`: before moving an entry between
   the inline and the table form, check that no other tool ships the same command.
 - **Failures.** `mise-upgrade-report.yml` lists every open upgrade pull request whose checks failed, and a failed
