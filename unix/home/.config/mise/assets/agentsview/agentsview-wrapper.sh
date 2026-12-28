@@ -1,34 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-data_dir="${MISE_DATA_DIR:-${HOME}/.local/share/mise}"
-bin=""
-if command -v mise >/dev/null 2>&1; then
-	bin="$(mise which --tool github:kenn-io/agentsview agentsview 2>/dev/null || true)"
-	if [[ -z ${bin} || ${bin} == */command-wrappers/* || ${bin} == */.local/bin/* || ! -x ${bin} ]]; then
-		candidate="$(mise which agentsview 2>/dev/null || true)"
-		if [[ -n ${candidate} && ${candidate} != */command-wrappers/* && ${candidate} != */.local/bin/* && -x ${candidate} ]]; then
-			bin="${candidate}"
-		else
-			bin=""
-		fi
-	fi
-fi
-if [[ -z ${bin} || ! -x ${bin} ]]; then
-	latest_match="$(
-		for match in "${data_dir}/installs/github-kenn-io-agentsview"/*/agentsview; do
-			[[ -x ${match} ]] && printf '%s\n' "${match}"
-		done | sort -V | tail -n 1 || true
-	)"
-	if [[ -n ${latest_match} && -x ${latest_match} ]]; then
-		bin="${latest_match}"
-	else
-		# No shim fallback: config.toml shims.exclude keeps mise from shimming this name.
-		bin=""
-	fi
-fi
-if [[ -z ${bin} || ! -x ${bin} ]]; then
-	echo "agentsview-wrapper: executable 'agentsview' not found (install github:kenn-io/agentsview via mise)" >&2
+# mise's fixed path to the globally selected version, so resolving the tool starts no mise and never picks an unselected
+# install (docs/harness-config.md, "Hooks skip the mise shims").
+bin="${MISE_DATA_DIR:-${HOME}/.local/share/mise}/installs/github-kenn-io-agentsview/global/agentsview"
+if [[ ! -x ${bin} ]]; then
+	echo "agentsview-wrapper: ${bin} is missing (run: mise -C ~ install github:kenn-io/agentsview)" >&2
 	exit 127
 fi
 

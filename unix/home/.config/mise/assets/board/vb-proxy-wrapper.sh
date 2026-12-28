@@ -2,39 +2,11 @@
 set -euo pipefail
 
 cmd="$(basename "$0")"
-data_dir="${MISE_DATA_DIR:-${HOME}/.local/share/mise}"
-bin=""
-if command -v mise >/dev/null 2>&1; then
-	bin="$(mise which --tool npm:@vercel/board "${cmd}" 2>/dev/null || true)"
-	if [[ -z ${bin} || ${bin} == */command-wrappers/* || ! -x ${bin} ]]; then
-		candidate="$(mise which "${cmd}" 2>/dev/null || true)"
-		if [[ -n ${candidate} && ${candidate} != */command-wrappers/* && -x ${candidate} ]]; then
-			bin="${candidate}"
-		else
-			bin=""
-		fi
-	fi
-fi
-if [[ -z ${bin} || ! -x ${bin} ]]; then
-	direct="${data_dir}/installs/npm-vercel-board/latest/node_modules/.bin/${cmd}"
-	if [[ -x ${direct} ]]; then
-		bin="${direct}"
-	else
-		latest_match="$(
-			for match in "${data_dir}/installs/npm-vercel-board"/*/node_modules/.bin/"${cmd}"; do
-				[[ -x ${match} ]] && printf '%s\n' "${match}"
-			done | sort -V | tail -n 1 || true
-		)"
-		if [[ -n ${latest_match} && -x ${latest_match} ]]; then
-			bin="${latest_match}"
-		else
-			# No shim fallback: config.toml shims.exclude keeps mise from shimming this name.
-			bin=""
-		fi
-	fi
-fi
-if [[ -z ${bin} || ! -x ${bin} ]]; then
-	echo "vb-proxy-wrapper: executable '${cmd}' not found (install npm:@vercel/board via mise)" >&2
+# mise's fixed path to the globally selected version, so resolving the tool starts no mise and never picks an unselected
+# install (docs/harness-config.md, "Hooks skip the mise shims").
+bin="${MISE_DATA_DIR:-${HOME}/.local/share/mise}/installs/npm-vercel-board/global/node_modules/.bin/${cmd}"
+if [[ ! -x ${bin} ]]; then
+	echo "vb-proxy-wrapper: ${bin} is missing (run: mise -C ~ install npm:@vercel/board)" >&2
 	exit 127
 fi
 

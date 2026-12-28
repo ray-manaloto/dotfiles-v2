@@ -147,6 +147,9 @@ exclude = ["*"]
 "~/.claude/settings.json/env-common" = { source = "{{ mise_config_dir }}/assets/claude/env-common.json.tera", merge = true, template = "tera", permissions = "0600" }
 "~/.claude/statusline.sh" = { main_checkout = true }
 "~/.claude/subagent-statusline.sh" = { main_checkout = true }
+# Codex reads ~/.codex/.env at start and passes it to its hooks: tokeneconomizer then skips two python3 shim starts per
+# call (#1606). A block, so anything else in that file stays. shell_environment_policy keeps it out of commands.
+"~/.codex/.env/hook-python" = { block = "TE_PYTHON={{ env.HOME }}/.local/share/mise/installs/python/global/bin/python3", template = "tera" }
 "~/.codex/AGENTS.md" = { source = "{{ mise_config_dir }}/assets/agents/codex-AGENTS.md.tera", mode = "template", depends = [
   "~/.agents/AGENTS.md",
 ] }

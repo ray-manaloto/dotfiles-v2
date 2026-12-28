@@ -207,8 +207,8 @@ declaration; fails) and `codex-catalog-cache` (cache missing or older than 3.5 h
 
 `dev.mise.codex-hook-monitor` is declared in `config.macos.toml` and runs the `[dotfiles]`-managed
 `~/.local/bin/codex-hook-monitor` wrapper every 15 minutes. The watchdog stays on Apple's
-`/usr/bin/python3`, but its hook children spawn bare `node`/`python3`, so the wrapper exports a
-mise-shims-first PATH. It exits 0 where `~/.codex/tools/hook-monitor/watchdog.py` is not installed.
+`/usr/bin/python3`, but its hook children spawn bare `node`/`python3`, so the job's
+`environment` sets a mise-shims-first PATH. The wrapper exits 0 where `~/.codex/tools/hook-monitor/watchdog.py` is not installed.
 Retire the old hand-written `com.rmanaloto.codex-hook-monitor` plist only after a live hook test.
 
 ## OpenWiki ingestion (Mac host and VM)

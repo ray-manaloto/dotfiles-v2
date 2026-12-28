@@ -246,8 +246,8 @@ stderr_path = "~/.local/state/dotfiles-v2/codex-catalog-warm/launchd.log"
 mode = "0700"
 
 # Codex hook monitor (Mac host and VM; the plist was hand-written 2026-09-28 and is not in the repo). The watchdog
-# runs on Apple's /usr/bin/python3 but its hook children spawn bare `node`/`python3`, so the wrapper gives them a
-# shims-first PATH. Keep /usr/bin/python3 until the third-party hook implementations are live-tested against mise
+# runs on Apple's /usr/bin/python3 but its hook children spawn bare `node`/`python3`, so `environment` gives
+# them a shims-first PATH; the wrapper sets none. Keep /usr/bin/python3 until the third-party hook implementations are live-tested against mise
 # python. The wrapper is [dotfiles]-managed (~/.local/bin/codex-hook-monitor) and exits 0 where the watchdog is not
 # installed. Retire the old plist after a live hook test: launchctl bootout gui/$(id -u)/com.rmanaloto.codex-hook-monitor;
 # rm ~/Library/LaunchAgents/com.rmanaloto.codex-hook-monitor.plist
