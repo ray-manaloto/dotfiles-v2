@@ -86,6 +86,8 @@ USER_SYSTEMD_UNITS = frozenset(
         "harness-upgrade-timer",
         "host-reclaim",
         "host-reclaim-timer",
+        "hourly-dispatch",
+        "hourly-dispatch-timer",
         "maintenance-daily",
         "maintenance-daily-timer",
         "pc-update-detect",

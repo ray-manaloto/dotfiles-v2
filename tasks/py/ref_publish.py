@@ -663,6 +663,22 @@ def mint_token(lease: str, *, run: Runner = _run) -> str:
     raise Refused(f"fnox lease {lease!r} returned no GH_TOKEN")
 
 
+def github_api(token: str, *, run: Runner = _run) -> Runner:
+    """Use the trusted gh installation, a pinned host and only the supplied lease."""
+    gh = _resolve_tool("gh")
+    # The guest gh wrapper swaps GH_TOKEN for the mounted guest lease unless told to keep the allowlisted one.
+    env = {
+        **_tool_env(_sanitized_env(), gh),
+        "GH_TOKEN": token,
+        "DOTFILES_GH_TOKEN_OVERRIDE": "1",
+    }
+
+    def api(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+        return run([gh, *_pin_host(["gh", "api", *args])[1:]], env=env, check=check)
+
+    return api
+
+
 def tag(
     repo_key: str,
     name: str,
@@ -682,18 +698,7 @@ def tag(
             f"tag {name!r} does not match {entry['tag_pattern']!r} for {repo_key}"
         )
     repo = entry["repository"]
-    token = token or mint_token(entry["lease"], run=run)
-    gh = _resolve_tool("gh")
-    # The guest gh wrapper swaps GH_TOKEN for the mounted guest lease unless told to keep the allowlisted one.
-    env = {
-        **_tool_env(_sanitized_env(), gh),
-        "GH_TOKEN": token,
-        "DOTFILES_GH_TOKEN_OVERRIDE": "1",
-    }
-
-    def api(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-        return run([gh, *_pin_host(["gh", "api", *args])[1:]], env=env, check=check)
-
+    api = github_api(token or mint_token(entry["lease"], run=run), run=run)
     default_branch = api(f"repos/{repo}", "--jq", ".default_branch").stdout.strip()
     if sha is None:
         sha = api(

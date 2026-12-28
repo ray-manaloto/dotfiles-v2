@@ -220,6 +220,41 @@ of the node path `openwiki setup` bakes into its plist. It exits 0 where the dem
 and the declaration sets no `working_directory` (launchd cannot spawn a job whose directory is
 missing). Retire the old `com.openwiki.ingestion` plist after one real ingest run.
 
+## Hourly GitHub workflows
+
+GitHub [can delay or drop schedules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
+At 31 minutes past each hour on pc, `dev.mise.hourly-dispatch-timer.timer` checks
+[`hourly-dispatch.json`](../unix/home/.config/mise/assets/hourly-dispatch.json). It catches up after downtime.
+Both native schedules remain enabled. They can still start after pc sends an event. Each workflow keeps its
+existing concurrency group.
+
+| Workflow on main | GitHub fallback (UTC) | Repository event |
+| --- | --- | --- |
+| `skills/catalog-bump.yml` | hourly at :23 | `hourly-catalog-bump` |
+| `dotfiles-v2/mise-upgrade.yml` | hourly at :07 | `hourly-mise-upgrade` |
+
+The service skips a workflow with a start less than 45 minutes ago or an active or queued run. It uses the
+existing one-hour `gh-<repository>` fnox lease to read Actions and send only the event type. The event
+[runs on the default branch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#repository_dispatch),
+so pc checks that branch is still `main`. The receivers check main and the immutable sender ID of
+`ray-manaloto-agents[bot]` (358133101). Any [Contents writer can send the event](https://docs.github.com/en/rest/repos/repos#create-a-repository-dispatch-event).
+Other senders get skipped runs. Anyone holding the matching agents App lease can trigger the same scheduled
+work, including normal PR updates and auto-merge. No payload, group, ref or other inputs are consumed.
+The agent command `gh:dispatch` and its allowlist are separate.
+
+**Before enabling the timer**, land both receivers. For `ray-manaloto-mise-upgrade`, an App manager must add
+a [workload federation policy](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/creating-a-workload-federation-policy-for-a-github-app)
+for `ray-manaloto/dotfiles-v2`, `.github/workflows/mise-upgrade.yml`, branch `main`, event
+`repository_dispatch` only, actor `ray-manaloto-agents[bot]` and the same `environment_node_id` as
+`mise-upgrade-main`. Keep the existing policy for schedule and manual runs. The lead applies the pc
+units with `mise run pc:apply-system --apply` and observes the next timer tick. Do not dispatch a test run.
+
+An accepted event without a new matching start within a minute fails the service. It tries both targets,
+reports failures without printing API responses and never retries an uncertain write. `mise run pc:doctor`
+checks the timer and its last service result through `timer-health`. Its read-only GitHub check names the timer
+and workflow if the last start is missing, unreadable or over two hours old. On pc, inspect
+`journalctl --user -u dev.mise.hourly-dispatch.service` and the receiving workflow's Actions history.
+
 ## Weekly GitHub Actions audit
 
 Pitchfork refreshes the read-only snapshot every Monday at 06:11 using the

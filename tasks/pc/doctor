@@ -7,7 +7,7 @@ set -euo pipefail
 
 host="${usage_host:-pc}"
 if [[ ${usage_dry_run:-false} == true ]]; then
-	echo "pc:doctor dry-run ($host): check bootstrap drift, kernel, container privilege, GPU CDI, pending updates, guest lease age, firewall, mise, stale mise shims, Tailscale, zsh, and fnox"
+	echo "pc:doctor dry-run ($host): check bootstrap drift, kernel, container privilege, GPU CDI, pending updates, guest lease age, hourly workflow starts, firewall, mise, stale mise shims, Tailscale, zsh, and fnox"
 	exit 0
 fi
 taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -42,6 +42,11 @@ is-at-least "${EXPECTED_MISE_VER:?}" "${$(mise --version)%% *}"
 version=$(/usr/bin/tailscale version)
 version=${version%%$'\n'*}
 result=0
+# timer-health checks the local service. Check the actual starts too, even when GitHub accepted the event.
+if ! timeout 90s mise exec -- python3 -I -B "$HOME/dev/dotfiles-v2/tasks/py/hourly_dispatch.py" --check; then
+	printf 'FAIL  hourly-dispatch: check dev.mise.hourly-dispatch-timer.timer and its service journal\n' >&2
+	result=1
+fi
 # Pinned Omarchy channel; keep in sync with tasks/pc/up.
 channel=$(OMARCHY_PATH=/usr/share/omarchy omarchy-channel-current 2>/dev/null || echo unknown)
 if [[ $channel == rc ]]; then
