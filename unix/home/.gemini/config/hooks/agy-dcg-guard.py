@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from typing import Any
@@ -56,6 +57,16 @@ def _recovery_or_deny(cmd: str, reason: str) -> int:
 
 # agy runs the tool when the hook itself times out (10 s in hooks.json), so dcg gets clearly less.
 DCG_TIMEOUT = 6
+# The limit for everything, also for reading an input that never ends.
+TIME_BUDGET = 8
+
+
+class OutOfTime(BaseException):
+    pass
+
+
+def _out_of_time(*_: object) -> None:
+    raise OutOfTime
 
 
 def _resolve_dcg_bin() -> str | None:
@@ -76,8 +87,6 @@ def _resolve_dcg_bin() -> str | None:
 
 def main() -> int:
     raw = sys.stdin.read()
-    if not raw.strip():
-        return _allow()
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -114,19 +123,24 @@ def main() -> int:
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return _deny(f"Blocked by agy-dcg-guard: dcg invocation failed ({exc})")
+        return _recovery_or_deny(
+            cmd, f"Blocked by agy-dcg-guard: dcg invocation failed ({exc})"
+        )
 
     parsed: dict[str, Any] = {}
     out_text = proc.stdout.strip()
     if out_text:
         try:
             loaded = json.loads(out_text.splitlines()[-1])
-            if isinstance(loaded, dict):
-                parsed = loaded
         except json.JSONDecodeError as exc:
-            if proc.returncode != 0:
-                return _deny(f"Blocked by dcg (malformed guard output: {exc})")
-            return _allow()
+            return _recovery_or_deny(
+                cmd, f"Blocked by agy-dcg-guard: malformed dcg output ({exc})"
+            )
+        if not isinstance(loaded, dict):
+            return _recovery_or_deny(
+                cmd, "Blocked by agy-dcg-guard: dcg output is not a JSON object"
+            )
+        parsed = loaded
 
     hook = parsed.get("hookSpecificOutput")
     hook_dict = hook if isinstance(hook, dict) else {}
@@ -153,4 +167,10 @@ def main() -> int:
     return _allow()
 
 
-raise SystemExit(main())
+signal.signal(signal.SIGALRM, _out_of_time)
+signal.alarm(TIME_BUDGET)
+try:
+    code = main()
+except OutOfTime:
+    code = _deny("Blocked by agy-dcg-guard: the check ran out of time")
+raise SystemExit(code)

@@ -111,6 +111,8 @@ TIME_BUDGET = 4
 
 # Folders besides the working directory whose files may be published (agy: the workspace when a call names a Cwd).
 EXTRA_ROOTS: list[str] = []
+# Set for --harness agy.
+AGY = False
 
 
 class OutOfTime(BaseException):
@@ -731,6 +733,39 @@ def _param_expansion(src: str) -> bool:
     return False
 
 
+def shell_script(rest: list[Word]) -> tuple[bool, Word | None]:
+    """(is there a `-c`, the script word): the first word after all options, as in `bash -c -l 'script'`."""
+    found = False
+    k = 0
+    while k < len(rest):
+        text = rest[k].text
+        if text in ("--", "-"):  # both end the options
+            k += 1
+            break
+        if text.startswith("--command"):  # fish
+            _, eq, value = text.partition("=")
+            return True, Word(value) if eq else (rest[k + 1] if rest[k + 1 :] else None)
+        if text.startswith("--"):
+            k += 2 if text in ("--rcfile", "--init-file") else 1
+            continue
+        if text[:1] in ("-", "+") and len(text) > 1:
+            named = text in ("-norc", "-rcfile", "-restricted")
+            found = found or (text[0] == "-" and "c" in text and not named)
+            k += 2 if text in ("-rcfile", "-init-file") else 1
+            # `-oc pipefail`: each `o` takes the name of an option, but not in `-login` or in zsh's `-oerrexit`.
+            for n in range(len(re.findall("[oO]", text))):
+                value = rest[k].text if k < len(rest) else "-"
+                last = n == 0 and text[-1] in "oO" and value[:1] != "-"
+                if last or re.fullmatch(r"\w+", value):
+                    k += 1
+            continue
+        if rest[k].dynamic and not found:  # `$FLAGS` can hold options
+            k += 1
+            continue
+        break
+    return found, rest[k] if found and k < len(rest) else None
+
+
 def _could_be_gh(word: Word) -> bool:
     """A command word the shell computes, whose literal letters could still spell gh."""
     if not (word.dynamic or word.text.startswith("=")):
@@ -810,6 +845,9 @@ def _check_line(command: str, cwd: str, depth: int, mentions_gh: bool) -> None:
                             else (rest[k + 2] if k + 2 < len(rest) else None)
                         )
                         break
+                if AGY:  # Claude's verdicts stay as they are
+                    found, word = shell_script(rest)
+                    script = word if found else script
                 bodies = [t for t in targets if not t.dynamic or t.quoted]
                 if script is not None and not script.dynamic:
                     check(script.text, cwd, depth + 1)
@@ -974,6 +1012,8 @@ def _deny(reason: str, harness: str = "claude") -> dict:
 
 
 def decide(payload: dict, harness: str = "claude") -> dict:
+    global AGY
+    AGY = harness == "agy"
     command = _extract_command(payload)
     if not isinstance(command, str):
         return _allow(harness)
@@ -1048,11 +1088,18 @@ def main(argv: list[str] | None = None) -> int:
         h = "agy" if want_agy else "claude"
         sys.stdout.write(json.dumps(_deny(str(exc), h)) + "\n")
         return 0
-    raw = sys.stdin.buffer.read().decode("utf-8", "replace")
-    if hasattr(signal, "SIGALRM"):
+    limited = hasattr(signal, "SIGALRM")
+    if limited:
         signal.signal(signal.SIGALRM, _out_of_time)
-        signal.alarm(TIME_BUDGET)
+    raw = ""
     try:
+        if (
+            limited and harness == "agy"
+        ):  # agy runs the command when a hook times out, so the read counts too
+            signal.alarm(TIME_BUDGET)
+        raw = sys.stdin.buffer.read().decode("utf-8", "replace")
+        if limited and harness != "agy":
+            signal.alarm(TIME_BUDGET)
         payload = json.loads(raw)
         if not isinstance(payload, dict):
             if harness == "agy":
@@ -1075,7 +1122,10 @@ def main(argv: list[str] | None = None) -> int:
                 harness,
             )
             if (
-                (harness == "agy" and isinstance(exc, json.JSONDecodeError))
+                (
+                    harness == "agy"
+                    and isinstance(exc, (json.JSONDecodeError, OutOfTime))
+                )
                 or GH_WORD.search(_squash(raw))
                 or _raw_mentions_gh(raw)
             )
