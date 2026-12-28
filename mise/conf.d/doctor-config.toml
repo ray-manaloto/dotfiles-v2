@@ -88,7 +88,7 @@ home = "{" + "{ env.HOME }}"
 agent = boot["macos"]["launchd"]["agents"]["monit"]
 script = agent["args"][-1]
 disk = global_config(conf)["doctor"]["checks"]["disk-host"]
-calls = re.findall(r"exec \"[^\"]* run --skip-tools ([a-z:-]+)\"", rc)
+calls = re.findall(r"\bexec\s+\"[^\"]* run --skip-tools ([a-z:-]+)\"", rc)
 tasks = {*calls, "disk:log", "disk:snapshot", "disk:check", "monit:alert", "monit:probe-slow"}
 def numbers(pattern):
     return {int(n) for n in re.findall(pattern, rc)}
@@ -99,14 +99,14 @@ facts = {
     "disk-log runs the task file": "check program disk-log with path \"" + home + "/.config/mise/tasks/disk/log\"" in rc,
     "status 1 is a disk alert": re.search(r"if status == 1 then exec \"[^\"]*monit:alert\"", rc),
     "status above 1 is only probe-slow": re.search(r"if status > 1 then exec \"[^\"]*monit:probe-slow\"", rc) and "if status != 0" not in rc,
-    "every exec skips tool installs": calls and len(calls) == rc.count(" then exec "),
+    "every exec skips tool installs": calls and len(calls) == len(re.findall(r"\bexec\b", rc)),
     "removed checks stay away": "nightly" not in rc and "spotlight" not in rc,
     "monitrc is a 0600 template": rcfile["mode"] == "0600" and rcfile["template"] is True,
     "monit is installed": boot["packages"].get("brew:monit"),
     "the monit agent skips the VM and restarts": "vm-env.sh" in script and "exit 0" in script and agent["keep_alive_on_failure"] is True,
     "the monit agent reads the monitrc": "monit -I -c \"$HOME/.config/monit/monitrc\"" in script,
     "doctor runs disk:check on the Mac": disk["os"] == "macos" and "mise -C ~ run --skip-tools disk:check" in disk["run"],
-    **{f"task {t} is executable": os.access(conf / "tasks" / t.replace(":", "/"), os.X_OK) for t in sorted(tasks)},
+    **{f"task {t} is executable": (p := conf / "tasks" / t.replace(":", "/")).is_file() and os.access(p, os.X_OK) for t in sorted(tasks)},
 }
 bad = [fact for fact, ok in facts.items() if not ok]
 sys.exit(f"disk-watch-config: does not hold: {bad}" if bad else 0)

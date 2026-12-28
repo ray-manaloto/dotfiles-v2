@@ -856,13 +856,14 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List("unix/home/.config/mise/assets/opencode/common.json", "hk.pkl")
     check =
       #"""
-      jq -r '
+      jq -rs '
         def lacks($keys): . as $o | all($keys[]; in($o) | not);
         def caps($in; $reasoning): .capabilities | .input == $in and .output == ["text"] and .reasoning == $reasoning;
         def native($env; $url): .package == "@opencode/ai/providers/openai-compatible/responses" and .env == [$env]
           and .settings.baseURL == $url and .settings.apiKey == "{env:\($env)}" and lacks(["npm", "options"])
           and all(.models[]; lacks(["reasoning", "modalities", "options"]));
-        . as $c | .providers.meta as $meta | .providers.experiential as $exp | $exp.models["gpt-6.3-astra:free"] as $astra
+        if length == 1 then .[0] else "opencode-config: expected one JSON document\n" | halt_error(1) end
+        | try (. as $c | .providers.meta as $meta | .providers.experiential as $exp | $exp.models["gpt-6.3-astra:free"] as $astra
         | {
             "websearch is only the failover mode": ($c.websearch == {provider: "random"}),
             "no value of a search key in the file": ([env.EXA_API_KEY, env.FIRECRAWL_API_KEY, env.PARALLEL_API_KEY, env.TAVILY_API_KEY, env.TINYFISH_API_KEY]
@@ -875,7 +876,9 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
             "experiential model": ($astra | caps(["text", "image", "pdf"]; {supported: true}) and .capabilities.tools == true
               and (.settings // {} | has("reasoningEffort") | not) and lacks(["id", "contextWindow", "maxTokens"])
               and .limit == {context: 1050000, input: 922000, output: 128000})
-          }
+          })
+          # The text of a jq error can hold a value of the file, also a key.
+          catch ("opencode-config: a provider or model has another JSON type\n" | halt_error(1))
         | to_entries | map(select(.value | not).key)
         | if . == [] then empty else "opencode-config: does not hold: \(join(", "))\n" | halt_error(1) end
       ' unix/home/.config/mise/assets/opencode/common.json

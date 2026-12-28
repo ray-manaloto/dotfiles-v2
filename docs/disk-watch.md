@@ -20,7 +20,7 @@ monitoring; do not build a new cron or alerting script.
 ## Thresholds
 
 All of them come from the fleet registry's `retention` block (`unix/home/.config/mise/assets/fleet-registry.json`):
-warn at 85% used, fail at 95%. `tests/test_disk_watch.py` keeps the monitrc percentages equal to the registry.
+warn at 85% used, fail at 95%. The doctor check `disk-watch-config` keeps the monitrc percentages equal to the registry.
 The sunset monitrc's absolute floors stay as well: alerts under 150 and 100 GiB free.
 
 | Rule (monitrc) | Action | Repeats while it holds |
