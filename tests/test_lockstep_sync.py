@@ -3595,7 +3595,10 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
             "second run: cause",
         ),
         ("echo 'shell: sh -c'; echo cause", "passed on a second run"),
-        ("echo 'shell: sh -c'; exit 3", "second run: exit 3"),
+        (
+            "echo 'shell: sh -c'; echo '[doctor:explain] ERROR task failed'; exit 3",
+            "second run: exit 3",
+        ),
         # native-health's shape, and mise's header of a nested task.
         (
             "echo 'shell: sh -c'; echo '----  a: not here'; echo 'PASS  b: 1'; echo 'FAIL  c: old'; exit 1",
@@ -3617,6 +3620,10 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
         (
             "echo 'shell: sh -c'; echo start; python3 -c '{}[1]'; echo '[x] ERROR task failed'; exit 1",
             "second run: KeyError: 1",
+        ),
+        (
+            "echo 'shell: sh -c'; echo 'Checked 9 packages in 1ms'; echo 'Found 2 incompatibilities'; exit 1",
+            "second run: Found 2 incompatibilities",
         ),
         # The check itself never ran.
         (

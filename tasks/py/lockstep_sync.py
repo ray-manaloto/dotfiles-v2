@@ -993,10 +993,10 @@ def env_doctor_messages(text: str) -> dict[str, str]:
     return messages
 
 
-# Lines of a check's output that never say why it failed: rows that are fine, and mise's own lines around a task
-# (`[task] $ command`, `[task] ERROR task failed`).
+# Lines of a check's output that never say why it failed: rows that are fine, uv's progress, and mise's header of a
+# nested task.
 _NOT_A_REASON = re.compile(
-    r"(?:PASS|OK|SKIP|INFO|WARN)\b|----|\[[^\]]+\] (?:\$ |ERROR task failed)"
+    r"(?:PASS|OK|SKIP|INFO|WARN)\b|----|\[[^\]]+\] \$ |(?:Resolved|Checked|Audited) \d+ packages?\b"
 )
 
 # A line that names the failure, also `error: ...` (uv) and `Failed ...`.
@@ -1024,11 +1024,13 @@ def rerun_reason(text: str) -> str:
     own = [
         line
         for line in lines[head + 1 : -1]
-        if line and not line.startswith("doctor:explain ")
+        if line
+        and not line.startswith("doctor:explain ")
+        and not line.endswith("] ERROR task failed")  # mise's own last line
     ]
     failed = [line for line in own if _FAILURE.match(line)]
     other = [line for line in own if not _NOT_A_REASON.match(line)]
-    if not failed and any(line.startswith("Traceback (") for line in own):
+    if any(line.startswith("Traceback (") for line in own):
         failed = other[-1:]  # a crashed Python check names its exception last
     why = next(iter(failed or other or own), "")
     if end.startswith("timed out"):
