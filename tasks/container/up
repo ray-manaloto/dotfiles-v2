@@ -12,7 +12,7 @@
 #USAGE flag "--no-cuda" help="Return the pc container to the standard image without GPU access"
 #USAGE flag "--project <ray-manaloto/repo>" help="Bring up the project guest proj-<repo> on pc for this repository instead of the dotfiles-v2 container (docs/project-containers.md)"
 set -euo pipefail
-unset DOCKER_CONTEXT BUILDX_BUILDER
+unset DOCKER_CONTEXT DOCKER_DEFAULT_PLATFORM BUILDX_BUILDER
 
 target="${usage_target:-pc}"
 host="${usage_host:-pc}"
@@ -245,12 +245,15 @@ run_phase2_bootstrap() {
 			(set +eu +o pipefail; . "${HOME}/.config/agent-secrets/env.sh") ||
 				echo "container:up: WARN could not apply ~/.config/agent-secrets/env.sh" >&2
 		fi
+	' bash "${repo_url}" "${rollback}"
+}
+
+# The clone needs the bootstrapped Git credential helper. Trust needs the verified clone.
+finish_guest_setup() {
+	# shellcheck disable=SC2016
+	"$@" exec -w /workspace "${guest_id:?}" /bin/bash -euo pipefail -c '
 		mise -E container,linux -C "${HOME}" run host:prune-codex-otel --apply
-		# Trust /workspace and the managed config dir once, for agy, Codex and Claude Code, so a fresh
-		# container never prompts (container:sync does the same).
-		# host:trust writes Claude folder trust only under a trust root. New images list /project in
-		# the ENV and profile.d; /etc/profile.d is rendered only at image build, so an older-image
-		# guest still lacks it: append /project here so sync grants it on every image.
+		# Older images lack /project in the trust roots rendered at image build.
 		case ":${MISE_TRUSTED_CONFIG_PATHS:-}:" in
 		*:/project:*) ;;
 		*) MISE_TRUSTED_CONFIG_PATHS="${MISE_TRUSTED_CONFIG_PATHS:+${MISE_TRUSTED_CONFIG_PATHS}:}/project" ;;
@@ -269,7 +272,7 @@ run_phase2_bootstrap() {
 		# Trust managed pinned plugin hooks and the repo-declared user hooks (D37, D103) so codex-hook-trust passes.
 		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null ||
 			echo "WARN  codex:hook-trust --repair --managed-plugins-only failed in the guest; run it by hand (docs/codex-hook-trust.md)" >&2
-	' bash "${repo_url}" "${rollback}"
+	' </dev/null
 }
 
 # Project guests: clone the project into /project inside the guest, over https with the guest's own
@@ -463,6 +466,12 @@ needs_recreate() {
 	[[ ${guest_id} != none ]] || return 0
 	image="$("$@" container inspect --format '{{.Image}}' "${guest_id}")" || exit 1
 	[[ ${image} == "${want_image}" ]] || return 0
+	# An acknowledged migration still needs a replacement when the image hasn't changed.
+	if [[ -z ${project_repo} && ${usage_codex_state_backed_up:-false} == true ]]; then
+		local mounted
+		mounted="$("$@" container inspect --format "${codex_volume_format}" "${guest_id}")" || exit 1
+		[[ ${mounted} == "${name}-codex" ]] || return 0
+	fi
 	runtime="$("$@" container inspect --format '{{json .HostConfig}}' "${guest_id}" |
 		jq -L "${root}/docker/ubuntu" -r --argjson cuda "${cuda}" --argjson is_pc "${is_pc}" \
 			--arg host_entry "${hostname}:127.0.1.1" \
@@ -567,6 +576,16 @@ read_build_image_id() {
 		return 1
 	fi
 	printf '%s' "${image_id}"
+}
+
+require_build_platform() {
+	local image="$1" expected="$2" actual
+	shift 2
+	actual="$("$@" image inspect --format '{{.Os}}/{{.Architecture}}' "${image}")" || return 1
+	if [[ ${actual} != "${expected}" ]]; then
+		echo "container:up: expected ${expected} for ${image}, got ${actual}" >&2
+		return 1
+	fi
 }
 
 # `docker rm -f` and `docker stop` kill every process in the guest. Tailscale SSH logins and
@@ -883,7 +902,7 @@ prepare_replacement() {
 		release_pause
 		return 1
 	}
-	if [[ ${have_codex_volume} != "${name}-codex" && ${usage_codex_state_backed_up:-false} != "true" ]]; then
+	if [[ ${have_codex_volume} != "${name}-codex" && (-n ${have_codex_volume} || ${usage_codex_state_backed_up:-false} != true) ]]; then
 		release_pause
 		echo "container:up: ${name} does not use the writable ${name}-codex volume. Recreating it could discard Codex state." >&2
 		printf 'Inspect or back up /home/dev/.codex before retrying with --codex-state-backed-up. To copy it to a private directory, use:\n  ' >&2
@@ -970,7 +989,7 @@ up_pc() {
 	local guest_id remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file iid_tmp build_succeeded existing_snapshot existing_cuda
 	local did_recreate=false
 	local old_id=none launch_name="${name}" launch=(run -d)
-	local -a pc_build=("${pc_docker[@]}" "${build_args[@]:1}" --builder default) gpu_flags=() project_args=() guest_flags=()
+	local -a pc_build=("${pc_docker[@]}" "${build_args[@]:1}" --builder default --platform linux/amd64) gpu_flags=() project_args=() guest_flags=()
 	local apt_mirror_image
 	guest_run_flags pc "${ts_hostname}" || return 1
 	if [[ -n ${project_repo} ]]; then
@@ -1006,7 +1025,7 @@ up_pc() {
 		[[ ${existing_cuda} != true ]] || cuda=true
 	fi
 	if [[ ${cuda} == true ]]; then
-		pc_build+=(--platform linux/amd64 --target pc-cuda)
+		pc_build+=(--target pc-cuda)
 		gpu_flags+=(--gpus 'device=0,"capabilities=compute,utility"')
 	fi
 	remote_home="$(ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"
@@ -1059,6 +1078,7 @@ up_pc() {
 	}
 	chmod 0644 "${meta_tmp}"
 	rm -f "${iid_tmp}"
+	require_build_platform "${want_image}" linux/amd64 "${pc_docker[@]}" || return 1
 
 	if [[ -z ${project_repo} ]]; then
 		take_project_lock || return 1
@@ -1169,6 +1189,7 @@ up_pc() {
 	ensure_tailscale_container "${ts_hostname}" "${pc_docker[@]}"
 	run_phase2_bootstrap "${pc_docker[@]}"
 	ensure_project_checkout "${pc_docker[@]}"
+	finish_guest_setup "${pc_docker[@]}"
 	ensure_guest_services "${pc_docker[@]}" || return 1
 	[[ "$("${pc_docker[@]}" inspect --format '{{.State.Running}}' "${guest_id}")" == true ]] || return 1
 	if [[ ${old_id} != none ]]; then
@@ -1285,7 +1306,7 @@ up_mac() {
 		iid_tmp="$(mktemp "${inventory_state_dir}/.buildx-mac.iid.XXXXXX")"
 		# Every Mac build is disk-gated (#649): >= 40 GiB free to start, stopped under 25 GiB (tasks/py/mac_build_guard.py).
 		local build_rc=0
-		DOCKER_BUILDKIT=1 python3 -I -B "${root}/tasks/py/mac_build_guard.py" -- env -u DOCKER_HOST docker --context desktop-linux "${build_args[@]:1}" --build-arg "APT_MIRROR_IMAGE=${apt_mirror_image}" --builder desktop-linux --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}" || build_rc=$?
+		DOCKER_BUILDKIT=1 python3 -I -B "${root}/tasks/py/mac_build_guard.py" -- env -u DOCKER_HOST docker --context desktop-linux "${build_args[@]:1}" --build-arg "APT_MIRROR_IMAGE=${apt_mirror_image}" --builder desktop-linux --platform linux/arm64 --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}" || build_rc=$?
 		if [[ ${build_rc} -ne 0 ]]; then
 			rm -f "${iid_tmp}"
 			exit "${build_rc}"
@@ -1296,6 +1317,7 @@ up_mac() {
 		}
 		rm -f "${iid_tmp}"
 	fi
+	require_build_platform "${want_image}" linux/arm64 env -u DOCKER_HOST docker --context desktop-linux || return 1
 	chmod 0644 "${meta_tmp}"
 	if [[ -n ${DOTFILES_LOCKSTEP_BUILD_METADATA:-} ]]; then
 		cp "${meta_tmp}" "${DOTFILES_LOCKSTEP_BUILD_METADATA}" || return 1
@@ -1346,6 +1368,7 @@ up_mac() {
 		/bin/sh -ec 'd=/home/dev/.gemini/antigravity-cli; [ ! -d "$d" ] || { chown dev:dev "$d" && chmod 700 "$d"; }' || return 1
 	ensure_tailscale_container "${ts_hostname}" env -u DOCKER_HOST docker --context desktop-linux
 	run_phase2_bootstrap env -u DOCKER_HOST docker --context desktop-linux
+	finish_guest_setup env -u DOCKER_HOST docker --context desktop-linux
 	[[ "$(env -u DOCKER_HOST docker --context desktop-linux inspect --format '{{.State.Running}}' "${guest_id}")" == true ]] || return 1
 	if [[ ${old_id} != none ]]; then
 		promote_candidate || return 1

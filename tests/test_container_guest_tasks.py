@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import signal
 import subprocess
@@ -18,6 +19,30 @@ AUTH = REPO / "tasks" / "container" / "auth"
 ZCODE_LOGIN = REPO / "tasks" / "env" / "zcode-login"
 # macOS ships Bash 3.2, where an empty array under `set -u` is an unbound variable; run the stock one.
 SHELL = "/bin/bash" if Path("/bin/bash").exists() else "bash"
+GUEST_ID = "b" * 64
+
+
+def _login_guest() -> dict:
+    return {
+        "Id": GUEST_ID,
+        "Name": "/proj-fixture",
+        "Running": True,
+        "Project": "ray-manaloto/fixture",
+        "Mounts": [
+            {
+                "Type": "volume",
+                "Name": f"proj-fixture-{tool}",
+                "Destination": f"/home/dev/{directory}",
+                "RW": True,
+            }
+            for tool, directory in (
+                ("codex", ".codex"),
+                ("zcode", ".zcode"),
+                ("claude", ".claude"),
+                ("opencode", ".local/share/opencode"),
+            )
+        ],
+    }
 
 
 def _fake_mise(tmp_path: Path) -> Path:
@@ -28,6 +53,7 @@ def _fake_mise(tmp_path: Path) -> Path:
     fake.write_text(
         "#!/usr/bin/env bash\n"
         '{ for a in "$@"; do printf " %q" "$a"; done; printf "\\n"; } >>"${FAKE_LOG:?}"\n'
+        '[[ "$*" != *"env:zcode-login"* || -z ${DOCKER_CONTEXT:-} ]] || exit 98\n'
         '[[ -z ${FAKE_FAIL:-} || "$*" != *"${FAKE_FAIL}"* ]] || exit 3\n'
         'if [[ "$*" == *"env:smoke"* ]]; then\n'
         '  if [[ -n ${FAKE_SMOKE_OUT:-} ]]; then printf "%b" "${FAKE_SMOKE_OUT}"; else printf "  [OK] claude\\n  [OK] codex\\n  [OK] agy\\n  [OK] opencode\\n  [OK] zcode\\n"; fi\n'
@@ -48,15 +74,22 @@ def _fake_docker(tmp_path: Path) -> Path:
     fake.write_text(
         "#!/usr/bin/env bash\n"
         '{ printf "DOCKER_HOST=%s" "${DOCKER_HOST:-}"; for a in "$@"; do printf " %q" "$a"; done; printf "\\n"; printf "%s\\n" "$*"; } >>"${FAKE_DOCKER_LOG:?}"\n'
-        '[[ "$*" == *"container inspect"* ]] && { if [[ ${FAKE_RUNNING:-true} == false ]]; then echo false; else echo true; fi; exit 0; }\n'
+        '[[ -z ${DOCKER_CONTEXT:-} || "$*" == "--context desktop-linux "* ]] || exit 98\n'
+        'if [[ "$*" == *"container inspect"* ]]; then\n'
+        '  if [[ "$*" == *".Mounts"* ]]; then echo "$FAKE_INSPECT"\n'
+        "  elif [[ ${FAKE_RUNNING:-true} == false ]]; then echo false\n"
+        f'  elif [[ "$*" == *".Id"* ]]; then echo {GUEST_ID}\n'
+        "  else echo true; fi\n"
+        '  exit "${FAKE_INSPECT_RC:-0}"\n'
+        "fi\n"
         '[[ -z ${FAKE_FAIL:-} || "$*" != *"${FAKE_FAIL}"* ]] || exit 3\n'
         '[[ "$*" == *"codex login --device-auth"* ]] && { if [[ ${FAKE_CHUNKED:-0} == 1 ]]; then printf "open https://chatgpt.com/device"; sleep "${FAKE_SLEEP:-2}"; printf "\\ncode ABCD-EFGH\\n"; elif [[ -n ${FAKE_SLEEP:-} ]]; then sleep "${FAKE_SLEEP}"; echo "open https://chatgpt.com/device"; echo "code ABCD-EFGH"; else echo "open https://chatgpt.com/device"; echo "code ABCD-EFGH"; fi; exit 0; }\n'
         '[[ "$*" == *"codex login status"* ]] && { echo "${FAKE_CODEX_STATUS_TEXT:-Logged in using ChatGPT}"; exit "${FAKE_CODEX_STATUS_RC:-0}"; }\n'
         '[[ "$*" == *"claude mcp login"* ]] && { echo "approve then paste the redirect URL"; exit 0; }\n'
-        '[[ "$*" == *"claude mcp get"* ]] && { if [[ ${FAKE_MCP_NOT_CONNECTED:-0} == 1 ]]; then echo "Status: ✘ Not Connected"; elif [[ ${FAKE_MCP_NEEDS_AUTH:-0} == 1 ]]; then echo "Status: ! Needs authentication"; else echo "Status: ✔ Connected"; fi; exit 0; }\n'
+        '[[ "$*" == *"claude mcp get"* ]] && { if [[ ${FAKE_MCP_NOT_CONNECTED:-0} == 1 ]]; then echo "Status: ✘ Not Connected"; elif [[ ${FAKE_MCP_NEEDS_AUTH:-0} == 1 ]]; then echo "Status: ! Needs authentication"; else echo "${FAKE_ROW-Status: ✔ Connected}"; fi; exit "${FAKE_STATUS_RC:-0}"; }\n'
         '[[ "$*" == *"claude mcp list"* ]] && { if [[ ${FAKE_MCP_NEEDS_AUTH:-0} == 1 ]]; then echo "plugin:coderabbit:coderabbit: https://mcp.coderabbit.ai/ (HTTP) - ! Needs authentication"; else echo "plugin:coderabbit:coderabbit: https://mcp.coderabbit.ai/ (HTTP) - Connected"; fi; exit 0; }\n'
         '[[ "$*" == *"opencode mcp auth graphify"* ]] && { echo "graphify approved"; exit 0; }\n'
-        '[[ "$*" == *"opencode mcp list"* ]] && { if [[ ${FAKE_GRAPHIFY_PREFIX_ONLY:-0} == 1 ]]; then echo "graphify2 connected"; echo "other https://graphify.example connected"; elif [[ ${FAKE_GRAPHIFY_NEEDS_AUTH:-0} == 1 ]]; then echo "graphify needs-auth"; else echo "graphify connected"; fi; exit 0; }\n'
+        '[[ "$*" == *"opencode mcp list"* ]] && { if [[ ${FAKE_GRAPHIFY_PREFIX_ONLY:-0} == 1 ]]; then echo "graphify2 connected"; echo "other https://graphify.example connected"; elif [[ ${FAKE_GRAPHIFY_NEEDS_AUTH:-0} == 1 ]]; then echo "graphify needs-auth"; else echo "${FAKE_ROW-graphify connected}"; fi; exit "${FAKE_STATUS_RC:-0}"; }\n'
         'exit "${FAKE_EXEC_RC:-0}"\n',
         encoding="utf-8",
     )
@@ -91,6 +124,8 @@ def _run_auth(
     tmp_path: Path,
     *,
     codex_rc: str = "0",
+    inspection: str | None = None,
+    context: str = "",
     **flags: str,
 ) -> tuple[subprocess.CompletedProcess[str], list[str], list[str]]:
     bindir = _fake_mise(tmp_path)
@@ -100,15 +135,21 @@ def _run_auth(
     env = {
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "HOME": str(tmp_path),
-        "usage_project": "ray-manaloto/knowledge-base-v2",
+        "usage_project": "ray-manaloto/fixture",
         "usage_host": "pc",
+        "DOCKER_CONTEXT": context,
     }
     # Tests inject FAKE_* controls via monkeypatch.setenv; the helper's own values stay
     # authoritative so an inherited variable can never redirect logs or override codex_rc.
     env.update({k: v for k, v in os.environ.items() if k.startswith("FAKE_")})
+    if inspection is None:
+        guest = _login_guest()
+        guest["Running"] = env.get("FAKE_RUNNING") != "false"
+        inspection = json.dumps(guest)
     env.update(
         {
             "FAKE_LOG": str(log),
+            "FAKE_INSPECT": inspection,
             "FAKE_DOCKER_LOG": str(docker_log),
             "FAKE_CODEX_STATUS_RC": codex_rc,
         }
@@ -127,7 +168,12 @@ def _run_auth(
 
 
 def _run_zcode_login(
-    tmp_path: Path, *, exec_rc: str = "0", **flags: str
+    tmp_path: Path,
+    *,
+    exec_rc: str = "0",
+    inspection: str | None = None,
+    context: str = "unrelated",
+    **flags: str,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
@@ -138,6 +184,10 @@ def _run_zcode_login(
         "HOME": str(tmp_path),
         "FAKE_DOCKER_LOG": str(docker_log),
         "FAKE_EXEC_RC": exec_rc,
+        "DOCKER_CONTEXT": context,
+        "FAKE_INSPECT": json.dumps(_login_guest())
+        if inspection is None
+        else inspection,
     }
     env.update({f"usage_{k}": v for k, v in flags.items()})
     res = subprocess.run(
@@ -272,7 +322,7 @@ def test_auth_codex_flow_prints_url_and_passes(tmp_path: Path) -> None:
     device = next(i for i, c in enumerate(docker_calls) if "--device-auth" in c)
     status = next(i for i, c in enumerate(docker_calls) if "codex login status" in c)
     assert device < status
-    assert any("proj-knowledge-base-v2" in c for c in docker_calls)
+    assert any("proj-fixture" in c for c in docker_calls)
     assert any(c.startswith("DOCKER_HOST=ssh://pc") for c in docker_calls)
 
 
@@ -307,7 +357,7 @@ def test_auth_zcode_flow_delegates_with_project(tmp_path: Path) -> None:
     res, calls, _docker_calls = _run_auth(tmp_path, flow="zcode")
     assert res.returncode == 0, res.stderr
     assert (
-        "run env:zcode-login --project ray-manaloto/knowledge-base-v2 --target pc --host pc"
+        "run env:zcode-login --project ray-manaloto/fixture --target pc --host pc"
         in calls[0]
     )
 
@@ -349,6 +399,85 @@ def test_auth_graphify_flow_logins_and_verifies(tmp_path: Path) -> None:
     assert res.returncode == 0, res.stderr
     assert any("opencode mcp auth graphify" in c for c in docker_calls)
     assert "graphify login stored" in res.stdout
+
+
+@pytest.mark.parametrize("flow", ["codex", "claude-mcp", "opencode-graphify"])
+def test_auth_selects_only_the_checked_guest(tmp_path: Path, flow: str) -> None:
+    opts = {"server": "graphify"} if flow == "claude-mcp" else {}
+    if flow == "codex":
+        opts["no_open"] = "true"
+    guest = _login_guest()
+    guest["Mounts"] = [
+        m for m in guest["Mounts"] if m["Name"] == "proj-fixture-" + flow.split("-")[0]
+    ]
+    result, _, docker = _run_auth(
+        tmp_path, flow=flow, context="other", inspection=json.dumps(guest), **opts
+    )
+    assert result.returncode == 0, result.stdout
+    assert sum(line.startswith("container inspect ") for line in docker) == 1
+    execs = [line for line in docker if line.startswith("exec ")]
+    assert len(execs) == 2 and all(f" {GUEST_ID} " in line for line in execs)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "Name",
+        "Project",
+        "Id",
+        "RW",
+        "Type",
+        "volume",
+        "missing",
+        "duplicate",
+        "multiple",
+        "error",
+    ],
+)
+def test_auth_refuses_unverified_guest(tmp_path: Path, monkeypatch, bad: str) -> None:
+    guest = _login_guest()
+    mounts = guest["Mounts"]
+    if bad == "error":
+        monkeypatch.setenv("FAKE_INSPECT_RC", "1")
+    elif bad in ("Name", "Project", "Id"):
+        guest[bad] = "other"
+    elif bad == "missing":
+        mounts.pop(0)
+    elif bad == "duplicate":
+        mounts.append(mounts[0])
+    elif bad != "multiple":
+        mounts[0][{"volume": "Name"}.get(bad, bad)] = False if bad == "RW" else "other"
+    inspection = json.dumps(guest)
+    if bad == "multiple":
+        inspection += "\n" + json.dumps(guest)
+    result, calls, docker = _run_auth(
+        tmp_path, flow="codex", inspection=inspection, status="true"
+    )
+    assert result.returncode == 1 and not calls
+    assert not any(line.startswith("exec ") for line in docker)
+
+
+@pytest.mark.parametrize(
+    ("flow", "row", "rc", "ok"),
+    [
+        ("claude-mcp", "Status: ✔ Connected", 1, False),
+        ("claude-mcp", "Status: Connected\nStatus: Failed", 0, False),
+        ("opencode-graphify", "graphify connected", 1, False),
+        ("opencode-graphify", "graphify.other connected", 0, False),
+        ("opencode-graphify", "graphify connected\ngraphify failed", 0, False),
+        ("opencode-graphify", "✓ graphify connected\n✗ graphify failed", 0, False),
+        ("opencode-graphify", "graphify failed (last connected yesterday)", 0, False),
+        ("opencode-graphify", "✓ graphify  connected", 0, True),
+        ("opencode-graphify", "graphify ✓ Connected", 0, True),
+    ],
+)
+def test_auth_requires_one_successful_status(tmp_path, monkeypatch, flow, row, rc, ok):
+    monkeypatch.setenv("FAKE_ROW", row)
+    monkeypatch.setenv("FAKE_STATUS_RC", str(rc))
+    opts = {"server": "graphify"} if flow == "claude-mcp" else {}
+    result, _, _ = _run_auth(tmp_path, flow=flow, **opts)
+    assert (result.returncode == 0) == ok
+    assert ("PASS" in result.stdout) == ok
 
 
 def test_auth_claude_mcp_needs_auth_row_fails(
@@ -437,7 +566,8 @@ def test_auth_codex_targeted_sigint_exits_promptly(
         "FAKE_LOG": str(tmp_path / "calls.log"),
         "FAKE_DOCKER_LOG": str(tmp_path / "docker.log"),
         "FAKE_SLEEP": "30",
-        "usage_project": "ray-manaloto/knowledge-base-v2",
+        "FAKE_INSPECT": json.dumps(_login_guest()),
+        "usage_project": "ray-manaloto/fixture",
         "usage_host": "pc",
         "usage_flow": "codex",
         "usage_no_open": "true",
@@ -566,20 +696,40 @@ def test_auth_bad_input_is_refused_before_any_call(
 def test_zcode_login_project_status_checks_the_proj_guest(tmp_path: Path) -> None:
     res, docker_calls = _run_zcode_login(
         tmp_path,
-        project="ray-manaloto/knowledge-base-v2",
+        project="ray-manaloto/fixture",
         status="true",
     )
     assert res.returncode == 0, res.stderr
     assert "OK" in res.stdout and "pc" in res.stdout
-    assert any(
-        "container inspect" in c and "proj-knowledge-base-v2" in c for c in docker_calls
+    assert any("container inspect" in c and "proj-fixture" in c for c in docker_calls)
+    assert any(f"exec -i {GUEST_ID} " in c for c in docker_calls)
+
+
+@pytest.mark.parametrize("fault", ["", "foreign", "missing"])
+def test_zcode_login_pins_the_verified_volume_owner(tmp_path: Path, fault: str) -> None:
+    guest = _login_guest()
+    if fault == "foreign":
+        guest["Project"] = "ray-manaloto/other"
+    if fault == "missing":
+        guest["Mounts"].pop(1)
+    result, docker = _run_zcode_login(
+        tmp_path,
+        project="ray-manaloto/fixture",
+        force="true",
+        no_open="true",
+        inspection=json.dumps(guest),
+        context="" if fault else "other",
     )
+    assert (result.returncode == 0) == (not fault)
+    execs = [line for line in docker if line.startswith("exec ")]
+    assert len(execs) == (0 if fault else 2)
+    assert all(f" {GUEST_ID} " in line for line in execs)
 
 
 def test_zcode_login_project_miss_reports_missing(tmp_path: Path) -> None:
     res, _docker_calls = _run_zcode_login(
         tmp_path,
-        project="ray-manaloto/knowledge-base-v2",
+        project="ray-manaloto/fixture",
         status="true",
         exec_rc="1",
     )
@@ -614,13 +764,17 @@ def test_zcode_login_bad_project_is_refused_before_any_call(
     assert docker_calls == []
 
 
-def test_zcode_login_dotfiles_v2_spelling_keeps_all_targets(tmp_path: Path) -> None:
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_zcode_login_dotfiles_v2_spelling_keeps_all_targets(
+    tmp_path: Path, target: str
+) -> None:
     res, docker_calls = _run_zcode_login(
         tmp_path,
         project="ray-manaloto/dotfiles-v2",
-        target="mac",
+        target=target,
         status="true",
     )
     assert res.returncode == 0, res.stderr
     assert any("container inspect" in c for c in docker_calls)
     assert not any("proj-dotfiles-v2" in c for c in docker_calls)
+    assert any(f"exec -i {GUEST_ID} " in c for c in docker_calls)
