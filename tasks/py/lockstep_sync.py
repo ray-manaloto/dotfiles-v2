@@ -978,15 +978,23 @@ def env_doctor_failed_rows(text: str) -> list[str]:
 
 
 def env_doctor_messages(text: str) -> dict[str, str]:
-    """Message of each nested doctor row in one env:doctor step's output: the line mise prints below the row."""
+    """Message of each nested doctor row in one env:doctor step's output.
+
+    mise prints it on the next line, indented deeper than the row; a pc:doctor row carries it itself.
+    """
     lines = text.splitlines()
     messages: dict[str, str] = {}
     for line, below in zip(lines, [*lines[1:], ""], strict=True):
         if m := _DOCTOR_ROW.match(line):
-            has_message = below[:1].isspace() and not _DOCTOR_ROW.match(below)
-            message = below if has_message else line.split(":", 1)[1]
+            indent = len(line) - len(line.lstrip())
+            deeper = len(below) - len(below.lstrip()) > indent
+            message = below if deeper else line.split(":", 1)[1]
             messages.setdefault(m.group(1), message.strip() or "no message")
     return messages
+
+
+# Lines of a check's output that never say why it failed: rows that are fine, and mise's `[task] $ command` header.
+_NOT_A_REASON = re.compile(r"(?:PASS|OK|SKIP|INFO|WARN)\b|----|\[[^\]]+\] \$ ")
 
 
 def rerun_reason(text: str) -> str:
@@ -1003,10 +1011,21 @@ def rerun_reason(text: str) -> str:
         return "passed on a second run"
     # doctor:explain prints the command and then `shell: ...` before the check's own output.
     head = next((i for i, line in enumerate(lines) if line.startswith("shell: ")), 0)
+    if (
+        not head
+    ):  # the check itself never ran: the target is away, or it does not know the check
+        return f"no second run: {next(filter(None, lines[1:]), end)}"
     own = [
-        line for line in lines[head + 1 : -1] if line and "doctor:explain" not in line
+        line
+        for line in lines[head + 1 : -1]
+        if line and not line.startswith("doctor:explain ")
     ]
-    return f"second run: {own[0] if own else end}"
+    failed = [line for line in own if line.startswith(("FAIL", "ERROR"))]
+    other = [line for line in own if not _NOT_A_REASON.match(line)]
+    why = next(iter(failed or other or own), "")
+    if end.startswith("timed out"):
+        return f"second run {end}" + (f": {why}" if why else "")
+    return f"second run: {why or end}"
 
 
 def rerun_check(

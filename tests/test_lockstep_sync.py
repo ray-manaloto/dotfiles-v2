@@ -174,7 +174,7 @@ class Env:
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
         for name, body in {
-            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
+            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "shell: sh -c"; echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
             + "1" * 64
             + '}}|false" ;; *"image rm"*) exit "${FAKE_RM_RC:-0}" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
@@ -3558,6 +3558,9 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
         "bootstrap-plan",
         "pc-host: reviewer plugins: x is missing",
     ]
+    # pc:doctor rows carry their message themselves and have no doctor:explain.
+    drift = "pc resources differ: file:/etc/smartd.conf (update)"
+    assert [r["message"] for r in targets["pc"]["health"]["reasons"]] == [drift, drift]
     assert targets["ctr-pc"]["health"]["failed_checks"] == [
         "mise-prune-health",
         "git-index-locks",
@@ -3591,8 +3594,26 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
             "echo 'shell: sh -c'; echo; echo cause; echo more; exit 3",
             "second run: cause",
         ),
-        ("echo cause", "passed on a second run"),
-        ("exit 3", "second run: exit 3"),
+        ("echo 'shell: sh -c'; echo cause", "passed on a second run"),
+        ("echo 'shell: sh -c'; exit 3", "second run: exit 3"),
+        # native-health's shape, and mise's header of a nested task.
+        (
+            "echo 'shell: sh -c'; echo '----  a: not here'; echo 'PASS  b: 1'; echo 'FAIL  c: old'; exit 1",
+            "second run: FAIL  c: old",
+        ),
+        (
+            "echo 'shell: sh -c'; echo '[gh:login-check] $ gh auth'; echo cause; exit 1",
+            "second run: cause",
+        ),
+        (
+            "echo 'shell: sh -c'; echo stuck; sleep 9",
+            "second run timed out after 2s: stuck",
+        ),
+        # The check itself never ran.
+        (
+            "echo \"doctor:explain: unknown check 'x'\"; echo other-check; exit 2",
+            "no second run: doctor:explain: unknown check 'x'",
+        ),
     ],
 )
 def test_a_second_run_is_summed_up_in_one_line(tmp_path: Path, script, reason) -> None:
@@ -3604,7 +3625,8 @@ def test_a_second_run_is_summed_up_in_one_line(tmp_path: Path, script, reason) -
     ls = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ls)
     log = io.StringIO()
-    ls.rerun_check(["bash", "-c", script], log, tmp_path, timeout=20)
+    timeout = 2 if "sleep" in script else 20
+    ls.rerun_check(["bash", "-c", script], log, tmp_path, timeout=timeout)
     assert ls.rerun_reason(log.getvalue()) == reason
 
 
