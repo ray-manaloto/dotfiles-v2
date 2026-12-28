@@ -285,7 +285,7 @@ def needs_yes(paths):
 
 
 def _split_pins(path, line):
-    """(the line with its pins cut out, its version or None) for a pin line of a CI file, else None."""
+    """(the line without its pins, its version or None, its pin or None) for a pin line of a CI file, else None."""
     for glob, patterns in CI_PIN_LINES.items():
         if not fnmatch.fnmatchcase(path, glob):
             continue
@@ -297,13 +297,21 @@ def _split_pins(path, line):
                 ]
                 for start, end in sorted(spans, reverse=True):
                     rest = f"{rest[:start]}\0{rest[end:]}"
-                return rest, match.groupdict().get("version")
+                found = match.groupdict()
+                return rest, found.get("version"), found.get("pin")
     return None
+
+
+def _numbers(version):
+    """A version in comparable form: v5.7 and 5.7.0 are equal."""
+    return tuple(map(int, re.sub(r"(\.0+)+$", "", version.lstrip("v")).split(".")))
 
 
 def ci_pin_moves(path, diff):
     """The (from, to) versions of a CI file in which only pins moved (D411), or None when it changes anything else.
 
+    Other code under the same version is no update: each version has to rise, and a new commit or digest counts only
+    when one run of changed lines shows it next to such a version.
     Split at "\\n" only: `splitlines` would also cut at other characters and take what follows them for context.
     """
     header = f"a/{path} b/{path}\n"
@@ -315,6 +323,7 @@ def ci_pin_moves(path, diff):
     if len(sections) != 1:
         return None
     moves, removed, added, in_hunk = [], [], [], False
+    pins, updated = set(), set()
     for line in [*sections[0], "@@ end"]:
         if in_hunk and line.startswith("-"):
             removed.append(line[1:])
@@ -324,17 +333,27 @@ def ci_pin_moves(path, diff):
             # The end of a run of changed lines: each removed line needs its own new line, in the same order.
             if len(removed) != len(added):
                 return None
+            run_moves, run_pins = [], set()
             for before, after in zip(removed, added, strict=True):
                 old, new = _split_pins(path, before), _split_pins(path, after)
                 if old is None or new is None or old[0] != new[0]:
                     return None
-                moves.append((old[1], new[1]))
+                if new[1]:
+                    if _numbers(new[1]) <= _numbers(old[1]):
+                        return None
+                    run_moves.append((old[1], new[1]))
+                if new[2]:
+                    run_pins.add(new[2])
+            pins |= run_pins
+            if run_moves:
+                moves += run_moves
+                updated |= run_pins
             removed, added, in_hunk = [], [], True
         elif not re.fullmatch(
             r"index [0-9a-f]+\.\.[0-9a-f]+ 100644|--- a/.+|\+\+\+ b/.+", line
         ):
             return None  # a new, deleted, renamed or binary file, or another file mode
-    return moves or None
+    return moves if moves and pins <= updated else None
 
 
 def _pin_major(old, new):
@@ -440,7 +459,7 @@ def automerge(branch, body, diff, paths):
         f"{path} {old} -> {new}"
         for path, moved in moves.items()
         for old, new in moved
-        if old and _pin_major(old, new)
+        if _pin_major(old, new)
     }
     if majors:
         return f"hold: major update {', '.join(sorted(majors)[:3])}"

@@ -189,12 +189,13 @@ floor="$(mise config get --file "${root}/unix/home/.config/mise/config.toml" min
 tart exec -i "${VM_NAME}" /bin/bash -s -- "${floor}" <"${root}/unix/home/.config/mise/tasks/host/mise-install"
 
 tart exec -i "${VM_NAME}" env REPO_URL="${REPO_URL}" REF="${ref}" /bin/bash -euo pipefail <<'GUEST'
-mkdir -p "${HOME}/dev"
-if [[ -d "${HOME}/dev/dotfiles-v2/.git" ]]; then
-  git -C "${HOME}/dev/dotfiles-v2" fetch -q origin "${REF}"
-  git -C "${HOME}/dev/dotfiles-v2" checkout -q -B "${REF}" "origin/${REF}"
+co="${HOME}/dev/dotfiles-v2"
+mkdir -p "${co%/*}"
+if [[ -d "${co}/.git" ]]; then
+  git -C "${co}" fetch -q origin "${REF}"
+  git -C "${co}" checkout -q -B "${REF}" "origin/${REF}"
 else
-  git clone -q -b "${REF}" "${REPO_URL}" "${HOME}/dev/dotfiles-v2"
+  git clone -q -b "${REF}" "${REPO_URL}" "${co}"
 fi
 GUEST
 
@@ -360,16 +361,11 @@ export MISE_YES=1
 unset AGENTSVIEW_SERVER AGENTSVIEW_SERVER_TOKEN_FILE AGENTSVIEW_SKILLS_SERVER AGENTSVIEW_SKILLS_SERVER_TOKEN_FILE
 run=(/usr/local/bin/mise -E macos,vm -C "${HOME}" run)
 "${run[@]}" maintenance:daily --scheduled </dev/null
-# Daily has its own due gate. Reclaim does not, and previews do not count.
-log="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/fleet/host-reclaim.log.jsonl"
-applied=false
-if [[ -f $log ]]; then
-  applied="$(jq -n 'any(inputs | .response.reports[]?; .target == "vm" and .apply == true)' "$log")"
-fi
-if [[ $applied == false ]]; then
+# Daily has its own due gate. Reclaim does not: run it when its last result is missing, failed or stale.
+if ! "${run[@]}" maintenance:daily --check </dev/null; then
   "${run[@]}" host:reclaim --scheduled --enforce-cap </dev/null
+  "${run[@]}" maintenance:daily --check </dev/null
 fi
-"${run[@]}" maintenance:daily --check </dev/null
 GUEST
 
 echo "VM ready: ${VM_NAME} (tailscale=${TS_HOSTNAME})"

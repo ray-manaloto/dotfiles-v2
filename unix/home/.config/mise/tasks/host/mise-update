@@ -30,7 +30,8 @@ update() {
 		return
 	fi
 	echo "host:mise-update: ${name}"
-	"$@" bash -s -- "${latest}" <"${install}" && return
+	# One stuck container must not use up the step's 30 minutes. --foreground: sudo may ask in a terminal.
+	timeout --foreground --kill-after=30 600 "$@" bash -s -- "${latest}" <"${install}" && return
 	# A container that was stopped, paused or removed meanwhile gets its turn at the next run.
 	if [[ $1 == docker && "$("${docker[@]}" inspect --format '{{.State.Status}}' "${name}" 2>&1 </dev/null)" =~ ^(exited|paused|removing)$|No\ such ]]; then
 		echo "SKIP: host:mise-update: ${name} stopped during the update"
