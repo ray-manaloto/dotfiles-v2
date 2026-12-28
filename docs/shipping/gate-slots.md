@@ -32,6 +32,8 @@ gate still runs after their launcher dies).
   This leaves agent admission unchanged (D152).
   The gate recognizes pytest without test paths, including `python -m pytest`, `uv run pytest`, `mise run py:test`
   and `hk check --all` with the pytest step. Options like `-k` or `-c` alone still scan the suite.
+  Naming the test folder or a folder above it counts as full. So does `pytest` after a wrapper option that the
+  gate doesn't know, such as `uv run --env-file x pytest`; end the options with `--` to be exact.
   For `hk check --all` it asks the code that picks the tests: a focused shipping gate (#1179) needs no full lock.
   If that code can't tell, the run counts as full. If the answer changes later, the suite takes the lock itself.
   The shipping receipt helper requests the locks after selecting the actual test modules and before locking
