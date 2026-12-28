@@ -583,6 +583,7 @@ MACOS_SKIP_REASONS = (
     "exercise the installed Linux launcher",
     "slot-add integration uses the Linux host's stat and flock tools",
     "Linux guest doctor",
+    "Linux CPU PSI and twelve lanes",
 )
 
 
