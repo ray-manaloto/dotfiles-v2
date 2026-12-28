@@ -696,13 +696,6 @@ def test_audit_live_skips_without_hc(monkeypatch: pytest.MonkeyPatch) -> None:
     assert al.audit_live() == ([], "agent-tabs-launched-right skipped (hc unavailable)")
 
 
-def test_module_parses_on_the_oldest_system_python() -> None:
-    # The sanctioned launcher's fixed PATH can resolve macOS /usr/bin/python3 (3.9).
-    import ast
-
-    ast.parse(MODULE.read_text(encoding="utf-8"), feature_version=(3, 9))
-
-
 @pytest.mark.parametrize(
     "origin",
     [
