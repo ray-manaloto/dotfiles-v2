@@ -92,7 +92,7 @@ Quota limit reached  (Google AI Ultra)
   Wait until quota resets 6:08 AM
 Keyboard: ↑/↓ Navigate  enter Select  esc Close
 {BAR}"""
-CODEX_LIMIT = """■ You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at
+CODEX_LIMIT = """■ You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at
 6:08 AM."""
 CODEX_MENU = """Approaching rate limits
 Switch to gpt-6-luna for lower credit usage?
@@ -208,7 +208,7 @@ def test_mixed_return_keeps_priority_and_native_wait(watch, replay, capsys):
 
 def test_codex_requires_its_own_allowance_and_empty_composer(watch, replay):
     add, actions, hold, gates = replay
-    notice = CODEX_LIMIT.replace("'", "'").replace("\n", " ")
+    notice = CODEX_LIMIT.replace("\u2019", "'").replace("\n", " Jan 2nd, 2000 ")
     jobs = "1 background terminal running · /ps to view · /stop to close"
     add("t1", f"{notice}\n{jobs}\n{CODEX_EMPTY}", harness="codex")
     add("t2", PROMPT)

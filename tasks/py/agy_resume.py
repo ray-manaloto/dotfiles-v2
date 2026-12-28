@@ -33,7 +33,7 @@ MESSAGE = re.compile(
 )
 CODEX_NOTICE = re.compile(
     rf"{CODEX_LIMIT.pattern}\. Visit https://chatgpt\.com/settings/usage to purchase more credits or try again at "
-    r"(?:[A-Z][a-z]{2} \d{1,2}(?:st|and|rd|th), \d{4} )?\d{1,2}:\d\d [AP]M\."
+    r"(?:[A-Z][a-z]{2} \d{1,2}(?:st|[nr]d|th), \d{4} )?\d{1,2}:\d\d [AP]M\."
 )
 CODEX_MENU = re.compile(
     rf"(?m)^(?:▸ [^\n]+\n)?Approaching rate limits\n{CODEX_MODEL_MENU.pattern}\n"
