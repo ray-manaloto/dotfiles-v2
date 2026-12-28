@@ -622,25 +622,61 @@ SHOWS_NAMES = set(
     ]
 )
 # These print the paths that they are given, or leave them in `$_`; `ls` does with `-d` or a wildcard.
-PRINTERS = {
-    ":",
-    "basename",
-    "dirname",
-    "du",
-    "echo",
-    "file",
-    "ls",
-    "printf",
-    "readlink",
-    "realpath",
-    "stat",
-    "true",
-}
+PRINTERS = set(
+    [
+        ":",
+        "basename",
+        "dirname",
+        "du",
+        "echo",
+        "file",
+        "ls",
+        "printf",
+        "readlink",
+        "realpath",
+        "stat",
+        "true",
+    ]
+)
+KEEPS_LAST = PRINTERS | {"[", "export", "test", "type"}  # for `$_`
+HANDS_ON = re.compile(r"\b(?:echo|ls|printf|readlink|realpath)\b")
 LS_NAMES = re.compile(r"-[a-zA-Z0-9]*d|--directory$")
-# What picks up a printed path further on in the command line.
-PICKS_UP = re.compile(
-    r"\b(?:xargs|cpio)\b|(?<!\S)-(?:T|@)|--files-from|\$_\b|\$\{_\W|\bprintf\s+-v"
-    r"|(?:^|[;|&({\n]|\b(?:do|then|while|until|if|command|builtin))\s*(?:\w+=\S*\s+)*(?:mapfile|parallel|read|readarray)\b"
+USES_LAST = re.compile(r"\$_\b|\$\{_\W")
+# What can read a list of paths that was saved to a file, or printed by a group or a function.
+READS_LIST = re.compile(
+    r"\b(?:xargs|cpio|parallel|mapfile|readarray|read|source|eval|bash|dash|ksh|sh|zsh|python3?|perl|awk|node|ruby)\b"
+    r"|(?<!\S)-\w*T|(?<!\S)-@|--files|(?<!<)<(?![<(])|(?:^|[;|&({\n]) *\. "
+    r"|(?:\$\(|`|<\()[^)`$]*(?:<|\b(?:cat|grep|head|sed|sort|tail)\b)"
+)
+# Filters whose output is text on the terminal. `sed` and `awk` only in forms that run and write nothing.
+FILTERS = set(
+    [
+        "cat",
+        "column",
+        "cut",
+        "egrep",
+        "fgrep",
+        "fold",
+        "grep",
+        "head",
+        "less",
+        "more",
+        "nl",
+        "rev",
+        "sort",
+        "tail",
+        "tee",
+        "tr",
+        "uniq",
+        "wc",
+    ]
+)
+PLAIN_SCRIPT = re.compile(
+    r"s([/|,#])(?:(?!\1).)*\1(?:(?!\1).)*\1g?|\d+(?:,\d+)?[pdq]|\{ ?print(?: ?\$\w+,?)* ?\}"
+)
+# `echo $X`, `[ -n "$X" ]`: shows or tests the value, and nothing takes it from there.
+SHOWN = re.compile(
+    r"(?:(?<=[;|&({\n])|^|\b(?:do|elif|else|if|then|while)(?= ))\s*(?:echo|printf|test|\[\[?)\s[^;|&\n<>()`]*(?=[;&\n}]|$)"
 )
 CHANGES_FILES = re.compile(
     r"\b(?:chmod|chown|cp|dd|install|ln|mv|rm|rsync|shred|tee|truncate|unlink)\b|\bsed\s+(?:-\S+\s+)*-i"
@@ -1143,6 +1179,16 @@ def _protected_names(home: str) -> frozenset[str]:
     return frozenset(name for path in paths for name in path.split("/") if name)
 
 
+def _names_secret_folder(home: str, pattern: str) -> bool:
+    """Can the shell expand this wildcard to a folder with secret files?"""
+    return any(
+        base.count("/") == pattern.count("/")
+        and fnmatch.fnmatchcase(base.casefold(), pattern.casefold())
+        for rel in SECRET_FOLDERS
+        for base in _forms(os.path.join(home, rel))
+    )
+
+
 def _matches(pattern: str, path: str) -> tuple[bool, bool, bool]:
     """Can the pattern be this path, something below it, a folder above it?"""
     at, end = {0}, len(path)
@@ -1448,7 +1494,12 @@ class CommandCheck:
         self.functions: dict[str, tuple[set[str], dict[str, Any]]] = {}
         self.sizes = 0
         self.command = ""  # the complete command
-        self.captured = 0  # inside this many `$(...)`
+        self.kept: Any = lambda: (
+            True
+        )  # does the output of the command stay on the terminal?
+        self.exact = (
+            False  # in `X=$(one command)`: X gets the value that is checked later
+        )
         self.looks_back = True
         # dirs and here to restore after a command with its own folder (`git -C x`).
         self.lent: tuple[list[str], str] | None = None
@@ -1487,11 +1538,14 @@ class CommandCheck:
                 re.search(r"OLDPWD|popd|pushd|(?<![\w/.-])-(?![\w-])", command)
             )
             self.whole = self.lx._squash(command)
+            self.reads_list = bool(READS_LIST.search(command))
+            self.uses_last = bool(USES_LAST.search(command))
         if depth > MAX_DEPTH:
             raise Refuse("the command nests too deeply to check")
-        place = self._place()
+        place, kept = self._place(), self.kept
         self.stack = ()  # a new shell has an empty one
         self._check_lines(command, depth)
+        self.kept = kept
         if moves:  # `eval` runs in the same shell
             self._may_be([*self.pending, place[:2]])
             self.stack = ()
@@ -1555,7 +1609,11 @@ class CommandCheck:
         fronts = [gap.strip("()\n") for gap in between]
         apart = self._apart(commands, between, fronts)
         defined = self._functions(commands, between)
+        outer = self.kept
         for n, (argv, targets, sep) in enumerate(commands):
+            self.kept = functools.partial(
+                self._stays, n, commands, between, fronts, outer
+            )
             # In order: a substitution runs after the `cd` and the assignments in front of it.
             for w in [*argv, *targets]:
                 for c in gaps[id(w)]:
@@ -1567,9 +1625,13 @@ class CommandCheck:
                             self._may_be([(folder, "") for folder in self.visited])
                 checked.add(id(w))
                 for sub in w.subs:
-                    self.captured += 1
+                    kept, exact = self.kept, self.exact
+                    self.kept = functools.partial(self._captured, argv, w, kept)
+                    self.exact = bool(NAME_VALUE.match(w.text)) and not re.search(
+                        r"[;|&\n(`]", sub
+                    )
                     self.check(sub, depth + 1)
-                    self.captured -= 1
+                    self.kept, self.exact = kept, exact
             self.listed = listed if sep in ("|", "|&") else ""
             if not self.listed and any(w.text in TAKES_NAMES for w in argv):
                 for t in [*targets, *fed]:
@@ -1610,9 +1672,8 @@ class CommandCheck:
         for item in items:
             if not isinstance(item, str) and id(item) not in checked:
                 for sub in item.subs:
-                    self.captured += 1
+                    self.kept = lambda: False
                     self.check(sub, depth + 1)
-                    self.captured -= 1
 
     def _functions(self, commands: list[Any], between: list[str]) -> set[int]:
         """Remember the words of each function. Returns where functions are defined."""
@@ -1977,50 +2038,135 @@ class CommandCheck:
                 if why and not self._only_shows(self.command):
                     raise Refuse(f"{folder!r} {why}, and the command can use the names")
 
+    def _captured(self, argv: list[Any], word: Any, kept: Any) -> bool:
+        """Is what `$(...)` prints in this word only shown or tested?"""
+        words = [w for w in argv if w.text not in KEYWORDS]
+        names = [m.group(1) for w in words for m in [NAME_VALUE.match(w.text)] if m]
+        if len(names) == len(words) and any(w is word for w in words):
+            text = re.sub(r"\d?>\s*/dev/null|\d?>&\d", "", self.command)
+            text = SHOWN.sub("", text)
+            return not any(re.search(rf"\$\{{?[!#]?{n}\b", text) for n in names)
+        shows = bool(words) and words[0].text in ("echo", "printf", "[", "[[", "test")
+        return shows and any(w is word for w in words) and kept()
+
+    def _written(self, targets: list[Any]) -> list[Any]:
+        return [t for t in targets if not any(t is r for r in self.reads)]
+
+    def _stays(
+        self,
+        n: int,
+        commands: list[Any],
+        between: list[str],
+        fronts: list[str],
+        outer: Any,
+    ) -> bool:
+        """Does what this command prints only reach the terminal?"""
+        saved = short = False
+        k = n
+        while True:
+            argv, targets = commands[k][0], self._written(commands[k][1])
+            words = [w for w in argv if not NAME_VALUE.match(w.text)]
+            texts = [w.text for w in words if w.text not in KEYWORDS]
+            name = os.path.basename(texts[0]) if texts else ""
+            plain = [x for x in texts[1:] if x[:1] != "-"]
+            if k > n:
+                if any(w.dynamic or w.subs for w in words):
+                    return False
+                scripted = name in ("sed", "awk") and (
+                    len(plain) == 1
+                    and PLAIN_SCRIPT.fullmatch(plain[0])
+                    and all(x in ("-n", "-E", "-r") for x in texts[1:] if x[:1] == "-")
+                )
+                if name not in FILTERS and not scripted:
+                    return False
+                saved = saved or name == "tee" or (name == "uniq" and bool(plain))
+                saved = saved or (
+                    name == "sort"
+                    and any(re.match(r"-[a-zA-Z]*o|--o", x) for x in texts[1:])
+                )
+                first = (
+                    os.path.basename(commands[n][0][0].text) if commands[n][0] else ""
+                )
+                short = short or name == "wc"
+                short = short or (
+                    first == "du" and texts in (["cut", "-f1"], ["awk", "{print $1}"])
+                )
+            elif name == "stat":
+                form = re.search(
+                    r"(?:^| )(?:-c|--format|--printf)[ =]?(.*)", " ".join(texts)
+                )
+                short = bool(form) and not re.search(r"%[-\d.]*[nN]", form.group(1))
+            if not short:  # `wc -l > n` saves a number, `tee l | wc -l` the path
+                saved = saved or any(not w.text.startswith("/dev/") for w in targets)
+            if k + 1 == len(commands) or fronts[k + 1] not in ("|", "|&"):
+                break
+            k += 1
+        if short and not saved:  # a number or a size, no path
+            return True
+        for j in range(k + 1, len(commands)):  # the group around it hands the text on
+            argv, targets = commands[j][0], self._written(commands[j][1])
+            after = fronts[j + 1 : j + 2]
+            closes = bool(argv) and argv[0].text in CLOSERS
+            if (closes and (targets or after in (["|"], ["|&"]))) or re.search(
+                r"\).*\|(?!\|)", between[j]
+            ):
+                saved = True
+        if (saved or self.functions) and self.reads_list:
+            return False
+        if self.functions:  # `$(f)`, `f | ...`, `f > ...` hand on what `f` prints
+            called = "|".join(map(re.escape, self.functions))
+            if re.search(
+                rf"(?:\$\(|`|<\()[^)`$]*(?<![\w-])(?:{called})(?![\w-])"
+                rf"|(?<![\w-])(?:{called})(?![\w-])[^;&|\n]*(?:\|(?!\|)|>)",
+                self.command,
+            ):
+                return False
+        return bool(outer())
+
     def _prints(self, names: list[str], words: list[Any], last: int) -> None:
-        """`echo ~/.config/fnox`: only when nothing on the command line picks the printed path up."""
-        if names[last] not in PRINTERS:
+        """`echo ~/.config/fnox`: only when the printed path stays on the terminal."""
+        name = names[last]
+        if name not in (KEEPS_LAST if self.uses_last else PRINTERS):
             return
-        ls = names[last] == "ls"
+        ls = name == "ls"
         whole = ls and any(LS_NAMES.match(w.text) for w in words[last + 1 :])
-        found = PICKS_UP.search(self.command)
-        saved = re.findall(r"(?:>|\btee\s+(?:-a\s+)?)\s*([^\s;|&<>()]+)", self.command)
-        picked = bool(found or self.captured) or any(
-            re.search(r"(?:\$\(|`)[^)`]*" + re.escape(name), self.command)
-            for name in saved
+        # One path in `X=$(realpath path)`: X is known, and its use is checked.
+        known = (
+            self.exact
+            and len(words)
+            == last + 1 + sum(w.text[:1] == "-" for w in words[last + 1 :]) + 1
         )
-        if not picked:
-            return
-        writes = CHANGES_FILES.search(
-            self.command, found.end() if found and not self.captured else 0
+        # `basename` and `dirname` print only a part of the path.
+        writes = (
+            name not in ("basename", "dirname")
+            and not (known and HANDS_ON.fullmatch(name))
+            and bool(CHANGES_FILES.search(self.command))
         )
         home = os.path.expanduser("~")
-        secret = [f for rel in SECRET_FOLDERS for f in _forms(os.path.join(home, rel))]
         for w in words[last + 1 :]:
-            if ls and not (whole or w.globby):
+            if ls and not (whole or w.globby or self.uses_last):
                 continue
             for text in self._values(w):
-                for one in _braces(text) if w.globby else [text]:
-                    if one[:1] == "-" or re.search(r"\s", one):
+                texts = _braces(text) if w.globby else [text]
+                for one in [*texts, *(x.partition("=")[2] for x in texts)]:
+                    if one[:1] in ("", "-") or re.search(r"\s", one):
                         continue
                     for path in _resolve(one, [self.here] if self.here else []):
                         path = "/" + os.path.normpath(path).lstrip("/")
                         why = _exposes(path, False) or (
                             _protected(path, True) if writes else None
                         )
-                        if not why and w.globby:
-                            why = next(
-                                (
-                                    "matches a folder with secret files"
-                                    for f in secret
-                                    if fnmatch.fnmatchcase(
-                                        f.casefold(), path.casefold()
-                                    )
-                                    and f.count("/") == path.count("/")
-                                ),
-                                None,
-                            )
-                        if why and not self._only_shows(self.command):
+                        if not why and w.globby and _names_secret_folder(home, path):
+                            why = "matches a folder with secret files"
+                        if not why:
+                            continue
+                        stays = not (
+                            self.uses_last
+                            or (name == "printf" and "-v" in names[last:])
+                        )
+                        if not (stays and self.kept()) and not self._only_shows(
+                            self.command
+                        ):
                             raise Refuse(
                                 f"{one!r} {why}, and the command can use the printed path"
                             )
@@ -2257,7 +2403,7 @@ class CommandCheck:
     def _names_from(self, body: str) -> str:
         """The pattern of the file names that a substitution such as `$(find x | head -1)` prints, or ``."""
         if not LISTERS.search(body) and (
-            not re.search(r"\b(?:echo|printf|ls)\b", body)
+            not HANDS_ON.search(body)
             or CHANGES_TEXT.search(body)  # `echo x | sed ...` prints another path
         ):
             return ""
@@ -2314,7 +2460,7 @@ class CommandCheck:
             plain = rest + folders
         elif name in NO_NAMES or "xargs" in names[: last + 1]:
             return listed if name == "ls" else ""
-        elif name in ("echo", "printf") or (
+        elif name in ("echo", "printf", "readlink", "realpath") or (
             name == "ls" and any(map(LS_NAMES.match, texts[last:]))
         ):
             for k in plain:
