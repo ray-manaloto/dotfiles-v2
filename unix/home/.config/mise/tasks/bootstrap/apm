@@ -29,10 +29,10 @@ if [[ ${usage_check:-false} == true ]]; then
 	else
 		plugins="${HOME}/.agents/plugins"
 		# apm 1.0.2 does not see a server in the marketplace file, nor one that plugin.json declares as a list or as an
-		# .mcpb bundle. Only status 1 means that every file was read and none names a server.
-		found=0
-		grep -Rq --include=plugin.json --include=marketplace.json '"mcpServers"' "${plugins}" || found=$?
-		((found == 1)) || fail "a plugin.json or marketplace.json below ${plugins} declares an MCP server or is unreadable"
+		# .mcpb bundle. find follows links on macOS too, where grep -R does not; grep's status 1 only means no match.
+		servers="$(find -L "${plugins}" \( -name plugin.json -o -name marketplace.json \) \
+			-exec sh -c 'grep -l "\"mcpServers\"" "$@" || [ $? -eq 1 ]' _ {} +)" || fail "cannot read every plugin.json and marketplace.json below ${plugins}"
+		[[ -z ${servers} ]] || fail "a plugin declares an MCP server: ${servers}"
 		# false is the switch for one machine: `claude plugin disable` writes it, and an install keeps it.
 		off="$(jq -enr --argjson count "${count}" --slurpfile market "${plugins}/.claude-plugin/marketplace.json" \
 			--slurpfile settings "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json" \

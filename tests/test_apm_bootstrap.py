@@ -82,14 +82,22 @@ def test_check_refuses_a_linked_server_file(home: Path) -> None:
     assert "mcp-self-defined: denied" in res.stderr
 
 
-def test_check_refuses_a_server_in_the_marketplace_entry(home: Path) -> None:
+def test_check_refuses_a_server_in_a_linked_marketplace_file(home: Path) -> None:
     entry = {"name": "m", "plugins": [{"name": "mise"} | SERVER]}
-    (home / ".agents/plugins/.claude-plugin/marketplace.json").write_text(
-        json.dumps(entry)
-    )
+    (home / "real.json").write_text(json.dumps(entry))
+    market = home / ".agents/plugins/.claude-plugin/marketplace.json"
+    market.unlink()
+    market.symlink_to(home / "real.json")
     res = _check(home)
     assert res.returncode == 1
     assert "declares an MCP server" in res.stderr
+
+
+def test_check_refuses_a_plugin_file_it_cannot_read(home: Path) -> None:
+    (home / ".agents/plugins/mise/plugin.json").symlink_to(home / "missing.json")
+    res = _check(home)
+    assert res.returncode == 1
+    assert "cannot read every plugin.json" in res.stderr
 
 
 def test_check_refuses_a_server_list_that_apm_does_not_see(home: Path) -> None:

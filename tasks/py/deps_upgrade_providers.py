@@ -502,7 +502,7 @@ def apm_catalog_plan(texts, latest):
         # A line that names the catalog without a readable tag is an error, not a plugin that was switched off.
         unread = [
             line
-            for line in (raw.partition("# ")[0] for raw in text.splitlines())
+            for line in (re.split(r"(?:^|\s)#", raw)[0] for raw in text.splitlines())
             if APM_CATALOG_REPO in line and not re.search(APM_CATALOG_PATTERN, line)
         ]
         if unread or (len(pins) != 1 and (pins or path != APM_LIVE_FILE)):

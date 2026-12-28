@@ -261,7 +261,7 @@ def test_apm_catalog_moves_each_file_that_names_the_catalog():
 
 
 @pytest.mark.parametrize(
-    "pin", ["#main", "#v1.2", "", "#main # was ray-manaloto/skills/catalog-live#v1.1.0"]
+    "pin", ["#main", "#v1.2", "", "#main #was ray-manaloto/skills/catalog-live#v1.1.0"]
 )
 def test_apm_catalog_refuses_a_live_pin_it_cannot_read(pin):
     texts = {prov.APM_LIVE_FILE: f"    - ray-manaloto/skills/catalog-live{pin}\n"}
