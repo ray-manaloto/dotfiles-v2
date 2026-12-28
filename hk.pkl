@@ -1129,9 +1129,8 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
     check = "bash tasks/pr/verification-budget"
   }
   // #1615: no new one-off script and no new copy of shared code. Like verification-budget it reads the pushed commits.
-  ["script-reuse"] = (helpers.lintSteps()["script-reuse"] as Step) {
-    env { ["SCRIPT_REUSE_LIBRARY"] = #"^tasks/(lib|py)/|(^|/)libs?/"# }
-  }
+  // Library files are those in a `lib` folder. tasks/py isn't one: most of its files are scripts themselves.
+  ["script-reuse"] = helpers.lintSteps()["script-reuse"] as Step
   ["test-altitude"] = fastSteps["test-altitude"]
   ["usage-flag-parity"] = fastSteps["usage-flag-parity"]
   ["sanctioned-forms"] = fastSteps["sanctioned-forms"]
