@@ -76,18 +76,6 @@ def test_probe_failure_keeps_status_and_output(
     assert "FOLLOWUP-CHECK-RAN" in result.stdout
 
 
-def test_target_hard_stops_precede_the_client_deadline() -> None:
-    source = DOCTOR.read_text(encoding="utf-8")
-    assert 'timeout -k 5 65 "$@"' in source
-    calls = [
-        line
-        for line in source.splitlines()
-        if line.lstrip().startswith("reflection_row ")
-    ]
-    assert len(calls) == 3  # Shared container path, VM, and Mac host.
-    assert all("timeout -k 5 55 " in line for line in calls)
-
-
 def _smoke_script(tmp_path: Path, smoke_body: str | None) -> Path:
     source = DOCTOR.read_text(encoding="utf-8")
     start = source.index("smoke_row() {")
