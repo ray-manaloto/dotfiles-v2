@@ -87,10 +87,10 @@ fi
 case "$task" in *:up) exit 0 ;; esac
 printf '%s\n' "$$" > "$FAKE_DIR/pid-tmp-$key" && mv -f "$FAKE_DIR/pid-tmp-$key" "$FAKE_DIR/started-$key"
 if [ -n "$FAKE_HANDSHAKE" ]; then
-  # The last sibling to start releases them all.
+  # The last sibling to start releases them all (1<> never blocks, even when the test is gone).
   set -- "$FAKE_DIR"/started-*
-  [ $# -ge "$FAKE_HANDSHAKE" ] && printf '\\n%.0s' "$@" > "$FAKE_DIR/handshake"
-  wait_line "$FAKE_DIR/handshake" -t 10 || { echo "no siblings started ($key)" >&2; exit 99; }
+  [ $# -ge "$FAKE_HANDSHAKE" ] && printf '\\n%.0s' "$@" 1<> "$FAKE_DIR/handshake"
+  wait_line "$FAKE_DIR/handshake" -t 30 || { echo "no siblings started ($key)" >&2; exit 99; }
 fi
 if [ -e "$FAKE_DIR/block" ]; then
   wait_line "$FAKE_DIR/block" || { echo "the test is gone ($key)" >&2; exit 98; }

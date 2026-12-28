@@ -37,7 +37,7 @@ def _heartbeat_body(
         f"&& mv {shlex.quote(str(pgid_tmp))} {shlex.quote(str(pgid_file))}"
     )
     # Ends with pytest: a killed run must not leave it behind.
-    loop = f"while kill -0 {os.getpid()}; do echo x >> {shlex.quote(str(beat))}; sleep 0.05; done"
+    loop = f"while kill -0 {os.getpid()} 2>/dev/null; do echo x >> {shlex.quote(str(beat))}; sleep 0.05; done"
     if background_child:
         return f"{record}; sh -c {shlex.quote(loop)} & wait"
     return f"{record} && {loop}"

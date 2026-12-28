@@ -64,7 +64,7 @@ def test_run_loop_lets_the_round_finish_its_cleanup_after_a_double_sigterm(
 # Write the readiness marker only after the trap, so seeing "started" means the handler is installed.
 trap 'echo term >> {log}; sleep 1; echo cleaned >> {log}; exit 143' TERM
 echo started >> {log}
-while kill -0 {os.getpid()}; do sleep 0.1; done
+while kill -0 {os.getpid()} 2>/dev/null; do sleep 0.1; done
 kill $PPID  # pytest is gone: stop the run loop too, or it starts the next round
 """
     )
@@ -374,7 +374,7 @@ def test_run_loop_exit_status_reports_a_failed_cleanup_during_stop(
 # Write the readiness marker only after the trap, so seeing "started" means the handler is installed.
 trap 'echo trapped-{term_status} >> {log}; exit {term_status}' TERM
 echo started >> {log}
-while kill -0 {os.getpid()}; do sleep 0.1; done
+while kill -0 {os.getpid()} 2>/dev/null; do sleep 0.1; done
 kill $PPID  # pytest is gone: stop the run loop too, or it starts the next round
 """
         )
