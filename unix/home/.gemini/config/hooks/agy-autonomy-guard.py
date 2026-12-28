@@ -1403,6 +1403,7 @@ class CommandCheck:
         self.pending: list[tuple[str, str]] = []
         self.stack: tuple[str, ...] = ()  # what `pushd` surely kept
         self.visited: dict[str, None] = {}
+        self.functions: set[str] = set()
         self.command = ""  # the complete command
         self.looks_back = True
         # dirs and here to restore after a command with its own folder (`git -C x`).
@@ -1445,6 +1446,7 @@ class CommandCheck:
         if depth > MAX_DEPTH:
             raise Refuse("the command nests too deeply to check")
         place = self._place()
+        self.stack = ()  # a new shell has an empty one
         self._check_lines(command, depth)
         if moves:  # `eval` runs in the same shell
             self._may_be([*self.pending, place[:2]])
@@ -1541,6 +1543,12 @@ class CommandCheck:
             self._everywhere(argv, targets, sep in ("|", "|&"), command, depth, sure)
             if n in apart:
                 self._may_be(self.pending)
+            if between[n + 1 : n + 2] and between[n + 1].startswith("()"):
+                self.functions.add(argv[-1].text if argv else "")
+            elif argv and argv[0].text == "function":
+                self.functions.update(w.text for w in argv[1:2])
+            elif self.looks_back and self.functions & {*self._leading(argv)[-1:]}:
+                self._may_be([(folder, "") for folder in self.visited])
         for item in items:
             if not isinstance(item, str) and id(item) not in checked:
                 for sub in item.subs:
@@ -1649,8 +1657,11 @@ class CommandCheck:
         texts = [w.text for w in argv]
         prefixes = OPENERS | {"time", "-p", "--", "builtin", "command"}
         name = next((t for t in texts if t not in prefixes), "")
+        redirected = any(t.text != "/dev/null" for t in targets)  # it can fail
+        if name == "dirs":  # `dirs -c` empties it
+            self.stack = ()
         if name in ("popd", "pushd"):
-            alone = sure and len(places) == 1 and texts[0] == name
+            alone = sure and len(places) == 1 and texts[0] == name and not redirected
             enters = alone and len(texts) == 2 and texts[1][:1] not in ("+", "-")
             if name == "popd" and alone and len(texts) == 1 and self.stack:
                 self.here, self.before = self.stack[-1], places[0][0]
@@ -1674,7 +1685,6 @@ class CommandCheck:
         self.others = []
         self._may_be([*also, *ends[:-1]])
         exist = all(os.path.isdir(here or "/nonexistent") for here, _ in ends)
-        redirected = any(t.text != "/dev/null" for t in targets)  # it can fail
         if not (sure and exist and len(argv) < 3 and not redirected):
             self.pending = [*self.pending, *places]
 
@@ -1809,8 +1819,9 @@ class CommandCheck:
                     why = _exposes(path, False)
                 else:
                     level = path.count("/")
+                    path = re.sub(r"\[[^]]*\[:\w+:\][^]]*\]", "?", path).casefold()
                     shown = any(
-                        fnmatch.fnmatch(f, path)
+                        fnmatch.fnmatchcase(f.casefold(), path)
                         for f in secrets
                         if "**" in path or f.count("/") == level
                     )
