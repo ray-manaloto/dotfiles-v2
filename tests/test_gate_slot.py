@@ -2338,6 +2338,91 @@ def test_busy_full_locks_report_holders_and_reject_stale_markers(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux full suite locks")
+@pytest.mark.parametrize(
+    ("focus", "full", "later", "started", "rc"),
+    [
+        ("basis", "", "", True, "0"),
+        ("none", "", "", False, "75"),
+        ("f" * 40, "", "", False, "75"),
+        ("basis", "1", "", False, "75"),
+        # The basis is gone when the pytest step starts: the suite itself then asks for a full lock.
+        ("basis", "", "unset DOTFILES_PYTEST_BASIS", True, "75"),
+    ],
+    ids=["focused", "no-basis", "unreadable-basis", "full-requested", "basis-lost"],
+)
+def test_remote_gate_takes_a_full_lock_unless_only_fitting_tests_run(
+    tmp_path: Path, focus: str, full: str, later: str, started: bool, rc: str
+) -> None:
+    """Run the guest's own script and skip list with both full locks held. Only mise, hk and uv are stand-ins."""
+    scratch = tmp_path / ".cache/gate-remote.abcdefgh"
+    repo, tools, slots = scratch / "repo", tmp_path / "tools", tmp_path / "slots"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    for name in (*load_module("pytest_scope").GUEST, "tests/test_one.py"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("one.py\n")
+    heads = []
+    subprocess.run([*git, "init", "-q"], cwd=repo, check=True)
+    for text in ("old\n", "new\n"):
+        (repo / "one.py").write_text(text)
+        subprocess.run([*git, "add", "."], cwd=repo, check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "x"], cwd=repo, check=True)
+        heads.append(
+            subprocess.check_output(
+                [*git, "rev-parse", "HEAD"], cwd=repo, text=True
+            ).strip()
+        )
+    tools.mkdir()
+    suite = shlex.join(
+        [sys.executable, "-I", "-B", str(PY.with_name("local_gate_receipt.py"))]
+    )
+    for name, body in {
+        "mise": 'case "$1 $2" in\n'
+        f'"run gate:slot") shift 3; exec {shlex.join(GATE)} -- "$@" ;;\n'
+        '"exec --") shift 2; exec "$@" ;;\nesac',
+        "hk": 'case " $* " in *" --junit-xml "*)\n'
+        f"echo started >&2; {later}\n{suite} suite || exit ;;\nesac",
+        "uv": 'echo "$@" >&2',
+    }.items():
+        (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tools / name).chmod(0o755)
+    held = [hold_lane(slots, f"full{i}") for i in (1, 2)]
+    try:
+        done = subprocess.run(
+            [
+                "bash",
+                str(ROOT / "libexec/gate/remote-legs-guest.sh"),
+                "run",
+                str(scratch.relative_to(tmp_path)),
+                heads[1],
+                ",".join(load_module("remote_gate_legs").MAC_ONLY_STEPS),
+                heads[0],
+                heads[0] if focus == "basis" else focus,
+            ],
+            cwd=tmp_path,
+            env=env_for(
+                slots,
+                HOME=str(tmp_path),
+                PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+                DOTFILES_GATE_MAX_WAIT="0",
+                DOTFILES_GATE_FULL=full,
+            ),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    finally:
+        for fd in held:
+            os.close(fd)
+    assert done.returncode == 0, done.stderr
+    result = (scratch / "results/result.txt").read_text().splitlines()
+    log = (scratch / "results/hk.log").read_text()
+    assert f"hk_rc={rc}" in result, log
+    assert ("started" in log.splitlines()) is started, log
+    assert ("tests/test_one.py" in log) is (rc == "0"), log
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux full suite locks")
 @pytest.mark.parametrize("count", [0, -1, None, True, 1.5, "2"])
 def test_full_suite_requires_a_valid_registry_count(
     tmp_path: Path, count: object

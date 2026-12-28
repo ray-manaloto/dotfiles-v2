@@ -228,10 +228,13 @@ def pytest_environment(env: dict[str, str]) -> dict[str, str]:
 
 
 def suite_focus(pytest_args: list[str], repo_root: Path) -> tuple[str, list[str]]:
-    """Receipt line and modules when the shipping gates ask for a focused run through hk; empty for every other call."""
+    """Receipt line and modules when the shipping gates ask for a focused run through hk; empty for every other call.
+
+    gate_slot asks this too, before hk starts, to decide whether the run needs a full lock."""
     scope = pytest_scope()
     basis = os.environ.get(scope.BASIS_ENV)
-    if not basis or pytest_args or os.environ.get("CI"):
+    forced = os.environ.get("DOTFILES_GATE_FULL") == "1"
+    if not basis or forced or pytest_args or os.environ.get("CI"):
         return "", []
     head = clean_head(repo_root)
     try:

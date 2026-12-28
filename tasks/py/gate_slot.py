@@ -1394,6 +1394,18 @@ def pytest_without_paths(args: list[str]) -> bool:
     return True
 
 
+def fitting_tests_only() -> bool:
+    """True when hk's pytest step will pick test modules (#1179). Its own code decides, and any doubt is a full run."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import local_gate_receipt as receipt
+
+        root = Path(receipt.git("rev-parse", "--show-toplevel"))
+        return bool(receipt.suite_focus([], root)[1])
+    except (ImportError, OSError, ValueError, subprocess.SubprocessError, SystemExit):
+        return False
+
+
 def hk_full(args: list[str]) -> bool:
     """Respect explicit step selection. A plan never runs a step."""
     if "check" not in args or not {"-a", "--all"}.intersection(args):
@@ -1411,7 +1423,9 @@ def hk_full(args: list[str]) -> bool:
             )
         elif arg.startswith("-S"):
             only.update(arg[2:].split(","))
-    return "pytest" not in skip and (not only or "pytest" in only)
+    if "pytest" in skip or (only and "pytest" not in only):
+        return False
+    return not fitting_tests_only()
 
 
 def full_suite(command: list[str]) -> bool:
