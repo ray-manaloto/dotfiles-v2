@@ -46,22 +46,38 @@ def test_project_sync_releases_lock_only_after_writes_stop(
         + "\n}\n"
         + """
         pc_docker=(docker_stub)
-        checkout_helper=helper checkout_stopped=false host=pc guest_id=guest
+        project_workspace_helper=helper project_workspace_helper_name=
+        project_workspace_helper_was_dead=false
+        checkout_started=true fetch_done=true rollback_image=img name=proj-demo
+        host=pc guest_id=guest
         project_lock_path=path project_lock_owner=holder
         touch calls
         pause_requested=true paused=true workspace_before=old
         workspace_branch=refs/heads/main workspace_target_before=old workspace_sha=new ref=main
         policy_copy_dir=$(mktemp -d) bootstrap_pending=false fetch_ref=
         if [[ $FAILURE == bootstrap ]]; then
-            checkout_helper= pause_requested=false paused=false workspace_before=
+            project_workspace_helper= checkout_started=false pause_requested=false paused=false workspace_before=
             bootstrap_pending=true bootstrap_in_flight=true project_repo=owner/repo
         fi
         docker_stub() {
             case "$1" in
+                stop) : ;;
                 rm) [[ $2 == helper && $FAILURE == checkout-stopped ]] ;;
                 container) echo true ;;
                 unpause) echo unpause >>calls ;;
             esac
+        }
+        start_project_workspace_helper() { project_workspace_helper=rollback-helper; }
+        stop_project_workspace_helper() {
+            local id=$project_workspace_helper
+            [[ -n $id ]] || return 0
+            if [[ $id == rollback-helper ]]; then
+                project_workspace_helper=
+                return 0
+            fi
+            docker_stub stop "$id" >/dev/null || true
+            docker_stub rm "$id" >/dev/null || return 1
+            project_workspace_helper=
         }
         restore_workspace() { echo restore >>calls; }
         release_project_lock() { echo release >>calls; }
