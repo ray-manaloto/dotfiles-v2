@@ -27,7 +27,25 @@ if [[ ${MISE_OFFLINE:-0} == 1 || ${MISE_OFFLINE:-} == true ]]; then
 	exit 0
 fi
 if [[ -x ${hc} ]]; then
-	# Native update hands off live terminals. Stop/start would end them.
+	# Native update keeps the processes but disconnects attached viewers.
+	# hc ls hides finished terminals by default. Require a verified empty list.
+	tabs="$(timeout -k 2 10 "${hc}" ls --json </dev/null)" || {
+		rc=$?
+		echo "hc ls failed or timed out. Leaving hc unchanged." >&2; exit "${rc}"
+	}
+	live="$(python3 -I -B -c '
+import json, sys
+tabs = json.load(sys.stdin)["terminals"]
+if not isinstance(tabs, list):
+    sys.exit(1)
+print(len(tabs))
+' <<<"${tabs}" 2>/dev/null)" || {
+		echo "Cannot read hc ls output. Leaving hc unchanged." >&2; exit 1
+	}
+	if [[ ${live} != 0 ]]; then
+		echo "SKIP  bootstrap:herdr-core: live terminals (${live}). Rerun during a planned window with no live tabs."
+		exit 0
+	fi
 	timeout -k 10 180 "${hc}" update --version "${minimum}" </dev/null >/dev/null || {
 		rc=$?
 		echo "hc update failed or timed out" >&2; exit "${rc}"

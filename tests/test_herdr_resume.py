@@ -488,16 +488,42 @@ def installer(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv("MISE_OFFLINE", "0")
     monkeypatch.setenv("PATH", f"{binary}:/usr/bin:/bin")
+    (tmp_path / "tabs").write_text('{"terminals":[]}')
     hc = binary / "hc"
     hc.write_text(
-        '#!/bin/sh\nif [ "$1" = update ]; then touch "$HOME/new"; '
+        '#!/bin/sh\nif [ "$*" = "ls --json" ]; then cat "$HOME/tabs"; '
+        'elif [ "$1" = update ]; then touch "$HOME/new"; '
         'elif [ -f "$HOME/new" ]; then echo "hc 0.1.23"; else echo "hc 0.1.19"; fi\n'
     )
     hc.chmod(0o700)
     return ["bash", HOME_SRC / ".config/mise/tasks/bootstrap/herdr-core"]
 
 
-@pytest.mark.parametrize("command", ["--version", "update"])
+def test_installer_defers_live_tabs_until_a_planned_update(installer, tmp_path):
+    tabs = tmp_path / "tabs"
+    tabs.write_text('{"terminals":[{"state":"live","name":"private-tab"}]}')
+    result = subprocess.run(installer, capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0
+    assert "live" in result.stdout
+    assert "private-tab" not in result.stdout + result.stderr
+    assert not (tmp_path / "new").exists()
+    assert not (tmp_path / "herdr-resume-installed").exists()
+    tabs.write_text('{"terminals":[],"hidden_finished":1}')
+    subprocess.run(installer, check=True, timeout=5)
+    assert (tmp_path / "new").exists()
+    assert (tmp_path / "herdr-resume-installed").is_dir()
+
+
+@pytest.mark.parametrize("listing", ["", "invalid", "{}", '{"terminals":{}}'])
+def test_installer_rejects_an_unreadable_tab_list(installer, tmp_path, listing):
+    (tmp_path / "tabs").write_text(listing)
+    result = subprocess.run(installer, capture_output=True, text=True, timeout=5)
+    assert result.returncode != 0 and "hc ls" in result.stderr
+    assert not (tmp_path / "new").exists()
+    assert not (tmp_path / "herdr-resume-installed").exists()
+
+
+@pytest.mark.parametrize("command", ["--version", "ls", "update"])
 def test_installer_stops_on_deadline(tmp_path, installer, command):
     timer = tmp_path / ".local/bin/timeout"
     timer.write_text(
