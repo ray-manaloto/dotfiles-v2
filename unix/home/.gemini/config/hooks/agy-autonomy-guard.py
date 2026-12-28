@@ -953,7 +953,6 @@ def _load_lexer() -> Any:
         raise ImportError(path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    setattr(module, "AGY", True)  # noqa: B010
     return module
 
 
@@ -1392,15 +1391,14 @@ def _lands(source: str, target: str, depth: int = 0) -> str | None:
 # --- shell commands --------------------------------------------------------------------------------------
 
 
-def _script_words(argv: list[Any]) -> list[str]:
-    """The words of the script of a `trap`; a `.` only where it is a command."""
-    return [
+def _script_words(script: str) -> set[str]:
+    """The words of the script of a `trap` or an alias; a `.` only where it is a command."""
+    return {
         w
-        for a in argv[1:]
-        for part in re.split(r"[;&|\n(){}]+", a.text)
+        for part in re.split(r"[;&|\n(){}<>]+", re.sub(r"[\"'\\]", "", script))
         for k, w in enumerate(part.split())
         if w != "." or not k
-    ]
+    }
 
 
 class CommandCheck:
@@ -1416,8 +1414,8 @@ class CommandCheck:
         self.pending: list[tuple[str, str]] = []
         self.stack: tuple[str, ...] = ()  # what `pushd` surely kept
         self.visited: dict[str, None] = {}
-        # The commands of each function: their words, and the word that names the command.
-        self.functions: dict[str, list[tuple[list[str], list[Any]]]] = {}
+        # Of each function: its words, and those in the place of a command that a variable gives.
+        self.functions: dict[str, tuple[set[str], dict[str, Any]]] = {}
         self.sizes = 0
         self.command = ""  # the complete command
         self.looks_back = True
@@ -1515,7 +1513,7 @@ class CommandCheck:
         shells: list[tuple[Any, ...]] = []  # an empty one stands for an open `case`
         checked: set[int] = set()
         listed = printed = ""
-        control = trapped = False
+        control = anywhere = False
         commands = list(self.lx._simple_commands(items))
         fed: list[Any] = []  # what `done < <(find x)` gives to the `read` of the loop
         for argv, targets, _ in commands:
@@ -1534,6 +1532,8 @@ class CommandCheck:
                         shells.append(self._place())
                     elif c == ")" and shells and shells[-1]:  # ends a `cd` in it
                         self._return_to(shells.pop())
+                        if anywhere:  # this bracket may have closed the wrong one
+                            self._may_be([(folder, "") for folder in self.visited])
                 checked.add(id(w))
                 for sub in w.subs:
                     self.check(sub, depth + 1)
@@ -1550,10 +1550,17 @@ class CommandCheck:
             control = control or bool(CONTROL & {*self._leading(argv)})
             if "case" in self._leading(argv):
                 shells.append(())
-            elif argv and argv[0].text == "esac" and shells and not shells[-1]:
-                shells.pop()
+            elif argv and argv[0].text == "esac":
+                if shells and not shells[-1]:
+                    shells.pop()
+                else:
+                    # The parser ends `$(case x in a) ...` at the `)` of the pattern. What follows is read as part of
+                    # this shell, so from here on every folder of the command counts.
+                    anywhere = True
             if self._names_trap(argv):  # it can run after each command
-                trapped = trapped or self._moves(_script_words(argv))
+                anywhere = anywhere or self._moves(
+                    [v for w in argv for v in _script_words(w.text)]
+                )
                 for w in argv:
                     if re.search(r"\s", w.text):
                         self.check(w.text, depth + 1)
@@ -1565,7 +1572,7 @@ class CommandCheck:
             if n in apart:
                 self._may_be(self.pending)
             called = [v for w in self._command_word(argv) for v in self._values(w)]
-            if trapped or (n not in defined and self._moves(called, False)):
+            if anywhere or (n not in defined and self._moves(called, False)):
                 self._may_be([(folder, "") for folder in self.visited])
         for item in items:
             if not isinstance(item, str) and id(item) not in checked:
@@ -1579,29 +1586,38 @@ class CommandCheck:
             words = [w.text for w in argv]
             if words[:1] == ["alias"]:
                 for name, _, value in (w.partition("=") for w in words[1:]):
-                    self.functions.setdefault(name, []).append((value.split(), []))
+                    self.functions.setdefault(name, (set(), {}))[0].update(
+                        _script_words(value)
+                    )
                 continue
             brackets = "".join(between[n + 1 : n + 2]).startswith("()")
             if not words or not (brackets or words[0] == "function"):
                 continue
             defined.add(n)
             inline = "{" in words and not brackets
-            body = self.functions.setdefault(
-                words[-1] if brackets else "".join(words[1:2]), []
+            texts, given = self.functions.setdefault(
+                words[-1] if brackets else "".join(words[1:2]), (set(), {})
             )
+            cases = 0
             depth = 0
             for part, _, _ in [([*argv[2:]], 0, 0)] * inline + commands[n + 1 :]:
-                texts = (
-                    _script_words(part)
-                    if self._names_trap(part)
-                    else [w.text for w in part]
-                )
-                body.append((texts, self._command_word(part)))
                 self.sizes += 1
                 if self.sizes > 20000:
                     raise Refuse("the functions of the command are too long to check")
-                depth += sum(w in GROUPS for w in self._leading(part))
-                depth -= texts[:1] != [] and texts[0] in CLOSERS
+                texts.update(w.text for w in part if w.text != ".")
+                for w in self._command_word(part):
+                    texts.add(w.text)
+                    if w.text == "trap":
+                        texts.update(v for w in part for v in _script_words(w.text))
+                    elif VARIABLE.search(w.text):
+                        given[w.text] = w
+                leading = self._leading(part)
+                cases += "case" in leading
+                depth += sum(w in GROUPS for w in leading)
+                first = part[0].text if part else ""
+                if first in CLOSERS and (first != "esac" or cases):
+                    cases -= first == "esac"
+                    depth -= 1
                 if depth < 1:
                     break
         return defined
@@ -1617,12 +1633,11 @@ class CommandCheck:
             if name in seen or name not in self.functions:
                 continue
             seen.add(name)
-            for texts, command in self.functions[name]:
-                words = [*texts[:1], *(t for t in texts[1:] if t != ".")]
-                words += [v for w in command for v in self._values(w)]
-                if MOVES & {*words}:
-                    return True
-                todo += words
+            texts, given = self.functions[name]
+            words = {*texts, *(v for w in given.values() for v in self._values(w))}
+            if MOVES & words:
+                return True
+            todo += words
         return False
 
     def _names_trap(self, argv: list[Any]) -> bool:
