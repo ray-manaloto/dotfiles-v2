@@ -416,8 +416,11 @@ both, and `theme` is not needed (first runs captured in a scratch copy of a gues
 
 The image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`, so guest Claude reads `~/.claude/.claude.json` and ignores
 `~/.claude.json`. The container config renders the onboarding flag and the MCP servers into that file.
-Every sync path (`container:up`, `container:sync`, `pc:sync`, `vm:up`, `vm:sync` and `pr:land` on the Mac host) runs `host:trust` and then `codex:hook-trust --repair --managed-plugins-only` (D37, D103), which verifies and trusts the same
-managed Codex plugin hooks and the repo-declared user hooks in `hooks.json`, while leaving other modified or untrusted hooks for explicit review.
+Every sync path (`container:up`, `container:sync`, `pc:sync`, `vm:up`, `vm:sync` and `pr:land` on the Mac host) runs
+`host:trust` and then `codex:hook-trust --repair --managed-plugins-only` (D37, D103). The repair trusts managed
+Codex plugin hooks and repo-declared user hooks in `hooks.json`. Other modified or untrusted hooks require
+explicit review. On pc and in the guests, `mise deps` prepares the checkout's Python environment before
+the offline repair, including on first boot.
 
 The `guest-harness-trust` deep doctor check (`mise -C mise/doctor doctor project`, macOS host) fails for any
 registered `proj-*` guest that lacks the onboarding flag or `/project` trust in `$CLAUDE_CONFIG_DIR/.claude.json`,
@@ -608,6 +611,17 @@ and the two exact Android and Flutter PATH entries in `~/.zprofile`/`~/.profile`
 `vm:up` clears `.dotfiles-base-pending`. An interrupted clone stays under
 `<name>-provisioning` or retains `.dotfiles-base-pending` so a retry never replays
 deletion on an existing VM.
+
+`vm:up` and `vm:sync` read the pc Hub's client settings over SSH from the Mac and install them in the
+selected guest before bootstrap generates its AgentsView skill. If pc is unavailable, `vm:up` stops.
+`vm:sync` warns and continues, so a pc outage does not hold up the other targets. To refresh just the
+client files, run `mise run hub:sync-clients --target vm --vm-name <name>` on the Mac.
+
+Bootstrap starts the Pitchfork supervisor. Its hourly maintenance and 04:41 disk reclaim jobs may
+first fire after setup finishes. `vm:up` runs `maintenance:daily --scheduled` with its usual due check.
+It also runs `host:reclaim --scheduled --enforce-cap` when the local log has no record of an
+applying run. Previews do not count. `maintenance:daily --check` verifies both results.
+`vm:sync` leaves the schedule alone.
 
 To stage a replacement VM without touching `dotfiles-v2-macos`, pass a second name:
 

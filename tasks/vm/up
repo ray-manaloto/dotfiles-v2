@@ -198,6 +198,9 @@ else
 fi
 GUEST
 
+# Supply the pc client settings before bootstrap installs the AgentsView skill.
+mise -C "${root}" run -q hub:sync-clients --target vm --vm-name "${VM_NAME}" </dev/null
+
 # Retire legacy root tailscale LaunchDaemon + legacy RC blocks, then run one declarative Option A mise bootstrap.
 tart exec -i "${VM_NAME}" env REPO_URL="${REPO_URL}" /bin/bash -euo pipefail <<'GUEST'
 # gcm-retire:begin (same block in tasks/vm/sync)
@@ -253,10 +256,11 @@ export MISE_YES=1
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune-codex-otel --apply
 # Trust the checkout once for agy, Codex and Claude Code (vm:sync does the same).
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run -q host:trust </dev/null
+# The offline hook repair needs the checkout's venv even on the first boot.
+/usr/local/bin/mise -C "${HOME}/dev/dotfiles-v2" deps </dev/null
 # Trust managed pinned Codex plugin hooks and the repo-declared user hooks (D37, D103); leave every other modified/untrusted hook for explicit review.
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null ||
 	echo "vm:up: WARN codex:hook-trust --repair --managed-plugins-only failed; the codex-hook-trust check will report it" >&2
-/usr/local/bin/mise -C "${HOME}/dev/dotfiles-v2" deps
 GUEST
 
 # Wait for non-root launchd tailscaled socket (no sudo, no --operator needed).
@@ -317,5 +321,25 @@ if ! printf '%s' "${status_json}" | jq -e '(.Self.Tags // []) | index("tag:dev-e
 	echo "Tailscale node ${cur_hostname} missing tag:dev-env" >&2
 	exit 1
 fi
+
+# The supervisor starts at bootstrap, but neither cron job has to fire before the
+# first doctor run. Use the same local tasks as pitchfork once dependencies are ready.
+tart exec -i "${VM_NAME}" /bin/bash -euo pipefail <<'GUEST'
+export PATH="/usr/local/bin:${HOME}/.local/share/mise/shims:${HOME}/.local/bin:/opt/homebrew/bin:${PATH}"
+export MISE_YES=1
+unset AGENTSVIEW_SERVER AGENTSVIEW_SERVER_TOKEN_FILE AGENTSVIEW_SKILLS_SERVER AGENTSVIEW_SKILLS_SERVER_TOKEN_FILE
+run=(/usr/local/bin/mise -E macos,vm -C "${HOME}" run)
+"${run[@]}" maintenance:daily --scheduled </dev/null
+# Daily has its own due gate. Reclaim does not, and previews do not count.
+log="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/fleet/host-reclaim.log.jsonl"
+applied=false
+if [[ -f $log ]]; then
+  applied="$(jq -n 'any(inputs | .response.reports[]?; .target == "vm" and .apply == true)' "$log")"
+fi
+if [[ $applied == false ]]; then
+  "${run[@]}" host:reclaim --scheduled --enforce-cap </dev/null
+fi
+"${run[@]}" maintenance:daily --check </dev/null
+GUEST
 
 echo "VM ready: ${VM_NAME} (tailscale=${TS_HOSTNAME})"

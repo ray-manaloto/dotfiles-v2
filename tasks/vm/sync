@@ -64,7 +64,13 @@ if ! tart exec "${VM_NAME}" true >/dev/null 2>&1; then
 	exit 4
 fi
 
-tart exec -i "${VM_NAME}" env REF="${ref}" SYNC_SHA="${sha}" REPO_URL="${REPO_URL}" ALLOW_REWIND="${usage_allow_rewind:-false}" /bin/bash -euo pipefail <<'GUEST'
+# Sync never installs mise. Refuse an unsafe path before the floor probe runs it.
+if ! tart exec -i "${VM_NAME}" /bin/bash -s -- --check-path <"${root}/unix/home/.config/mise/tasks/host/mise-install"; then
+	echo "vm:sync: check the system mise before syncing (mise run vm:up --name ${VM_NAME} --ref ${ref})" >&2
+	exit 1
+fi
+
+tart exec -i "${VM_NAME}" env REF="${ref}" SYNC_SHA="${sha}" ALLOW_REWIND="${usage_allow_rewind:-false}" /bin/bash -euo pipefail <<'GUEST'
 export PATH="${HOME}/.local/share/mise/shims:${HOME}/.opencode/bin:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"
 co="${HOME}/dev/dotfiles-v2"
 git -C "${co}" fetch -q origin main "${REF}"
@@ -118,6 +124,17 @@ mise_floor_guard() {
 }
 mise_floor_guard /usr/local/bin/mise "${co}/unix/home/.config/mise/config.toml" vm:up
 # mise-floor-guard:end
+GUEST
+
+# Refresh the skill's endpoint after the guards, before bootstrap. As in
+# container:sync, an unavailable pc must not block the other targets.
+if ! mise -C "${root}" run -q hub:sync-clients --target vm --vm-name "${VM_NAME}" </dev/null; then
+	echo "vm:sync: WARN client refresh failed; retry mise run hub:sync-clients --target vm --vm-name ${VM_NAME}" >&2
+fi
+
+tart exec -i "${VM_NAME}" env REPO_URL="${REPO_URL}" /bin/bash -euo pipefail <<'GUEST'
+export PATH="${HOME}/.local/share/mise/shims:${HOME}/.opencode/bin:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"
+co="${HOME}/dev/dotfiles-v2"
 if [[ -e "${HOME}/.config/mise" && ! -L "${HOME}/.config/mise" ]]; then
   rm -rf "${HOME}/.config/mise"
 fi
@@ -162,6 +179,8 @@ export MISE_YES=1
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune-codex-otel --apply
 # Trust the checkout and the managed config dir for agy and Codex (harness-trust).
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run -q host:trust </dev/null
+# Refresh the checkout's venv before the offline hook repair, as in vm:up.
+/usr/local/bin/mise -C "${co}" deps </dev/null
 # Trust managed pinned Codex plugin hooks and the repo-declared user hooks (D37, D103); leave every other modified/untrusted hook for explicit review.
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null ||
 	echo "vm:sync: WARN codex:hook-trust --repair --managed-plugins-only failed; the codex-hook-trust check will report it" >&2
@@ -185,5 +204,4 @@ if [[ -e /opt/homebrew/bin/codex ]]; then
   echo "unexpected /opt/homebrew/bin/codex still present after Homebrew cleanup; inspect and remove the unmanaged entry" >&2
   exit 1
 fi
-/usr/local/bin/mise -C "${HOME}/dev/dotfiles-v2" deps
 GUEST
