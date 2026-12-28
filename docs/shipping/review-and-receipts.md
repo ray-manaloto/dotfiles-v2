@@ -199,8 +199,9 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         be counted against main: no new script of more than 25 code lines without a library file, no second copy of a
         library function, no block of six or more lines copied from another file. A good reason goes into a
         `Reuse-Justification: <reason>` commit trailer. Library files are those in a `lib` folder, so a new program in
-        `tasks/py/` counts as a script. The trailer changes the commit, so run the check before the review:
-        `hk run pre-push --step script-reuse </dev/null`.
+        `tasks/py/` counts as a script. The trailer changes the commit, so run the check before Stage 1:
+        `hk run pre-push --step script-reuse </dev/null`. In this repository `pr:ship`
+        also runs it before the paid review.
 
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
 --summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a
