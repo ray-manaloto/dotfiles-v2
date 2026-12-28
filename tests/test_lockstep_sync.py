@@ -2722,6 +2722,28 @@ def _popen_run(lk: Env, *extra: str) -> subprocess.Popen[str]:
     )
 
 
+@pytest.mark.parametrize("command", [("hold", "--off"), ("trigger",)])
+def test_worktree_cannot_replace_a_pending_main_sync(
+    lk: Env, tmp_path: Path, command: tuple[str, ...]
+) -> None:
+    linked = tmp_path / "linked"
+    git(lk.root, "worktree", "add", "-q", "--detach", str(linked))
+    assert lk.run("hold", "--on", "--targets", "vm").returncode == 0
+    state = lk.state / "dotfiles-v2/lockstep"
+    with _held_lock(state / "runner.lock"):
+        assert (
+            lk.run("trigger", "--sha", git(lk.root, "rev-parse", "HEAD")).returncode
+            == 0
+        )
+        pending = (state / "dirty").read_bytes()
+        hold = (state / "hold").read_bytes()
+        lk.root = linked
+        refused = lk.run(*command)
+    assert refused.returncode == 2 and "main checkout" in refused.stderr
+    assert (state / "hold").read_bytes() == hold
+    assert (state / "dirty").read_bytes() == pending
+
+
 def test_foreground_run_refuses_when_runner_lock_held(lk: Env) -> None:
     assert lk.run("run").returncode == 0
     prior_run_id = lk.last()["run_id"]

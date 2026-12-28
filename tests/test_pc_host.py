@@ -331,6 +331,9 @@ if [ "$1" = bootstrap ]; then
     ln -s "$HOME/dev/dotfiles-v2/unix/home/.config/mise" "$HOME/.config/mise"
 elif [ "$*" = "-C $HOME run -q host:trust" ]; then
     touch "$HOME/host-trust-ran"
+elif [ "$*" = "-C $HOME run -q codex:hook-trust --repair --managed-plugins-only" ]; then
+    test -f "$HOME/dev/dotfiles-v2/deps-ran"
+    touch "$HOME/hooks-trusted"
 elif [ "$*" = "x hk -- hk run post-merge --from-hook --from-ref oldsha --to-ref HEAD 0" ]; then
     test -L "$HOME/.config/mise"
     touch "$HOME/post-merge-after-apply"
@@ -361,6 +364,7 @@ fi
         check=True,
     )
     assert (tmp_path / "host-trust-ran").exists()
+    assert (tmp_path / "hooks-trusted").exists(), result.stderr
     # The merge ran with HK=0 (stub), so the post-merge hk steps ran once, after the apply linked the config.
     assert (tmp_path / "post-merge-after-apply").exists()
     user = subprocess.check_output(["id", "-un"], text=True).strip()

@@ -39,6 +39,7 @@ SCHEDULED = [
     "llvm",
     "gha-runner",
     "images",
+    "macos-images",
     "apm-catalog",
     "apt",
 ]
@@ -56,6 +57,7 @@ NO_AUTOMERGE = {
     "mise": "a new mise release reaches every host's bootstrap; merge after a live proof on every environment "
     "(#858)",
     "ollama": "pinned only on pc; CI never installs it, so the pc proves it",
+    "macos-images": "Tart VM image and macOS GitHub runner bumps need live verification on the Mac and workflow",
     "llvm": "the toolchain of every C++ guest; merge after the image build and cpp:cert",
     "codex-marketplaces": "third-party HEAD code that runs Codex hooks; every bump needs hook re-approval",
     "held-hk": "knowledge-base-v2 and cpp-core: their hk-pin-match must follow in lockstep",

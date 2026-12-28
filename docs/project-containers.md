@@ -429,8 +429,11 @@ both, and `theme` is not needed (first runs captured in a scratch copy of a gues
 
 The image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`, so guest Claude reads `~/.claude/.claude.json` and ignores
 `~/.claude.json`. The container config renders the onboarding flag and the MCP servers into that file.
-Every sync path (`container:up`, `container:sync`, `pc:sync`, `vm:up`, `vm:sync` and `pr:land` on the Mac host) runs `host:trust` and then `codex:hook-trust --repair --managed-plugins-only` (D37, D103), which verifies and trusts the same
-managed Codex plugin hooks and the repo-declared user hooks in `hooks.json`, while leaving other modified or untrusted hooks for explicit review.
+Every sync path (`container:up`, `container:sync`, `pc:sync`, `vm:up`, `vm:sync` and `pr:land` on the Mac host) runs
+`host:trust` and then `codex:hook-trust --repair --managed-plugins-only` (D37, D103). The repair trusts managed
+Codex plugin hooks and repo-declared user hooks in `hooks.json`. Other modified or untrusted hooks require
+explicit review. On pc and in the guests, `mise deps` prepares the checkout's Python environment before
+the offline repair, including on first boot.
 
 The `guest-harness-trust` deep doctor check (`mise -C mise/doctor doctor project`, macOS host) fails for any
 registered `proj-*` guest that lacks the onboarding flag or `/project` trust in `$CLAUDE_CONFIG_DIR/.claude.json`,
@@ -605,6 +608,54 @@ the home directory or in the `/project` checkout, so a tool the project still pi
 New tools are declared in dotfiles-v2, not in the project (D205).
 The GCC and Clang C/C++ drivers (`cc`, `c++`, `gcc`, `g++`, `cpp`, `clang`, `clang++`, `clang-cl`, with any
 target prefix or version suffix) never qualify, so a project cannot pin an extra GCC or LLVM driver past B2.
+
+## Tart VM capacity and side-by-side upgrades
+
+On a fresh clone, `vm:up` pins the Cirrus macOS/Xcode 27.3 image by digest, disables
+auto-prune (`TART_NO_AUTO_PRUNE=1`), clones into `<name>-provisioning`, writes the
+`.dotfiles-base-pending` marker, sets the disk to 192 GB (`tart set --disk-size 192`),
+and renames it to `<name>` before first boot. Existing VMs skip sizing and cleanup.
+
+On that first boot, `tasks/py/vm_provision.py` waits up to 120 seconds for the guest's
+`tart-guest-daemon` to expand the Data APFS container to at least 186 GB while keeping
+the trailing `Apple_APFS_Recovery` partition intact (never delete Recovery). It then
+removes the base image's undeclared `~/flutter`, `~/android-sdk` and `~/.rbenv` trees
+and the two exact Android and Flutter PATH entries in `~/.zprofile`/`~/.profile`, and
+`vm:up` clears `.dotfiles-base-pending`. An interrupted clone stays under
+`<name>-provisioning` or retains `.dotfiles-base-pending` so a retry never replays
+deletion on an existing VM.
+
+`vm:up` and `vm:sync` read the pc Hub's client settings over SSH from the Mac and install them in the
+selected guest before bootstrap generates its AgentsView skill. If pc is unavailable, `vm:up` stops.
+`vm:sync` warns and continues, so a pc outage does not hold up the other targets. To refresh just the
+client files, run `mise run hub:sync-clients --target vm --vm-name <name>` on the Mac.
+
+Bootstrap starts the Pitchfork supervisor. Its hourly maintenance and 04:41 disk reclaim jobs may
+first fire after setup finishes. `vm:up` runs `maintenance:daily --scheduled` with its usual due check.
+It also runs `host:reclaim --scheduled --enforce-cap` when the local log has no record of an
+applying run. Previews do not count. `maintenance:daily --check` verifies both results.
+`vm:sync` leaves the schedule alone.
+
+To stage a replacement VM without touching `dotfiles-v2-macos`, pass a second name:
+
+```sh
+mise run vm:up --name dotfiles-v2-macos-27 --ref main
+mise run vm:shell --name dotfiles-v2-macos-27 'sw_vers && xcodebuild -version && mise doctor project'
+```
+
+`vm:up`, `vm:sync`, `vm:shell` and `vm:stop` accept `--name`. Non-default names default
+to their own Tailscale hostname (`--hostname` overrides it), get their own read-only
+`agent-secrets/<name>` lease folder refreshed by the host's `dev.mise.agents-secrets`
+LaunchAgent, keep guest LaunchAgents and `[dotfiles]` sync isolated inside that VM, and
+stay untouched by `sync:all` and `host:reclaim` (`fleet-drift` warns that the extra VM
+is undeclared until cutover). In the old guest, run
+`/opt/homebrew/bin/tailscale --socket="$HOME/.local/state/tailscale/tailscaled.sock" logout`
+and confirm `status --json` on the same socket reports `NeedsLogin`. Then stop both VMs, delete the old VM (or
+rename it aside if keeping a temporary rollback copy), rename the new VM to
+`dotfiles-v2-macos`, run `mise run vm:up --ref main` to attach the canonical share and
+Tailscale hostname `dotfiles-v2-vm`, and unregister the temporary secret folder.
+`vm:up` waits up to 30 seconds for the hostname and first MagicDNS label to agree with the
+requested name. If the label has a numeric suffix, sign out the node still holding the name.
 
 ## Starting a new project
 

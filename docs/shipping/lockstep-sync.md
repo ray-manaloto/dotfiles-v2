@@ -176,7 +176,9 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   otherwise the dirty marker below covers it); any other failure is never retried. A moved `origin/<ref>` just re-dirties the marker so the runner CI-gates and syncs the newer tip. Read it with
   `mise run sync:all --status`.
 - **Pause switch:** To hold a target for a merge, run `mise run sync:hold --on`. Sanctioned commands honour only
-  the hold file (`<state>/hold`) that this command writes. `mise run sync:hold --off` clears it.
+  the hold file (`<state>/hold`) that this command writes. Run `mise run sync:hold --off` from the main
+  checkout to clear it and start catch-up. Like `mise run sync:all --trigger`, it refuses a linked
+  worktree before changing the hold or any pending sync.
   `DOTFILES_LOCKSTEP_HOLD=1` affects only a sync process that receives it directly. `dotfiles-sanctioned` drops the variable.
   By default, `--on` holds `pc` and `ctr-pc` (which drives Docker on `pc`). An empty hold file also holds both targets.
   Holding just `pc` with `--targets pc` also holds `ctr-pc` and every project guest on that host.
