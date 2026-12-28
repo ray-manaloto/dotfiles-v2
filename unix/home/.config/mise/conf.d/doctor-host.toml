@@ -205,15 +205,22 @@ timeout = "60s"
 
 # mise records every config file it loads and reads them all in `mise doctor`, `mise prune` and `mise upgrade`: 11,772
 # records took 84 s of processor time, 4,158 took 26 s (#1563). A worktree of dotfiles-v2 adds 20 to 30.
+# A failed find is red, because its count is partial; only a missing folder or a link that vanished meanwhile is not.
 [doctor.checks.tracked-configs]
 description = "mise tracks at most 4000 config files on this host"
 run = '''
 if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; exit 0; fi
 d="${MISE_STATE_DIR:-$HOME/.local/state/mise}/tracked-configs"
-[ -d "$d" ] || exit 0
-n=$(find "$d" -type l | wc -l)
+errf=$(mktemp); trap 'rm -f "$errf"' EXIT
+rc=0; links=$(LC_ALL=C find "$d" -type l 2>"$errf") || rc=$?
+errs=$(grep -v ': No such file or directory$' "$errf") || errs=
+if [ -n "$errs" ] || { [ "$rc" -ne 0 ] && [ ! -s "$errf" ]; }; then
+  echo "tracked-configs: find could not read all of $d (exit $rc: $(printf '%s\n' "${errs:-no message}" | head -1)), so the count is unproven" >&2
+  exit 1
+fi
+n=$(printf '%s\n' "$links" | grep -c .) || n=0
 [ "$n" -gt 4000 ] || exit 0
-echo "tracked-configs: mise tracks $((n)) config files, more than 4000. The biggest folders:" >&2
+echo "tracked-configs: mise tracks $n config files, more than 4000. The biggest folders:" >&2
 find "$d" -type l -exec readlink {} + | sed "s|^$HOME/|~/|" | cut -d/ -f1-4 | sort | uniq -c | sort -rn | head -5 >&2
 exit 1
 '''
