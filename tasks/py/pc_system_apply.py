@@ -56,7 +56,7 @@ SAFE_SERVICES = frozenset(
 COOLING_MARKERS = ("h1-pump-full", "h1-radfan-curve")
 # Changed file -> units that keep running with the old content until restarted. Files do not notify
 # services in mise (no `notify` declared), so the task restarts exactly these when they were already
-# active. Oneshot services and scripts are picked up by their next run and are not listed.
+# active. Boot-only services with RemainAfterExit=yes (cpupower) also need a restart.
 RESTART_MAP = {
     # Order matters: pc:apply-system works through the units sorted by name, so the module is loaded before
     # the bridge value is set. For systemd-sysctl it loads only our own sysctl file.
@@ -65,6 +65,7 @@ RESTART_MAP = {
         "systemd-sysctl.service",
     ),
     "/etc/sysctl.d/90-dotfiles-dev.conf": ("systemd-sysctl.service",),
+    "/etc/default/cpupower-service.conf": ("cpupower.service",),
     "/etc/smartd.conf": ("smartd.service",),
     "/etc/disk-health.conf": ("scrutiny.service",),
     "/etc/systemd/system/scrutiny.service": ("scrutiny.service",),

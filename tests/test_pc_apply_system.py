@@ -405,6 +405,17 @@ def test_apply_restarts_only_changed_units_that_were_active(
     assert "applied; plan is clean" in result.stdout
 
 
+def test_changed_cpu_limit_restarts_active_cpupower(tmp_path: Path, host: Path) -> None:
+    plan = {"resources": [res("file", "/etc/default/cpupower-service.conf", "update")]}
+    result, calls = run_apply(
+        tmp_path, allow="true", plans=(plan, CLEAN_PLAN), active="cpupower.service"
+    )
+    assert result.returncode == 0, result.stderr
+    restart = "systemctl reload-or-restart -- cpupower.service"
+    assert calls.count(restart) == 1
+    assert calls.index("mise bootstrap --only files --yes") < calls.index(restart)
+
+
 def test_nothing_to_apply_is_a_noop(tmp_path: Path, host: Path) -> None:
     result, calls = run_apply(tmp_path, plans=(CLEAN_PLAN,))
     assert result.returncode == 0 and "nothing to apply" in result.stdout

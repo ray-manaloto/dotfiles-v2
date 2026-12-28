@@ -606,6 +606,56 @@ def test_kernel_watch_names_a_wrong_or_missing_bridge_value(
             pc_stack_doctor.kernel_watch()
 
 
+@pytest.mark.parametrize(
+    ("state", "setting", "readings", "error"),
+    [
+        ("enabled", "MAX_FREQ=1200000", ["1100000", "1200000"], None),
+        (
+            "enabled",
+            "MAX_FREQ=1199999",
+            ["1100000", "1200000"],
+            "cpu1.*1200000.*1199999",
+        ),
+        ("disabled", "MAX_FREQ=1200000", ["1200000"], "cpupower.service"),
+        ("enabled-runtime", "MAX_FREQ=1200000", ["1200000"], "cpupower.service"),
+        ("enabled", "MAX_FREQ=", ["1200000"], "MAX_FREQ"),
+        ("enabled", "MAX_FREQ=1200000\nFREQ=900000", ["900000"], "MAX_FREQ"),
+        ("enabled", "MAX_FREQ=1200000", [], "no CPU"),
+        ("enabled", "MAX_FREQ=1200000", ["1200000", None], "scaling_max_freq"),
+        ("enabled", "MAX_FREQ=1200000", ["unknown"], "scaling_max_freq"),
+    ],
+)
+def test_cpu_limit(
+    pc_stack_doctor: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str,
+    setting: str,
+    readings: list[str | None],
+    error: str | None,
+) -> None:
+    def systemctl(*args: str, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert args == ("systemctl", "is-enabled", "cpupower.service")
+        return subprocess.CompletedProcess(args, int(state == "disabled"), state + "\n")
+
+    monkeypatch.setattr(pc_stack_doctor, "run", systemctl)
+    monkeypatch.setattr(pc_stack_doctor, "MISE_CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(pc_stack_doctor, "CPU_ROOT", tmp_path)
+    config = tmp_path / "assets/pc/cpupower-service.conf"
+    config.parent.mkdir(parents=True)
+    config.write_text(setting + "\n")
+    for index, reading in enumerate(readings):
+        path = tmp_path / f"cpu{index}/cpufreq/scaling_max_freq"
+        path.parent.mkdir(parents=True)
+        if reading is not None:
+            path.write_text(reading + "\n")
+    if error is None:
+        assert "2 CPUs" in pc_stack_doctor.cpu_limit()
+    else:
+        with pytest.raises(ValueError, match=error):
+            pc_stack_doctor.cpu_limit()
+
+
 def test_rr_zen_helper_matches_upstream_release() -> None:
     helper = MISE / "assets/pc/rr-5.9.0/zen_workaround.upstream"
     assert hashlib.sha256(helper.read_bytes()).hexdigest() == (
