@@ -5,51 +5,68 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from functools import partial
+from pathlib import Path
 
-from fleet import core
-from fleet.watch_rules import Kind, read_queue
+from fleet import core, watch_queue_files
+from fleet.watch_rules import Idle, Kind, read_queue
 
-# A guest that has never received a request can have no queue yet. A failed
-# directory traversal or listing must still fail the probe. Never read a brief.
-_LIST = r"""
-set -e
-export LC_ALL=C
-cd "$HOME"
-for part in dev tmp agy-review-queue; do
-    if [ ! -e "$part" ] && [ ! -L "$part" ]; then exit 0; fi
-    cd "$part"
-done
-exec /usr/bin/find . -maxdepth 1 -name '*.json' -printf '%f\t%i\t%T@\0'
-"""
+# Run the same read-only code even in guests with an older checkout.
+_LIST = Path(watch_queue_files.__file__).read_text()
 
 
-def _entries(target: core.Target, container_id: str) -> dict[str, tuple[int, int]]:
+def idle_requesters(tabs, info, local: core.FleetHost | None = None) -> dict[str, Idle]:
+    """Index exact, unique IDs and names per Herdr host. Count busy names too."""
+    found: dict[str, Idle] = {}
+    seen = set()
+    for tab in tabs:
+        host, _, address = tab.address.rpartition("/")
+        scope = found.setdefault(host, {})
+        since = info.get(tab.address, {}).get("status_ms")
+        keys = {address, tab.name}
+        if host or local:
+            prefix = host or str(local)
+            keys.update({f"{prefix}/{address}", f"{prefix}/{tab.name}"})
+        for key in keys:
+            if (host, key) in seen:
+                scope.pop(key, None)
+            elif tab.status == "idle" and type(since) is int and since > 0:
+                scope[key] = (tab.address, since)
+            seen.add((host, key))
+    return found
+
+
+def _entries(target: core.Target, container_id: str) -> dict[str, tuple[int, int, str]]:
     argv = [
         *target.docker(),
         "exec",
         "--user",
         "dev",
         container_id,
-        "/bin/sh",
+        "/usr/bin/python3",
+        "-I",
+        "-B",
         "-c",
         _LIST,
     ]
     rc, out, _ = core.default_runner(target.argv(argv), 15)
+    if rc == 75:
+        raise FileNotFoundError("Queue changed during guest read")
     if rc:
         raise OSError("Guest listing failed")
     files = {}
     if out and not out.endswith("\0"):
         raise ValueError("Incomplete queue listing")
     for record in out.split("\0")[:-1]:
-        name, inode, modified = record.split("\t")
+        name, inode, modified, tab = record.split("\t")
         if (
             not re.fullmatch(r"[\w.-]+\.json", name)
             or name in files
             or not inode.isdecimal()
-            or not re.fullmatch(r"\d+\.\d+", modified)
+            or not modified.isdecimal()
+            or (tab and not watch_queue_files.REQUESTER.fullmatch(tab))
         ):
             raise ValueError("Invalid queue entry")
-        files[name] = (int(inode), int(float(modified) * 1e9))
+        files[name] = (int(inode), int(modified), tab)
     return files
 
 
@@ -70,19 +87,24 @@ def _check_project(target: core.Target, cid: str, name: str) -> None:
 
 
 def guest_queues(
-    now: float, emit: Callable[[Kind, str, str], None], error: Callable[[str], None]
+    now: float,
+    emit: Callable[[Kind, str, str], None],
+    error: Callable[[str], None],
+    local: core.FleetHost | None,
+    idle: dict[str, Idle] | None = None,
+    local_only: bool = False,
 ) -> None:
     """Use Docker's full ID so a recreated guest cannot take over a pending read."""
-    try:
-        local = core.detect_local_host(core.default_runner)
-    except core.HostProbeError:
-        error("Could not identify host for review queues")
-        return
     if local not in {core.FleetHost.MAC, core.FleetHost.PC}:
         return
-    hosts = [local] if local == core.FleetHost.PC else [local, core.FleetHost.PC]
+    hosts = (
+        [local]
+        if local_only or local == core.FleetHost.PC
+        else [local, core.FleetHost.PC]
+    )
     for host in hosts:
         target = core.resolve_target(host, local)
+        requesters = (idle or {}).get("" if local == host else host.value)
         try:
             rows = core.docker_json(target, core.default_runner, ["ps", "--no-trunc"])
         except (RuntimeError, ValueError):
@@ -108,7 +130,7 @@ def guest_queues(
                     _check_project(target, cid, name)
                 # Herdr's host-level reviewer count cannot establish a guest's capacity.
                 for kind, detail in read_queue(
-                    partial(_entries, target, cid), None, now
+                    partial(_entries, target, cid), None, now, requesters
                 ):
                     emit(kind, subject, detail)
             except (OSError, ValueError, OverflowError):

@@ -10,6 +10,7 @@
         "LANDED",
         "CWD-GONE",
         "QUOTA-MENU",
+        "USAGE-LIMIT",
         "PERMISSION-REQUEST",
         "CODEX-CONFIG-DEPRECATED",
         "HOOK-APPROVAL-REQUIRED",
@@ -28,6 +29,7 @@
         "MERGEABLE-NOW",
         "NEW-REVIEW-REQUEST",
         "REVIEW-UNCLAIMED",
+        "REVIEW-RESULT-UNREAD",
         "REVIEW-QUEUE",
         "REVIEW-QUEUE-SLO-BREACH",
         "DELIVERY-DEFERRED"

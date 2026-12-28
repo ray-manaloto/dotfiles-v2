@@ -153,7 +153,8 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   `docker/apt-mirror/Dockerfile` and the pc runner's `gha-runner.Dockerfile`. `CI_PIN_LINES` in the same file lists the
   files and the line shapes. The diff decides, not the title or the branch. Any other line in these files (so the
   `docker` and `gha-runner` groups), any other file next to them, a new, removed or moved line, a `min_version` floor, a
-  new file mode and a major version still wait. A release named after its year, as mise's, has no major. The
+  new file mode and a major version still wait. So does a commit or digest that changes without a newer version (a
+  moved tag can bring other code), and so does an older version. A release named after its year, as mise's, has no major. The
   required checks build only `docker/ubuntu/Dockerfile` and run `ci.yml`: a bad pin in the other two Dockerfiles, or in
   a workflow that a pull request does not start (`mise-upgrade`, `apt-mirror`, `health`, `webclaw-browser-release`),
   shows only after the merge. `Verify actions.lock`, the job that checks each action commit against its repository, is

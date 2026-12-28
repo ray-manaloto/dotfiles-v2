@@ -1029,7 +1029,7 @@ def test_host_mise_parity_reads_tool_pins_from_folder_fragment(
     monkeypatch.setattr(doc_mod, "_current_mise_os", lambda: "macos")
     monkeypatch.setattr(doc_mod.platform, "machine", lambda: "aarch64")
     tool_state = {"uv": [{"active": True, "requested_version": "0.9.22"}]}
-    dotfiles_state = {"files": [], "edits": [], "orphaned": []}
+    dotfiles_state = {"files": [{"state": "tracked"}]}
     monkeypatch.setattr(
         doc_mod.subprocess,
         "check_output",
@@ -1040,14 +1040,18 @@ def test_host_mise_parity_reads_tool_pins_from_folder_fragment(
 
     assert not errors
     for dotfiles_state in (
+        [],
+        {"files": []},
+        {"files": [], "edits": [], "orphaned": []},
         {"files": [{}]},
-        {"orphaned_changed": [{"target": "x"}]},
+        {"edits": [{"state": "applied"}], "orphaned_changed": [{"target": "x"}]},
         {"edits": None},
     ):
         assert doc_mod.check_host_option_a(tmp_path, strict_host=True)[0], (
             dotfiles_state
         )
-    dotfiles_state = {"files": [{"state": "tracked"}]}
+    dotfiles_state = {"edits": [{"state": "applied"}]}
+    assert not doc_mod.check_host_option_a(tmp_path, strict_host=True)[0]
     tool_state = []
     assert (
         "expected an object"

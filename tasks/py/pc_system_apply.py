@@ -80,6 +80,8 @@ USER_SYSTEMD_UNITS = frozenset(
         "agents-secrets-timer",
         "drive-offload",
         "drive-offload-timer",
+        "fleet-watch",
+        "fleet-watch-timer",
         "harness-upgrade",
         "harness-upgrade-timer",
         "host-reclaim",

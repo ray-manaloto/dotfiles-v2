@@ -436,7 +436,7 @@ def test_conflicting_queue_claims(tmp_path):
 
 
 def test_queue_retries_rename(tmp_path, monkeypatch):
-    readings = iter([{"request.json": (1, 0)}, {}, {}, {}])
+    readings = iter([{"request.json": (1, 0, "")}, {}, {}, {}])
     monkeypatch.setattr(rules, "queue_entries", lambda _: next(readings))
     assert [event for event, _ in rules.queue_signals(tmp_path, 1, 2000)] == [
         "REVIEW-QUEUE"
@@ -479,24 +479,27 @@ def test_guest_queues(local, monkeypatch):
             if name == "proj-wrong-owner":
                 return 0, "other/wrong-owner", ""
             return 0, "ray-manaloto/" + name[5:], ""
-        assert argv[-7:-4] == ["exec", "--user", "dev"]
-        cid = argv[-4]
+        assert argv[-9:-6] == ["exec", "--user", "dev"]
+        cid = argv[-6]
         if cid == "a" * 64:
-            return 0, "task.json\t1\t201.0000000000\0", ""
+            return 0, "task.json\t1\t201000000000\t\0", ""
         if cid == "b" * 64:
             return 1, "", "untrusted diagnostic"
         if cid == "c" * 64:
-            return 0, "task.json\t1\t200.00\0other.claimed-t1.json\t2\t1.0\0", ""
+            return (
+                0,
+                "task.json\t1\t200000000000\t\0other.claimed-t1.json\t2\t1\t\0",
+                "",
+            )
         if cid == "d" * 64:
-            return 0, "task.json\t1\t1.0\0task.result.json\t2\t1.0\0", ""
+            return 0, "task.json\t1\t1\t\0task.result.json\t2\t1\t\0", ""
         if cid == "1" * 64:
             return 0, "task.json\t1\t1.0", ""
         assert cid == "e" * 64
         return 0, "", ""
 
     monkeypatch.setattr(queues.core, "default_runner", run)
-    monkeypatch.setattr(queues.core, "detect_local_host", lambda _: local)
-    queues.guest_queues(2000, lambda *args: events.append(args), errors.append)
+    queues.guest_queues(2000, lambda *args: events.append(args), errors.append, local)
     assert errors == [
         "Review queue unavailable for pc/proj-first",
         "Review queue unavailable for pc/proj-wrong-owner",
@@ -519,11 +522,13 @@ def test_guest_queues(local, monkeypatch):
 )
 def test_bad_guest_inventory(inventory, monkeypatch):
     errors = []
-    monkeypatch.setattr(
-        queues.core, "detect_local_host", lambda _: queues.core.FleetHost.PC
-    )
     monkeypatch.setattr(queues.core, "default_runner", lambda *_: (0, inventory, ""))
-    queues.guest_queues(0, lambda *_: pytest.fail("unverified guest"), errors.append)
+    queues.guest_queues(
+        0,
+        lambda *_: pytest.fail("unverified guest"),
+        errors.append,
+        queues.core.FleetHost.PC,
+    )
     assert len(errors) == 1
 
 
@@ -558,7 +563,7 @@ def test_all_harnesses_and_recent_history(monkeypatch, tmp_path):
 
     monkeypatch.setattr(watch, "hc_read", read)
     monkeypatch.setattr(
-        watch, "guest_queues", lambda now, emit, error: error("guest probe failed")
+        watch, "guest_queues", lambda now, emit, error, *_: error("guest probe failed")
     )
     snap = watch.collect({}, sources)
     assert [t.agent for t in snap.tabs] == agents

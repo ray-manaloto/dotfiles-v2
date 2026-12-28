@@ -820,6 +820,17 @@ def test_a_dead_queued_unit_is_dropped_instead_of_wedging_every_apply(
         ("", "", [("agents-secrets-timer", False), ("other", True)], 11),
         ("", "", [("host-reclaim", False), ("host-reclaim-timer", False)], 10),
         ("", "", [("drive-offload", False), ("drive-offload-timer", False)], 10),
+        ("", "", [("fleet-watch", False), ("fleet-watch-timer", False)], 10),
+        (
+            "",
+            "",
+            [
+                ("fleet-watch", True),
+                ("fleet-watch-timer", True),
+                ("agents-secrets", False),
+            ],
+            10,
+        ),
         ("", "", [("other", False)], 11),
     ],
 )

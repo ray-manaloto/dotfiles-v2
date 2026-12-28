@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import re
+import select
+import signal
 import subprocess
 from pathlib import Path
+
+import pytest
 
 DOCTOR = Path(__file__).resolve().parents[1] / "tasks/env/doctor"
 
@@ -117,6 +122,47 @@ def test_target_timeout_preserves_other_rows_and_mac_host_skip_policy(tmp_path):
     assert "[vm] (rc=124)" in out and "target timeout" in out
     assert "target timeout" in run("vm")
     assert "FAIL  mac-host" in run("mac-host")
+
+
+@pytest.mark.parametrize("cancel", [True, False], ids=["cancel", "deadline"])
+def test_doctor_stops_the_transport_and_its_child(tmp_path, cancel):
+    # The open pipe outlives the parent if either the transport or its child survives.
+    for tool, body in {
+        "git": "echo abc",
+        "bash": "exit 0",
+        "ssh": 'sleep 5 &\nprintf x >&"$ready"\nwait',
+        "timeout": (
+            'if [[ $1 == -k ]]; then shift 3; set -- -k 1 "$limit" "$@"; fi\n'
+            'exec /usr/bin/timeout "$@"'
+        ),
+    }.items():
+        stub = tmp_path / tool
+        stub.write_text("#!/bin/bash\n" + body + "\n")
+        stub.chmod(0o755)
+
+    reader, writer = os.pipe()
+    with (
+        os.fdopen(reader, "rb") as done,
+        subprocess.Popen(
+            ["/bin/bash", str(DOCTOR)],
+            env={
+                "PATH": f"{tmp_path}:/usr/bin:/bin",
+                "HOME": str(tmp_path),
+                "usage_target": "pc-host",
+                "usage_host": "fixture.invalid",
+                "ready": str(writer),
+                "limit": "10" if cancel else "1",
+            },
+            start_new_session=True,
+            pass_fds=(writer,),
+        ) as doctor,
+    ):
+        os.close(writer)
+        assert select.select([done], [], [], 5)[0] and done.read(1) == b"x"
+        if cancel:
+            os.killpg(doctor.pid, signal.SIGTERM)
+        assert doctor.wait(timeout=3) != 0
+        assert select.select([done], [], [], 1)[0] and done.read(1) == b""
 
 
 def test_guest_drift_does_not_count_failed_status_as_clean(tmp_path):

@@ -198,7 +198,7 @@ check_pc_host() { check_container pc-host; }
     script = (
         DOCTOR[: DOCTOR.index("check_container()")]
         + probes
-        + DOCTOR[DOCTOR.index("run_doctor_target()") :]
+        + DOCTOR[DOCTOR.index("start_doctor_target()") :]
     )
     # Re-enter the same file for each worker. Keep git and host harnesses offline.
     task = tmp_path / "doctor"
