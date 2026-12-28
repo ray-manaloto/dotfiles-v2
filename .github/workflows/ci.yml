@@ -17,7 +17,7 @@ on:
         required: false
         type: string
       cache_export:
-        description: Export the image layer cache to GHCR and leak-scan it (dispatch of main only)
+        description: Export and leak-scan a separate GHCR cache for this attempt (main only)
         required: false
         default: false
         type: boolean
@@ -575,8 +575,8 @@ jobs:
           push: false
           tags: dotfiles-v2:ci
           cache-from: type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}
-          # ignore-error: a failed export must not fail a built image (BuildKit honours it on cache-to only).
-          cache-to: ${{ env.IMAGE_CACHE_EXPORT == 'true' && format('type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:{0},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', matrix.scope) || '' }}
+          # Pushes refresh the shared cache best-effort. A scan requires this attempt's own successful export.
+          cache-to: ${{ env.IMAGE_CACHE_EXPORT == 'true' && (github.event_name == 'workflow_dispatch' && format('type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:{0}-{1}-{2},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=false', matrix.scope, github.run_id, github.run_attempt) || format('type=registry,ref=ghcr.io/ray-manaloto/dotfiles-v2-buildcache:{0},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', matrix.scope)) || '' }}
 
       - name: Stop sampling
         cancel: sampler
@@ -846,7 +846,7 @@ jobs:
           GHCR_TOKEN: ${{ github.token }}
           GHCR_USER: ${{ github.actor }}
           IMAGE_CACHE_PRIVATE_PATTERNS: ${{ secrets.IMAGE_CACHE_PRIVATE_PATTERNS }}
-          CACHE_REF: ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}
+          CACHE_REF: ghcr.io/ray-manaloto/dotfiles-v2-buildcache:${{ matrix.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           python3 -I -B tasks/py/ci_cache_leak_scan.py \
             --ref "${CACHE_REF}" \

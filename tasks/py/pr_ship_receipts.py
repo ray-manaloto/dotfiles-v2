@@ -709,8 +709,10 @@ def draft_receipt_error(
     receipts = load_receipts(common)
     head = stage_source(root, receipts, head, base)
     entry = receipts.get(head, {})
-    report = entry.get("review_report") or {}
-    path = root / (report.get("path") or "")
+    report = entry.get("review_report")
+    if not isinstance(report, dict) or not isinstance(report.get("path"), str):
+        return f"record Stage 1 for {head} before promotion or merge"
+    path = root / report["path"]
     queue = Path.home() / "dev/tmp/agy-review-queue"
     records = {}
     for result in queue.glob(f"*-{head[:8]}.result.json"):
@@ -783,7 +785,7 @@ def draft_receipt_error(
 def _ready_warnings(
     prs: list, branches: dict[str, str], common: Path, receipts: dict
 ) -> list[str]:
-    """Check local READY branches. Only a missing exact entry needs the merge proof."""
+    """Verify READY evidence as at merge, without binding or changing any receipt."""
     warnings = []
     if len(prs) >= 500:
         warnings.append("500 or more open PRs, only the first 500 were checked")
@@ -791,24 +793,22 @@ def _ready_warnings(
         branch, head = pr["headRefName"], pr["headRefOid"]
         if pr["isDraft"] or pr["isCrossRepository"] or branch not in branches:
             continue
-        entry = receipts.get(head, {})
-        if (
-            isinstance(entry, dict)
-            and entry.get("commit_sha") == head
-            and isinstance(entry.get("review_report"), dict)
-        ):
-            continue
         path = branches[branch]
-        if path and pr.get("baseRefName") == "main" and head not in receipts:
+        if path and Path(path).is_dir():
             root = Path(path)
+            base = (
+                MAIN
+                if pr.get("baseRefName") == "main" and head not in receipts
+                else None
+            )
             if (
                 _git(root, "rev-parse", "HEAD") == (0, head)
-                and not draft_receipt_error(root, common, head, merge=True)
+                and not draft_receipt_error(root, common, head, merge=True, base=base)
                 and _git(root, "rev-parse", "HEAD") == (0, head)
             ):
                 continue
         warnings.append(
-            f"#{pr['number']} {branch} is READY at {head[:12]} with no Stage 1 receipt for that head"
+            f"#{pr['number']} {branch} is READY at {head[:12]} with no Stage 1 receipt for that head (missing or invalid evidence)"
         )
     return warnings
 
