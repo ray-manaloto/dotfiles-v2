@@ -4351,7 +4351,7 @@ esac
         encoding="utf-8",
     )
     fake.chmod(0o755)
-    state = tmp_path / "state" / "agy-learn"
+    state = tmp_path / "xdg-state" / "agy-learn"
     state.mkdir(parents=True)
     (state / "reviews.jsonl").write_text(
         '{"plan_id":"demo","review_id":"rev-demo","outcome":"no_new_proposals","timestamp_unix_ns":1}\n'
