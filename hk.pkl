@@ -878,7 +878,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List("unix/home/.config/mise/assets/opencode/common.json", "hk.pkl")
     check =
       #"""
-      jq -rs '
+      jq -rs --rawfile raw unix/home/.config/mise/assets/opencode/common.json '
         def lacks($keys): . as $o | all($keys[]; in($o) | not);
         def caps($in; $reasoning): .capabilities | .input == $in and .output == ["text"] and .reasoning == $reasoning;
         def native($env; $url): .package == "@opencode/ai/providers/openai-compatible/responses" and .env == [$env]
@@ -889,7 +889,9 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         | {
             "websearch is only the failover mode": ($c.websearch == {provider: "random"}),
             "no value of a search key in the file": ([env.EXA_API_KEY, env.FIRECRAWL_API_KEY, env.PARALLEL_API_KEY, env.TAVILY_API_KEY, env.TINYFISH_API_KEY]
-              | map(select(. // "" | . != "")) | all(.[]; . as $key | $c | tojson | contains($key) | not)),
+              | map(select(. // "" | . != "")) | all(.[]; . as $key | $raw | contains($key) | not)),
+            "key fields hold only an env reference": ([$c | paths(strings) as $p | select(any($p[] | strings; test("key|token|secret|password"; "i")))
+              | getpath($p) | select(test("^\\{env:[A-Z0-9_]+\\}$") | not)] == []),
             "meta is native v2": ($meta | native("MUSE_API_KEY"; "https://api.meta.ai/v1")),
             "meta models": ($meta.models | keys == ["muse-spark-1.3", "muse-wonder-1.0"] and all(.[];
               caps(["text", "image", "pdf", "video"]; {supported: true, effort: ["high"]}) and .settings.reasoningEffort == "high"
@@ -1016,6 +1018,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^memory_bytes\(\) \{(?:(?!^once\(\)).)*systemctl show --property=MemoryMax --value ghajobs\.slice' 'the budget check reads the limit of the slice'
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^volume_helper_limits\(\) \{(?=(?:(?!^\}).)*--memory 512m --memory-swap 512m)(?:(?!^\}).)*--pids-limit 64' 'volume helpers have limits'
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^ensure_volumes\(\) \{(?:(?:(?!^wipe\(\)).)*--cgroup-parent ghajobs\.slice "\$\{helper_limits\[@\]\}"){2}' 'both volume helpers use the limits and the slice'
+      c never unix/home/.config/mise/assets/pc/gha-slot '(?s)^ensure_volumes\(\) \{(?:(?!^wipe\(\)).)*docker run (?!(?:[^\n]*\\\n)*[^\n]*--cgroup-parent ghajobs\.slice "\$\{helper_limits\[@\]\}")' 'every volume helper uses the limits and the slice'
       c never unix/home/.config/mise/assets/pc/gha-slot '(?s)\A(?:(?!^set -euo pipefail).)*gha-slot compiler-once' 'the help names the qualification task instead'
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)\A(?=.*warms legacy slots; toolchains must be warmed and qualified separately).*mise run pc:qualify-once toolchains' 'the help gives the qualification order'
       c must unix/home/.config/mise/tasks/bootstrap/reviewer-plugins '^[^#\n]*exec python3 -I -B' 'a failure reaches the caller'
