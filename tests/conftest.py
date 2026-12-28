@@ -89,7 +89,13 @@ def _real_tool_dirs(
     return dirs
 
 
-_REAL_TOOL_DIRS = _real_tool_dirs()
+# Asking costs about 3 s of processor time, so an xdist worker takes the controller's answer (pytest_configure).
+_TOOL_DIRS_ENV = "DOTFILES_TEST_TOOL_DIRS"
+_REAL_TOOL_DIRS = (
+    [d for d in os.environ[_TOOL_DIRS_ENV].split(os.pathsep) if d]
+    if "PYTEST_XDIST_WORKER" in os.environ and _TOOL_DIRS_ENV in os.environ
+    else _real_tool_dirs()
+)
 
 
 def _install_agent_free_ps(bin_dir: Path) -> None:
@@ -484,6 +490,7 @@ def pytest_configure(config: pytest.Config) -> None:
         hk_cache = tempfile.TemporaryDirectory(prefix="hk-cache-")
         config.add_cleanup(hk_cache.cleanup)
         os.environ["HK_CACHE_DIR"] = hk_cache.name
+        os.environ[_TOOL_DIRS_ENV] = os.pathsep.join(_REAL_TOOL_DIRS)
     config.addinivalue_line(
         "markers",
         "real_home: keep the real HOME (read-only use only; the test must not write under it)",
