@@ -358,6 +358,18 @@ def test_a_ci_file_in_which_only_pins_move_arms(path, old, new):
         (CI, ["  contents: read"], ["  contents: write"]),
         (IMAGE, [FROM], [FROM.replace("ghcr.io/jdx", "ghcr.io/other")]),
         (IMAGE, [FROM], ["FROM ghcr.io/jdx/mise:2026.12.20 AS mise"]),
+        # Other code under the same version, or an older version, is no update (D411).
+        (CI, [USES], [USES.replace("a" * 40, "b" * 40)]),
+        (CI, [USES], [USES_NEW.replace("5.7.1", "5.7.0.0")]),
+        (CI, [USES_NEW], [USES]),
+        (CI, ["  version: 2026.12.18"], ["  version: 2026.12.9"]),
+        (IMAGE, [FROM], [FROM.replace("a" * 64, "b" * 64)]),
+        (LOCK, [f"        - 'a/b@{'a' * 40}'"], [f"        - 'a/b@{'b' * 40}'"]),
+        (
+            LOCK,
+            [f"        commit: 'sha1-{'a' * 40}'"],
+            [f"        commit: 'sha1-{'b' * 40}'"],
+        ),
         ("hk.pkl", ["  version: 1.2.3"], ["  version: 1.2.4"]),
     ],
 )
