@@ -115,7 +115,7 @@ sys.exit(f"disk-watch-config: does not hold: {bad}" if bad else 0)
 hint = "Fix the monitrc or the monit agent in unix/home/.config/mise/config.macos.toml; the disk limits are in assets/fleet-registry.json."
 
 [doctor.checks.managed-mise-config]
-description = "The global and the container config pin the same clang-p2996, mise does not warn about new releases (a warning makes mise-doctor-clean red), every install relinks the codebase-memory-mcp that the hooks call, and every skill folder is installed"
+description = "The global and the container config pin the same clang-p2996, mise does not warn about new releases (a warning makes mise-doctor-clean red), every install relinks the codebase-memory-mcp that the hooks call and its own check runs on every target, and every skill folder is installed"
 timeout = "30s"
 run = '''
 python3 -I -B -c '
@@ -127,19 +127,22 @@ from mise_config_files import global_config
 tool = "packslip:github.com/ray-manaloto/toolchains/clang-p2996"
 container = tomllib.loads((conf / "config.container.toml").read_text())
 glob = global_config(conf)
-relink = glob["tools"]["github:DeusData/codebase-memory-mcp"]["postinstall"]
+relink = glob["tools"].get("github:DeusData/codebase-memory-mcp", {}).get("postinstall", {})
+link = ".local/share/codebase-memory-mcp/bin"
+probe = glob["doctor"]["checks"].get("codebase-memory-mcp-hook-bin", {})
 skills = glob["dotfile_groups"]["agents-skills"]["entries"]
 facts = {
     "clang-p2996 has one version": glob["tools"][tool]["version"] == container["tools"][tool]["version"],
     "settings.disable_update_warning": glob["settings"].get("disable_update_warning") is True,
-    "codebase-memory-mcp is relinked at every install": relink["when"] == "always" and "ln -sfn" in relink["run"] and ".local/share/codebase-memory-mcp/bin" in relink["run"],
+    "codebase-memory-mcp is relinked at every install": relink.get("when") == "always" and all(s in relink.get("run", "") for s in ("ln -sfn", link)),
+    "codebase-memory-mcp-hook-bin checks the link on every target": "os" not in probe and all(s in probe.get("run", "") for s in ("$HOME/" + link + "/codebase-memory-mcp", "-L", "-x")),
     "every skill folder has its entry": {"~/.agents/skills/" + p.parent.name: p.parent.name for p in Path("unix/home/.agents/skills").glob("*/SKILL.md")} == {k: v["source"] for k, v in skills.items()},
 }
 bad = [fact for fact, ok in facts.items() if not ok]
 sys.exit(f"managed-mise-config: does not hold: {bad}" if bad else 0)
 '
 '''
-hint = "Pin clang-p2996 to one version in config.toml and config.container.toml, keep settings.disable_update_warning = true and the postinstall of codebase-memory-mcp, and give each folder in unix/home/.agents/skills an entry in dotfile_groups.agents-skills (conf.d/dotfiles.toml)."
+hint = "Pin clang-p2996 to one version in config.toml and config.container.toml, keep settings.disable_update_warning = true, the postinstall of codebase-memory-mcp and its check codebase-memory-mcp-hook-bin (without os), and give each folder in unix/home/.agents/skills an entry in dotfile_groups.agents-skills (conf.d/dotfiles.toml)."
 
 [doctor.checks.py39-targets]
 description = "ruff formats exactly the files for Python 3.9 that the hk step py39-compat compiles with it, and each pattern still matches a file"

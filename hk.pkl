@@ -990,7 +990,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       c never tasks/py/pr_finish.py '^\s*exec /usr/bin/python3|DEFAULT_REPO' 'no system python and no built-in repository'
       c never tasks/pr/finish '^\s*exec /usr/bin/python3' 'no system python'
       c never tasks/pc/sync '--only (?!dotfiles,tools,task(?![a-z,-]))[a-z]' 'system parts belong to pc:apply-system'
-      c must tasks/pc/sync '^/usr/local/bin/mise bootstrap (?=(?:[^\n]*\\\n)*[^\n]*--only dotfiles,tools,task(?![a-z,-]))(?:[^\n]*\\\n)*[^\n]*--force-dotfiles' 'the bootstrap stays away from services and firewall'
+      c must tasks/pc/sync '^\s*/usr/local/bin/mise bootstrap (?=(?:[^\n]*\\\n)*[^\n]*--only dotfiles,tools,task(?![a-z,-]))(?:[^\n]*\\\n)*[^\n]*--force-dotfiles' 'the bootstrap stays away from services and firewall'
       c must tasks/vm/sync '^\s*/usr/local/bin/mise -E macos,vm bootstrap (?=(?:[^\n]*\\\n)*[^\n]*--only dotfiles,tools,task(?![a-z,-]))(?:[^\n]*\\\n)*[^\n]*--force-dotfiles' 'the bootstrap stays away from services and firewall'
       c must tasks/pc/sync '^ssh_opts=.*ConnectTimeout=10' 'an unreachable pc must not hang the sync'
       c never tasks/pc/up '--only' 'pc:up only installs mise and hands over to pc:sync'
