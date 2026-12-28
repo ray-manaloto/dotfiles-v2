@@ -38,6 +38,12 @@ def test_real_tool_dirs_prefers_pin_over_stale_real_binary_on_path(
     monkeypatch.setenv("PATH", f"{stale}:{fake_mise}:/usr/bin:/bin")
     conftest = _load_conftest()
     assert conftest._real_tool_dirs() == [str(pinned)]
+    # Only an xdist worker takes the controller's answer; any other pytest run asks mise itself.
+    monkeypatch.setenv("DOTFILES_TEST_TOOL_DIRS", f"{stale}{os.pathsep}")
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
+    assert [str(stale)] == _load_conftest()._REAL_TOOL_DIRS
+    monkeypatch.delenv("PYTEST_XDIST_WORKER")
+    assert [str(pinned)] == _load_conftest()._REAL_TOOL_DIRS
 
 
 def test_launcher_pins_are_scrubbed_from_every_test() -> None:
