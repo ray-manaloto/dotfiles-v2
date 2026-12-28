@@ -28,22 +28,33 @@ if [[ ${MISE_OFFLINE:-0} == 1 || ${MISE_OFFLINE:-} == true ]]; then
 fi
 if [[ -x ${hc} ]]; then
 	# Native update keeps the processes but disconnects attached viewers.
-	# hc ls hides finished terminals by default. Require a verified empty list.
+	# hc ls lists live terminals here (t8) and on connected machines (pc/t7).
 	tabs="$(timeout -k 2 10 "${hc}" ls --json </dev/null)" || {
 		rc=$?
 		echo "hc ls failed or timed out. Leaving hc unchanged." >&2; exit "${rc}"
 	}
 	live="$(python3 -I -B -c '
-import json, sys
+import json, re, sys
 tabs = json.load(sys.stdin)["terminals"]
 if not isinstance(tabs, list):
     sys.exit(1)
-print(len(tabs))
+# Herdr reserves terminal IDs for addresses, never machine names.
+terminal_id = re.compile(r"t[1-9][0-9bcdfghjkmnpqrstvwxyz]*")
+local = 0
+for tab in tabs:
+    machine, separator, address = tab["address"].rpartition("/")
+    if tab["state"] != "live" or not terminal_id.fullmatch(address):
+        sys.exit(1)
+    if not separator:
+        local += 1
+    elif not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,31}", machine) or terminal_id.fullmatch(machine):
+        sys.exit(1)
+print(local)
 ' <<<"${tabs}" 2>/dev/null)" || {
 		echo "Cannot read hc ls output. Leaving hc unchanged." >&2; exit 1
 	}
 	if [[ ${live} != 0 ]]; then
-		echo "SKIP  bootstrap:herdr-core: live terminals (${live}). Rerun during a planned window with no live tabs."
+		echo "SKIP  bootstrap:herdr-core: local live terminals (${live}). Rerun during a planned window with no local tabs."
 		exit 0
 	fi
 	timeout -k 10 180 "${hc}" update --version "${minimum}" </dev/null >/dev/null || {

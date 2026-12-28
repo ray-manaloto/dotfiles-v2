@@ -499,22 +499,38 @@ def installer(tmp_path, monkeypatch):
     return ["bash", HOME_SRC / ".config/mise/tasks/bootstrap/herdr-core"]
 
 
-def test_installer_defers_live_tabs_until_a_planned_update(installer, tmp_path):
+@pytest.mark.parametrize("remote", [[], [{"state": "live", "address": "pc/t7"}]])
+def test_installer_defers_only_local_live_tabs(installer, tmp_path, remote):
     tabs = tmp_path / "tabs"
-    tabs.write_text('{"terminals":[{"state":"live","name":"private-tab"}]}')
+    local = {"address": "t8", "state": "live", "name": "private-tab"}
+    tabs.write_text(json.dumps({"terminals": [local, *remote]}))
     result = subprocess.run(installer, capture_output=True, text=True, timeout=5)
     assert result.returncode == 0
-    assert "live" in result.stdout
+    assert "local live terminals (1)" in result.stdout
     assert "private-tab" not in result.stdout + result.stderr
     assert not (tmp_path / "new").exists()
     assert not (tmp_path / "herdr-resume-installed").exists()
-    tabs.write_text('{"terminals":[],"hidden_finished":1}')
+    tabs.write_text(json.dumps({"terminals": remote, "hidden_finished": 1}))
     subprocess.run(installer, check=True, timeout=5)
     assert (tmp_path / "new").exists()
     assert (tmp_path / "herdr-resume-installed").is_dir()
 
 
-@pytest.mark.parametrize("listing", ["", "invalid", "{}", '{"terminals":{}}'])
+@pytest.mark.parametrize(
+    "listing",
+    [
+        "",
+        "invalid",
+        "{}",
+        '{"terminals":{}}',
+        '{"terminals":[null]}',
+        '{"terminals":[{"state":"live"}]}',
+        '{"terminals":[{"state":"live","address":"pc/bad"}]}',
+        '{"terminals":[{"state":"live","address":"t8/t7"}]}',
+        '{"terminals":[{"state":"live","address":"pc/t7/t8"}]}',
+        '{"terminals":[{"state":"unknown","address":"pc/t7"}]}',
+    ],
+)
 def test_installer_rejects_an_unreadable_tab_list(installer, tmp_path, listing):
     (tmp_path / "tabs").write_text(listing)
     result = subprocess.run(installer, capture_output=True, text=True, timeout=5)
