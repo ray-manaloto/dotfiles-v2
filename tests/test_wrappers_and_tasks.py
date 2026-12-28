@@ -1673,6 +1673,7 @@ def test_maintenance_daily_scheduled_applies_all_leaves(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune --apply" in lines
+    assert "run host:harden-bins --scheduled" in lines
     assert "run agentsview:maintenance --scheduled" in lines
     assert [line for line in lines if "host:lock-reap" in line] == [
         "run host:lock-reap"
@@ -1704,7 +1705,9 @@ def test_maintenance_daily_scheduled_skips_after_a_recent_success(
     assert not log.exists()
 
 
-@pytest.mark.parametrize("failed_task", ["host:prune", "host:lock-reap"])
+@pytest.mark.parametrize(
+    "failed_task", ["host:prune", "host:lock-reap", "host:harden-bins"]
+)
 def test_maintenance_daily_records_a_failed_leaf_and_runs_the_rest(
     tmp_path: Path,
     failed_task: str,
@@ -1753,6 +1756,7 @@ def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
     assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune" in lines
+    assert "run host:harden-bins --scheduled --dry-run" in lines
     assert "run agentsview:maintenance" in lines
     assert [line for line in lines if "host:lock-reap" in line] == [
         "run host:lock-reap --check"
@@ -1761,10 +1765,10 @@ def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
     assert not any("--apply" in line for line in lines), lines
 
 
-def test_codex_remote_plugins_check_runs_host_then_containers_sequentially(
+def test_maintenance_runs_host_then_containers_sequentially(
     tmp_path: Path,
 ) -> None:
-    """Scheduled remote check runs on host first, then running dotfiles-v2/proj-* containers one by one."""
+    """Scheduled checks run on the host first, then each running development guest."""
     bin_stub = tmp_path / "bin"
     bin_stub.mkdir()
     home = tmp_path / "home"
@@ -1848,6 +1852,31 @@ def test_codex_remote_plugins_check_runs_host_then_containers_sequentially(
         "DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S=2400" in e and "--force-remote" in e
         for e in entries[1:]
     ), entries
+
+    # The daily full walk must reach the same running guests in the same order.
+    order_log.unlink()
+    installs = home / "installs"
+    installs.mkdir()
+    harden = ["bash", str(MISE_TASKS_DIR / "host/harden-bins")]
+    harden_env = {**base_env, "usage_dir": str(installs), "usage_scheduled": "true"}
+    preview = subprocess.run(
+        harden,
+        env={**harden_env, "usage_dry_run": "true"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "would run full binary hardening in container proj-alpha" in preview.stdout
+    assert len(order_log.read_text().splitlines()) == 1  # host preview only
+    order_log.unlink()
+    subprocess.run(harden, env=harden_env, check=True)
+    host, *guests = order_log.read_text().splitlines()
+    assert host.startswith("host:") and f"mise_binaries.py {installs} --full" in host
+    assert guests == [
+        "docker:exec -u dev -e MISE_AUTO_INSTALL=0 -e MISE_NOT_FOUND_AUTO_INSTALL=0 "
+        f"{name} mise -E container,linux -C /home/dev run --skip-tools host:harden-bins --full"
+        for name in ("dotfiles-v2", "proj-alpha", "proj-beta")
+    ]
 
     # F4: docker inspect daemon error mid-exec must fail closed, never SKIP.
     _make_stub(
