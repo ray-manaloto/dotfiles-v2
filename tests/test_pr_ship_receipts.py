@@ -949,7 +949,8 @@ def test_focused_gates_run_the_fitting_tests_and_never_the_full_receipt(
     passed = run("run")
     env["DOTFILES_GATE_NO_AUTO_SLOT"] = "1"
     assert passed.returncode == 0, passed.stderr
-    assert "1 modules fit the change, 5 always run here" in passed.stdout
+    fits = f"1 modules fit the change, {len(scope.GUEST)} always run here"
+    assert fits in passed.stdout
     assert f"focused pytest and repo doctor passed for {head}" in passed.stdout
     ran = count.read_text().split()
     assert {word for word in ran if word.startswith("tests/")} == {
