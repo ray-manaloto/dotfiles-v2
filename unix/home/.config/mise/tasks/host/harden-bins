@@ -46,7 +46,9 @@ fi
 source "${lib_dir}/maintenance-containers.sh"
 role="$(host_role host:harden-bins)"
 run_guest_check() {
-	run_local_docker "$2" exec -u dev "$1" mise -E container,linux -C /home/dev run host:harden-bins --full </dev/null
+	# An interrupted sync may leave tools missing. Only sync should install them.
+	run_local_docker "$2" exec -u dev -e MISE_AUTO_INSTALL=0 -e MISE_NOT_FOUND_AUTO_INSTALL=0 \
+		"$1" mise -E container,linux -C /home/dev run --skip-tools host:harden-bins --full </dev/null
 }
 failed=0
 if [[ -d ${installs_dir} ]]; then

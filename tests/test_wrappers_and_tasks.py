@@ -1859,7 +1859,8 @@ def test_maintenance_runs_host_then_containers_sequentially(
     host, *guests = order_log.read_text().splitlines()
     assert host.startswith("host:") and f"mise_binaries.py {installs} --full" in host
     assert guests == [
-        f"docker:exec -u dev {name} mise -E container,linux -C /home/dev run host:harden-bins --full"
+        "docker:exec -u dev -e MISE_AUTO_INSTALL=0 -e MISE_NOT_FOUND_AUTO_INSTALL=0 "
+        f"{name} mise -E container,linux -C /home/dev run --skip-tools host:harden-bins --full"
         for name in ("dotfiles-v2", "proj-alpha", "proj-beta")
     ]
 
