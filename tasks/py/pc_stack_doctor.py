@@ -40,6 +40,7 @@ KERNEL = {
     "kernel.printk": "0\t4\t1\t4",
     "kernel.core_pattern": "|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F %I",
     "fs.protected_regular": "1",
+    "net.bridge.bridge-nf-call-iptables": "1",
 }
 FENCE = {
     "iptables": (
@@ -67,6 +68,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/etc/docker/daemon.json",
     "file:/etc/systemd/system/acu-trial.service",
     "file:/etc/modules-load.d/nct6775.conf",
+    "file:/etc/modules-load.d/br_netfilter.conf",
     "file:/etc/snapper/configs/root",
     "file:/etc/systemd/system/h1-pump-full.service",
     "file:/etc/systemd/system/h1-radfan-curve.service",
@@ -279,10 +281,19 @@ def reviewer_plugins() -> str:
 
 
 def kernel_watch() -> str:
+    # sysctl exits 1 when a key does not exist and still prints the others; every missing key is reported below.
     values = dict(
-        line.split(" = ", 1) for line in run("sysctl", *KERNEL).stdout.splitlines()
+        line.split(" = ", 1)
+        for line in run("sysctl", *KERNEL, accepted=(0, 1)).stdout.splitlines()
     )
-    changed = [key for key, expected in KERNEL.items() if values.get(key) != expected]
+    changed = [
+        f"{key} is {values[key]}, expected {expected}"
+        if key in values
+        else f"{key} is missing"
+        + (" (br_netfilter is not loaded)" if key.startswith("net.bridge.") else "")
+        for key, expected in KERNEL.items()
+        if values.get(key) != expected
+    ]
     if changed:
         raise ValueError("kernel settings differ: " + ", ".join(changed))
     return f"{len(KERNEL)} kernel settings match"
