@@ -83,6 +83,9 @@
       "serverName": "plugin:apify:apify"
     },
     {
+      "serverName": "plugin:repowise:repowise"
+    },
+    {
       "serverName": "context7"
     },
     {

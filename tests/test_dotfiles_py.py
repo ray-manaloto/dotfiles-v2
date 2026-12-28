@@ -13,9 +13,6 @@ from pydantic import ValidationError
 
 from dotfiles_py import (
     NANOSECOND_TIMESTAMP_RE,
-    build_common_error,
-    build_common_return,
-    build_envelope_metadata,
     configure_logging,
     format_ns_timestamp,
     get_logger,
@@ -24,11 +21,23 @@ from dotfiles_py import (
 from dotfiles_py.generated.common.envelope_schema import (
     CommonErrorCode,
     CommonReturnCode,
+    EnvelopeMetadata,
+    ErrorEntry,
+    ReturnEntry,
 )
 from dotfiles_py.generated.herdr_roll_schema import (
     HarnessKind,
 )
-from herdr_roll.models import make_session_outcome
+
+
+def _envelope(error: CommonErrorCode, returned: CommonReturnCode) -> EnvelopeMetadata:
+    timestamp, epoch_ns = now_ns_pair()
+    return EnvelopeMetadata(
+        timestamp=timestamp,
+        timestamp_unix_ns=epoch_ns,
+        errors=[ErrorEntry(code=error, message="timed out", detail={"s": 5})],
+        returns=[ReturnEntry(code=returned)],
+    )
 
 
 def test_nanosecond_timestamp_zero_padded_nine_digits() -> None:
@@ -45,11 +54,7 @@ def test_nanosecond_timestamp_zero_padded_nine_digits() -> None:
 
 
 def test_generated_envelope_models_are_frozen_strict_and_forbid_extra() -> None:
-    err = build_common_error(
-        CommonErrorCode.ERR_TIMEOUT, message="timed out", detail={"s": 5}
-    )
-    ret = build_common_return(CommonReturnCode.RET_SKIPPED, message="skipped")
-    meta = build_envelope_metadata(errors=[err], returns=[ret])
+    meta = _envelope(CommonErrorCode.ERR_TIMEOUT, CommonReturnCode.RET_SKIPPED)
 
     assert NANOSECOND_TIMESTAMP_RE.fullmatch(meta.timestamp)
     assert meta.errors[0].code is CommonErrorCode.ERR_TIMEOUT
@@ -81,14 +86,8 @@ def test_dual_sink_structlog_emits_console_and_orjson_jsonl_with_foreign_chain()
             logger_name="dotfiles_py_test",
         )
         try:
-            outcome = make_session_outcome(
-                where="dotfiles-v2 / worker",
-                tab_id="tb1",
-                terminal="t1",
-                kind=HarnessKind.CODEX,
-                session_id="01a1f5ba-9341-7890-976e-75cc768f8dd5",
-                result="failed-verify-timeout",
-                notes=("verify deadline exceeded",),
+            outcome = _envelope(
+                CommonErrorCode.ERR_TIMEOUT, CommonReturnCode.RET_PARTIAL
             )
             log = get_logger("dotfiles_py_test")
             log.info("outcome_recorded", outcome=outcome, harness=HarnessKind.CODEX)
@@ -103,7 +102,7 @@ def test_dual_sink_structlog_emits_console_and_orjson_jsonl_with_foreign_chain()
         console_out = console_buf.getvalue()
         assert "outcome_recorded" in console_out
         assert "foreign_event" in console_out
-        assert "ERR_VERIFY_TIMEOUT" in console_out
+        assert "ERR_TIMEOUT" in console_out
 
         rows = [
             orjson.loads(line)
@@ -115,8 +114,8 @@ def test_dual_sink_structlog_emits_console_and_orjson_jsonl_with_foreign_chain()
         first, second = rows
         assert first["event"] == "outcome_recorded"
         assert first["harness"] == "codex"
-        assert first["outcome"]["errors"][0]["code"] == "ERR_VERIFY_TIMEOUT"
-        assert first["outcome"]["returns"][0]["code"] == "RET_FAILED"
+        assert first["outcome"]["errors"][0]["code"] == "ERR_TIMEOUT"
+        assert first["outcome"]["returns"][0]["code"] == "RET_PARTIAL"
         for row in rows:
             assert "_record" not in row
             assert "_from_structlog" not in row

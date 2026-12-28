@@ -28,10 +28,19 @@ def _stage_bind(mount: str, stages: set[str]) -> bool:
 def copy_sources(recipe: str) -> list[str] | None:
     """Return the repo-root COPY/ADD sources of ``recipe``, or None when they cannot be proven.
 
-    None (an unknown flag, an escape directive, a non-cache RUN mount, a COPY from an external
-    image or a wildcard/absolute/parent path) means "assume everything is an input": callers fail
-    open and build.
+    Unknown flags, ambiguous continuations, escape directives, ONBUILD, context mounts and
+    unproven sources all mean callers must assume everything is an input and build.
     """
+    # Joining past a comment or an escaped backslash can hide the next ONBUILD.
+    # A comment inside a continued RUN can also hide a context mount.
+    continued = False
+    for raw in recipe.splitlines():
+        if raw.endswith("\\\\"):
+            return None
+        if (continued or raw.endswith("\\")) and raw.lstrip().startswith("#"):
+            return None
+        continued = raw.endswith("\\")
+
     sources: list[str] = []
     stages: set[str] = set()
     for line in recipe.replace("\\\n", " ").splitlines():
@@ -43,6 +52,9 @@ def copy_sources(recipe: str) -> list[str] | None:
         fields = line.split(None, 1)
         op = fields[0].upper()
         rest = fields[1] if len(fields) == 2 else ""
+        if op == "ONBUILD":
+            # A build using this stage as its base can COPY from its own context (#466).
+            return None
         if op == "FROM":
             stages.update(re.findall(r"\s+AS\s+(\S+)$", rest, re.I))
         if op == "RUN" and any(

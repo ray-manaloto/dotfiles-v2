@@ -217,3 +217,32 @@ def global_config(config_dir: Path) -> dict[str, Any]:
 def project_config(root: Path) -> dict[str, Any]:
     """Read the project's doctor declarations from mise.toml and mise/conf.d fragments."""
     return merged_config(project_config_paths(root))
+
+
+def declaration_paths(root: Path) -> list[Path]:
+    """All managed project and global declarations, before overrides hide entries."""
+    return project_config_paths(root) + global_config_paths(
+        root / "unix/home/.config/mise", environments=True
+    )
+
+
+def check_doctor_names(root: Path) -> None:
+    seen: dict[str, Path] = {}
+    paths = declaration_paths(root)
+    for required in ("mise.toml", "unix/home/.config/mise/config.toml"):
+        if root / required not in paths:
+            raise ValueError(f"missing {required}")
+    for path in paths:
+        for name in merged_config([path]).get("doctor", {}).get("checks", {}):
+            if name in seen:
+                raise ValueError(
+                    f"duplicate doctor check {name}: {seen[name]} and {path}"
+                )
+            seen[name] = path
+
+
+if __name__ == "__main__":
+    try:
+        check_doctor_names(Path("."))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"doctor-check-names-unique: {exc}") from exc

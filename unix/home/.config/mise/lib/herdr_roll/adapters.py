@@ -6,6 +6,7 @@ import re
 import shlex
 import shutil
 import sqlite3
+import tomllib
 from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Protocol
@@ -13,6 +14,7 @@ from urllib.parse import quote
 
 import orjson
 
+from codex_trust.sessions import overrides_thread_model
 from herdr_roll.herdr import (
     is_bare_shell,
     open_file_paths,
@@ -32,9 +34,6 @@ CODEX_ROLLOUT_RE = re.compile(
 HERMES_BANNER_RE = re.compile(
     r"(?:Session|session_id)\s*[:=]\s*local-([0-9a-f]{8,})\b|\blocal-([0-9a-f]{8,})\b",
     re.IGNORECASE,
-)
-CODEX_FOOTER_MODEL_RE = re.compile(
-    r"(GPT-[0-9A-Za-z._-]+)\s+(xhigh|high|medium|low)\s+·"
 )
 
 IDLE_STATES = frozenset({"idle", "done"})
@@ -533,8 +532,38 @@ class CodexAdapter(BaseAdapter):
             resolved.add(root_id or match[2])
         return next(iter(resolved)) if len(resolved) == 1 else None
 
-    def codex_flags(self, raw_argv: Sequence[str], screen_text: str) -> list[str]:
-        """Extract clean, deduplicated Codex flags, stripping wrapper `shell_environment_policy.*` duplicates."""
+    @staticmethod
+    def _keep_profile(name: str, home: Path) -> bool:
+        """Keep non-model settings without overriding the saved thread on resume."""
+        try:
+            if not name or Path(name).name != name:
+                raise ValueError
+            profile = home / f"{name}.config.toml"
+            if not profile.is_file():
+                raise ValueError
+            settings = tomllib.loads(profile.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise AdapterSkipError(
+                "skipped-unsupported",
+                "Missing or invalid Codex profile. Check CODEX_HOME and run mise dot apply.",
+            ) from exc
+        # Replaying a model would undo /model. Dropping a mixed profile could
+        # also drop permissions such as a read-only sandbox.
+        choices = {"model", "model_reasoning_effort"}
+        if settings.keys().isdisjoint(choices):
+            return True
+        if settings.keys() - choices:
+            raise AdapterSkipError(
+                "skipped-unsupported",
+                "Codex profile combines model or effort with other settings. Resume manually.",
+            )
+        return False
+
+    def codex_flags(
+        self, raw_argv: Sequence[str], screen_text: str, *, home: Path
+    ) -> list[str]:
+        """Keep launch options, letting Codex restore the thread's model and effort."""
+        del screen_text
         unwrapped = unwrap_launchers(raw_argv)
         if not unwrapped:
             return []
@@ -543,8 +572,6 @@ class CodexAdapter(BaseAdapter):
             if Path(unwrapped[0]).name in {"codex", "codex-hc"}
             else unwrapped
         )
-        kept_model: str | None = None
-        kept_effort: str | None = None
         other: list[str] = []
 
         i = 0
@@ -576,13 +603,9 @@ class CodexAdapter(BaseAdapter):
                     "shell_environment_policy."
                 ):
                     continue
-                if flag in {"-m", "--model"}:
-                    kept_model = val
+                if overrides_thread_model(flag, val):
                     continue
-                if flag in {"-c", "--config"} and val.startswith(
-                    "model_reasoning_effort="
-                ):
-                    kept_effort = val.split("=", 1)[1].strip().strip('"').strip("'")
+                if flag in {"-p", "--profile"} and not self._keep_profile(val, home):
                     continue
                 other.extend([flag, val])
                 continue
@@ -598,18 +621,6 @@ class CodexAdapter(BaseAdapter):
                 "skipped-unknown-flag", f"{token} in {shlex.join(unwrapped)}"
             )
 
-        # Prefer effective model/effort from the bottom-most visible Codex footer line.
-        footer_matches = list(
-            CODEX_FOOTER_MODEL_RE.finditer("\n".join(screen_text.splitlines()[-10:]))
-        )
-        if footer_matches:
-            kept_model = footer_matches[-1][1].lower()
-            kept_effort = footer_matches[-1][2].lower()
-
-        if kept_model:
-            other.extend(["--model", kept_model])
-        if kept_effort:
-            other.extend(["-c", f'model_reasoning_effort="{kept_effort}"'])
         return other
 
     def resume_argv(
@@ -622,11 +633,18 @@ class CodexAdapter(BaseAdapter):
         screen_text: str,
     ) -> list[str]:
         del is_coordinator
-        flags = self.codex_flags(term.fg_argv or term.term_argv, screen_text)
+        # A saved graph can outlive the foreground process and its PID.
+        home = Path(term.codex_home or "")
+        if not home.is_absolute():
+            raise AdapterSkipError(
+                "skipped-unsupported",
+                "Cannot verify the session's CODEX_HOME. Resume manually.",
+            )
+        flags = self.codex_flags(term.fg_argv or term.term_argv, screen_text, home=home)
         cmd = ["codex", "--no-daemon", "resume", session_id, *flags]
         if prompt:
             cmd.append(prompt)
-        return cmd
+        return ["/usr/bin/env", f"CODEX_HOME={home}", *cmd]
 
     def verify_resumed(
         self,

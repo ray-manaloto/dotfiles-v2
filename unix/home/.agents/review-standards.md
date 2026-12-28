@@ -59,3 +59,10 @@ pattern or type), list every caller and every input class that reaches the relax
 files, each harness or file format, each config source. Name, for each one, whether accepting it is
 intended, and flag any class nobody chose. (#202: an empty-config allowance first admitted empty managed
 files, then empty live JSON for other harnesses, before it was narrowed to live agy JSON and live TOML.)
+
+## New scripts and unusual uses of mise answer for themselves
+
+For each script, wrapper, shim or hook that the diff adds or grows, ask whether it can go away, whether a doctor check, an hk
+step, an hk builtin or an existing tool can do it, and whether a library function exists already. For mise and the other jdx
+tools, compare with the documentation: another way needs the link and the reason. Compare the Stage 1 `reuse` answer with the
+diff, and name the replacement in the finding. (#1609, #1615)

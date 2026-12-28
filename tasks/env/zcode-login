@@ -19,6 +19,8 @@ if [[ ! ${host} =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]]; then
 	echo "env:zcode-login: --host takes an SSH host alias" >&2
 	exit 64
 fi
+# shellcheck source=tasks/lib/pc-docker.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/pc-docker.sh"
 
 name="dotfiles-v2"
 if [[ -n ${project} ]]; then
@@ -60,25 +62,30 @@ cleanup() {
 
 trap cleanup EXIT INT TERM
 
-is_target_available() {
+# Pin the selected daemon and guest through the login and its status check.
+resolve_target() {
 	local label="$1"
-	local running=""
 	case "${label}" in
 	pc)
-		running="$(DOCKER_HOST="ssh://${host}" docker container inspect --format '{{.State.Running}}' "${name}" 2>/dev/null || echo false)"
-		[[ ${running} == "true" ]]
+		target_docker=("${pc_docker[@]}")
+		if [[ ${name} == proj-* ]]; then
+			guest_id="$(project_login_id "${project}" zcode)"
+			return
+		fi
 		;;
 	mac)
-		running="$(env -u DOCKER_HOST docker --context desktop-linux container inspect --format '{{.State.Running}}' "${name}" 2>/dev/null || echo false)"
-		[[ ${running} == "true" ]]
+		target_docker=(env -u DOCKER_HOST docker --context desktop-linux)
 		;;
 	vm)
 		[[ "$(uname -s)" == "Darwin" ]] && command -v tart >/dev/null 2>&1 && tart exec "${vm_name}" true >/dev/null 2>&1
+		return
 		;;
 	*)
 		return 1
 		;;
 	esac
+	guest_id="$("${target_docker[@]}" container inspect --format '{{if .State.Running}}{{.Id}}{{end}}' "${name}")" &&
+		[[ ${guest_id} =~ ^[0-9a-f]{64}$ ]]
 }
 
 status_check_script='
@@ -109,11 +116,8 @@ PY
 is_logged_in() {
 	local label="$1"
 	case "${label}" in
-	pc)
-		env "DOCKER_HOST=ssh://${host}" docker exec -i "${name}" /bin/bash -lc "${status_check_script}" </dev/null >/dev/null 2>&1
-		;;
-	mac)
-		env -u DOCKER_HOST docker --context desktop-linux exec -i "${name}" /bin/bash -lc "${status_check_script}" </dev/null >/dev/null 2>&1
+	pc | mac)
+		"${target_docker[@]}" exec -i "${guest_id}" /bin/bash -lc "${status_check_script}" </dev/null >/dev/null 2>&1
 		;;
 	vm)
 		tart exec -i "${vm_name}" /bin/bash -lc "${status_check_script}" </dev/null >/dev/null 2>&1
@@ -126,7 +130,7 @@ is_logged_in() {
 
 check_status_target() {
 	local label="$1"
-	if ! is_target_available "${label}"; then
+	if ! resolve_target "${label}"; then
 		printf 'FAIL  %-6s  environment is not running or unreachable\n' "${label}"
 		fail_count=$((fail_count + 1))
 		return 0
@@ -143,7 +147,7 @@ login_target() {
 	local label="$1"
 	local fifo="" line="" auth_url="" opened=0 rc=0
 
-	if ! is_target_available "${label}"; then
+	if ! resolve_target "${label}"; then
 		printf 'FAIL  %-6s  environment is not running or unreachable\n' "${label}"
 		fail_count=$((fail_count + 1))
 		return 0
@@ -161,11 +165,8 @@ login_target() {
 	mkfifo "${fifo}"
 
 	case "${label}" in
-	pc)
-		env "DOCKER_HOST=ssh://${host}" docker exec "${name}" /bin/bash -lc 'zcode login --oauth --no-browser </dev/null' </dev/null >"${fifo}" 2>&1 &
-		;;
-	mac)
-		env -u DOCKER_HOST docker --context desktop-linux exec "${name}" /bin/bash -lc 'zcode login --oauth --no-browser </dev/null' </dev/null >"${fifo}" 2>&1 &
+	pc | mac)
+		"${target_docker[@]}" exec "${guest_id}" /bin/bash -lc 'zcode login --oauth --no-browser </dev/null' </dev/null >"${fifo}" 2>&1 &
 		;;
 	vm)
 		tart exec "${vm_name}" /bin/bash -lc 'zcode login --oauth --no-browser </dev/null' </dev/null >"${fifo}" 2>&1 &

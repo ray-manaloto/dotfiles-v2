@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 #MISE description="Open an interactive shell (or run a command) inside dotfiles-v2-macos Tart VM"
 #USAGE flag "-p --project <project>" default="dotfiles-v2" help="Project workspace: dotfiles-v2, kb-v2, or cpp-core"
+#USAGE flag "--name <name>" default="dotfiles-v2-macos" help="Local Tart VM name"
 #USAGE flag "-t --tty" help="Allocate a pseudo-TTY when running a command (requires stdin and stdout TTYs)"
 #USAGE arg "[cmd]" help="Optional command to execute inside the VM"
 set -euo pipefail
 
-VM_NAME="dotfiles-v2-macos"
+VM_NAME="${usage_name:-dotfiles-v2-macos}"
+if [[ ! ${VM_NAME} =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+	echo "tasks/vm/shell: invalid VM name '${VM_NAME}'" >&2
+	exit 1
+fi
 project="${usage_project:-dotfiles-v2}"
 tty_mode="${usage_tty:-false}"
 cmd="${usage_cmd:-}"
