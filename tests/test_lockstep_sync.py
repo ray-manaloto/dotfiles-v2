@@ -369,6 +369,8 @@ def test_fans_out_concurrently_and_writes_a_valid_receipt(lk: Env) -> None:
         ("README.md", False),
         ("payload", True),
         ("docker/ubuntu/Dockerfile", True),
+        ("docker/ubuntu/guest-ports.json", True),
+        ("docker/ubuntu/guest-ports.jq", True),
         (".dockerignore", True),
         ("assets/local.json.lock", True),
     ],

@@ -98,10 +98,12 @@ def _dockerfile_sources():
 
 MISE = "unix/home/.config/mise"
 # Lock-step's own extras on top of the COPY sources (see lockstep_sync.image_inputs): the recipe, its
-# per-recipe ignore file, the shared ignore file and the up task whose flags shape the build.
+# ignore files and the up task with the port policy it reconciles on launch.
 LOCKSTEP_EXTRAS = {
     "docker/ubuntu/Dockerfile",
     "docker/ubuntu/Dockerfile.dockerignore",
+    "docker/ubuntu/guest-ports.json",
+    "docker/ubuntu/guest-ports.jq",
     ".dockerignore",
     "tasks/container/up",
 }
@@ -1107,14 +1109,8 @@ def test_image_cache_only_exports_from_the_export_job():
         sum(line.lstrip().startswith("cache-to:") for line in workflow.splitlines())
         == 1
     )
+    # The image-build-cache doctor check pins both branches of cache-to.
     export_condition = "env.IMAGE_CACHE_EXPORT == 'true'"
-    assert [line for line in inputs if line.startswith("cache-to:")] == [
-        "cache-to: ${{ "
-        + export_condition
-        + " && format('type=registry,ref="
-        + ref
-        + ":{0},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', matrix.scope) || '' }}"
-    ]
     history = steps.split("id: history-report", 1)[1].split("\n      - ", 1)[0]
     assert "CACHE_EXPORT_CONFIGURED: ${{ " + export_condition + " }}" in history
     assert '--cache-export-configured "${CACHE_EXPORT_CONFIGURED}"' in history

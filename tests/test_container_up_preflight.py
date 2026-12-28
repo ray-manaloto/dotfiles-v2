@@ -72,6 +72,12 @@ log_line "${DOCKER_HOST:-desktop}" "$*"
 if [ "${1:-}" = --context ] && [ "${2:-}" = desktop-linux ]; then shift 2; fi
 [ -z "${DOCKER_CONTEXT:-}" ] || exit 98
 if [ "${1:-}" = info ]; then echo fixture-daemon; exit 0; fi
+if [ "${1:-} ${2:-}" = "image inspect" ] && [ "$4" = '{{.Os}}/{{.Architecture}}' ]; then
+  platform=linux/arm64
+  [ -z "${DOCKER_HOST:-}" ] || platform=linux/amd64
+  echo "${IMAGE_PLATFORM-$platform}"
+  exit "${INSPECT_IMAGE_RC:-0}"
+fi
 case " $* " in
   *' buildx build '*)
   metadata= iidfile= image_id=
@@ -166,7 +172,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
           # The snapshot is complete only after its last read.
           if [ -n "${DOCKER_HOST:-}" ] && [ "${RACE_ROLE:-}" = standard ]; then : >"$STANDARD_SNAPSHOT_DONE"; fi
           exit 0 ;;
-        '{{range .Mounts}}{{if and .RW (eq .Type "volume") (eq .Destination "/home/dev/.codex")}}{{.Name}}{{end}}{{end}}') printf '%s\\n' "${CODEX_VOLUME:-dotfiles-v2-codex}"; exit 0 ;;
+        '{{range .Mounts}}{{if and .RW (eq .Type "volume") (eq .Destination "/home/dev/.codex")}}{{.Name}}{{end}}{{end}}') printf '%s\\n' "${CODEX_VOLUME-dotfiles-v2-codex}"; exit 0 ;;
         '{{json .HostConfig}}') printf '{}\\n'; exit 0 ;;
         '{{index .Config.Labels "io.dotfiles-v2.project"}}') [ -n "${PROJECT_LABEL+x}" ] || exit 1; printf '%s\\n' "$PROJECT_LABEL"; exit 0 ;;
       esac
@@ -227,6 +233,7 @@ if [ "${1:-}" = stop ]; then
   exit 0
 fi
 if [ "${1:-}" = run ] && [ "${2:-}" = --rm ]; then
+  [ -z "${DOCKER_DEFAULT_PLATFORM:-}" ] || exit 98
   [ "${PREFLIGHT_FAIL:-false}" = true ] && exit 42
   exit 0
 fi
@@ -425,6 +432,52 @@ def test_desktop_inspect_mounts_before_build(tmp_path, target, drift, build):
         assert not any("rm -f" in c for c in commands)
 
 
+@pytest.mark.parametrize("target", ["pc", "mac"])
+@pytest.mark.parametrize(
+    "case", ["unconfirmed", "missing", "same-image", "foreign", "readonly", "extra"]
+)
+def test_only_an_acknowledged_missing_codex_mount_can_migrate(
+    tmp_path: Path, target: str, case: str
+) -> None:
+    env, log = _harness(tmp_path)
+    mounts = json.loads(env["FIXTURE_MOUNTS"])
+    codex = next(m for m in mounts if m["Destination"] == "/home/dev/.codex")
+    if case == "foreign":
+        codex["Name"] = "foreign-codex"
+    elif case == "readonly":
+        codex["RW"] = False
+    else:
+        mounts.remove(codex)
+        env["CODEX_VOLUME"] = ""
+    if case == "extra":
+        mounts.append(mounts[0])
+    if case == "same-image":
+        env["OLD_IMAGE_ID"] = PC_STANDARD_IMAGE_ID if target == "pc" else MAC_IMAGE_ID
+    env.update(SIMULATE_EXISTING="true", FIXTURE_MOUNTS=json.dumps(mounts))
+    if case != "unconfirmed":
+        env["usage_codex_state_backed_up"] = "true"
+    migrate = case == "missing" and target == "pc"
+    if migrate:
+        from test_project_containers import _with_replacement_that_starts
+
+        _with_replacement_that_starts(env, hostname="dotfiles-v2-pc")
+    result = _run(target, env)
+    assert (result.returncode == 0) == migrate, result.stderr
+    if case in {"missing", "same-image"}:
+        commands = [command for _, command in _records(log)]
+        assert any(
+            "create " in c and "dotfiles-v2-codex:/home/dev/.codex" in c
+            for c in commands
+        )
+        # Other fake daemons refuse the replacement launch and must restore the old guest.
+        assert commands[-1].endswith(
+            "rm existing-container-id" if migrate else "start existing-container-id"
+        )
+    else:
+        assert not {"pause", "stop", "create", "rm"}.intersection(_verbs(log))
+        assert "unexpected persistent mounts" in result.stderr
+
+
 @pytest.mark.parametrize("moved", [False, True])
 def test_queued_mac_build_refuses_a_moved_checkout(tmp_path: Path, moved: bool) -> None:
     env, log = _harness(tmp_path)
@@ -496,6 +549,8 @@ def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
         assert "--metadata-file" in args
     assert "--builder default" in pc_build
     assert "--platform linux/amd64" in pc_build
+    assert pc_build.count("--platform") == 1
+    assert "--platform linux/arm64" in mac_build
     assert "--target pc-cuda" in pc_build
     pc_iid = pc_build.split("--iidfile ", 1)[1].split()[0]
     mac_iid = mac_build.split("--iidfile ", 1)[1].split()[0]
@@ -538,6 +593,35 @@ def test_target_all_preflights_both_daemons_with_private_policy_and_built_ids(
     assert "ssh://pc\tunset" in builder_records
     assert "desktop\tunset" in builder_records
     assert "--builder desktop-linux" in mac_build
+
+
+@pytest.mark.parametrize(
+    ("target", "platform", "image"),
+    [
+        ("pc", "linux/amd64", PC_STANDARD_IMAGE_ID),
+        ("mac", "linux/arm64", MAC_IMAGE_ID),
+    ],
+)
+@pytest.mark.parametrize("fault", ["", "wrong", "inspect"])
+def test_standard_build_checks_the_native_image_before_preflight(
+    tmp_path: Path, target: str, platform: str, image: str, fault: str
+) -> None:
+    env, log = _harness(tmp_path)
+    env.update(SIMULATE_EXISTING="true", DOCKER_DEFAULT_PLATFORM="linux/s390x")
+    if fault == "wrong":
+        env["IMAGE_PLATFORM"] = "linux/s390x"
+    if fault == "inspect":
+        env["INSPECT_IMAGE_RC"] = "1"
+    result = _run(target, env)
+    commands = [command for _, command in _records(log)]
+    build = next(c for c in commands if "buildx build" in c)
+    assert f"--platform {platform}" in build and build.count("--platform") == 1
+    assert any("image inspect" in c and c.endswith(image) for c in commands)
+    if fault:
+        assert result.returncode != 0
+        assert not {"run", "pause", "stop", "create", "rm"}.intersection(_verbs(log))
+    else:
+        assert "create" in _verbs(log), result.stderr
 
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
