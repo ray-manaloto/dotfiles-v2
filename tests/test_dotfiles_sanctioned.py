@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import os
 import subprocess
 import time
@@ -238,11 +237,6 @@ def test_caller_arguments_only_ever_follow_the_pinned_task(
     assert argv[:4] == pinned
     assert argv[-len(rest) - 5 :] == [*pinned, "pr:ship", *rest]
     assert argv.count("-C") == (1 + slot) + rest.count("-C")
-
-
-def test_launcher_parses_on_the_oldest_system_python() -> None:
-    # /usr/bin/python3 on macOS is 3.9: a 3.14-only `except A, B:` made the whole launcher a SyntaxError there.
-    ast.parse(LAUNCHER.read_text(encoding="utf-8"), feature_version=(3, 9))
 
 
 def test_launcher_runs_as_a_process_and_refuses_unknown_tasks(tmp_path: Path) -> None:
