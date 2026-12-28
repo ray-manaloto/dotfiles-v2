@@ -101,7 +101,8 @@ def copy_operands(rest: str) -> tuple[list[str], list[str]] | None:
         flag, rest = parts
         flags.append(flag)
     try:
-        args = json.loads(rest) if rest.startswith("[") else shlex.split(rest)
+        # The shell form can start with a character-class glob like [ab]*.
+        args = json.loads(rest) if re.match(r'\[\s*"', rest) else shlex.split(rest)
     except ValueError:
         return None
     if (
