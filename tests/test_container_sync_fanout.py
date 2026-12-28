@@ -178,6 +178,7 @@ class Rig:
             (
                 "tasks/lib/container-mise-rollback.sh",
                 "tasks/lib/project-workspace.sh",
+                "tasks/lib/shared-checkout.sh",
                 "tasks/lib/guest-state.sh",
                 "docker/ubuntu/guest-state.jq",
                 "docker/ubuntu/guest-state.json",
@@ -306,6 +307,33 @@ def rig(tmp_path: Path) -> Rig:
 
 def _combined(r: subprocess.CompletedProcess[str]) -> str:
     return r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("target", ["mac", "pc"])
+@pytest.mark.parametrize("case", ["current", "destination", "shadow", "shadow-pin"])
+def test_sync_private_refs(rig: Rig, target: str, case: str) -> None:
+    home = Path(rig.env["HOME"]) if target == "mac" else rig.dir / "pc-home"
+    repo = home / "dev/containers/dotfiles-v2"
+    (rig.dir / ("started-pc" if target == "mac" else "started-mac")).touch()
+
+    def resolve(ref: str) -> bytes:
+        return subprocess.check_output(["git", "-C", repo, "rev-parse", ref]).strip()
+
+    before = resolve("HEAD")
+    if case != "destination":
+        _git("checkout", "--detach", cwd=repo)
+    author = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    _git(*author, "commit", "--allow-empty", "-qm", "private", cwd=repo)
+    private = resolve("HEAD")
+    if case.startswith("shadow"):
+        _git("tag", "origin/main", cwd=repo)
+    if case != "current":
+        _git("checkout", "--detach", before.decode(), cwd=repo)
+    args = ["--sha", private.decode()] if case == "shadow-pin" else []
+    result = rig.run(*args, target=target)
+    assert (result.returncode == 0) == (case == "shadow"), _combined(result)
+    assert resolve("HEAD") == (private if case == "current" else before)
+    assert resolve("refs/heads/main") == (private if case == "destination" else before)
 
 
 @pytest.mark.parametrize("inspect_ok,expected_rc", [(True, 5), (False, 1)])

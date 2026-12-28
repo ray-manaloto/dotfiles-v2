@@ -21,6 +21,7 @@ from test_container_up_preflight import (
     REPO_ROOT,
     _function_source,
     _harness,
+    _pending,
     _records,
     _write_executable,
 )
@@ -409,8 +410,7 @@ def test_default_run_is_still_the_dotfiles_v2_container(tmp_path: Path) -> None:
         "agents:register 'dotfiles-v2' 'ray-manaloto/dotfiles-v2'"
         in ssh_log.read_text(encoding="utf-8")
     )
-    # No project lock (or its EXIT trap, which would clobber --target all's shared cleanup).
-    assert "project-locks" not in ssh_log.read_text(encoding="utf-8")
+    assert "project-locks/fixture-daemon/dotfiles-v2.flock" in ssh_log.read_text()
     state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
     assert not (state / "buildx-pc.metadata.json").exists()
 
@@ -1587,6 +1587,7 @@ def test_project_reuse_keeps_rollback_through_setup(
 ) -> None:
     functions = (
         "up_pc",
+        "check_candidate",
         "start_existing_container",
         "finish_project",
         "restart_stopped_guest",
@@ -1763,7 +1764,7 @@ printf '%s\\n' "$*" >>"$CALLS"
 
     # The wiring: the project trap restarts it, the ID is recorded before `docker stop`, and it is
     # cleared only once the old guest has been removed.
-    up = CONTAINER_UP.read_text(encoding="utf-8")
+    up = _function_source("up_pc")
     assert "trap finish_project EXIT" in up
     assert up.index('stopped_guest_id="${old_id}"') < up.index(
         'stop_paused_guest "${old_id}"'
@@ -1817,7 +1818,9 @@ def _live_project_guest(
 _CANDIDATE_ID = "0" * 63 + "1"
 
 
-def _with_replacement_that_starts(env: dict[str, str], fail: str = "") -> None:
+def _with_replacement_that_starts(
+    env: dict[str, str], fail: str = "", hostname: str = "proj-cpp-core-pc"
+) -> None:
     """Let a project recreate run to the end: `create` yields a candidate that reads back as correct.
 
     The shared stub fails the replacement on purpose (empty `create`), so a recreate rolls back.
@@ -1865,7 +1868,7 @@ def _with_replacement_that_starts(env: dict[str, str], fail: str = "") -> None:
     tailscale = json.dumps(
         {
             "BackendState": "Running",
-            "Self": {"HostName": "proj-cpp-core-pc", "Tags": ["tag:dev-env"]},
+            "Self": {"HostName": hostname, "Tags": ["tag:dev-env"]},
         }
     )
     _write_executable(
@@ -1982,9 +1985,13 @@ def test_project_recreate_whose_replacement_fails_is_not_success(
     env, log = _harness(tmp_path)
     guest = _live_project_guest(env, tmp_path)
     _with_replacement_that_starts(guest, step)
+    marker = _pending(env, "proj-cpp-core")
+    marker.parent.mkdir(parents=True)
+    marker.write_text('{"since_unix":1}')
     result = _run_up(guest, target="pc", project="ray-manaloto/cpp-core")
     assert result.returncode != 0
     assert f"replacement {step} failed" in result.stderr
+    assert marker.read_text() == '{"since_unix":1}'
     records = [args for _, args in _records(log)]
     # The old guest is restarted and never removed.
     assert records[-1] == "start existing-container-id", records

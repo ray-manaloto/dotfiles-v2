@@ -250,6 +250,8 @@ bootstrap_phase2() {
 slug_repo="ray-manaloto/dotfiles-v2"
 # shellcheck source=tasks/lib/project-workspace.sh
 source "${root}/tasks/lib/project-workspace.sh"
+# shellcheck source=tasks/lib/shared-checkout.sh
+source "${root}/tasks/lib/shared-checkout.sh"
 # shellcheck source=tasks/lib/guest-state.sh
 source "${root}/tasks/lib/guest-state.sh"
 ref="$(resolve_ref)"
@@ -265,12 +267,14 @@ fi
 checkout_workspace() {
 	local ref="$1" requested_sha="$2" policy_blob="$3" mode="${4:-apply}"
 	local dir="${HOME}/dev/containers/dotfiles-v2" revision target_blob
-	git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin "${ref}" || return 1
-	if [[ -n ${requested_sha} ]] && ! git -C "${dir}" merge-base --is-ancestor "${requested_sha}" "origin/${ref}"; then
+	local tip tracking="refs/remotes/origin/${ref}"
+	git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin "+refs/heads/${ref}:${tracking}" || return 1
+	tip="$(git -C "${dir}" show-ref --hash --verify "${tracking}")" || return 1
+	if [[ -n ${requested_sha} ]] && ! git -C "${dir}" merge-base --is-ancestor "${requested_sha}" "${tip}"; then
 		echo "container:sync: refusing, ${requested_sha} is not on origin/${ref}" >&2
 		return 3
 	fi
-	revision="$(git -C "${dir}" rev-parse --verify "${requested_sha:-origin/${ref}}^{commit}")" || return 1
+	revision="$(git -C "${dir}" rev-parse --verify "${requested_sha:-${tip}}^{commit}")" || return 1
 	if ! target_blob="$(git -C "${dir}" rev-parse --verify "${revision}:docker/ubuntu/host-equivalent.jq")" || [[ ${target_blob} != "${policy_blob}" ]]; then
 		echo "container:sync: selected revision ${revision} has a different or missing guest runtime policy; run sync from that revision" >&2
 		return 1
@@ -279,7 +283,7 @@ checkout_workspace() {
 		git -C "${dir}" show "${revision}:unix/home/.config/mise/config.toml" || return 1
 		return 0
 	fi
-	[[ ${mode} == resolve ]] || git -C "${dir}" -c core.hooksPath=/dev/null checkout -q -B "${ref}" "${revision}" || return 1
+	[[ ${mode} == resolve ]] || shared_checkout "${dir}" "${ref}" "${revision}" "${tip}" || return 1
 	printf '%s\n' "${revision}"
 }
 
@@ -295,7 +299,7 @@ workspace_op() {
 	if [[ ${target} == mac ]]; then
 		checkout_workspace "$@"
 	else
-		printf '%s\n' "$(declare -f checkout_workspace)" 'checkout_workspace "$@"' |
+		printf '%s\n' "$(declare -f shared_checkout checkout_workspace)" 'checkout_workspace "$@"' |
 			ssh -o BatchMode=yes "${host}" "bash -se -- '$1' '$2' '$3' '${4:-apply}'"
 	fi
 }
