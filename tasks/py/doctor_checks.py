@@ -2240,7 +2240,7 @@ _APT_MIRROR_WORKFLOW_SHA256 = (
     "ed02051a4704df9e9054d6219285d25c9ae1734f4c60baa80f2aaa4e4bd6669e"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
-    "36e2ec3a135910a63f4a16210a249c9392e2805210b22801af2f870f52b065da"
+    "5032770dc4f7b1af66c7ba48cc816212143327a396b61282dcf43fd458903222"
 )
 
 
@@ -3069,8 +3069,8 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
     The gha backend's 10 GB LRU quota evicted blobs main's index still named, so
     the cache lives in GHCR. Readers get ``packages: read`` and never export; the
     one export job holds ``packages: write`` and runs only on a main push or a
-    ``cache_export`` dispatch, with ``mode=max`` and ``ignore-error=true``
-    (BuildKit honours ignore-error on cache-to only).
+    ``cache_export`` dispatch. Pushes refresh the shared tag best-effort.
+    A dispatch must export and scan the same attempt-specific tag.
     """
     label = "image-build-cache"
     workflow = repo_root / ".github" / "workflows" / "ci.yml"
@@ -3102,31 +3102,19 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
             f"{label}: cache-from must read main's per-arch GHCR cache (`{want_from}`), "
             f"got `{step.get('cache-from')}`"
         )
-    cache_to = step.get("cache-to", "")
-    if not cache_to.startswith("${{ env.IMAGE_CACHE_EXPORT == 'true' && format(") or (
-        not cache_to.endswith("|| '' }}")
-    ):
-        errors.append(
-            f"{label}: cache-to must export only when IMAGE_CACHE_EXPORT is 'true', got `{cache_to}`"
-        )
-    match = re.search(r"format\('([^']*)'\s*,\s*matrix\.scope\s*\)", cache_to)
-    opts = (
-        dict(part.split("=", 1) for part in match.group(1).split(",") if "=" in part)
-        if match
-        else {}
+    # Pin the whole choice. A permissive search for one format() can accept
+    # a correct push branch alongside a stale or best-effort dispatch branch.
+    dest = f"type=registry,ref={_IMAGE_CACHE_REPO}:"
+    options = "mode=max,image-manifest=true,oci-mediatypes=true"
+    want_to = (
+        "${{ env.IMAGE_CACHE_EXPORT == 'true' && (github.event_name == 'workflow_dispatch' && "
+        f"format('{dest}{{0}}-{{1}}-{{2}},{options},ignore-error=false', matrix.scope, github.run_id, github.run_attempt) || "
+        f"format('{dest}{{0}},{options},ignore-error=true', matrix.scope)) || '' }}}}"
     )
-    for key, want in (
-        ("type", "registry"),
-        ("ref", f"{_IMAGE_CACHE_REPO}:{{0}}"),
-        ("mode", "max"),
-        ("image-manifest", "true"),
-        ("oci-mediatypes", "true"),
-        ("ignore-error", "true"),
-    ):
-        if opts.get(key) != want:
-            errors.append(
-                f"{label}: cache-to needs `{key}={want}`, got `{opts.get(key)}`"
-            )
+    if step.get("cache-to") != want_to:
+        errors.append(
+            f"{label}: cache-to must use a strict dispatch tag and a best-effort push tag: `{want_to}`"
+        )
     code = [line.split("#", 1)[0].strip() for line in lines]
     if any("type=gha" in line for line in code):
         errors.append(
@@ -3194,10 +3182,23 @@ def check_image_build_cache(repo_root: Path) -> list[str]:
         _IMAGE_SCAN_IF,
         "environment: image-cache-leak-scan",
         "packages: read",
-        "tasks/py/ci_cache_leak_scan.py",
     ):
         if needle not in scanner:
             errors.append(f"{label}: job `image-cache-leak-scan` must carry `{needle}`")
+    scans = [
+        s["body"]
+        for s in _workflow_job_steps(text, "image-cache-leak-scan")
+        if "tasks/py/ci_cache_leak_scan.py" in s["body"]
+    ]
+    scan = scans[0] if len(scans) == 1 else ""
+    tag = "${{ matrix.scope }}-${{ github.run_id }}-${{ github.run_attempt }}"
+    refs = re.findall(r"^ +CACHE_REF: (.+)$", scan, re.M)
+    if refs != [f"{_IMAGE_CACHE_REPO}:{tag}"] or re.findall(
+        r"--ref(?:=|\s+)(\S+)", scan
+    ) != ['"${CACHE_REF}"']:
+        errors.append(
+            f"{label}: ci_cache_leak_scan.py must scan this dispatch attempt's CACHE_REF"
+        )
     _, _, anchored_steps = reader.partition("steps: &image-build-steps")
     if "docker/login-action@" not in anchored_steps:
         errors.append(f"{label}: the anchored image build steps must log in to GHCR")
