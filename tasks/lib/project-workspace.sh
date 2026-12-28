@@ -48,7 +48,7 @@ project_helper_image() {
 	shift
 	for candidate in "${preferred}" "dotfiles-v2:proj-${name#proj-}" "dotfiles-v2:dev"; do
 		[[ -n ${candidate} ]] || continue
-		if "$@" image inspect --format '{{.Id}}' "${candidate}" >/dev/null; then
+		if "$@" image inspect --format '{{.Id}}' "${candidate}" >/dev/null 2> >(sed -E '/^Error( response from daemon)?: No such image: /d' >&2); then
 			[[ ${candidate} == "${preferred}" ]] ||
 				echo "container:sync: guest image ${preferred:-unknown} is gone from the daemon; using ${candidate} for the git helper" >&2
 			printf '%s' "${candidate}"

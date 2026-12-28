@@ -281,6 +281,7 @@ esac
     assert not permit.exists()
     assert (tmp_path / "calls").read_text().splitlines() == expected.split()
     if case == "revoked":
+        assert "unlink" in result.stderr and str(permit) in result.stderr
         assert not (tmp_path / "pid").exists()
     elif rc == 5:
         assert f"guest mise 2026.2.0 < {need}" in result.stderr
