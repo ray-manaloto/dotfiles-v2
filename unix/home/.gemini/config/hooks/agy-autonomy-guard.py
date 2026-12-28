@@ -1500,7 +1500,7 @@ class CommandCheck:
         shells: list[tuple[Any, ...]] = []  # an empty one stands for an open `case`
         checked: set[int] = set()
         listed = printed = ""
-        control = False
+        control = cut = False
         commands = list(self.lx._simple_commands(items))
         fed: list[Any] = []  # what `done < <(find x)` gives to the `read` of the loop
         for argv, targets, _ in commands:
@@ -1531,11 +1531,14 @@ class CommandCheck:
             if argv and argv[0].text in CLOSERS:
                 listed = listed or printed  # a group hands on what its commands print
             printed = listed or printed
-            control = control or bool(argv and argv[0].text in CONTROL)
+            control = control or bool(CONTROL & {*self._leading(argv)})
             if "case" in self._leading(argv):
                 shells.append(())
-            elif argv and argv[0].text == "esac" and shells and not shells[-1]:
-                shells.pop()
+            elif argv and argv[0].text == "esac":
+                if shells and not shells[-1]:
+                    shells.pop()
+                else:  # the `)` of a pattern cut `$(case ...)` short: its `cd`s counted here
+                    cut = True
             if fronts[n] not in ("&&", "|", "|&"):
                 self._may_be(self.pending)
                 self.pending = []
@@ -1543,6 +1546,8 @@ class CommandCheck:
             self._everywhere(argv, targets, sep in ("|", "|&"), command, depth, sure)
             if n in apart:
                 self._may_be(self.pending)
+            if cut:
+                self._may_be([(folder, "") for folder in self.visited])
             if between[n + 1 : n + 2] and between[n + 1].startswith("()"):
                 self.functions.add(argv[-1].text if argv else "")
             elif argv and argv[0].text == "function":
