@@ -2245,3 +2245,17 @@ def test_draining_recovery_backfills_missing_firmware_for_pre_pr_run_json(pc):
     pu.write_json(str(pc.dir / "run.json"), {"phase": "draining", "report": legacy})
     assert pu.cmd_resume(None) == pu.EXIT_FAILED
     RunReport.model_validate(pc.last())
+
+
+def test_corrupt_attempts_fails_closed_after_non_firmware_reboot(pc):
+    """R2-F1: corrupt firmware-attempts.json fails closed in cmd_resume even after a kernel/marker reboot."""
+    pc.reboot.update(required=True, marker=True)
+    assert pc.night() == 1
+    (pc.dir / "firmware-attempts.json").write_text("{corrupt")
+    pc.reboot.update(required=False, marker=False)
+    pc.boot = "boot-2"
+    assert pu.cmd_resume(None) == pu.EXIT_FAILED
+    report = pc.last()
+    assert report["outcome"] == "failed"
+    assert [e["code"] for e in report["errors"]] == ["firmware-attempts-unreadable"]
+    assert pu.pause_note(report) == ""

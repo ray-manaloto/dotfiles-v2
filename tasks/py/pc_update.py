@@ -1799,7 +1799,10 @@ def verify_firmware_history(
     attempts = load_firmware_attempts()
     if include_prior_staged:
         if attempts is None:
-            if "firmware update" in report.get("reboot", {}).get("reason", ""):
+            if not any(
+                e.get("code") == "firmware-attempts-unreadable"
+                for e in report.get("errors", [])
+            ):
                 fail(
                     report,
                     "firmware-attempts-unreadable",
