@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import importlib.util
 import io
 import json
@@ -11,6 +12,7 @@ import re
 import signal
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
@@ -31,6 +33,31 @@ def _load():
 
 
 pu = _load()
+
+
+@pytest.mark.parametrize(
+    ("status", "covered", "missed", "clock", "timed_out", "expected"),
+    [
+        ("idle", True, (), "02:00", False, "ready"),
+        ("done", True, (), "02:00", False, "ready"),
+        ("blocked", True, (), "02:00", False, "blocked"),
+        ("error", True, (), "02:00", False, "error"),
+        (None, True, (), "02:00", False, "unreadable"),
+        ("idle", False, (), "02:00", False, "cannot come back"),
+        ("working", False, ("2026-12-31",), "05:30", True, "cannot come back"),
+        ("working", True, (), "02:00", False, "warn"),
+        ("working", True, (), "05:30", True, "working"),
+        ("working", True, ("2027-01-01",), "03:00", False, "working"),
+        ("working", True, ("2026-12-30",), "05:30", True, "working"),
+        ("working", True, ("2026-12-31",), "05:00", True, "working"),
+        ("working", True, ("2026-12-31",), "06:00", True, "working"),
+        ("working", True, ("2026-12-31", "2027-01-01"), "05:30", False, "warn"),
+        ("working", True, ("2026-12-31",), "05:30", True, "force"),
+    ],
+)
+def test_nightly_agent_decision(status, covered, missed, clock, timed_out, expected):
+    slot = datetime.datetime.fromisoformat(f"2027-01-01T{clock}")
+    assert pu.agent_action(status, covered, missed, slot, timed_out) == expected
 
 
 @pytest.mark.parametrize(
@@ -218,6 +245,12 @@ class _Host:
 
     def sh(self, argv, timeout=60, env=None, pass_fds=(), stdin_null=True):
         self.calls.append(list(argv))
+        if "/proc/net/unix" in argv[-1]:
+            return 0, ""
+        if argv[-2:] == ["ls", "--json"]:
+            return 0, '{"terminals":[]}'
+        if argv[:2] == ["docker", "top"]:
+            return 0, "PID ELAPSED COMMAND\n 12 60 init\n"
         if argv[:2] == ["docker", "ps"]:
             return 0, "alpha\nbeta\npc-x86-slot-20261206000000\n"
         if argv[:2] == ["docker", "stop"] and argv[-1] == self.stop_fails_on:
@@ -225,7 +258,7 @@ class _Host:
         if argv[:2] == ["docker", "inspect"]:
             return 0, "false"
         if argv[:3] == ["docker", "container", "inspect"]:
-            return 0, "[null,null,null]"  # no exec session
+            return 0, json.dumps([None, None, None, "a" * 64])  # no exec session
         return 0, ""
 
 
@@ -1106,7 +1139,7 @@ def test_a_dry_run_does_not_replace_the_last_deferral(pc, monkeypatch):
     monkeypatch.setattr(
         pu,
         "live_agent_containers",
-        lambda names: [{"container": "beta", "agents": ["claude"]}],
+        lambda names, tabs: [{"container": "beta", "agents": ["claude"]}],
     )
     monkeypatch.setattr(pu, "record_deferral", lambda *a: pytest.fail("recorded"))
     pu.cmd_run(_run_args(scheduled=True, dry_run=True))
@@ -1234,7 +1267,7 @@ class _Guests:
             if (name, "inspect") in self.broken:
                 return 1, "Cannot connect to the Docker daemon"
             ids = [f"{name}-{n}" for n in range(len(self.execs.get(name, [])))]
-            return 0, json.dumps([ids or None, self.health, None]) + "\n"
+            return 0, json.dumps([ids or None, self.health, None, name[0] * 64]) + "\n"
         if argv[0] == "curl":
             name, n = argv[-1].split("/")[-2].rsplit("-", 1)
             answer = self.execs[name][int(n)]
@@ -1245,7 +1278,7 @@ class _Guests:
                 return 1, "Couldn't find PID field in ps output"
             rows = ["tailscaled --tun=userspace-networking", *self.procs.get(name, [])]
             return 0, "PID ELAPSED COMMAND\n" + "".join(
-                f" 12 {60 * 60 * n} {r}\n" for n, r in enumerate(rows)
+                f" {12 + n} {60 * 60 * n} {r}\n" for n, r in enumerate(rows)
             )
         return self.inner(argv, timeout=timeout, **kw)
 
@@ -1295,6 +1328,346 @@ def test_what_makes_a_guest_busy(guests, execs, procs, broken, why):
 def test_a_failed_docker_ps_is_not_an_empty_list(monkeypatch):
     monkeypatch.setattr(pu, "sh", lambda argv, **kw: (1, "Cannot connect"))
     assert pu.guest_names() is None
+
+
+def _tab(status="idle", **changes):
+    identity = {"tool": "codex", "pid": 13, "turn": 2, "created_ms": 8000}
+    return {**identity, "status": status, "covered": True, "command": [], **changes}
+
+
+def test_absent_core_does_not_get_started_by_a_read(monkeypatch):
+    def no_listener(argv, **kwargs):
+        assert "/proc/net/unix" in argv[-1]
+        return 1, ""
+
+    monkeypatch.setattr(pu, "sh", no_listener)
+    assert pu.herdr_agents("a" * 64) == {}
+    busy, targets = pu.nightly_guests({}, {}, [])
+    assert not targets and "unreadable" in pu.busy_text(busy)
+
+
+@pytest.mark.parametrize("case", ["covered", "old", "stale", "attached", "no-status"])
+def test_only_private_live_resume_records_cover_local_tabs(pc, monkeypatch, case):
+    # Exercise the installed doctor's logic against a private registry and fake hc.
+    monkeypatch.setenv("XDG_STATE_HOME", str(pc.dir))
+    monkeypatch.delenv("HC_SESSION", raising=False)
+    root = pc.dir / "herdr-core/default"
+    root.mkdir(parents=True, mode=0o700)
+    cid = "b" * 64
+    viewer = case == "attached"
+    command = (
+        ["herdr-resume", "attach", cid, "t5", "claude"]
+        if viewer
+        else ["herdr-resume", "exec", "claude", "--resume", "private-session"]
+    )
+    row = {
+        "address": "t1",
+        "pid": 3,
+        "keep": True,
+        "resume": {"words": {"3": {"record": {"argv": command}}}},
+    }
+    if case == "old":
+        row.pop("resume")
+    (root / "terminals.json").write_text(json.dumps({"terminals": {"1": row}}))
+    monkeypatch.setattr(pu, "HC_BIN", str(pc.dir))
+    (pc.dir / "herdr-resume").symlink_to(
+        ROOT / "unix/home/.gemini/config/hooks/herdr-resume.py"
+    )
+
+    def hc(scope, *args, **kw):
+        name = "herdr-resume" if viewer else "claude-code"
+        tab = {"address": "t1", "state": "live", "agent": name}
+        if args == ("ls",):
+            return {"terminals": [{"address": "other/t3"}, tab]}
+        assert not scope and args == ("get", "t1")
+        return {
+            **tab,
+            "pid": 4 if case == "stale" else 3,
+            "created_ms": 7,
+            "turn": 0,
+            "status": None
+            if viewer or case == "no-status"
+            else {"state": "idle", "app": "claude-code"},
+            "argv": command
+            if viewer
+            else ["docker", "exec", "-it", "-u", "dev", "beta", "claude"],
+        }
+
+    monkeypatch.setattr(pu, "hc", hc)
+    agent = pu.herdr_agents()["t1"]
+    if viewer:
+        assert agent["viewer"] == cid + "/t5"
+        assert agent["command"][-3:] == ["hc", "attach", "t5"]
+        return
+    assert agent["command"] == ["beta", "claude"]
+    report = pu.new_report("plan", "20270101T053000")
+    held, _ = pu.nightly_guests(report, {}, [])
+    assert bool(held) == (case != "covered")
+    assert "private-session" not in json.dumps([report, held])
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ("", []),
+        ("exec", ["exec session"]),
+        ("same-command", ["codex 1h", "exec session"]),
+        ("daemon", ["codex app-server 2h"]),
+        ("ssh", ["ssh session 2h"]),
+        ("other-pid", ["codex 1h", "exec session"]),
+    ],
+)
+def test_docker_tab_exempts_only_its_own_exec_and_pid(guests, extra, expected):
+    cmd = ["bash", "-lc", "exec codex --no-daemon"]
+    entry = {**_exec(*cmd), "Pid": 13 if extra != "other-pid" else 87}
+    guests.execs["beta"] = [HEALTH_EXEC, entry]
+    guests.procs["beta"] = ["codex --no-daemon"]
+    if extra == "same-command":
+        guests.execs["beta"].append({**entry, "Pid": 19})
+    if extra == "exec":
+        guests.execs["beta"].append(SESSION_EXEC)
+    if extra in ("daemon", "ssh"):
+        guests.procs["beta"].append(SSH if extra == "ssh" else "codex app-server")
+    tabs = {"t4": _tab(command=["beta", *cmd])}
+    found = pu.live_agent_containers(["beta"], tabs)
+    assert found == ([{"container": "beta", "agents": expected}] if expected else [])
+
+
+def test_guest_uses_its_own_pid_namespace_and_skips_the_attached_viewer(
+    guests, monkeypatch
+):
+    cid = "b" * 64
+    command = ["bash", "-lc", 'exec "$@"', "bash", "hc", "attach", "t1"]
+    guests.execs["beta"] = [{**_exec(*command), "Pid": 15}]
+    guests.procs["beta"] = [
+        "codex",
+        "/home/dev/.local/bin/herdr-core serve",
+        "hc attach t1",
+        "codex",
+    ]
+    tabs = {"t4": _tab(command=[cid, *command], viewer=cid + "/t1")}
+    monkeypatch.setattr(pu, "guest_pid", lambda pid: {13: 27, 16: 44}[pid])
+    monkeypatch.setattr(pu, "herdr_agents", lambda scope: {scope + "/t1": _tab(pid=27)})
+    assert pu.live_agent_containers(["beta"], tabs) == [
+        {"container": "beta", "agents": ["codex 4h"]}
+    ]
+    assert cid + "/t1" in tabs
+    guests.procs["beta"].pop()  # The unrelated Codex process has exited.
+    target = _tab("working", pid=27)
+
+    def inventory(scope=""):
+        return {cid + "/t1": target} if scope else {"t4": tabs["t4"]}
+
+    monkeypatch.setattr(pu, "herdr_agents", inventory)
+    report = pu.new_report("plan", "20270101T053000")
+    held, warn = pu.nightly_guests(report, {}, ["beta"])
+    assert not held and list(warn) == [cid + "/t1"]
+    assert report["herdr_guests"] == [cid]
+    target["covered"] = False
+    held, warn = pu.nightly_guests(report, {}, ["beta"])
+    assert not warn and "cannot come back: " + cid + "/t1" in pu.busy_text(held)
+
+
+@pytest.fixture
+def agents(pc, monkeypatch):
+    """Virtual local nights. A send can exit successfully without ending the turn."""
+    fake = SimpleNamespace(
+        tabs={"t1": _tab("working")}, now=0, slot="20261228T020003", sent=[], fail=set()
+    )
+
+    def hc(scope, *args, **kwargs):
+        if args[0] == "ls":
+            rows = [{"address": key, **tab} for key, tab in fake.tabs.items()]
+            return {"terminals": rows}
+        op, key, *rest = args
+        t = fake.tabs[key]
+        if op == "get":
+            return {
+                "address": key,
+                "state": "live",
+                "created_ms": t["created_ms"],
+                "status": {"app": t["tool"], "state": t["status"]},
+                "turn": t["turn"],
+            }
+        assert op == "send"
+        if key in fake.fail:
+            raise OSError("unavailable")
+        fake.sent.append((key, rest[0]))
+        return {
+            "status": t["status"],
+            "turn": t["turn"],
+            "wait": {"reason": "timeout", "status": "working", "ended": False},
+        }
+
+    monkeypatch.setattr(pu, "hc", hc)
+    monkeypatch.setattr(
+        pu, "herdr_agents", lambda scope="": {k: dict(v) for k, v in fake.tabs.items()}
+    )
+    monkeypatch.setattr(
+        pu,
+        "time",
+        SimpleNamespace(
+            time=pu.time.time,
+            time_ns=pu.time.time_ns,
+            strftime=lambda fmt: fake.slot,
+            monotonic=lambda: fake.now,
+            sleep=lambda seconds: setattr(fake, "now", fake.now + seconds),
+        ),
+    )
+    return fake
+
+
+def test_timeout_cancels_and_only_the_second_nights_last_slot_can_force(pc, agents):
+    agents.tabs.update(t2=_tab(), t3=_tab("done"), t4=_tab("blocked"), t5=_tab("error"))
+    assert pc.night() == 0
+    assert agents.now == 1500 and not _stops(pc)
+    assert [key for key, _ in agents.sent] == ["t1", "t1"]
+    assert "start nothing new" in agents.sent[0][1] and "go on" in agents.sent[-1][1]
+    assert "t1" in pc.saved()["deferral"]["detail"]
+    pc.found = (
+        pc.saved()
+    )  # the next timer invocation reads back the saved detector state
+    agents.slot = "20261228T053001"
+    assert pc.night() == 0
+    assert len(agents.sent) == 2  # watch the late agent without repeating the warning
+    agents.slot = "20261229T020002"
+    assert pc.night() == 0
+    assert len(agents.sent) == 4
+    agents.slot = "20261229T053002"
+    assert pc.night() == 1
+    assert len(agents.sent) == 6
+    assert agents.now == 3 * 1500
+    assert list(pc.last()["notified_agents"]) == ["t1"]
+    assert pc.saved()["deferral"] is None
+    for word in ("blocked", "error", "t4", "t5"):
+        assert word in json.dumps(pc.last()["steps"])
+
+
+def test_an_old_tab_still_holds_the_second_night_and_is_named(pc, agents):
+    assert pc.night() == 0
+    agents.slot = "20261229T053002"
+    agents.tabs["t1"]["covered"] = False
+    assert pc.night() == 0
+    assert "cannot come back: t1" in pc.saved()["deferral"]["detail"]
+    assert not _stops(pc) and len(agents.sent) == 2
+
+
+@pytest.mark.parametrize(
+    "change", ["working", "turn", "pid", "coverage", "failed", "late"]
+)
+def test_last_look_never_forces_an_unwarned_or_unrecoverable_turn(
+    pc, agents, monkeypatch, change
+):
+    assert pc.night() == 0
+    agents.slot = "20261229T053002"
+
+    def drain(report, cap, stop):
+        assert agents.sent[-1][0] == "t1" and "start nothing new" in agents.sent[-1][1]
+        agents.now += 1500
+        if change == "working":
+            agents.tabs["t8"] = _tab("working")
+        elif change == "coverage":
+            agents.tabs["t1"]["covered"] = False
+        elif change in ("turn", "pid"):
+            agents.tabs["t1"][change] += 1
+        elif change == "late":
+            agents.tabs["t1"]["status"] = "idle"
+        return change != "failed"
+
+    monkeypatch.setattr(pu, "drain", drain)
+    assert pc.night() == (change == "late")
+    assert bool(_stops(pc)) == (change == "late")
+    assert "go on" in agents.sent[-1][1]
+
+
+def test_only_notified_tabs_get_one_wake_after_reboot(pc, agents, monkeypatch):
+    pc.reboot.update(required=True, marker=True)
+    agents.tabs["t2"] = _tab()
+
+    def drain(report, cap, stop):
+        saved = json.loads((pc.dir / "run.json").read_text())
+        assert list(saved["report"]["notified_agents"]) == ["t1"]
+        agents.tabs["t1"]["status"] = "done"
+        return True
+
+    monkeypatch.setattr(pu, "drain", drain)
+    assert pc.night() == 1
+    assert len(agents.sent) == 1 and agents.now == 0
+    pc.boot = "boot-2"
+    pc.reboot.update(required=False, marker=False)
+    agents.tabs["t1"].update(status="idle", turn=0)
+    assert pu.cmd_resume(None) == 0
+    assert pu.cmd_resume(None) == 0
+    assert agents.sent[1:] == [("t1", "pc has restarted, go on")]
+
+
+@pytest.mark.parametrize(
+    "case", ["shell", "different", "blocked", "error", "send-failed"]
+)
+def test_restore_never_replays_input_into_an_unavailable_or_changed_tab(
+    pc, agents, case
+):
+    report = pu.new_report("run", agents.slot)
+    report["notified_agents"] = {"t1": {"tool": "codex", "created_ms": 8000, "turn": 2}}
+    path = pc.dir / "run.json"
+    pu.write_json(path, {"report": report, "run_id": agents.slot})
+    if case == "different":
+        agents.tabs["t1"]["created_ms"] += 1
+    elif case == "send-failed":
+        agents.fail.add("t1")
+    else:
+        agents.tabs["t1"]["status"] = None if case == "shell" else case
+    assert pu.wake_agents(report, True) == (case in {"blocked", "error"})
+    assert agents.now <= (120 if case in {"shell", "different"} else 0)
+    if case == "send-failed":
+        agents.fail.clear()
+        pu.wake_agents(report, True)
+    assert not agents.sent
+
+
+def test_read_only_and_manual_runs_never_send_notices(pc, agents, monkeypatch):
+    monkeypatch.setattr(pu, "restart_held", lambda: "")
+    assert pu.cmd_plan(None) == pu.EXIT_OK
+    assert pu.cmd_run(_run_args(dry_run=True)) == pu.EXIT_OK
+    assert pu.cmd_run(_run_args(scheduled=True, dry_run=True)) == pu.EXIT_OK
+    assert not (pc.dir / "run.json").exists() and not _stops(pc)
+    assert pu.cmd_run(_run_args()) == pu.EXIT_OK
+    assert pc.updates == 1 and not agents.sent
+
+
+def test_failed_inventory_during_drain_is_a_hold_without_private_data(
+    pc, agents, monkeypatch
+):
+    def drain(report, cap, stop):
+        def unreadable():
+            raise ValueError("private-session")
+
+        monkeypatch.setattr(pu, "herdr_agents", unreadable)
+        agents.now += 1500
+        return True
+
+    monkeypatch.setattr(pu, "drain", drain)
+    assert pc.night() == 0 and not _stops(pc)
+    assert "Herdr (unreadable)" in pc.saved()["deferral"]["detail"]
+    assert "private-session" not in json.dumps(pc.saved())
+    assert "go on" in agents.sent[-1][1]
+
+
+def test_replaced_terminal_cannot_receive_the_planned_notice(pc, agents):
+    report = pu.new_report("run", agents.slot)
+    busy, targets = pu.nightly_guests(report, {}, [])
+    assert not busy and targets
+    agents.tabs["t1"]["created_ms"] += 1
+    assert pu.warn_agents({"report": report}, pc.dir / "run.json", targets, 10) == "t1"
+    assert not agents.sent
+
+
+def test_send_failure_releases_only_the_agents_already_told(pc, agents):
+    agents.tabs["t2"] = _tab("working")
+    agents.fail.add("t2")
+    assert pc.night() == 0
+    assert [key for key, _ in agents.sent] == ["t1", "t1"]
+    assert "go on" in agents.sent[-1][1] and not _stops(pc)
 
 
 def _stops(pc):

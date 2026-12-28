@@ -29,6 +29,7 @@ import fcntl
 import json
 import os
 import re
+import runpy
 import signal
 import subprocess
 import sys
@@ -90,6 +91,11 @@ SSH_LOGIN = "tailscaled be-child ssh --login-shell"
 SLOT_UNIT = re.compile(r"^gha-slot@[a-z0-9_-]+\.service$")
 ACTIVE_STATES = {"active", "activating", "reloading", "deactivating"}
 CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+HC_BIN = os.path.expanduser("~/.local/bin")
+AGENT_NAMES = {"claude-code": "claude", "antigravity": "agy"}
+HC_SERVER = re.compile(r"^(?:\S*/)?(?:hc|herdr-core) serve(?: |$)")
+AGENT_WAIT_SECONDS = 25 * 60
+HERDR_ERRORS = (OSError, ValueError, TypeError, LookupError, AttributeError)
 
 
 def classify(name: str) -> str | None:
@@ -530,8 +536,14 @@ def record_deferral(state: dict, detail: str) -> None:
     """Keep why a scheduled run deferred where the doctor row reads it; the hourly detector carries it over. "" when a
     run got past the busy guests."""
     now_s = int(time.time())
-    state["deferral"] = {"epoch_s": now_s, "detail": detail} if detail else None
-    write_json(os.path.join(STATE_DIR, "detect.json"), state)
+    timeouts = (state.get("deferral") or {}).get("agent_timeouts")
+    deferral = {"epoch_s": now_s, "detail": detail}
+    if timeouts:
+        deferral["agent_timeouts"] = timeouts
+    state["deferral"] = deferral if detail else None
+    # The hourly detector can finish during the wait. Keep its newer package list.
+    path = os.path.join(STATE_DIR, "detect.json")
+    write_json(path, {**(read_json(path) or state), "deferral": state["deferral"]})
 
 
 def evaluate_state(state, now_s: int, running: bool = False) -> list[str]:
@@ -652,7 +664,157 @@ def guest_names() -> list[str] | None:
     ]
 
 
-def exec_sessions(name: str) -> int | None:
+def agent_action(status, covered, missed, slot, timed_out=False) -> str:
+    """D256. Only the same warned turn may overrun a second consecutive night."""
+    if not covered:
+        return "cannot come back"
+    if status in ("idle", "done"):
+        return "ready"
+    if status != "working":
+        return status if status in ("blocked", "error") else "unreadable"
+    today = slot.date()
+    yesterday = (today - datetime.timedelta(days=1)).isoformat()
+    last_try = slot.hour == 5 and slot.minute >= 30 and yesterday in missed
+    if timed_out:
+        return "force" if last_try else "working"
+    return "warn" if last_try or today.isoformat() not in missed else "working"
+
+
+def herdr_cmd(scope: str, program: str, *args) -> list[str]:
+    if scope and not re.fullmatch("[a-f0-9]{64}", scope):
+        raise ValueError("invalid Herdr guest")
+    prefix = ["docker", "exec", "-u", "dev", scope] if scope else []
+    directory = "/home/dev/.local/bin" if scope else HC_BIN
+    return [*prefix, os.path.join(directory, program), *args]
+
+
+def hc(scope: str, *args, deadline=None):
+    timeout = 10 if deadline is None else min(10, deadline - time.monotonic())
+    if timeout <= 0:
+        raise TimeoutError
+    rc, out = sh(herdr_cmd(scope, "hc", *args, "--json"), timeout=timeout)
+    if rc:
+        raise OSError("Herdr unavailable")
+    return json.loads(out)
+
+
+def docker_command(argv: list[str]) -> list[str]:
+    """The guest and exact command, only for the supported interactive docker exec forms."""
+    if not argv or os.path.basename(argv[0]) != "docker" or argv[1:2] != ["exec"]:
+        return []
+    args = argv[2:]
+    while args and args[0].startswith("-"):
+        if args[0] in ("-it", "-ti", "-i", "-t", "--interactive", "--tty"):
+            args = args[1:]
+        elif args[0] in ("-u", "--user", "-w", "--workdir", "-e", "--env"):
+            args = args[2:]
+        else:
+            return []
+    return args
+
+
+def herdr_agents(scope="") -> dict:
+    """Only local agents. Keep launch argv in memory, never in a report or an exception."""
+    # Even `hc server status` can start a core. Check the Linux socket first,
+    # in the same user and network namespace as hc (including during --plan).
+    probe = """
+    session=${HC_SESSION:-default}
+    run=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+    dir=$run/herdr-core
+    test -d "$run" || dir=${XDG_STATE_HOME:-$HOME/.local/state}/herdr-core/$session
+    sock=${HC_SOCKET:-$dir/$session.sock}
+    test -r /proc/net/unix || exit 2
+    test -S "$sock" && awk -v s="$sock" '$4=="00010000" && $8==s {ok=1} END {exit !ok}' /proc/net/unix
+    """
+    rc, _ = sh(herdr_cmd(scope, "/bin/sh", "-c", probe), timeout=5)
+    if scope and rc == 1:
+        return {}  # only a different, isolated core runs here
+    if rc:
+        raise OSError("Herdr listener unavailable")
+    tabs = {}
+    rows = hc(scope, "ls")["terminals"]
+    if not isinstance(rows, list):
+        raise ValueError("invalid Herdr list")
+    registry = None
+    for item in rows:
+        tab = item["address"]
+        if "/" in tab:  # hc ls includes connected machines
+            continue
+        if not re.fullmatch(r"t[0-9a-z]+", tab):
+            raise ValueError("invalid local terminal")
+        if item["state"] == "finished":
+            continue
+        tool = AGENT_NAMES.get(item["agent"], item["agent"])
+        if tool not in ("codex", "claude", "agy", "opencode", "zcode", "herdr-resume"):
+            continue
+        info = hc(scope, "get", tab)
+        if item["state"] != "live" or info["address"] != tab or info["state"] != "live":
+            raise ValueError("terminal changed")
+        status = info.get("status") or {}
+        fg = info.get("foreground") or info
+        key = f"{scope}/{tab}" if scope else tab
+        ids = (info["created_ms"], info["turn"], fg["pid"])
+        if not all(type(i) is int and i >= 0 for i in ids) or not fg["pid"]:
+            raise ValueError("invalid terminal identity")
+        agent = tabs[key] = {
+            "tool": tool,
+            "created_ms": info["created_ms"],
+            "turn": info["turn"],
+            "status": status.get("state")
+            if status.get("app") == item["agent"]
+            else None,
+            "pid": fg["pid"],
+            "command": [],
+            "covered": False,
+        }
+        if scope:
+            # A targeted check is strict even for a pre-installation NOTE.
+            check = herdr_cmd(scope, "herdr-resume", "check", tab, tool)
+            agent["covered"] = sh(check, timeout=8)[0] == 0
+            continue
+        agent["command"] = docker_command(fg["argv"]) or docker_command(info["argv"])
+        # Reuse the doctor's private-registry check. A viewer's agent lives in
+        # the guest; do not send through both ends of the same attachment.
+        if registry is None:
+            resume = runpy.run_path(os.path.join(HC_BIN, "herdr-resume"))
+            registry = resume["registry"]()
+        row = registry.get(tab)
+        if not row or row["pid"] != info["pid"] or not row["keep"]:
+            continue
+        for word in (row.get("resume") or {}).get("words", {}).values():
+            record = word.get("record")
+            if (
+                record
+                and record.get("gone_since") is None
+                and record["argv"][:2] == ["herdr-resume", "attach"]
+            ):
+                # The guest inventory below does the doctor's strict guest check
+                # after confirming its core is live. A viewer may have no status.
+                _, _, cid, target, expected = record["argv"]
+                if tool not in (expected, "herdr-resume"):
+                    raise ValueError("viewer changed")
+                agent["tool"] = expected
+                agent["viewer"] = f"{cid}/{target}"
+                agent["command"] = docker_command(
+                    resume["docker"](cid, "hc", "attach", target, tty=True)
+                )
+                break
+        else:
+            agent["covered"] = resume["covered"](row, tool)
+    return tabs
+
+
+def guest_pid(pid: int) -> int:
+    """Docker top uses host PIDs. Compare in the guest, even for a nested sandbox."""
+    with open(f"/proc/{pid}/status", encoding="utf-8") as proc:
+        for line in proc:
+            if line.startswith("NSpid:"):
+                ids = line.split()[1:]
+                return int(ids[1] if len(ids) > 1 else ids[0])
+    raise ValueError("missing namespace PID")
+
+
+def exec_sessions(name: str) -> tuple | None:
     """Exec sessions in a guest without Docker's own health check, which is one while it runs (#1480). None when the
     guest cannot be read; an exec that cannot be read counts as a session."""
     rc, out = sh(
@@ -661,7 +823,7 @@ def exec_sessions(name: str) -> int | None:
             "container",
             "inspect",
             "--format",
-            "[{{json .ExecIDs}},{{json .Config.Healthcheck}},{{json .Config.Shell}}]",
+            "[{{json .ExecIDs}},{{json .Config.Healthcheck}},{{json .Config.Shell}},{{json .Id}}]",
             name,
         ],
         timeout=20,
@@ -669,14 +831,18 @@ def exec_sessions(name: str) -> int | None:
     if rc != 0:
         return None
     try:
-        execs, health, shell = json.loads(out)
+        execs, health, shell, cid = json.loads(out)
+        if not re.fullmatch("[0-9a-f]{64}", cid) or (
+            execs is not None and not isinstance(execs, list)
+        ):
+            return None
         test = (health or {}).get("Test") or []
     except (ValueError, TypeError, AttributeError):
         return None
     check = test[1:]
     if test[:1] == ["CMD-SHELL"]:
         check = [*(shell or ["/bin/sh", "-c"]), *check]
-    count = 0
+    sessions = []
     for exec_id in execs or []:
         rc, out = sh(
             [
@@ -690,9 +856,9 @@ def exec_sessions(name: str) -> int | None:
         )
         try:
             seen = json.loads(out) if rc == 0 else {}
-            if seen.get("ExitCode") is not None or str(
-                seen.get("message", "")
-            ).startswith("No such exec instance"):
+            if (
+                seen.get("Running") is False and seen.get("ExitCode") is not None
+            ) or str(seen.get("message", "")).startswith("No such exec instance"):
                 continue  # it ended after the list was read
             command = [
                 seen["ProcessConfig"]["entrypoint"],
@@ -701,11 +867,20 @@ def exec_sessions(name: str) -> int | None:
         except (ValueError, TypeError, KeyError, AttributeError):
             command = None
         if command is None or command != check:
-            count += 1
-    return count
+            sessions.append(
+                (
+                    seen.get("Pid")
+                    if command and seen.get("Running") is True
+                    else None,
+                    command,
+                )
+            )
+    return cid, sessions
 
 
-def live_agent_containers(names: list[str] | None) -> list[dict]:
+def live_agent_containers(
+    names: list[str] | None, tabs: dict | None = None
+) -> list[dict]:
     """The busy guests and why: an exec session, a Tailscale SSH login or an agent process. A guest that cannot be
     read is busy too, and so is everything when docker cannot list the guests (None). Docker's own
     health check is not a session (exec_sessions)."""
@@ -713,21 +888,51 @@ def live_agent_containers(names: list[str] | None) -> list[dict]:
         return [{"container": "every guest", "agents": ["unreadable"]}]
     found = []
     for name in names:
-        execs = exec_sessions(name)
+        inspected = exec_sessions(name)
         # docker top rejects a column list without pid ("Couldn't find PID field in ps output").
         top_rc, top = sh(["docker", "top", name, "-eo", "pid,etimes,args"], timeout=20)
-        if execs is None or top_rc != 0:
+        if inspected is None or top_rc != 0:
             found.append({"container": name, "agents": ["unreadable"]})
             continue
+        cid, execs = inspected
+        processes = [line.split(None, 2) for line in top.splitlines()[1:]]
+        if not processes or any(
+            len(p) != 3 or not p[0].isdigit() or not p[1].isdigit() for p in processes
+        ):
+            found.append({"container": name, "agents": ["unreadable"]})
+            continue
+        owned, local = {}, {}
+        if tabs is not None:
+            if any(HC_SERVER.match(p[2]) for p in processes):
+                try:
+                    guest = herdr_agents(cid)
+                except HERDR_ERRORS:
+                    found.append({"container": name, "agents": ["Herdr unreadable"]})
+                    continue
+                tabs.update(guest)
+                local = {t["pid"]: t["tool"] for t in guest.values()}
+            pids = {int(p[0]) for p in processes}
+            for tab in tabs.values():
+                cmd = tab["command"]
+                if cmd and cmd[0] in (name, cid):
+                    matches = [pid for pid, argv in execs if argv == cmd[1:]]
+                    if len(matches) == 1 and matches[0] in pids:
+                        if matches[0] in owned:
+                            raise ValueError("ambiguous exec owner")
+                        owned[matches[0]] = tab["tool"]
         ages: dict[str, int] = {}  # the oldest process of each kind, in seconds
-        for fields in (line.split(None, 2) for line in top.splitlines()[1:]):
-            args = fields[2] if len(fields) == 3 else ""
+        for process, age, args in processes:
             agent = AGENT_PROCESS.search(args)
             kind = "ssh session" if SSH_LOGIN in args else agent and agent.group(2)
             if kind:
-                ages[kind] = max(ages.get(kind, 0), int(fields[1]))
+                pid = int(process)
+                if kind == owned.get(pid) or (
+                    local and kind == local.get(guest_pid(pid))
+                ):
+                    continue
+                ages[kind] = max(ages.get(kind, 0), int(age))
         why = [f"{kind} {age_text(age)}" for kind, age in ages.items()]
-        if execs:
+        if len(execs) > len(owned):
             why.append("exec session")  # docker gives no age for it
         if why:
             found.append({"container": name, "agents": sorted(why)})
@@ -745,6 +950,187 @@ def busy_text(guests: list[dict]) -> str:
         "; ".join(f"{g['container']} ({', '.join(g['agents'])})" for g in guests)
         or "none"
     )
+
+
+def nightly_guests(report, state, names, deadline=None):
+    """Inspect both ends before warning and again immediately before the first stop."""
+    try:
+        tabs = herdr_agents()
+        busy = live_agent_containers(names, tabs)
+    except HERDR_ERRORS:
+        # Never log an exception that can contain a command or a private registry row.
+        return [{"container": "Herdr", "agents": ["unreadable"]}], {}
+    slot = datetime.datetime.strptime(report["run_id"], "%Y%m%dT%H%M%S")
+    history = (state.get("deferral") or {}).get("agent_timeouts")
+    timeouts = (
+        {
+            d: entries
+            for d, entries in history.items()
+            if isinstance(entries, list) and all(isinstance(s, str) for s in entries)
+        }
+        if isinstance(history, dict)
+        else {}
+    )
+    warn, held, late = {}, [], []
+    for key, tab in tabs.items():
+        if tab.get("viewer"):
+            if tabs.get(tab["viewer"], {}).get("tool") != tab["tool"]:
+                held.append(f"unreadable: {key}")
+            continue
+        identity = {k: tab[k] for k in ("tool", "created_ms", "turn")}
+        session = f"{key}@{tab['tool']}@{tab['created_ms']}@{tab['pid']}"
+        missed = [d for d, entries in timeouts.items() if session in entries]
+        expired = (
+            deadline is not None
+            and time.monotonic() >= deadline
+            and report.get("notified_agents", {}).get(key) == identity
+        )
+        action = agent_action(tab["status"], tab["covered"], missed, slot, expired)
+        if expired and tab["status"] == "working" and tab["covered"]:
+            late.append(session)
+        if tab["status"] in ("blocked", "error"):
+            step(report, "agent", "ok", f"{tab['status']}: {key}")
+        if action == "warn" and deadline is None:
+            warn[key] = identity
+        elif action == "force":
+            step(report, "agent", "ok", f"{action}: {key}")
+        elif action not in ("ready", "blocked", "error"):
+            held.append(f"{'working' if action == 'warn' else action}: {key}")
+    if late:
+        today = slot.date()
+        previous = (today - datetime.timedelta(days=1)).isoformat()
+        now = today.isoformat()
+        state["deferral"] = state.get("deferral") or {}
+        state["deferral"]["agent_timeouts"] = {
+            previous: timeouts.get(previous, []),
+            now: sorted(set(timeouts.get(now, []) + late)),
+        }
+    if held:
+        busy.append({"container": "Herdr", "agents": held})
+    if tabs:
+        report["herdr_guests"] = sorted(
+            {key.partition("/")[0] for key in tabs if "/" in key}
+        )
+    if warn:
+        step(
+            report, "agents", "would", "warn and wait up to 25 min: " + ", ".join(warn)
+        )
+    return busy, warn
+
+
+def current_agent(scope, tab, saved, deadline):
+    """A restored terminal may still be a shell. An address alone is insufficient."""
+    current = hc(scope, "get", tab, deadline=deadline)
+    status = current.get("status") or {}
+    app = status.get("app")
+    if (
+        current["state"] == "live"
+        and current["address"] == tab
+        and current["created_ms"] == saved["created_ms"]
+        and AGENT_NAMES.get(app, app) == saved["tool"]
+    ):
+        return status.get("state"), current["turn"]
+    return None, None
+
+
+def warn_agents(run, path, targets, deadline):
+    report = run["report"]
+    when = datetime.datetime.now() + datetime.timedelta(seconds=AGENT_WAIT_SECONDS)
+    message = (
+        f"pc restarts at {when:%H:%M}. Finish the current step, commit, update the plan file, "
+        "stop background jobs, start nothing new, end your turn. You will be told when to go on."
+    )
+    for key, identity in targets.items():
+        scope, _, tab = key.rpartition("/")
+        try:
+            expected = ("working", identity["turn"])
+            if current_agent(scope, tab, identity, deadline) != expected:
+                return key
+            flags = ("--if", "working", "--wait", "--timeout", "1")
+            sent = hc(scope, "send", tab, message, *flags, deadline=deadline)
+            report.setdefault("notified_agents", {})[key] = identity
+            write_json(path, run)
+            # Success also includes a timeout. Poll all outstanding turns together during the drain.
+            if (sent["status"], sent["turn"]) != expected:
+                return key
+            if sent["wait"]["reason"] not in ("timeout", "status"):
+                return key
+        except HERDR_ERRORS:
+            return key
+    return ""
+
+
+def wait_for_agents(targets, deadline):
+    """The clock starts before the runner drain, never a second 25-minute wait afterwards."""
+    scopes = {key.rpartition("/")[0] for key in targets}
+    while targets and time.monotonic() < deadline:
+        try:
+            waiting = False
+            for scope in scopes:
+                for item in hc(scope, "ls", deadline=deadline)["terminals"]:
+                    addr = item["address"]
+                    key = f"{scope}/{addr}" if scope else addr
+                    if (
+                        key in targets
+                        and item.get("status") == "working"
+                        and item["turn"] == targets[key]["turn"]
+                    ):
+                        waiting = True
+            if not waiting:
+                break
+        except HERDR_ERRORS:
+            break  # the final inventory still has to succeed
+        time.sleep(min(5, max(0, deadline - time.monotonic())))
+
+
+def wake_agents(report, rebooted=False):
+    """Start the saved cores and release only the notified agents, including on cancellation."""
+    if "herdr_guests" not in report and not report.get("notified_agents"):
+        return True
+    path = os.path.join(STATE_DIR, "run.json")
+    run = read_json(path)
+    if not run or run["run_id"] != report["run_id"]:
+        return False
+    pending = run.setdefault("pending_agents", list(report.get("notified_agents", {})))
+    message = (
+        "pc has restarted, go on" if rebooted else "pc restart is off for now, go on"
+    )
+    ok = True
+    if rebooted or report["stopped_containers"]:
+        for scope in [*report.get("herdr_guests", []), ""]:
+            try:
+                hc(scope, "ls")["terminals"]
+            except HERDR_ERRORS:
+                fail(report, "restore-failed", f"cannot start Herdr on {scope or 'pc'}")
+                ok = False
+    end = time.monotonic() + 120
+    while pending:
+        for key in list(pending):
+            scope, _, tab = key.rpartition("/")
+            saved = report["notified_agents"][key]
+            try:
+                state, _ = current_agent(scope, tab, saved, end)
+                if state not in ("idle", "done", "working", "blocked", "error"):
+                    continue
+                # A crash or an ambiguous send must never replay input on a second --resume.
+                pending.remove(key)
+                write_json(path, run)
+                if state in ("blocked", "error"):
+                    step(report, "go-on", "skipped", f"{state}: {key}")
+                    continue
+                guard = ["--if", state] if state in ("idle", "working") else []
+                hc(scope, "send", tab, message, *guard, deadline=end)
+                step(report, "go-on", "ok", key)
+            except HERDR_ERRORS:
+                if key not in pending:
+                    fail(report, "notify-failed", f"go on delivery uncertain: {key}")
+                    ok = False
+        if not pending or time.monotonic() >= end:
+            break
+        time.sleep(min(2, max(0, end - time.monotonic())))
+    if pending:
+        fail(report, "notify-failed", "agent unavailable: " + ", ".join(pending))
+    return ok and not pending
 
 
 def step(report: dict, name: str, status: str, detail: str = "") -> None:
@@ -913,14 +1299,19 @@ def wait_running(name: str, seconds: int = 60) -> bool:
         time.sleep(2)
 
 
-def stop_containers(report: dict, dry_run: bool, hold: bool = False) -> bool:
+def stop_containers(
+    report: dict, dry_run: bool, hold: bool = False, state=None, deadline=None
+) -> bool:
     """`hold` (a scheduled run) stops nothing and returns False while a guest is busy; a run by hand only names it."""
     listed = guest_names()
     if listed is None and not hold:
         fail(report, "docker-unavailable", "docker ps failed")
         return False
     names = listed or []
-    busy = live_agent_containers(listed)
+    if hold or dry_run:
+        busy, _ = nightly_guests(report, state or {}, listed, deadline)
+    else:
+        busy = live_agent_containers(listed)
     report["live_agent_containers"] = busy
     if dry_run:
         report["stopped_containers"] = []
@@ -964,7 +1355,7 @@ def stop_containers(report: dict, dry_run: bool, hold: bool = False) -> bool:
     return True
 
 
-def restore(report: dict) -> bool:
+def restore(report: dict, rebooted=False) -> bool:
     """Start what this run stopped. Units and containers are restored by name, never by pattern."""
     restored = True
     for unit in report["drained_units"]:
@@ -1006,7 +1397,7 @@ def restore(report: dict) -> bool:
         if rc != 0:
             restored = False
             fail(report, "restore-failed", f"{name}: {out.strip()[:200]}")
-    return restored
+    return wake_agents(report, rebooted) and restored
 
 
 TRIM_TIMEOUT_SECONDS = 20 * 60
@@ -1232,7 +1623,7 @@ def cmd_plan(args) -> int:
     busy = [u for u in (units or []) if slot_busy(u, containers) is not False]
     listed = guest_names()
     names = listed or []
-    guests = live_agent_containers(listed)
+    guests, _ = nightly_guests(report, state, listed)
     report["live_agent_containers"] = guests
     report["stopped_containers"] = names
     report["drained_units"] = list(units or [])
@@ -1274,18 +1665,25 @@ def cmd_plan(args) -> int:
     return EXIT_OK
 
 
-def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
-    write_json(
-        state_path,
-        {
-            "phase": "draining",
-            "run_id": report["run_id"],
-            "mode": mode,
-            "report": report,
-            "since": int(time.time()),
-        },
-    )
-    if not drain(report, args.drain_cap_minutes * 60, stop=True):
+def _run_mutating(args, report, state, state_path, mode, reboot_owed, targets) -> int:
+    run = {
+        "phase": "draining",
+        "run_id": report["run_id"],
+        "mode": mode,
+        "report": report,
+        "since": int(time.time()),
+    }
+    write_json(state_path, run)
+    deadline = time.monotonic() + AGENT_WAIT_SECONDS
+    if targets and (missed := warn_agents(run, state_path, targets, deadline)):
+        text = f"pc update deferred: could not confirm notice to {missed}"
+        record_deferral(state, text)
+        wake_agents(report)
+        return finish(report, "deferred", text, state_path, False)
+    cap = args.drain_cap_minutes * 60
+    if targets:
+        cap = min(cap, max(0, int(deadline - time.monotonic())))
+    if not drain(report, cap, stop=True):
         restore(report)
         capped = bool(report["errors"]) and report["errors"][-1]["code"] == "drain-cap"
         return finish(
@@ -1297,10 +1695,15 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
             state_path,
             True,
         )
-    if not stop_containers(report, False, hold=args.scheduled):
+    wait_for_agents(targets, deadline)
+    if not stop_containers(
+        report, False, hold=args.scheduled, state=state, deadline=deadline
+    ):
         restored = restore(report)
         if args.scheduled and (guests := report["live_agent_containers"]):
-            if restored:
+            if restored or not any(
+                e["code"] == "restore-failed" for e in report["errors"]
+            ):
                 text = f"pc update deferred: {busy_text(guests)}"
                 record_deferral(state, f"busy guests: {busy_text(guests)}")
                 return finish(report, "deferred", text, state_path, False)
@@ -1437,12 +1840,13 @@ def cmd_run(args) -> int:
         ret(report, "deferred", "backoff")
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
         return EXIT_OK
+    targets = {}
     if args.scheduled:
         containers = runner_containers() or []
         busy = [
             u for u in (slot_units() or []) if slot_busy(u, containers) is not False
         ]
-        guests = live_agent_containers(guest_names())
+        guests, targets = nightly_guests(report, state, guest_names())
         report["live_agent_containers"] = guests
         if busy or guests:
             why = f"runner job active on: {', '.join(busy) or 'none'}; busy guests: {busy_text(guests)}"
@@ -1470,7 +1874,7 @@ def cmd_run(args) -> int:
             f"stop {len(slot_units() or [])} slot(s); busy now: {', '.join(busy) or 'none'}"
             f" (a real run waits up to {args.drain_cap_minutes} min)",
         )
-        stop_containers(report, True)
+        stop_containers(report, True, state=state)
         step(
             report,
             "trim-caches",
@@ -1499,7 +1903,9 @@ def cmd_run(args) -> int:
         sig: signal.signal(sig, on_term) for sig in (signal.SIGTERM, signal.SIGHUP)
     }
     try:
-        return _run_mutating(args, report, state, state_path, mode, reboot_owed)
+        return _run_mutating(
+            args, report, state, state_path, mode, reboot_owed, targets
+        )
     except (
         BaseException
     ) as exc:  # SystemExit from a signal included: never leave slots stopped
@@ -1582,7 +1988,7 @@ def cmd_resume(args) -> int:
         step(report, "boot", "ok", "new boot id; docker answers")
     else:
         fail(report, "docker-unavailable", "docker did not answer within 5 minutes")
-    restore(report)
+    restored = restore(report, rebooted=True)
     after = reboot_state(int(time.time()))
     if after["required"] or after["kernel_mismatch"] is None:
         # A failure waits 20 hours: without it pc would restart again every 30 minutes for the same reason.
@@ -1593,8 +1999,10 @@ def cmd_resume(args) -> int:
         )
     refresh_detect(report)
     verification(report, checkout_dir())
-    ok = not report["errors"] and not any(
-        v["exit"] for v in report["verification"].values()
+    ok = (
+        restored
+        and not report["errors"]
+        and not any(v["exit"] for v in report["verification"].values())
     )
     return finish(
         report,
