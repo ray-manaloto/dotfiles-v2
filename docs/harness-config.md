@@ -402,3 +402,27 @@ A `merge = true` entry owns only the keys in its source and never removes a key 
 it (<https://github.com/jdx/mise/blob/main/docs/dotfiles/edits.md#merge>). Deleting a key from a
 fragment therefore leaves it live and the drift check turns red. Set the key to its off value in
 the fragment instead, or remove it from the live file through a managed step.
+
+### Repowise server and hooks are off
+
+No project has a Repowise index. Without one the hooks do nothing, and of the MCP tools only `get_change_risk` gives an
+answer, from git. On pc 71 server copies held 8.9 GB of memory (#1634). So the server is off on every host, and the CLI,
+the plugins and their skills stay. To review a change, run `repowise health check <base>..<head>`; it needs no index.
+
+| Harness | Server | Hooks |
+| --- | --- | --- |
+| Claude | `deniedMcpServers` in `settings-common.json` | `shims.exclude` hides `repowise-augment` and `repowise-rewrite`; the plugin's hooks run only when they are on `PATH` |
+| Codex | `[plugins."codex@repowise".mcp_servers.repowise]` in `config-common.toml` | `[hooks.state."codex@repowise:..."]` rows with `enabled = false` in the same file |
+| OpenCode | `disabled` in `common.json` | none |
+
+Limits:
+
+- `shims.exclude` removes only the shim. A Claude session started from a shell with `mise activate`, or by `mise x` or
+  `mise run`, has the tool's own folder on `PATH`, so its hooks still run.
+- The Codex rows name a hook by its position in the plugin's `hooks.json`. When the plugin's pin changes, compare them:
+  a new hook has no row, so it runs, or fails where only the shims are on `PATH`.
+- Claude's deny list has no exception per project.
+
+`mcp-policy.json` records the decision. The `mcp-policy` check fails when a live Codex or OpenCode config declares the
+server again, and `mcp-server-memory` fails when all copies of one MCP server together hold more than 4 GB. After you
+index a repo with `mise run repowise:init`, change the places in the table together.

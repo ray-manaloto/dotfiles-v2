@@ -317,17 +317,17 @@
       "name": "plugin:repowise:repowise",
       "kind": "server",
       "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Declared Repowise reviewer connection.",
-      "replacement": null
+      "decision": "cli",
+      "reason": "No project has an index, which all but the change review need, and each session keeps one or more copies in memory (#1634).",
+      "replacement": "repowise health check and the other CLI commands"
     },
     {
       "name": "repowise",
       "kind": "server",
       "harnesses": ["codex", "opencode"],
-      "decision": "keep",
-      "reason": "Repowise reviewer connection.",
-      "replacement": null
+      "decision": "cli",
+      "reason": "Same reason as the Claude plugin server (#1634).",
+      "replacement": "repowise health check and the other CLI commands"
     },
     {
       "name": "codex-app-tools@openai-bundled",
