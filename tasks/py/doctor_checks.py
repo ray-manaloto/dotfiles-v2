@@ -5024,7 +5024,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             config.write_text(base, encoding="utf-8")
             run_check("merged config", startup)
             shutil.copytree(assets / "egm-deep", isolated_home / "egm-deep")
-            for name in ("astra", "egm-deep", "luna", "prepush", "review", "sol"):
+            for name in ("astra", "astra-persistent", "egm-deep", "luna", "prepush", "review", "sol"):  # fmt: skip
                 profile = next((assets / "profiles").glob(f"{name}.config.toml*"), assets / "profiles" / name)  # fmt: skip
                 config.write_text(render(profile.read_text()), encoding="utf-8")
                 run_check(profile.name, startup)
@@ -5046,7 +5046,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             errors.append(str(exc))
     return (
         errors,
-        "native CLI accepted the merged config, six profiles and execpolicy rules",
+        "native CLI accepted the merged config, seven profiles and execpolicy rules",
     )
 
 

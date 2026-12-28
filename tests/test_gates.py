@@ -2081,8 +2081,6 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
         "approval_policy=" + profile["approval_policy"],
         "-m",
         profile["model"],
-        "-c",
-        "model_reasoning_effort=" + profile["model_reasoning_effort"],
     ]
     for name, value in profile["features"]["multi_agent_v2"].items():
         expected.extend(["-c", f"features.multi_agent_v2.{name}={json.dumps(value)}"])
@@ -2097,7 +2095,11 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
             expected.extend(["-c", arg])
             assert roles[key] == (assets / value["config_file"]).read_text()
     if batch:
-        expected.append("exec")
+        expected.extend(["exec", "--effort", profile["model_reasoning_effort"]])
+    else:
+        expected.extend(
+            ["-c", "model_reasoning_effort=" + profile["model_reasoning_effort"]]
+        )
     assert args == [*expected, "--", "review"]
 
 

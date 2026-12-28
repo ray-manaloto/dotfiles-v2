@@ -158,6 +158,7 @@ exclude = ["*"]
 "~/.codex/agents/egm-structural.toml" = { source = "{{ mise_config_dir }}/assets/codex/agents/egm-structural.toml", mode = "copy", permissions = "0600" }
 "~/.codex/agents/egm-style.toml" = { source = "{{ mise_config_dir }}/assets/codex/agents/egm-style.toml", mode = "copy", permissions = "0600" }
 "~/.codex/agents/egm-zoom-out.toml" = { source = "{{ mise_config_dir }}/assets/codex/agents/egm-zoom-out.toml", mode = "copy", permissions = "0600" }
+"~/.codex/astra-persistent.config.toml" = { source = "{{ mise_config_dir }}/assets/codex/profiles/astra-persistent.config.toml.tera", mode = "template", permissions = "0600" }
 "~/.codex/astra.config.toml" = { source = "{{ mise_config_dir }}/assets/codex/profiles/astra.config.toml.tera", mode = "template", permissions = "0600" }
 "~/.codex/config.toml/common" = { source = "{{ mise_config_dir }}/assets/codex/config-common.toml", merge = true, permissions = "0600" }
 "~/.codex/egm-deep" = { source = "{{ mise_config_dir }}/assets/codex/egm-deep", mode = "copy" }

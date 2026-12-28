@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from pathlib import Path
 
 import orjson
+import psutil
 from pydantic import ValidationError
 
 from dotfiles_py.time_ns import format_ns_timestamp
@@ -39,6 +41,25 @@ def role_of(space_name: str, tab_name: str) -> Role:
     if tab_name.endswith(LEAD_SUFFIXES) or space_name == COORDINATOR_SPACE:
         return Role.LEAD
     return Role.CHILD
+
+
+def _codex_home(process: psutil.Process | None) -> str | None:
+    if process is None:
+        return None
+    try:
+        env = process.environ()
+        # is_running checks PID reuse since the start of session discovery.
+        if not process.is_running():
+            return None
+    except (psutil.Error, OSError):
+        return None
+    if raw := env.get("CODEX_HOME"):
+        home = Path(raw)
+    elif raw := env.get("HOME"):
+        home = Path(raw) / ".codex"
+    else:
+        return None
+    return str(home) if home.is_absolute() else None
 
 
 def build_terminal(
@@ -86,6 +107,10 @@ def build_terminal(
     )
 
     kind = detect_kind(status_app_str, fg_argv, term_argv)
+    codex_process = None
+    if kind is HarnessKind.CODEX and fg_pid is not None and fg_pid > 0:
+        with suppress(psutil.Error, OSError):
+            codex_process = psutil.Process(fg_pid)
     session_id: str | None = None
     if kind is not HarnessKind.SHELL:
         adapter = ADAPTERS[kind]
@@ -109,6 +134,7 @@ def build_terminal(
         term_argv=list(term_argv),
         pid=root_pid,
         fg_pid=fg_pid,
+        codex_home=_codex_home(codex_process),
         status_state=status_state_str,
         status_app=status_app_str,
         title=title,
