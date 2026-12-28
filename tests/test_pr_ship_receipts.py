@@ -899,7 +899,23 @@ def test_focused_gates_run_the_fitting_tests_and_never_the_full_receipt(
     env["UV_RC"] = "0"
     count.unlink()
 
+    # Exercise automatic admission on the resolved modules. A request for
+    # a full lock would fail because its directory is an ordinary file.
+    env.update(
+        DOTFILES_GATE_NO_AUTO_SLOT="0",
+        DOTFILES_GATE_TEST_HOOKS="1",
+        DOTFILES_GATE_SLOTS_DIR=str(tmp_path / "lanes"),
+        DOTFILES_GATE_FULL_DIR=str(junit),
+        DOTFILES_GATE_MAX_WAIT="0",
+        DOTFILES_GATE_PSI_CPU="1",
+        DOTFILES_GATE_PSI_MEM="1",
+        DOTFILES_GATE_MEM_AVAILABLE="50",
+        DOTFILES_GATE_DISK_USED="10",
+        DOTFILES_GATE_MEMPRESSURE="1",
+        DOTFILES_GATE_CPU_AVAILABLE="50",
+    )
     passed = run("run")
+    env["DOTFILES_GATE_NO_AUTO_SLOT"] = "1"
     assert passed.returncode == 0, passed.stderr
     assert "1 modules fit the change, 5 always run here" in passed.stdout
     assert f"focused pytest and repo doctor passed for {head}" in passed.stdout

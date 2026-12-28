@@ -84,6 +84,7 @@
       "description": "Resource thresholds for admitting work (gate:slot lanes and agents:launch tabs). Admission is resource-based, never a count of agents: `mise run gate:slot --status` shows the verdict. A held task stays queued.",
       "additionalProperties": false,
       "required": [
+        "linux_full_suite_limit",
         "psi_cpu_max",
         "psi_mem_max",
         "mem_level_max",
@@ -92,6 +93,12 @@
         "load_factor"
       ],
       "properties": {
+        "linux_full_suite_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12,
+          "description": "Number of full pytest suites allowed at once across Linux projects on a host."
+        },
         "psi_cpu_max": {
           "type": "number",
           "minimum": 0,

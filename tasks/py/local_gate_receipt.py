@@ -196,9 +196,6 @@ def record_gates(receipt: Path, head: str, focus: str) -> str:
     return "focused pytest"
 
 
-SUITE_SLOTTED_ENV = "DOTFILES_SUITE_SLOTTED"
-
-
 def slot_wanted() -> bool:
     """False on CI and when DOTFILES_GATE_NO_AUTO_SLOT=1 opts out."""
     return not (
@@ -216,31 +213,7 @@ def slotted(command: list[str]) -> list[str]:
     if not slot_wanted():
         return command
     gate = Path(__file__).resolve().with_name("gate_slot.py")
-    return [sys.executable, "-I", "-B", str(gate), "--label", "py:test", "--", *command]
-
-
-def enter_slot(receipt: Path, pytest_args: list[str], repo_root: Path) -> None:
-    """Re-exec `suite` under a lane before the receipt lock is taken, so a queued run never holds that lock.
-    Skipped when the run would only report an existing receipt."""
-    if os.environ.get(SUITE_SLOTTED_ENV) == "1" or not slot_wanted():
-        return
-    if not pytest_args and qualified_source(receipt, clean_head(repo_root), repo_root):
-        return
-    focus, _ = suite_focus(pytest_args, repo_root)
-    if focus and read_receipt(suite_receipt(receipt, focus)) == focus:
-        return
-    os.environ[SUITE_SLOTTED_ENV] = "1"
-    argv = slotted(
-        [
-            sys.executable,
-            "-I",
-            "-B",
-            str(Path(__file__).resolve()),
-            "suite",
-            *pytest_args,
-        ]
-    )
-    os.execv(argv[0], argv)
+    return [sys.executable, "-I", "-B", str(gate), "--", *command]
 
 
 def pytest_environment(env: dict[str, str]) -> dict[str, str]:
@@ -273,9 +246,7 @@ def suite_receipt(receipt: Path, focus: str) -> Path:
 
 
 def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
-    enter_slot(receipt, pytest_args, repo_root)
     focus, modules = suite_focus(pytest_args, repo_root)
-    env = pytest_environment(os.environ.copy())
     command = [
         "uv",
         "run",
@@ -291,7 +262,7 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
     ]
     command.extend(modules or pytest_args)
     # A filtered or plugin-modified run may be useful locally but cannot qualify the suite.
-    if pytest_args or any(
+    filtered = pytest_args or any(
         os.environ.get(key)
         for key in (
             "CI",
@@ -301,23 +272,39 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
             "UV_WORKING_DIR",
             "UV_ENV_FILE",
         )
-    ):
-        return subprocess.run(
-            command, close_fds=False, check=False, cwd=repo_root, env=env
-        ).returncode
-    head = clean_head(repo_root)
-    if not head or hidden_input_error(repo_root):
-        return subprocess.run(
-            command, close_fds=False, check=False, cwd=repo_root, env=env
-        ).returncode
-    try:
-        lock = receipt.with_suffix(".lock").open("a")
-    except OSError:
-        return subprocess.run(
-            command, close_fds=False, check=False, cwd=repo_root, env=env
-        ).returncode
-    with lock:
+    )
+    head = "" if filtered else clean_head(repo_root)
+    if head and hidden_input_error(repo_root):
+        head = ""
+
+    def reused() -> bool:
+        source = qualified_source(receipt, head, repo_root)
+        if source and clean_head(repo_root) == head:
+            sys.stdout.write(f"Full pytest already passed for {source}.\n")
+            return True
+        if focus and read_receipt(suite_receipt(receipt, focus)) == focus:
+            sys.stdout.write(f"Focused pytest already passed for {head}.\n")
+            return True
+        return False
+
+    if head and reused():
+        return 0
+    with contextlib.ExitStack() as stack:
+        # Queue before locking the receipt. Only now do we know whether the
+        # actual pytest command has test paths selected by the shipping gate.
+        env = os.environ.copy()
+        if slot_wanted():
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import gate_slot
+
+            env = stack.enter_context(gate_slot.gate_environment(command))
+        env = pytest_environment(env)
+        if not head:
+            return subprocess.run(
+                command, close_fds=False, check=False, cwd=repo_root, env=env
+            ).returncode
         try:
+            lock = stack.enter_context(receipt.with_suffix(".lock").open("a"))
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit(
@@ -327,12 +314,11 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
             return subprocess.run(
                 command, close_fds=False, check=False, cwd=repo_root, env=env
             ).returncode
-        source = qualified_source(receipt, head, repo_root)
-        if source and clean_head(repo_root) == head:
-            sys.stdout.write(f"Full pytest already passed for {source}.\n")
-            return 0
-        if focus and read_receipt(suite_receipt(receipt, focus)) == focus:
-            sys.stdout.write(f"Focused pytest already passed for {head}.\n")
+        if clean_head(repo_root) != head or hidden_input_error(repo_root):
+            sys.exit(
+                "Worktree or HEAD changed while waiting for pytest. Retry the gate."
+            )
+        if reused():
             return 0
         env.pop("UV_WORKING_DIR", None)
         subprocess.run(command, close_fds=False, check=True, cwd=repo_root, env=env)
@@ -584,6 +570,7 @@ MACOS_SKIP_REASONS = (
     "slot-add integration uses the Linux host's stat and flock tools",
     "Linux guest doctor",
     "Linux CPU PSI and twelve lanes",
+    "Linux full suite locks",
 )
 
 
