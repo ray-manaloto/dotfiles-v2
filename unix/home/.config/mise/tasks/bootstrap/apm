@@ -16,8 +16,9 @@ if [[ ${usage_check:-false} == true ]]; then
 	cmp -s "${manifest}" "${installed}" || fail "${installed} is missing or is not the manifest of this checkout"
 	# Compares the lock with the manifest and the deployed files with the lock.
 	audit="$(cd "${apm_home}" && timeout 60 apm audit --ci </dev/null 2>&1)" || fail "apm audit --ci failed: ${audit}"
-	# The audit passes for a plugin that Claude's settings do not enable, and `claude plugin list` never shows apm's
+	# The audit passes for a plugin that Claude's settings do not list, and `claude plugin list` never shows apm's
 	# plugins (microsoft/apm#7125), so read the settings. Only an empty manifest may leave no plugin.
+	off=""
 	count="$(grep -cs '^  native_plugin:' "${apm_home}/apm.lock.yaml" || true)"
 	if ((${count:-0} == 0)); then
 		! grep -q '^ *- ' "${manifest}" || fail "the manifest lists packages, but ${apm_home}/apm.lock.yaml names no plugin"
@@ -26,12 +27,13 @@ if [[ ${usage_check:-false} == true ]]; then
 		plugins="${HOME}/.agents/plugins"
 		mcp="$(find "${plugins}" -type f -name .mcp.json && find "${plugins}" -type f -name plugin.json -exec grep -l '"mcpServers"' {} \;)"
 		[[ -z ${mcp} ]] || fail "a plugin brings an MCP server, which the mcp-policy check does not see: ${mcp}"
-		jq -en --argjson count "${count}" --slurpfile market "${plugins}/.claude-plugin/marketplace.json" \
+		# false is the switch for one machine: `claude plugin disable` writes it, and an install keeps it.
+		off="$(jq -enr --argjson count "${count}" --slurpfile market "${plugins}/.claude-plugin/marketplace.json" \
 			--slurpfile settings "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json" \
-			'$market[0] as $m | [$m.plugins[].name + "@" + $m.name] | length == $count and all(.[]; $settings[0].enabledPlugins[.] == true)' \
-			>/dev/null || fail "Claude's settings do not enable every plugin that apm installed; an install keeps a plugin that was switched off, so run 'claude plugin enable <name>@apm-u-...' (enabledPlugins in its settings.json)"
+			'$market[0] as $m | [$m.plugins[].name + "@" + $m.name] | if length == $count and all(.[]; $settings[0].enabledPlugins[.] | type == "boolean") then map(select($settings[0].enabledPlugins[.] == false)) | join(" ") else false end')" ||
+			fail "Claude's settings do not list every plugin that apm installed (enabledPlugins in its settings.json)"
 	fi
-	echo "apm-plugins: OK, ${count:-0} plugin(s) installed as the manifest says"
+	echo "apm-plugins: OK, ${count:-0} plugin(s) installed as the manifest says${off:+; switched off on this machine: ${off}}"
 	exit 0
 fi
 

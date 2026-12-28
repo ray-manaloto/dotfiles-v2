@@ -10,7 +10,7 @@ hint = "Check the enabled plugin installations and run mise run bootstrap:skills
 timeout = "30s"
 
 [doctor.checks.apm-plugins]
-description = "The plugins apm installed are those of assets/apm/live/apm.yml, unchanged, and Claude's settings enable them; live host only"
+description = "The plugins apm installed are those of assets/apm/live/apm.yml, unchanged, and Claude's settings list them (off is a machine's own choice); live host only"
 run = 'if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ]; then echo "SKIP: host check (CI or DOTFILES_DOCTOR_SCOPE=repo)"; else mise -C "$HOME" run -q bootstrap:apm --check; fi'
 hint = "Run `mise run bootstrap:apm` (every sync runs it). Details: `mise run doctor:explain apm-plugins`."
 timeout = "90s"
