@@ -1,0 +1,4 @@
+#!/bin/sh
+# Only mise's privileged helper needs root. Keep its state out of the guest
+# user's home even before always_set_home is installed.
+exec /usr/bin/sudo -n -H "$@"

@@ -121,6 +121,15 @@ def test_only_fresh_numbers_with_enough_left_are_a_yes(
     assert reading.percent_left == min(lefts, default=None)
 
 
+def test_fresh_quota_is_independent_of_the_review_minimum():
+    small = _probe_claude(_claude_usage(99))
+    assert small.fresh and small.may_try and small.can_review.value == "unknown"
+    assert not _probe_claude(_claude_usage(9, age=600)).fresh
+    assert not _probe_claude(_claude_usage(100, age=600)).fresh
+    assert not _probe_claude(_claude_usage(9, age=20), online=False).fresh
+    assert not quota.failed("failed").fresh
+
+
 # ------------------------------------------------------------------- claude
 
 
@@ -384,7 +393,13 @@ def _agy_reply(gemini: float, other: float, **overrides: Any) -> dict[str, Any]:
 
 
 def test_agy_has_one_reading_per_model_group() -> None:
-    readings = quota.parse_agy_usage(_agy_reply(0.0, 0.3), now=NOW)
+    reply = _agy_reply(0.0, 0.3)
+    reply["command"]["data"]["groups"][0]["description"] = (
+        "Models within this group: Gemini Neon, Orchestrator (Neon)"
+    )
+    readings = quota.parse_agy_usage(reply, now=NOW)
+    assert readings[0].group_models == ["Gemini Neon", "Orchestrator (Neon)"]
+    assert "Orchestrator (Neon)" not in readings[1].group_models
     assert [(r.group, r.can_review.value, r.percent_left) for r in readings] == [
         ("Gemini Models", "no", 0),
         ("Claude and GPT models", "yes", 30),
@@ -401,6 +416,14 @@ def test_agy_has_one_reading_per_model_group() -> None:
 def test_agy_parser_rejects_token_spending_reply() -> None:
     with pytest.raises(ValueError):
         quota.parse_agy_usage(_agy_reply(1, 1, num_turns=1), now=NOW)
+
+
+def test_agy_five_hour_limit_overrides_a_full_week():
+    reply = _agy_reply(1, 1)
+    reply["command"]["data"]["groups"][0]["buckets"][1]["remaining_fraction"] = 0
+    limited, other = quota.parse_agy_usage(reply, now=NOW)
+    assert limited.fresh and not limited.may_try and limited.percent_left == 0
+    assert other.may_try and other.percent_left == 50
 
 
 def test_probe_agy_stubs_browser_and_disables_update(tmp_path: Path) -> None:
@@ -800,8 +823,8 @@ def test_dry_run_sends_zero_prompts_and_fails_on_broken_probe() -> None:
                 "exec",
                 "-m",
                 "gpt-6-luna",
-                "-c",
-                'model_reasoning_effort="low"',
+                "--effort",
+                "low",
                 "--ephemeral",
                 "-s",
                 "read-only",
@@ -891,6 +914,7 @@ def test_smoke_commands_match_contract(
     else:
         assert runner.SKILL_PROMPT in skill
     if harness == EnvSmokeHarness.CODEX:
+        assert skill[skill.index("--effort") + 1] == "low"
         assert "read-only" not in skill
         assert "workspace-write" in skill
         assert "sandbox_workspace_write.network_access=true" in skill
@@ -2607,3 +2631,21 @@ def test_resolve_binary_harness_install_dirs_and_model_fallbacks(
     )
     assert out.status == EnvSmokeStatus.OK
     assert out.model == quota.HERMES_FALLBACK_MODEL
+
+
+def test_resolve_state_dir_rules(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    rel = Path("rel/state")
+    assert cli.resolve_env_smoke_state_dir(rel) is rel
+    assert cli.resolve_env_smoke_state_dir() == tmp_path / "dotfiles-v2"
+    assert not (tmp_path / "dotfiles-v2").exists()
+    monkeypatch.setenv("XDG_STATE_HOME", "  ~/data  ")
+    assert cli.resolve_env_smoke_state_dir() == home / "data" / "dotfiles-v2"
+    default = home / ".local" / "state" / "dotfiles-v2"
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    assert cli.resolve_env_smoke_state_dir() == default
+    for blank in ("", "   "):
+        monkeypatch.setenv("XDG_STATE_HOME", blank)
+        assert cli.resolve_env_smoke_state_dir() == default

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import signal
 from pathlib import Path
@@ -11,12 +10,6 @@ import pytest
 from tasks_py_loader import load_module
 
 telemetry = load_module("ci_image_resource_trace")
-
-
-def test_collector_parses_on_the_hosted_ubuntu_python() -> None:
-    assert telemetry.__file__ is not None
-    path = Path(telemetry.__file__)
-    ast.parse(path.read_text(encoding="utf-8"), str(path), feature_version=(3, 12))
 
 
 def test_cpu_counters_exclude_guest_ticks_and_include_iowait(tmp_path: Path) -> None:

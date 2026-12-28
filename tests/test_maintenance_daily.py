@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import json
 import sys
 from pathlib import Path
@@ -84,6 +85,46 @@ def test_read_records_skips_torn_lines(tmp_path: Path) -> None:
     log = tmp_path / "log.jsonl"
     log.write_text(json.dumps(_rec(_at(10, 4))) + "\n{torn\n[]\n", encoding="utf-8")
     assert [r["timestamp_unix_ns"] for r in md.read_records(log)] == [_at(10, 4)]
+
+
+@pytest.mark.parametrize("orphan", [True, False])
+def test_step_timeout_records_failure_and_releases_lock(tmp_path, monkeypatch, orphan):
+    monkeypatch.chdir(tmp_path)
+    hang = "exec >/dev/null 2>&1; exec /bin/sleep 2"
+    if orphan:
+        hang = "(trap '/bin/sleep 0.1; : > recovered' TERM; /bin/sleep 2) &"
+    mise = tmp_path / "mise"
+    mise.write_text(
+        '#!/bin/sh\nif [ "$2" = host:prune ]; then\n'
+        f"  printf 'partial'; {hang}\nelse\n  echo continued\nfi\n"
+    )
+    mise.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(md, "STEPS", md.STEPS[:2])
+    monkeypatch.setattr(md, "STEP_TIMEOUT", 0.5)
+    log = tmp_path / "run.jsonl"
+    rc = md.run("dry-run", True, 4, log)
+    record = json.loads(log.read_text())
+    first, later = record["steps"]
+    assert first["rc"] == 124
+    assert first["duration_s"] < 2
+    assert (tmp_path / "recovered").exists() == orphan
+    assert rc == 1 and "timed out" in record["errors"][0]["message"]
+    assert first["tail"][0] == "partial" and first["fix"]
+    assert later["rc"] == 0 and later["tail"] == ["continued"]
+    with (tmp_path / "maintenance-daily.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_step_preserves_child_timeout_diagnostic(tmp_path, monkeypatch):
+    mise = tmp_path / "mise"
+    mise.write_text(
+        "#!/bin/sh\nprintf '\\033[32mDUE: retry\\033[0m\\rchild limit'\nexit 124\n"
+    )
+    mise.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    rc, tail, _ = md._run_step("fixture", None)
+    assert (rc, tail) == (124, ["DUE: retry", "child limit"])
 
 
 def _reclaim_line(ns: int, target: str, actions: list, apply: bool = True) -> str:

@@ -332,7 +332,7 @@ def test_sync_codex_still_fails_other_install_errors(monkeypatch, pid, out) -> N
 def _check_codex(lib, monkeypatch, tmp_path, blocked: dict[str, str]) -> list[str]:
     monkeypatch.setattr(lib, "_harness_bins", lambda manifest, home: {"codex": "codex"})
     monkeypatch.setattr(
-        lib, "_read_states", lambda bins: {"codex": (set(), set(), blocked)}
+        lib, "_read_states", lambda bins, **_kw: {"codex": (set(), set(), blocked)}
     )
     monkeypatch.setattr(lib, "_marketplaces", lambda spec, host: {})
     monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
@@ -366,7 +366,9 @@ def test_check_still_reports_a_plugin_from_an_unblocked_marketplace(
     monkeypatch.setattr(
         lib,
         "_read_states",
-        lambda bins: {"codex": (set(), set(), {"openai-curated-remote": lib.SIGNIN})},
+        lambda bins, **_kw: {
+            "codex": (set(), set(), {"openai-curated-remote": lib.SIGNIN})
+        },
     )
     monkeypatch.setattr(lib, "_marketplaces", lambda spec, host: {})
     monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
@@ -399,7 +401,10 @@ def _timeout_subprocess(lib, calls: list[list[str]], *, timeout_on: str):
     return run
 
 
-def _codex_only(lib, monkeypatch, plugins: list[str]) -> None:
+def _codex_only(lib, monkeypatch, plugins: list[str], home: Path | None = None) -> None:
+    if home is not None:
+        monkeypatch.setattr(lib.Path, "home", classmethod(lambda cls: home))
+        monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.setattr(lib, "_platform", lambda _: {"os": "macos", "env": "vm"})
     monkeypatch.setattr(lib, "_harness_bins", lambda manifest, home: {"codex": "codex"})
     monkeypatch.setattr(lib, "load_manifest", lambda: {"codex": {"plugins": plugins}})
@@ -624,7 +629,7 @@ def test_remote_catalog_read_uses_its_own_bound(monkeypatch, env, remote) -> Non
 
 
 def test_sync_skips_remote_plugins_when_the_remote_catalog_times_out(
-    monkeypatch, capsys
+    monkeypatch, capsys, tmp_path
 ) -> None:
     """G13: the VM's stale-cache catalog refetch outlasts the bound; sync must degrade, not fail."""
     lib = _lib()
@@ -634,7 +639,7 @@ def test_sync_skips_remote_plugins_when_the_remote_catalog_times_out(
         "run",
         _timeout_subprocess(lib, calls, timeout_on="openai-curated-remote"),
     )
-    _codex_only(lib, monkeypatch, ["p@local-mp", REMOTE_PID])
+    _codex_only(lib, monkeypatch, ["p@local-mp", REMOTE_PID], home=tmp_path)
     assert lib.main(["sync", "--plugins-only"]) == 0
     out = capsys.readouterr().out
     assert "SKIP: codex remote marketplace openai-curated-remote unreachable" in out
@@ -645,7 +650,7 @@ def test_sync_skips_remote_plugins_when_the_remote_catalog_times_out(
 
 
 def test_sync_still_installs_local_plugins_when_the_remote_catalog_times_out(
-    monkeypatch,
+    monkeypatch, tmp_path
 ) -> None:
     lib = _lib()
     calls: list[list[str]] = []
@@ -654,14 +659,14 @@ def test_sync_still_installs_local_plugins_when_the_remote_catalog_times_out(
         "run",
         _timeout_subprocess(lib, calls, timeout_on="openai-curated-remote"),
     )
-    _codex_only(lib, monkeypatch, ["q@local-mp", REMOTE_PID])
+    _codex_only(lib, monkeypatch, ["q@local-mp", REMOTE_PID], home=tmp_path)
     log = lib.sync(lib.load_manifest(), Path("/nonexistent"), plugins_only=True)
     assert "codex plugin add q@local-mp: rc=0" in log, log
     assert [c[3] for c in calls if c[1:3] == ["plugin", "add"]] == ["q@local-mp"]
 
 
 def test_check_reports_a_timed_out_remote_catalog_as_degraded_not_drift(
-    monkeypatch, capsys
+    monkeypatch, capsys, tmp_path
 ) -> None:
     lib = _lib()
     calls: list[list[str]] = []
@@ -670,7 +675,7 @@ def test_check_reports_a_timed_out_remote_catalog_as_degraded_not_drift(
         "run",
         _timeout_subprocess(lib, calls, timeout_on="openai-curated-remote"),
     )
-    _codex_only(lib, monkeypatch, ["p@local-mp", REMOTE_PID])
+    _codex_only(lib, monkeypatch, ["p@local-mp", REMOTE_PID], home=tmp_path)
     assert lib.main(["check", "--plugins-only"]) == 0
     out = capsys.readouterr().out.strip().splitlines()
     assert len(out) == 1 and lib.is_advisory(out[0]), out
@@ -678,7 +683,7 @@ def test_check_reports_a_timed_out_remote_catalog_as_degraded_not_drift(
 
 
 def test_check_still_fails_local_drift_next_to_a_degraded_remote(
-    monkeypatch, capsys
+    monkeypatch, capsys, tmp_path
 ) -> None:
     lib = _lib()
     calls: list[list[str]] = []
@@ -687,7 +692,7 @@ def test_check_still_fails_local_drift_next_to_a_degraded_remote(
         "run",
         _timeout_subprocess(lib, calls, timeout_on="openai-curated-remote"),
     )
-    _codex_only(lib, monkeypatch, ["q@local-mp", REMOTE_PID])
+    _codex_only(lib, monkeypatch, ["q@local-mp", REMOTE_PID], home=tmp_path)
     assert lib.main(["check", "--plugins-only"]) == 1
     out = capsys.readouterr().out
     assert "codex plugin missing/disabled: q@local-mp" in out
@@ -937,7 +942,9 @@ def test_check_compares_codex_marketplace_folders(
         encoding="utf-8",
     )
     monkeypatch.setattr(lib, "_harness_bins", lambda manifest, home: {"codex": "codex"})
-    monkeypatch.setattr(lib, "_read_states", lambda b: {"codex": (set(), {"m"}, {})})
+    monkeypatch.setattr(
+        lib, "_read_states", lambda b, **_kw: {"codex": (set(), {"m"}, {})}
+    )
     spec: dict[str, Any] = {"marketplaces": {"m": source}, "plugins": []}
     if folders:
         spec["sparse"] = {"m": folders}
@@ -952,3 +959,292 @@ def test_gate_errors_reject_unusable_folders(sparse) -> None:
     spec = {"marketplaces": {"m": "o/r"}, "plugins": []}
     assert _lib().gate_errors({**spec, "sparse": {"m": ["a"]}}) == []
     assert _lib().gate_errors({**spec, "sparse": sparse})
+
+
+# --- #1302: local remote-plugin install records, same-sync unreachable guard, --force-remote ---
+
+
+def _seed_remote_record(
+    codex_home: Path,
+    name: str = "coderabbit",
+    *,
+    version: str | None = "1.1.4",
+    body: str | bytes | None = None,
+) -> Path:
+    base = codex_home / "plugins" / "cache" / "openai-curated-remote" / name
+    base.mkdir(parents=True, exist_ok=True)
+    if version is not None:
+        (base / version).mkdir(exist_ok=True)
+    record = base / ".codex-remote-plugin-install.json"
+    if body is None:
+        record.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "remote_plugin_id": "plugins~Plugin_synthetic_test",
+                }
+            ),
+            encoding="utf-8",
+        )
+    elif isinstance(body, bytes):
+        record.write_bytes(body)
+    else:
+        record.write_text(body, encoding="utf-8")
+    return record
+
+
+def _install_fake_codex(tmp_path: Path, remote_script: str) -> tuple[Path, Path]:
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir(parents=True, exist_ok=True)
+    log = tmp_path / "codex.log"
+    codex = fake_bin / "codex"
+    codex.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$*" >> "{log}"\n'
+        'if [ "$1" = "plugin" ] && [ "$2" = "marketplace" ] && [ "$3" = "list" ]; then\n'
+        '  echo \'{"marketplaces":[{"name":"local-mp"}]}\'\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = "plugin" ] && [ "$2" = "list" ] && [ "$3" = "-m" ] && [ "$4" = "openai-curated-remote" ]; then\n'
+        + remote_script
+        + "fi\n"
+        'if [ "$1" = "plugin" ] && [ "$2" = "list" ] && [ "$3" = "-m" ] && [ "$4" = "local-mp" ]; then\n'
+        '  echo \'{"installed":[{"pluginId":"p@local-mp","enabled":true}]}\'\n'
+        "  exit 0\n"
+        "fi\n"
+        "echo '{\"installed\":[]}'\n",
+        encoding="utf-8",
+    )
+    codex.chmod(0o755)
+    return codex, log
+
+
+def test_local_record_skips_remote_list_in_sync_check_and_reports_honestly(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    lib = _lib()
+    home = tmp_path / "home"
+    codex_home = tmp_path / "codex_home"
+    home.mkdir()
+    _seed_remote_record(codex_home)
+    cache_dir = codex_home / "cache" / "remote_plugin_catalog"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "stale.json").write_text(
+        json.dumps({"schema_version": 1, "fetched_at": "2026-12-01T00:00:00Z"}),
+        encoding="utf-8",
+    )
+    codex, log = _install_fake_codex(
+        tmp_path, 'echo "remote should not be called" >&2\nexit 99\n'
+    )
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setattr(lib.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(lib, "_platform", lambda _: {"os": "linux", "env": "container"})
+    monkeypatch.setattr(lib, "_harness_bins", lambda manifest, h: {"codex": str(codex)})
+    monkeypatch.setattr(
+        lib, "load_manifest", lambda: {"codex": {"plugins": ["p@local-mp", REMOTE_PID]}}
+    )
+    monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
+
+    assert lib.main(["sync", "--plugins-only"]) == 0
+    sync_out = capsys.readouterr().out
+    assert "INFO: codex remote marketplace openai-curated-remote:" in sync_out
+    assert "local install records" in sync_out and REMOTE_PID in sync_out
+
+    assert lib.main(["check", "--plugins-only"]) == 0
+    check_out = capsys.readouterr().out
+    assert "INFO: codex remote marketplace openai-curated-remote:" in check_out
+    assert "local install records" in check_out and REMOTE_PID in check_out
+
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert not any("openai-curated-remote" in c for c in calls), calls
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "missing",
+        "truncated",
+        "wrong-schema",
+        "bool-schema",
+        "blank-id",
+        "oversized",
+        "symlink-record",
+        "no-version-dir",
+        "dot-dir-only",
+        "locally-disabled",
+        "corrupt-config",
+    ],
+)
+def test_local_record_falls_back_to_remote_when_missing_damaged_or_disabled(
+    monkeypatch, tmp_path, setup
+) -> None:
+    lib = _lib()
+    home = tmp_path / "home"
+    codex_home = tmp_path / "codex_home"
+    home.mkdir()
+    codex_home.mkdir()
+    if setup == "truncated":
+        _seed_remote_record(codex_home, body='{"schema_version": 1, "remote_')
+    elif setup == "wrong-schema":
+        _seed_remote_record(
+            codex_home, body=json.dumps({"schema_version": 2, "remote_plugin_id": "x"})
+        )
+    elif setup == "bool-schema":
+        _seed_remote_record(
+            codex_home,
+            body=json.dumps({"schema_version": True, "remote_plugin_id": "x"}),
+        )
+    elif setup == "blank-id":
+        _seed_remote_record(
+            codex_home,
+            body=json.dumps({"schema_version": 1, "remote_plugin_id": "   "}),
+        )
+    elif setup == "oversized":
+        _seed_remote_record(
+            codex_home,
+            body=json.dumps(
+                {"schema_version": 1, "remote_plugin_id": "a" * (16 * 1024 + 10)}
+            ),
+        )
+    elif setup == "symlink-record":
+        rec = _seed_remote_record(codex_home)
+        target = tmp_path / "target.json"
+        target.write_text(rec.read_text(encoding="utf-8"), encoding="utf-8")
+        rec.unlink()
+        rec.symlink_to(target)
+    elif setup == "no-version-dir":
+        _seed_remote_record(codex_home, version=None)
+    elif setup == "dot-dir-only":
+        _seed_remote_record(codex_home, version=".staging")
+    elif setup == "locally-disabled":
+        _seed_remote_record(codex_home)
+        (codex_home / "config.toml").write_text(
+            f'[plugins."{REMOTE_PID}"]\nenabled = false\n', encoding="utf-8"
+        )
+    elif setup == "corrupt-config":
+        _seed_remote_record(codex_home)
+        (codex_home / "config.toml").write_text("not toml [", encoding="utf-8")
+
+    codex, log = _install_fake_codex(
+        tmp_path,
+        f'echo \'{{"installed":[{{"pluginId":"{REMOTE_PID}","enabled":true}}]}}\'\nexit 0\n',
+    )
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    installed, _, blocked = lib.codex_state(
+        str(codex),
+        home=home,
+        declared_remote={"openai-curated-remote": {REMOTE_PID}},
+    )
+    assert REMOTE_PID in installed
+    assert blocked == {}
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert any("plugin list -m openai-curated-remote --json" in c for c in calls), calls
+
+
+def test_unreachable_remote_read_is_not_repeated_in_same_sync_and_recovers(
+    monkeypatch, tmp_path
+) -> None:
+    lib = _lib()
+    home = tmp_path / "home"
+    codex_home = tmp_path / "codex_home"
+    home.mkdir()
+    codex_home.mkdir()
+    mode_file = tmp_path / "mode"
+    mode_file.write_text("unreachable", encoding="utf-8")
+    codex, log = _install_fake_codex(
+        tmp_path,
+        f'mode="$(cat "{mode_file}")"\n'
+        'if [ "$mode" = "unreachable" ]; then\n'
+        '  echo "Error: installed plugin inventory fetch exceeded its overall time limit" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        f'echo \'{{"installed":[{{"pluginId":"{REMOTE_PID}","enabled":true}}]}}\'\n'
+        "exit 0\n",
+    )
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.delenv(lib.REMOTE_LIST_TIMEOUT_ENV, raising=False)
+    manifest = {"codex": {"plugins": ["p@local-mp", REMOTE_PID]}}
+    monkeypatch.setattr(lib, "_platform", lambda _: {"os": "linux", "env": "container"})
+    monkeypatch.setattr(lib, "_harness_bins", lambda m, h: {"codex": str(codex)})
+    monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
+
+    def remote_count() -> int:
+        return sum(
+            1
+            for ln in log.read_text(encoding="utf-8").splitlines()
+            if "plugin list -m openai-curated-remote --json" in ln
+        )
+
+    # Step 1 (sync): remote catalog fails unreachable once and records marker.
+    sync_log = lib.sync(manifest, home, plugins_only=True)
+    assert any(
+        "SKIP: codex remote marketplace openai-curated-remote unreachable" in ln
+        for ln in sync_log
+    )
+    assert remote_count() == 1
+
+    # Step 2 (check in same sync): reuses marker without calling codex plugin list -m openai-curated-remote again.
+    errs = lib.check(manifest, home, plugins_only=True)
+    assert any(ln.startswith(lib.DEGRADED) and REMOTE_PID in ln for ln in errs), errs
+    assert remote_count() == 1
+
+    # Raising the timeout override bypasses the marker and clears it on success.
+    mode_file.write_text("ok", encoding="utf-8")
+    monkeypatch.setenv(lib.REMOTE_LIST_TIMEOUT_ENV, "300")
+    errs2 = lib.check(manifest, home, plugins_only=True)
+    assert errs2 == [], errs2
+    assert remote_count() == 2
+    assert not lib._unreachable_marker(home).exists()
+
+
+def test_force_remote_bypasses_local_record_and_detects_account_disabled_plugin(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    lib = _lib()
+    home = tmp_path / "home"
+    codex_home = tmp_path / "codex_home"
+    home.mkdir()
+    _seed_remote_record(codex_home)
+    codex, log = _install_fake_codex(
+        tmp_path,
+        f'echo \'{{"installed":[{{"pluginId":"{REMOTE_PID}","enabled":false}}]}}\'\nexit 0\n',
+    )
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    manifest = {"codex": {"plugins": ["p@local-mp", REMOTE_PID]}}
+    monkeypatch.setattr(lib.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(lib, "_platform", lambda _: {"os": "linux", "env": "container"})
+    monkeypatch.setattr(lib, "_harness_bins", lambda m, h: {"codex": str(codex)})
+    monkeypatch.setattr(lib, "load_manifest", lambda: manifest)
+    monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
+
+    errs = lib.check(manifest, home, plugins_only=True, force_remote=True)
+    assert errs == [f"codex plugin missing/disabled: {REMOTE_PID}"], errs
+    assert any(
+        "plugin list -m openai-curated-remote --json" in ln
+        for ln in log.read_text(encoding="utf-8").splitlines()
+    )
+
+    # F2: --force-remote fails closed on UNREACHABLE (DEGRADED), while normal check stays advisory.
+    unreachable_codex, _ = _install_fake_codex(
+        tmp_path / "u",
+        'echo "Error: installed plugin inventory fetch exceeded its overall time limit" >&2\nexit 1\n',
+    )
+    monkeypatch.setattr(
+        lib, "_harness_bins", lambda m, h: {"codex": str(unreachable_codex)}
+    )
+    assert lib.main(["check", "--plugins-only", "--force-remote"]) == 1
+    assert "DEGRADED:" in capsys.readouterr().out
+
+    # F1: _bin("codex", home) finds ~/.local/bin/codex even under systemd's minimal PATH.
+    bare_home = tmp_path / "bare-home"
+    local_codex = bare_home / ".local" / "bin" / "codex"
+    local_codex.parent.mkdir(parents=True)
+    local_codex.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    local_codex.chmod(0o755)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    assert lib._bin("codex", bare_home) == str(local_codex)
+
+    # F7: --force-remote fails closed when codex CLI is absent or a dead shim.
+    monkeypatch.setattr(lib, "_harness_bins", lambda m, h: {})
+    assert lib.main(["check", "--plugins-only", "--force-remote"]) == 1
+    assert "codex CLI not found" in capsys.readouterr().out

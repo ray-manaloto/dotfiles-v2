@@ -16,7 +16,8 @@ D129 form). `mise run pr:reship` (sanctioned-legacy-ok) would run the caller's o
 
 `pr:reship` exits 2 and prints one `pr:reship: refused: <reason>` line for every failing precondition below. The
 exception is a read it cannot make: a missing worktree, origin, `origin/main` ref, or open and merged PR list.
-That read is reported alone, because the other checks depend on it.
+That read is reported alone, because the other checks depend on it. For a missing, unreadable or unsupported
+origin, check `remote.origin.url` in the worktree. The refusal omits the address because it can contain credentials.
 
 - the path is a linked worktree of the caller's repository (not the main checkout), on a `wt/*` branch that has an open
   PR or pins a PLAN_ID in its `mise.local.toml`;

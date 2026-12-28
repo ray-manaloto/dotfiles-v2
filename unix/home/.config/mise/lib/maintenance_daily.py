@@ -25,13 +25,18 @@ is broken.
 from __future__ import annotations
 
 import argparse
+import codecs
 import collections
+import contextlib
 import datetime as dt
 import errno
 import fcntl
+import io
 import json
 import os
 import re
+import selectors
+import signal
 import subprocess
 import sys
 import time
@@ -45,6 +50,7 @@ MIN_AGE_HOURS = 20
 RETRY_AFTER_HOURS = 6
 MAX_AGE_HOURS = 26
 TAIL_LINES = 5
+STEP_TIMEOUT = 30 * 60
 FAILURE_HEAD = 10
 FAILURE_TAIL = 10
 DUE_LIMIT = 5
@@ -99,6 +105,12 @@ STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
         "are a WARN line, not a failure, and the mise-cache-writable doctor row prints their sudo chown fix",
     ),
     (
+        "host:harden-bins",
+        "--scheduled",
+        "--scheduled --dry-run",
+        "run `mise run host:harden-bins --full` on the named target and fix the reported scan error",
+    ),
+    (
         # A preview must not pass --scheduled, which prunes.
         "agentsview:maintenance",
         "--scheduled",
@@ -127,6 +139,21 @@ STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
         "--scheduled",
         None,
         "run `mise run host:packages --apply` and follow its message; the way back is in docs/mise-services.md",
+    ),
+    (
+        # Full remote Codex plugin check (local records cannot detect account-side disablement or removal, #1302).
+        # Runs host then running containers strictly sequentially with a slow-line per-target timeout.
+        "codex:remote-plugins-check",
+        "--scheduled",
+        "--dry-run",
+        "run `mise run codex:remote-plugins-check` and re-enable or reinstall any missing remote Codex plugin",
+    ),
+    (
+        # Last: the steps above finish on the mise they started with (D407).
+        "host:mise-update",
+        "--apply",
+        None,
+        "run `mise run host:mise-update --apply` from a terminal; it names the machine or container that failed",
     ),
 )
 
@@ -325,7 +352,7 @@ def _failure_summary(tail: Sequence[str], rc: int | None) -> str:
 def _run_step(task: str, flag: str | None) -> tuple[int, list[str], float]:
     argv = ["mise", "run", task]
     if flag is not None:
-        argv.append(flag)
+        argv.extend(flag.split())
     tail: collections.deque[tuple[int, str]] = collections.deque(maxlen=TAIL_LINES)
     due: list[tuple[int, str]] = []
     fail_head: list[tuple[int, str]] = []
@@ -333,27 +360,34 @@ def _run_step(task: str, flag: str | None) -> tuple[int, list[str], float]:
         maxlen=FAILURE_TAIL
     )
     started = time.monotonic()
+    # AgentsView allows 10m for prune, 1h for compaction and 5m for hub recovery.
+    # codex:remote-plugins-check checks host + running containers sequentially (40m per target on a slow line).
+    hub = task == "agentsview:maintenance"
+    if hub:
+        timeout = 2 * 60 * 60
+    elif task == "codex:remote-plugins-check":
+        timeout = 3 * 60 * 60
+    else:
+        timeout = STEP_TIMEOUT
+    deadline = started + timeout
     try:
         proc = subprocess.Popen(
             argv,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
-            text=True,
-            errors="replace",
+            start_new_session=True,
         )
     except OSError as exc:
         return 127, [f"{task}: {exc}"], time.monotonic() - started
     assert proc.stdout is not None
     line_no = 0
-    for line in proc.stdout:
-        sys.stdout.write(line)
-        sys.stdout.flush()
-        if not line.strip():
-            continue
+
+    def remember(line: str) -> None:
+        nonlocal line_no
         cleaned = _clean_line(line)
         if not cleaned.strip():
-            continue
+            return
         entry = (line_no, cleaned)
         line_no += 1
         tail.append(entry)
@@ -364,7 +398,58 @@ def _run_step(task: str, flag: str | None) -> tuple[int, list[str], float]:
                 fail_head.append(entry)
             else:
                 fail_tail.append(entry)
-    rc = proc.wait()
+
+    decoder = io.IncrementalNewlineDecoder(
+        codecs.getincrementaldecoder("utf-8")("replace"), translate=True
+    )
+    pending = ""
+    timed_out = False
+    try:
+        # EOF can outlive the child (an inherited pipe) or precede it. Bound both.
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                block = os.read(proc.stdout.fileno(), 65536)
+                text = decoder.decode(block, final=not block)
+                sys.stdout.write(text)
+                sys.stdout.flush()
+                lines = (pending + text).split("\n")
+                pending = lines.pop()[-65536:]
+                for line in lines:
+                    remember(line)
+                if not block:
+                    break
+        rc = proc.wait(timeout=max(0, deadline - time.monotonic()))
+    except BaseException as exc:
+        # Let mise forward TERM once. A second signal can cut off the hub's EXIT trap.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            if hub and proc.poll() is None:
+                proc.terminate()
+            else:
+                os.killpg(proc.pid, signal.SIGTERM)
+            until = time.monotonic() + (300 if hub else min(5, timeout))
+            while time.monotonic() < until:
+                proc.poll()
+                os.killpg(proc.pid, 0)
+                time.sleep(0.05)
+            os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
+        if not isinstance(exc, subprocess.TimeoutExpired):
+            raise
+        timed_out = True
+        rc = 124
+    finally:
+        proc.stdout.close()
+    if pending.strip():
+        remember(pending)
+    if timed_out:
+        message = f"{task}: timed out after {timeout}s"
+        remember(message)
+        _say(f"{message}. Run `mise run maintenance:daily --dry-run`.", err=True)
     if rc == 0:
         kept = _merge_lines(due, tail)
     else:
@@ -618,4 +703,5 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda sig, _: sys.exit(128 + sig))
     sys.exit(main())
