@@ -57,8 +57,9 @@ def keep_profile(name):
     choices = [
         bool(re.match(r"""["']?model(_reasoning_effort)?["']?\s*=""", r)) for r in rows
     ]
-    if any(choices) and not all(choices):
-        raise ValueError("profile mixes the model with other settings")
+    escaped = any(re.match(r'"[^"]*\\', r) for r in rows)  # "mo\u0064el" is model, too
+    if escaped or (any(choices) and not all(choices)):
+        raise ValueError("cannot separate the model from the profile's other settings")
     return not any(choices)
 
 

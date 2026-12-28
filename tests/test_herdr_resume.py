@@ -106,9 +106,19 @@ def test_unrepresentable_launch_is_rejected_in_full(resume, tool, args):
         ('sandbox_mode = "read-only"\n', ["-p", "custom"]),
         ('model = "old"\nsandbox_mode = "read-only"\n', None),
         ('sandbox_mode = "read-only"\n"model" = "old"\n', None),
+        (r'"mo\u0064el" = "old"' + '\nsandbox_mode = "read-only"\n', None),
+        (r'"model_reasoning_\u0065ffort" = "high"', None),
         (None, None),
     ],
-    ids=["choices", "restriction", "mixed", "quoted-key", "missing"],
+    ids=[
+        "choices",
+        "restriction",
+        "mixed",
+        "quoted-key",
+        "escaped-model",
+        "escaped-effort",
+        "missing",
+    ],
 )
 def test_profile_never_replays_an_old_model_or_loses_a_restriction(
     resume, monkeypatch, tmp_path, settings, kept
