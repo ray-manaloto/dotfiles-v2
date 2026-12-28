@@ -85,6 +85,31 @@ def test_verify_passes_when_everything_is_deployed(env: dict[str, str]) -> None:
     assert "every declared dotfile is applied" in res.stdout
 
 
+@pytest.mark.parametrize(
+    "status",
+    [
+        {},
+        {"files": None, "edits": None},
+        {"files": [], "edits": []},
+        {"files": False, "edits": [{"path": "~/.a", "state": "applied"}]},
+        {"edits": [{}]},
+        {"files": [_entry("~/.a", "")]},
+    ],
+)
+def test_verify_requires_dotfile_inventory(env: dict[str, str], status: dict) -> None:
+    Path(env["FAKE_DIR"], "dot.json").write_text(json.dumps(status), encoding="utf-8")
+    res = _run(["bash", str(VERIFY)], env)
+    assert res.returncode == 1
+    assert "inventory" in res.stderr and "dot status --json" in res.stderr
+
+
+def test_verify_accepts_edits_alone(env: dict[str, str]) -> None:
+    status = {"edits": [{"path": "~/.a", "state": "applied"}]}
+    Path(env["FAKE_DIR"], "dot.json").write_text(json.dumps(status), encoding="utf-8")
+    res = _run(["bash", str(VERIFY)], env)
+    assert res.returncode == 0, res.stderr
+
+
 @pytest.mark.parametrize("state", ["missing", "differs", "source_missing"])
 def test_verify_fails_on_an_undeployed_dotfile(env: dict[str, str], state: str) -> None:
     _set_dot(env, _entry("~/.local/bin/shipkit-land-gh", state))

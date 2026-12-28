@@ -1,7 +1,8 @@
-"""Collect a read-only shepherd snapshot. Keep screen history only in memory."""
+"""Collect a read-only shepherd snapshot. Keep screen text only in memory."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from functools import cache
 from pathlib import Path
@@ -27,9 +29,12 @@ from dotfiles_py.generated.fleet_watch_snapshot_schema import (
     WatchTab,
 )
 from dotfiles_py.time_ns import now_ns_pair
+from fleet import core
+from fleet.tab_health import HARNESSES, context
+from fleet.watch_queue_files import review_queue
+from fleet.watch_queues import guest_queues, idle_requesters
 from fleet.watch_rules import (
     LANDING,
-    context,
     elapsed_screen,
     green,
     queue_signals,
@@ -40,6 +45,17 @@ from herdr_roll.graph import build_terminal
 from herdr_roll.herdr import LiveClient, hc_read, inspect_agy_cli_log
 
 PR_FIELDS = "number,headRefName,headRefOid,state,mergeStateStatus,isDraft,statusCheckRollup,isCrossRepository"
+WATCHED = HARNESSES.keys() | {"opencode", "zcode"}
+
+
+def tab_status(row, info):
+    """Resolve both the flat hc ls row and the latest hc get status."""
+    status = info.get("status") or row.get("status")
+    agent = row.get("agent")
+    if isinstance(status, dict):
+        agent = status.get("app") or status.get("agent") or agent
+        status = status.get("state")
+    return agent, status
 
 
 def output(*args: str, cwd: str | None = None) -> str:
@@ -115,8 +131,17 @@ class Sources:
         self.live = live if live is not None else LiveClient()
         self.command = cache(output)
         self.screens: dict[str, str] = {}
+        self.recent: dict[str, str] = {}
         self.terminal = cache(lambda address: build_terminal(self.live, address, None))
         self.claude_name = cache(self._claude_name)
+
+    @classmethod
+    def local(cls):
+        return cls(LiveClient(local_only=True))
+
+    @property
+    def inventory_valid(self) -> bool:
+        return self.live.listed and self.live.inventory_valid
 
     def _claude_name(self, address):
         term = self.terminal(address)
@@ -128,13 +153,28 @@ class Sources:
             self.screens[address] = hc_read(address)
         return self.screens[address]
 
+    def read_screens(self, selected):
+        """Bound concurrent readers as in LiveClient. Keep both views of each tab separate."""
+
+        def read(address):
+            screen = self.screen(address)
+            if screen and selected[address][0] in {"codex", "antigravity"}:
+                self.recent[address] = hc_read(address, lines=160)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(read, selected))
+
 
 def collect(
-    history: dict, sources: Sources | None = None, changed: set[str] | None = None
+    history: dict,
+    sources: Sources | None = None,
+    changed: set[str] | None = None,
+    *,
+    scheduled_host: core.FleetHost | None = None,
 ) -> FleetWatchSnapshot:
     stamp, ns = now_ns_pair()
     now = ns / 1e9
-    sources = sources or Sources()
+    sources = sources or (Sources.local() if scheduled_host else Sources())
     live = sources.live
     command = sources.command
     errors: list[ErrorEntry] = []
@@ -143,7 +183,11 @@ def collect(
     active: set[tuple] = set()
     waiters: dict[int, list[str]] = {}
 
-    def error(message: str) -> None:
+    def error(message: str, address: str | None = None) -> None:
+        if address is not None:
+            if scheduled_host and not re.fullmatch(r"t[a-z0-9]+", address):
+                address = "unknown tab"
+            message += f" for {address}"
         errors.append(
             ErrorEntry(code=CommonErrorCode.ERR_SUBPROCESS_FAILED, message=message)
         )
@@ -185,22 +229,26 @@ def collect(
             ],
         )
 
-    if not live.listed or not live.inventory_valid:
+    if not sources.inventory_valid:
         error("hc ls unavailable or malformed")
         return snapshot()
     open_prs_complete = True
     try:
-        prs = json.loads(
-            command(
-                "gh",
-                "pr",
-                "list",
-                "--state",
-                "open",
-                "--limit",
-                "1000",
-                "--json",
-                PR_FIELDS,
+        prs = (
+            []
+            if scheduled_host
+            else json.loads(
+                command(
+                    "gh",
+                    "pr",
+                    "list",
+                    "--state",
+                    "open",
+                    "--limit",
+                    "1000",
+                    "--json",
+                    PR_FIELDS,
+                )
             )
         )
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -230,7 +278,13 @@ def collect(
         if not candidate["isCrossRepository"]:
             branches[candidate["headRefName"]].append(candidate)
     try:
-        repo = command("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+        repo = (
+            None
+            if scheduled_host
+            else command(
+                "git", "rev-parse", "--path-format=absolute", "--git-common-dir"
+            )
+        )
     except (OSError, subprocess.SubprocessError):
         repo = None
         error("Watcher Git repository unavailable")
@@ -281,14 +335,29 @@ def collect(
             error(f"Git object lookup unavailable for {value} in {directory}")
             return None
 
-    reviewers = 0
+    selected = {}
     for address, row in live.terminals.items():
         if changed is not None and address not in changed:
             continue
-        agent = row.get("agent")
-        if agent not in {"codex", "antigravity", "claude-code", "claude"}:
+        if scheduled_host and not live.info.get(address):
+            error("Tab metadata unavailable", address)
+        agent, status = tab_status(row, live.info.get(address, {}))
+        if not isinstance(agent, str) or agent not in WATCHED:
             continue
-        name = row.get("where", "").rsplit(" / ", 1)[-1]
+        if status is not None and not isinstance(status, str):
+            error("Malformed status", address)
+            status = None
+        selected[address] = agent, status
+    if changed is None:
+        sources.read_screens(selected)
+
+    reviewers = 0
+    for address, (agent, status) in selected.items():
+        row = live.terminals[address]
+        info = live.info.get(address, {})
+        name = row.get("name") or info.get("name")
+        if not isinstance(name, str) or not name:
+            name = row.get("where", "").rsplit(" / ", 1)[-1]
         reviewers += int(
             agent == "antigravity" and name.startswith("agy-prepush-reviewer")
         )
@@ -302,18 +371,28 @@ def collect(
         if exists is False:
             emit(Kind.CWD_GONE, address, "Working directory disappeared")
         screen = sources.screen(address)
-        status = row.get("status")
-        key = (address, session, status)
+        key: tuple = (address, session, status)
+        if scheduled_host:
+            # Include the foreground process so a replacement at this address
+            # cannot inherit the previous session's unchanged-screen age.
+            identity = json.dumps([*key, agent, term.fg_pid if term else None])
+            key = (hashlib.sha256(identity.encode()).hexdigest(),)
         if screen:
             active.add(key)
+            if changed is None and sources.recent.get(address) == "":
+                error("Recent output unavailable", address)
         else:
-            error(f"Screen unavailable for {address}")
-        age = elapsed_screen(history, key, screen, time.monotonic()) if screen else 0
-        since = live.info.get(address, {}).get("status_ms")
+            error("Screen unavailable", address)
+        clock = ns // 10**9 if scheduled_host else time.monotonic()
+        age = elapsed_screen(history, key, screen, clock) if screen else 0
+        since = info.get("status_ms")
+        if since is not None and (type(since) is not int or since < 0):
+            error("Invalid status time", address)
+            since = None
         status_age = max(0, now - since / 1000) if since else age
         head = branch = local_repo = None
         ours = False
-        if exists:
+        if exists and not scheduled_host:
             try:
                 head = command("git", "rev-parse", "HEAD", cwd=cwd)
                 local_repo = command(
@@ -404,7 +483,12 @@ def collect(
             return None if uncertain else False
 
         inputs = None
-        if term and agent == "antigravity" and "<USER_REQUEST>" in screen:
+        if (
+            not scheduled_host
+            and term
+            and agent == "antigravity"
+            and "<USER_REQUEST>" in screen
+        ):
             with suppress(OSError):
                 inputs = agy_inputs(live, term)
             if inputs is None:
@@ -418,6 +502,7 @@ def collect(
             inputs,
             commit_exists,
             pr_state if ours else lambda _: None,
+            recent=sources.recent.get(address),
         ):
             emit(kind, address, detail)
         tabs.append(
@@ -449,20 +534,46 @@ def collect(
                 f"worktrees={[t.address for t in owners]} waiting={waiters.get(pr['number'], [])} differing_heads={behind}",
             )
     if changed is None:
+        host = scheduled_host
+        if host is None:
+            try:
+                host = core.detect_local_host(core.default_runner)
+            except core.HostProbeError:
+                error("Could not identify host for review queues")
+        idle = idle_requesters(tabs, live.info, host)
         try:
             for kind, detail in queue_signals(
-                Path.home() / "dev/tmp/agy-review-queue", reviewers, now
+                review_queue(), reviewers, now, idle.get("")
             ):
                 emit(kind, "reviewers", detail)
+        except FileNotFoundError:
+            if not scheduled_host:
+                error("Review queue unavailable")
         except OSError as exc:
-            error(f"Review queue unavailable: {exc}")
+            error(
+                "Local review queue unavailable"
+                if scheduled_host
+                else f"Review queue unavailable: {exc}"
+            )
+        guest_queues(now, emit, error, host, idle, scheduled_host is not None)
+        if scheduled_host:
+            return snapshot()
         inbox = Path.home() / ".local/state/dotfiles-v2/agent-inbox"
         for path in sorted(inbox.glob("*/*.md")):
             emit(Kind.DELIVERY_DEFERRED, path.parent.name, path.name)
     return snapshot()
 
 
-def main(once: bool) -> int:
+def main(
+    once: bool, follow_mode: bool = False, scheduled: bool = False, check: bool = False
+) -> int:
+    if sum((once, follow_mode, scheduled, check)) > 1:
+        sys.stderr.write("Choose one of --once, --follow, --scheduled or --check\n")
+        return 2
+    if scheduled or check:
+        from fleet.watch_run import run
+
+        return run(check=check)
     if once:
         snapshot = collect({})
         sys.stdout.write(snapshot.model_dump_json() + "\n")

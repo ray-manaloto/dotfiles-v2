@@ -1318,8 +1318,10 @@ def test_shipkit_land_gh_passes_no_daemon_to_fnox(
     ]
 
 
-def _land_dotfiles_strict(tmp_path, status: dict) -> subprocess.CompletedProcess:
-    """Run `land-dotfiles --check --strict` against a fake `mise dot status`; nothing real is read or applied."""
+def _land_dotfiles_strict(
+    tmp_path, status: object, *, mode="--check", mise_cmd='cat "$STATUS_JSON"'
+) -> subprocess.CompletedProcess:
+    """Run the strict helper against a fake mise. Nothing real is read or applied."""
     main, home, bin_dir = tmp_path / "main", tmp_path / "home", tmp_path / "bin"
     for d in (main / "unix/home/.config/mise", home / ".config", bin_dir):
         d.mkdir(parents=True)
@@ -1335,16 +1337,62 @@ def _land_dotfiles_strict(tmp_path, status: dict) -> subprocess.CompletedProcess
     subprocess.run(["git", "init", "-q", "-b", "main", str(main)], check=True, env=env)
     (tmp_path / "status.json").write_text(json.dumps(status), encoding="utf-8")
     shim = bin_dir / "mise"
-    shim.write_text('#!/bin/sh\ncat "$STATUS_JSON"\n')
+    shim.write_text(f"#!/bin/sh\n{mise_cmd}\n")
     shim.chmod(0o755)
     return subprocess.run(
-        ["bash", str(LAND.parent / "land-dotfiles"), "--check", "--strict", str(main)],
+        ["bash", str(LAND.parent / "land-dotfiles"), mode, "--strict", str(main)],
         capture_output=True,
         text=True,
         env=env,
         stdin=subprocess.DEVNULL,
         check=False,
     )
+
+
+@pytest.mark.parametrize("mode", ["--check", "--apply"])
+def test_failed_dot_status_cannot_report_success(tmp_path, mode) -> None:
+    proc = _land_dotfiles_strict(
+        tmp_path, {}, mode=mode, mise_cmd='printf "broken\\nOK tail\\n" >&2; exit 1'
+    )
+    assert proc.returncode == 1
+    assert "dot status failed (rc 1)" in proc.stderr
+    assert "OK tail" in proc.stderr and not proc.stdout
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        {},
+        {"files": None, "edits": None},
+        {"files": [], "edits": []},
+        {"files": [{"target": "~/.a", "state": "applied"}], "edits": {}},
+        {"files": [None]},
+        {"files": [{"target": "~/.a", "state": ""}]},
+        [],
+    ],
+)
+def test_strict_dotfiles_requires_inventory(tmp_path, status) -> None:
+    proc = _land_dotfiles_strict(tmp_path, status)
+    assert proc.returncode == 1
+    assert "inventory" in proc.stderr and "dot status --json" in proc.stderr
+    assert "dot apply" not in proc.stderr
+
+
+def test_strict_dotfiles_rechecks_inventory_after_apply(tmp_path) -> None:
+    proc = _land_dotfiles_strict(
+        tmp_path,
+        {"files": [{"target": "~/.a", "state": "missing"}]},
+        mode="--apply",
+        mise_cmd='if [ "$4" = apply ]; then echo "{}" > "$STATUS_JSON"; else cat "$STATUS_JSON"; fi',
+    )
+    assert proc.returncode == 1 and "inventory" in proc.stderr
+    assert "APPLIED" not in proc.stdout
+
+
+def test_strict_dotfiles_accepts_edits_alone(tmp_path) -> None:
+    status = {"edits": [{"path": "~/.a", "state": "applied"}]}
+    proc = _land_dotfiles_strict(tmp_path, status)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_strict_dotfiles_check_is_an_allowlist_and_fails_on_orphans(tmp_path) -> None:

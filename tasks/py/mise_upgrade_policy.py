@@ -7,7 +7,8 @@ group in mise.toml is missing here or listed twice. Stdlib only: the workflow ru
   mise_upgrade_policy.py groups <scheduled|monthly|dispatch> HEADS [GLOB]   print `--group` arguments, one per line;
                                                            HEADS lists the open pull requests, one per line
   mise_upgrade_policy.py apt-age DAYS                      exit 1 when APT::Snapshot is older than DAYS days
-  mise_upgrade_policy.py automerge BRANCH DIFF PATHS < PR_BODY    print `arm` or `hold: <reason>`
+  mise_upgrade_policy.py automerge BRANCH DIFF COMPARE HEAD COUNT < PR_BODY   print `arm` or `hold: <reason>`
+  mise_upgrade_policy.py apt-capture COMPARE HEAD COUNT           check paths before a mirror digest exists
   mise_upgrade_policy.py check MISE_TOML [WORKFLOW]               exit 1 when the lists, mise.toml and the workflow disagree
   mise_upgrade_policy.py rebase-ticked < PR_BODY_AND_COMMENTS          exit 0 when a rebase box in it is ticked
 """
@@ -15,6 +16,7 @@ group in mise.toml is missing here or listed twice. Stdlib only: the workflow ru
 # ruff: noqa: T201 -- a CLI that prints its answer.
 
 import fnmatch
+import json
 import re
 import sys
 import tomllib
@@ -25,7 +27,7 @@ BRANCH_PREFIX = "mise/upgrade-"
 ROOT = Path(__file__).resolve().parents[2]
 
 # Runs on every scheduled run: hourly, or every MISE_UPGRADE_EVERY_HOURS hours (the workflow's gate job).
-# A group's pull request arms only when it is not in NO_AUTOMERGE and changes nothing outside VERSION_FILES.
+# A group's pull request arms only when it is not in NO_AUTOMERGE and changes nothing but VERSION_FILES and CI pins.
 SCHEDULED = [
     "tools",
     "ollama",
@@ -37,6 +39,7 @@ SCHEDULED = [
     "llvm",
     "gha-runner",
     "images",
+    "macos-images",
     "apm-catalog",
     "apt",
 ]
@@ -51,9 +54,8 @@ HELD = ["held-hk", "held-agentsview", "held-hk-config", "held-herdr-mods", "llvm
 # Opened and kept current, merged by a person after the proof the reason names. Ported from the Renovate rules
 # that set `automerge: false` (.github/renovate.json5 before the migration).
 NO_AUTOMERGE = {
-    "mise": "a new mise release reaches every host's bootstrap; merge after a live proof on every environment "
-    "(#858)",
     "ollama": "pinned only on pc; CI never installs it, so the pc proves it",
+    "macos-images": "Tart VM image and macOS GitHub runner bumps need live verification on the Mac and workflow",
     "llvm": "the toolchain of every C++ guest; merge after the image build and cpp:cert",
     "codex-marketplaces": "third-party HEAD code that runs Codex hooks; every bump needs hook re-approval",
     "held-hk": "knowledge-base-v2 and cpp-core: their hk-pin-match must follow in lockstep",
@@ -66,9 +68,9 @@ NO_AUTOMERGE = {
 
 # D198 (owner, 2026-12-21): permissions and harness settings, guards and hooks, secrets, PR workflow and CI files,
 # and the machine sync wait for a person's yes. So a pull request may merge itself only when every changed path is one
-# of these version pins and lockfiles; any other path, a new one included, holds it. `*` also matches `/`. Left out
-# on purpose: Dockerfiles (they build the CI runner and the guest that runs the gates) and apm.yml (its catalog tag
-# brings plugins with hooks and MCP servers).
+# of these version pins and lockfiles, or when it only moves pins in CI files (CI_PIN_LINES); any other path, a new one
+# included, holds it. `*` also matches `/`. Left out on purpose: Dockerfiles (they build the CI runner and the guest that
+# runs the gates) and apm.yml (its catalog tag brings plugins with hooks and MCP servers).
 VERSION_FILES = [
     "unix/home/.config/mise/config.toml",
     "unix/home/.config/mise/config.*.toml",
@@ -80,7 +82,34 @@ VERSION_FILES = [
     "uv.lock",
 ]
 
-# The one exception to VERSION_FILES (owner, D287): an `apt` pull request also changes the snapshot date and the
+# D411 (owner, 2026-12-27) narrows D198 for exactly one case: a pull request that changes nothing but pins in CI files,
+# the bot's own for mise included. In these files a line may change when only its version, commit or digest moves. A
+# pattern is a whole line, and everything outside its groups (the action or tool, the indent) must stay as it was.
+# `min_version` is a floor, not a pin, so it is left out. A Dockerfile is no CI file: only its mise image pin counts, so
+# the docker and gha-runner groups still wait.
+_V = r"(?P<version>v?\d+(?:\.\d+)+)"
+_COMMIT_PIN = r"(?P<pin>[0-9a-f]{40})"
+_DIGEST_PIN = r"(?P<pin>[0-9a-f]{64})"
+_MISE_IMAGE_LINES = [
+    rf"FROM ghcr\.io/jdx/mise:{_V}@sha256:{_DIGEST_PIN} AS mise",
+    rf"ARG MISE_VERSION={_V}@sha256:{_DIGEST_PIN}",
+]
+CI_PIN_LINES = {
+    ".github/workflows/*.yml": [
+        rf" +(?:- )?uses: [\w.-]+/[\w./-]+@{_COMMIT_PIN} # {_V}",
+        rf" +version: {_V}",
+    ],
+    ".github/workflows/actions.lock": [
+        rf" +(?:- )?'[\w.-]+/[\w./-]+@{_COMMIT_PIN}':?",
+        rf" +ref: '{_V}'",
+        rf" +commit: 'sha1-{_COMMIT_PIN}'",
+    ],
+    "docker/ubuntu/Dockerfile": _MISE_IMAGE_LINES,
+    "docker/apt-mirror/Dockerfile": _MISE_IMAGE_LINES,
+    "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile": _MISE_IMAGE_LINES,
+}
+
+# The other exception to VERSION_FILES (owner, D287): an `apt` pull request also changes the snapshot date and the
 # Dockerfile, and merges itself when every changed line is an Ubuntu pin, that date or the mirror digest.
 APT_DOCKERFILE = "docker/ubuntu/Dockerfile"
 APT_SNAPSHOT = "unix/home/.config/mise/assets/container/apt-snapshot.conf"
@@ -255,16 +284,140 @@ def needs_yes(paths):
     ]
 
 
+def _split_pins(path, line):
+    """(the line without its pins, its version or None, its pin or None) for a pin line of a CI file, else None."""
+    for glob, patterns in CI_PIN_LINES.items():
+        if not fnmatch.fnmatchcase(path, glob):
+            continue
+        for pattern in patterns:
+            if match := re.fullmatch(pattern, line, re.ASCII):
+                rest = line
+                spans = [
+                    match.span(name) for name, text in match.groupdict().items() if text
+                ]
+                for start, end in sorted(spans, reverse=True):
+                    rest = f"{rest[:start]}\0{rest[end:]}"
+                found = match.groupdict()
+                return rest, found.get("version"), found.get("pin")
+    return None
+
+
+def _numbers(version):
+    """A version in comparable form: v5.7 and 5.7.0 are equal."""
+    return tuple(map(int, re.sub(r"(\.0+)+$", "", version.lstrip("v")).split(".")))
+
+
+def ci_pin_moves(path, diff):
+    """The (from, to) versions of a CI file in which only pins moved (D411), or None when it changes anything else.
+
+    Other code under the same version is no update: each version has to rise, and a new commit or digest counts only
+    when one run of changed lines shows it next to such a version.
+    Split at "\\n" only: `splitlines` would also cut at other characters and take what follows them for context.
+    """
+    header = f"a/{path} b/{path}\n"
+    sections = [
+        part[len(header) :].split("\n")
+        for part in re.split(r"^diff --git ", diff, flags=re.MULTILINE)
+        if part.startswith(header)
+    ]
+    if len(sections) != 1:
+        return None
+    moves, removed, added, in_hunk = [], [], [], False
+    pins, updated = set(), set()
+    for line in [*sections[0], "@@ end"]:
+        if in_hunk and line.startswith("-"):
+            removed.append(line[1:])
+        elif in_hunk and line.startswith("+"):
+            added.append(line[1:])
+        elif line.startswith("@@") or (in_hunk and line[:1] in ("", " ")):
+            # The end of a run of changed lines: each removed line needs its own new line, in the same order.
+            if len(removed) != len(added):
+                return None
+            run_moves, run_pins = [], set()
+            for before, after in zip(removed, added, strict=True):
+                old, new = _split_pins(path, before), _split_pins(path, after)
+                if old is None or new is None or old[0] != new[0]:
+                    return None
+                if new[1]:
+                    if _numbers(new[1]) <= _numbers(old[1]):
+                        return None
+                    run_moves.append((old[1], new[1]))
+                if new[2]:
+                    run_pins.add(new[2])
+            pins |= run_pins
+            if run_moves:
+                moves += run_moves
+                updated |= run_pins
+            removed, added, in_hunk = [], [], True
+        elif not re.fullmatch(
+            r"index [0-9a-f]+\.\.[0-9a-f]+ 100644|--- a/.+|\+\+\+ b/.+", line
+        ):
+            return None  # a new, deleted, renamed or binary file, or another file mode
+    return moves if moves and pins <= updated else None
+
+
+def _pin_major(old, new):
+    """Whether the major version moves. A release named after its year (mise 2026.12 -> 2027.1) has none."""
+    return _major(old) != _major(new) and min(_major(old), _major(new)) < 2000
+
+
 def risky(paths):
     """The changed paths in one of the five D198 groups (RISKY_FILES)."""
     return [p for p in paths if any(fnmatch.fnmatchcase(p, x) for x in RISKY_FILES)]
 
 
-def apt_verdict(diff, paths):
-    """`arm` only for a diff that changes nothing but Ubuntu pins, the snapshot date and the mirror digest."""
+def compare_paths(comparison, head, count):
+    """Use the whole main...head comparison, including the old side of each rename."""
+    files = comparison.get("files") if isinstance(comparison, dict) else None
+    # GitHub caps this response at 300 files. Even below the cap, require the PR's own count.
+    if not isinstance(files, list) or len(files) >= 300 or str(len(files)) != count:
+        raise ValueError("incomplete list of changed files")
+    commits = comparison.get("commits")
+    if not (
+        isinstance(commits, list)
+        and commits
+        and isinstance(commits[-1], dict)
+        and commits[-1].get("sha") == head
+    ):
+        raise ValueError("comparison does not end at the selected head")
+    paths = []
+    for file in files:
+        if not isinstance(file, dict) or file.get("status") not in (
+            "added",
+            "removed",
+            "modified",
+            "renamed",
+            "copied",
+            "changed",
+        ):
+            raise ValueError("invalid changed file")
+        paths.append(file.get("filename"))
+        if file["status"] in ("renamed", "copied") or "previous_filename" in file:
+            paths.append(file.get("previous_filename"))
+    if not all(isinstance(path, str) and path and path.isprintable() for path in paths):
+        raise ValueError("invalid or missing path in comparison")
+    if len({file["filename"] for file in files}) != len(files):
+        raise ValueError("duplicate file in comparison")
+    return paths
+
+
+def apt_path_hold(paths, *, capture=False):
+    """Capture needs a nonempty set of apt paths. Only the later merge requires the digest."""
+    if not paths:
+        return "hold: the list of changed files is empty"
     held = [path for path in paths if path not in APT_FILES]
     if held:
         return f"hold: needs a person's yes (D198): {', '.join(held[:3])}"
+    # Only the digest writer changes the Dockerfile, after both images were built.
+    if capture and APT_DOCKERFILE in paths:
+        return "hold: the Dockerfile changed before mirror publication"
+    return None
+
+
+def apt_verdict(diff, paths):
+    """`arm` only for a diff that changes nothing but Ubuntu pins, the snapshot date and the mirror digest."""
+    if hold := apt_path_hold(paths):
+        return hold
     if APT_DOCKERFILE not in paths:
         return "hold: waits for the digest of its apt mirror"
     in_hunk, seen = False, False
@@ -294,10 +447,22 @@ def automerge(branch, body, diff, paths):
         return "hold: the list of changed files is empty"
     if group == "apt":
         return apt_verdict(diff, paths)
-    held = needs_yes(paths)
+    moves = {path: ci_pin_moves(path, diff) for path in needs_yes(paths)}
+    # CI pins next to any other file are not the case of D411: then every one of these paths waits.
+    mixed = len(moves) < len(paths)
+    held = [path for path, moved in moves.items() if mixed or moved is None]
     if held:
         more = f" and {len(held) - 3} more" if len(held) > 3 else ""
         return f"hold: needs a person's yes (D198): {', '.join(held[:3])}{more}"
+    # The description lists no versions of the mise group, so the lines themselves say whether a major moves.
+    majors = {
+        f"{path} {old} -> {new}"
+        for path, moved in moves.items()
+        for old, new in moved
+        if _pin_major(old, new)
+    }
+    if majors:
+        return f"hold: major update {', '.join(sorted(majors)[:3])}"
     majors = tool_majors(body)
     if majors:
         return "hold: major tool update " + ", ".join(
@@ -351,10 +516,6 @@ def check(mise_toml, workflow=None):
         for name in providers
         if not any(isinstance(g, dict) and name in g for g in groups.values())
     ]
-    if "mise" not in NO_AUTOMERGE:
-        problems.append(
-            "mise: auto-merged, but a new mise release needs a live proof on every environment first (#858)"
-        )
     if workflow is not None:
         with open(workflow, encoding="utf-8") as handle:
             text = handle.read()
@@ -381,12 +542,27 @@ def main(argv):
             return 0
         if argv[:1] == ["apt-age"] and len(argv) == 2:
             return 1 if snapshot_days() > int(argv[1]) else 0
-        if argv[:1] == ["automerge"] and len(argv) == 4:
-            with open(argv[2], encoding="utf-8") as handle:
+        if (argv[:1] == ["automerge"] and len(argv) == 6) or (
+            argv[:1] == ["apt-capture"] and len(argv) == 4
+        ):
+            path, head, count = argv[-3:]
+            capture = argv[0] == "apt-capture"
+            body = "" if capture else sys.stdin.read()
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    paths = compare_paths(json.load(handle), head, count)
+            except (OSError, ValueError) as exc:
+                if capture:
+                    raise
+                print(f"hold: cannot verify changed files: {exc}")
+                return 0
+            if capture:
+                print(apt_path_hold(paths, capture=True) or "capture")
+                return 0
+            # newline="": keep a carriage return in a changed line, so that the line is no pin line.
+            with open(argv[2], encoding="utf-8", newline="") as handle:
                 diff = handle.read()
-            with open(argv[3], encoding="utf-8") as handle:
-                paths = handle.read().splitlines()
-            print(automerge(argv[1], sys.stdin.read(), diff, paths))
+            print(automerge(argv[1], body, diff, paths))
             return 0
         if argv == ["rebase-ticked"]:
             return 0 if rebase_ticked(sys.stdin.read()) else 1

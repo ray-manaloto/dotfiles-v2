@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import fcntl
 import logging
 import os
 import secrets
@@ -32,6 +33,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -72,8 +74,8 @@ CLAUDE_TOOLS = ("Bash", "Edit", "Glob", "Grep", "Read", "Write")
 DEFAULT_MODEL = {ApiPool.ANTHROPIC: "sonnet", ApiPool.OPENAI: "gpt-6.2-sol"}
 PROFILE = {ApiPool.ANTHROPIC: "api-credit", ApiPool.OPENAI: "api-coding"}
 OPENAI_KEY = "OPENAI_CODING_API_KEY"
-# Git-ignored folders that the agent may read, because its commands need them.
-TOOL_FOLDERS = (".venv", "node_modules")
+# Only the interpreter, installed tools and packages need to be readable in a virtual environment.
+VENV_RUNTIME = {"pyvenv.cfg", "bin", "lib", "lib64"}
 SYSTEM_PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 
@@ -86,8 +88,8 @@ def git(
 ) -> str:  # fmt: skip
     """Run git without hooks and without an index refresh.
 
-    `git_dir` pins the git folder, so that a `.git` in the worktree is not looked at. After an agent's run, `wrap` is the
-    sandbox of `inspection` and `extra` its settings.
+    `git_dir` pins the git folder, so that a `.git` in the worktree is not looked at. For worktree inspection, `wrap`
+    is the sandbox and `extra` its git settings.
     """
     pin = [f"--git-dir={git_dir}", f"--work-tree={worktree}"] if git_dir else []
     settings = ["core.fsmonitor=false", "core.hooksPath=/dev/null", *extra]
@@ -135,8 +137,10 @@ def user_excludes(root: Path) -> Path:
     return Path(name) if name else default
 
 
-def check_worktree(path: Path) -> tuple[Path, Path, Path]:
-    """The root of a clean, linked worktree, its git folder and the common git folder; anything else is refused."""
+def check_worktree(
+    path: Path, lock: contextlib.ExitStack
+) -> tuple[Path, Path, Path, dict[str, Any]]:
+    """Lock a linked worktree and check that it is clean; return the paths and settings to inspect it again."""
     if not path.is_dir():
         raise invalid("--worktree is not a directory")
     root = path.resolve()
@@ -148,13 +152,29 @@ def check_worktree(path: Path) -> tuple[Path, Path, Path]:
     )
     if own == common:
         raise invalid("--worktree is a main checkout; use a linked worktree")
-    if git(root, "status", "--porcelain"):
-        raise invalid("the worktree has uncommitted changes; commit them first")
-    if any(line.startswith("160000 ") for line in git(root, "ls-files", "--stage").splitlines()):  # fmt: skip
+    # The worktree's own git directory gives the lock a stable identity, independent of --state-dir.
+    fd = os.open(own, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    lock.callback(os.close, fd)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        raise invalid("an api:agent run is already running in this worktree") from exc
+    excludes = user_excludes(root)
+    inspect: dict[str, Any] = {
+        "git_dir": own,
+        "wrap": inspection(Path.home(), root, [own, common, excludes, excludes.resolve()]),
+        "extra": [f"core.excludesFile={excludes}", *without_filters(root)],
+    }  # fmt: skip
+    entries = git(root, "ls-files", "-v", "--stage", "-z", **inspect).split("\0")
+    if any(entry.startswith("S ") or entry[:1].islower() for entry in entries):
+        raise invalid("the worktree has files marked skip-worktree or assume-unchanged")
+    if any(entry[2:].startswith("160000 ") for entry in entries):
         raise invalid(
             "the repository has submodules; changes in them would not be reported"
         )
-    return root, own, common
+    if git(root, "status", "--porcelain", "--untracked-files=normal", **inspect):
+        raise invalid("the worktree has uncommitted changes; commit them first")
+    return root, own, common, inspect
 
 
 def ignored_files(root: Path, **how: Any) -> dict[str, int]:
@@ -162,6 +182,20 @@ def ignored_files(root: Path, **how: Any) -> dict[str, int]:
     listed = git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", **how)  # fmt: skip
     paths = (name.rstrip("/") for name in listed.split("\0") if name)
     return {name: (root / name).lstat().st_ino for name in paths}
+
+
+def private_files(root: Path, ignored: Iterable[str]) -> list[Path]:
+    """Keep private files hidden whether Git lists a venv as a whole or lists its contents."""
+    hidden = set()
+    for name in ignored:
+        path = root / name
+        if path.name == ".venv" and not path.is_symlink() and path.is_dir():
+            hidden.update(p for p in path.iterdir() if p.name not in VENV_RUNTIME)
+        elif path.parent.name == ".venv" and path.name in VENV_RUNTIME:
+            continue
+        elif path.name != "node_modules" or path.is_symlink() or not path.is_dir():
+            hidden.add(path)
+    return sorted(hidden)
 
 
 def nested_git(root: Path, skip: Iterable[str]) -> set[str]:
@@ -184,7 +218,7 @@ def changes(
     """What the caller has to review: `git status` lines, then ignored paths and git folders that are new (`!!`)."""
     new = {name for name, inode in ignored_files(root, **how).items() if ignored_before.get(name) != inode}  # fmt: skip
     new |= nested_git(root, ignored_before) - set(git_before)
-    return git(root, "status", "--porcelain", **how).splitlines() + [f"!! {name}" for name in sorted(new)]  # fmt: skip
+    return git(root, "status", "--porcelain", "--untracked-files=normal", **how).splitlines() + [f"!! {name}" for name in sorted(new)]  # fmt: skip
 
 
 def sandbox_profile(
@@ -256,7 +290,7 @@ def sandbox_profile(
 
 
 def inspection(home: Path, root: Path, read: Iterable[Path]) -> list[str]:
-    """The sandbox for git after the run: it reads the worktree and `read`; it writes, sends and starts nothing."""
+    """The sandbox for git inspection: it reads the worktree and `read`; it writes, sends and starts nothing."""
     if sys.platform != "darwin":
         return []
     rules = sandbox_profile(home, root, [], [], read, None)
@@ -436,8 +470,8 @@ class Meter:
     """Adds up what OpenCode reports per model step and says when the run has to stop."""
 
     def __init__(self, budget_usd: float) -> None:
-        self.budget = budget_usd
-        self.cost = 0.0
+        self.budget = Decimal(str(budget_usd))
+        self.cost = Decimal(0)
         self.steps = self.input = self.output = self.cached = self.written = 0
         self.text: str | None = None
         self.finished = False
@@ -462,14 +496,19 @@ class Meter:
             self.cached += int(cache.get("read") or 0)
             self.written += int(cache.get("write") or 0)
             self.finished = part.get("reason") == "stop"
-            if not isinstance(cost, int | float) or not cost > 0:
+            if (
+                isinstance(cost, bool)
+                or not isinstance(cost, int | float)
+                or not 0 < cost < float("inf")
+            ):
                 return ApiRunnerErrorEntry(
                     code=ApiRunnerErrorCode.ERR_MODEL_ERROR,
                     message="OpenCode reported no cost for a step, so the budget cannot be kept",
                 )
-            self.cost += cost
+            amount = Decimal(str(cost))
+            self.cost += amount
             # The next step costs about as much as this one: stop before it would pass the budget.
-            if self.cost + (0 if self.finished else cost) > self.budget:
+            if self.cost + (0 if self.finished else amount) > self.budget:
                 return ApiRunnerErrorEntry(
                     code=ApiRunnerErrorCode.ERR_BUDGET_EXCEEDED,
                     message=f"stopped at ${self.cost:.4f} of ${self.budget:.2f}",
@@ -480,7 +519,7 @@ class Meter:
         if not self.steps:
             return None
         return ApiRunnerUsage(
-            total_cost_usd=self.cost,
+            total_cost_usd=float(self.cost),
             num_turns=self.steps,
             duration_ms=duration_ms,
             input_tokens=self.input,
@@ -529,10 +568,13 @@ def run_opencode(
             # An event in a shape we do not know cannot be metered, so the run ends.
             errors.append(_failed(f"{type(exc).__name__}: {exc}"))
         finally:
-            watchdog.cancel()
-            if not read_all:
-                kill_tree(proc)
-            code = proc.wait()
+            try:
+                if not read_all:
+                    kill_tree(proc)
+                code = proc.wait()
+            finally:
+                watchdog.cancel()
+                watchdog.join()
     if timed_out.is_set():
         errors.append(
             ApiRunnerErrorEntry(
@@ -583,139 +625,142 @@ def agent(
     model = model or DEFAULT_MODEL.get(pool, "")
     argv: list[str] = []
     changed: list[str] = []
-    try:
-        if pool not in DEFAULT_MODEL:
-            raise invalid(f"no agent for pool {pool.value}")
-        root, git_dir, common = check_worktree(worktree)
-        prompt = prompt_file.read_text()
-        if not prompt.strip():
-            raise invalid("the prompt file is empty")
-        claude = pool is ApiPool.ANTHROPIC
-        binary = resolve_claude_bin() if claude else str(Path.home() / ".opencode/bin/opencode")  # fmt: skip
-        if binary is None or not os.access(binary, os.X_OK):
-            raise invalid("the agent CLI is not installed")
-        # RunSpec checks the budget and time limits for both pools; only Claude's model has a closed list.
-        spec = RunSpec(
-            model=model if claude else "sonnet", effort=effort, cwd=str(root), max_turns=60, max_budget_usd=max_budget_usd,
-            timeout_sec=timeout_sec, config_dir=str(run_dir / "claude"), claude_bin=binary,
-        )  # fmt: skip
-        port = None
-        argv = (
-            build_argv(spec, CLAUDE_TOOLS)
-            if claude
-            else opencode_argv(binary, port := free_port())
-        )
-        excludes = user_excludes(root)
-        inspect: dict[str, Any] = {
-            "git_dir": git_dir,
-            "wrap": inspection(Path.home(), root, [common, excludes, excludes.resolve()]),
-            "extra": [f"core.excludesFile={excludes}", *without_filters(root)],
-        }  # fmt: skip
-        # Settings of the repository that this git cannot read must show up before the run is paid.
-        git(root, "status", "--porcelain", **inspect)
-        result = None
-        if not dry_run:
-            for sub in ("home", "tmp", "proxy", "bin"):
-                (run_dir / sub).mkdir(parents=True, mode=0o700)
-            shell = run_dir / "bin/bash"
-            shell.write_text(tool_shell(root, run_dir))
-            shell.chmod(0o500)
-            before = ignored_files(root, git_dir=git_dir)
-            git_before = nested_git(root, before)
-            tools = {Path(binary).parent, Path(binary).resolve().parent}
-            box = run_dir.resolve()
-            read = [*sorted(tools), Path.home() / ".local/share/mise/installs", box]
-            if claude:
-                read.append(common)
-            frozen = [root / name for name in (".git", *before)]
-            # Ignored files can be private and go to the provider when the agent reads them. It needs only the tools.
-            hidden = [root / name for name in before if Path(name).name not in TOOL_FOLDERS]  # fmt: skip
-            if not claude:
-                # OpenAI may train on what it gets, and local branches of other work can be private. So no git there.
-                hidden.append(common)
-            rules = sandbox_profile(
-                Path.home(), root, [box / "home", box / "tmp"], frozen, read, port, hidden
+    late: list[ApiRunnerErrorEntry] = []
+    with contextlib.ExitStack() as lock:
+        try:
+            if pool not in DEFAULT_MODEL:
+                raise invalid(f"no agent for pool {pool.value}")
+            root, git_dir, common, inspect = check_worktree(worktree, lock)
+            prompt = prompt_file.read_text()
+            if not prompt.strip():
+                raise invalid("the prompt file is empty")
+            claude = pool is ApiPool.ANTHROPIC
+            binary = resolve_claude_bin() if claude else str(Path.home() / ".opencode/bin/opencode")  # fmt: skip
+            if binary is None or not os.access(binary, os.X_OK):
+                raise invalid("the agent CLI is not installed")
+            # RunSpec checks the budget and time limits for both pools; only Claude's model has a closed list.
+            spec = RunSpec(
+                model=model if claude else "sonnet", effort=effort, cwd=str(root), max_turns=60, max_budget_usd=max_budget_usd,
+                timeout_sec=timeout_sec, config_dir=str(run_dir / "claude"), claude_bin=binary,
             )  # fmt: skip
-            env, inner = outer_env(os.environ, run_dir), private_env(run_dir)
-            inner |= claude_env(run_dir) if claude else opencode_env(model, run_dir)
-            wrap = wrapper(PROFILE[pool], rules, write_env(run_dir / "env.sh", inner))
-            # `api:stop`, Ctrl-C and a closed terminal leave through `finally`, so that nothing of the agent stays behind.
-            # From then on they are ignored, because another one must not cut the clean-up short.
-            before_run = {
-                s: signal.getsignal(s)
-                for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-            }
-
-            def ignore_signals() -> None:
-                for number in before_run:
-                    signal.signal(number, signal.SIG_IGN)
-
-            def stop(number: int, _frame: object) -> None:
-                ignore_signals()
-                sys.exit(128 + number)
-
-            for number, handler in before_run.items():
-                if handler != signal.SIG_IGN:  # nohup
-                    signal.signal(number, stop)
-            started = time.time()
-            # What goes wrong after the run must not lose its answer and cost.
-            late: list[ApiRunnerErrorEntry] = []
-
-            def reap() -> None:
-                end_leftovers(box / "tmp", box, started)
-
-            try:
-                result = (
-                    run(spec, prompt, env, tools=CLAUDE_TOOLS, wrap=wrap, reap=reap)
-                    if claude
-                    else run_opencode([*wrap, *argv], env, root, prompt, max_budget_usd, timeout_sec, run_dir / "opencode-stderr.log", reap)
+            port = None
+            argv = (
+                build_argv(spec, CLAUDE_TOOLS)
+                if claude
+                else opencode_argv(binary, port := free_port())
+            )
+            result = None
+            if not dry_run:
+                for sub in ("home", "tmp", "proxy", "bin"):
+                    (run_dir / sub).mkdir(parents=True, mode=0o700)
+                shell = run_dir / "bin/bash"
+                shell.write_text(tool_shell(root, run_dir))
+                shell.chmod(0o500)
+                before = ignored_files(root, **inspect)
+                git_before = nested_git(root, before)
+                tools = {Path(binary).parent, Path(binary).resolve().parent}
+                box = run_dir.resolve()
+                read = [*sorted(tools), Path.home() / ".local/share/mise/installs", box]
+                if claude:
+                    read.append(common)
+                frozen = [git_dir, *(root / name for name in (".git", *before))]
+                hidden = private_files(root, before)
+                if not claude:
+                    # OpenAI may train on what it gets, and local branches of other work can be private. So no git there.
+                    hidden.append(common)
+                rules = sandbox_profile(
+                    Path.home(), root, [box / "home", box / "tmp"], frozen, read, port, hidden
                 )  # fmt: skip
-            finally:
-                ignore_signals()
+                env, inner = outer_env(os.environ, run_dir), private_env(run_dir)
+                inner |= claude_env(run_dir) if claude else opencode_env(model, run_dir)
+                wrap = wrapper(
+                    PROFILE[pool], rules, write_env(run_dir / "env.sh", inner)
+                )
+                # `api:stop`, Ctrl-C and a closed terminal leave through `finally`, so that nothing stays behind.
+                # From then on they are ignored, because another one must not cut the clean-up short.
+                before_run = {
+                    s: handler
+                    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+                    if (handler := signal.getsignal(s)) is not None
+                }
+
+                def ignore_signals() -> None:
+                    for number in before_run:
+                        signal.signal(number, signal.SIG_IGN)
+
+                def stop(number: int, _frame: object) -> None:
+                    ignore_signals()
+                    sys.exit(128 + number)
+
+                for number, handler in before_run.items():
+                    if handler != signal.SIG_IGN:  # nohup
+                        signal.signal(number, stop)
+                started = time.time()
+
+                def reap() -> None:
+                    end_leftovers(box / "tmp", box, started)
+
                 try:
-                    reap()
+                    result = (
+                        run(spec, prompt, env, tools=CLAUDE_TOOLS, wrap=wrap, reap=reap)
+                        if claude
+                        else run_opencode([*wrap, *argv], env, root, prompt, max_budget_usd, timeout_sec, run_dir / "opencode-stderr.log", reap)
+                    )  # fmt: skip
                 except RunnerError as exc:
-                    late.append(exc.entry)
+                    result = ApiRunnerRunResult(guard_errors=[exc.entry])
+                except Exception as exc:
+                    result = ApiRunnerRunResult(guard_errors=[_failed(f"agent run failed ({type(exc).__name__})")])  # fmt: skip
                 finally:
-                    for number, handler in before_run.items():
-                        signal.signal(number, handler)
-            try:
-                changed = changes(root, before, git_before, **inspect)
-            except (RunnerError, OSError) as exc:
-                late.append(_failed(f"the run is finished, but its changes could not be listed: {exc}"))  # fmt: skip
-            result = result.model_copy(update={"guard_errors": [*result.guard_errors, *late]})  # fmt: skip
-    except (RunnerError, OSError, ValueError) as exc:
-        text = str(exc.errors()[0]["msg"]) if isinstance(exc, ValidationError) else str(exc)  # fmt: skip
-        entry = exc.entry if isinstance(exc, RunnerError) else ApiRunnerErrorEntry(code=ApiRunnerErrorCode.ERR_INVALID_INPUT, message=text[:300])  # fmt: skip
-        result = ApiRunnerRunResult(guard_errors=[entry])
-        rejected = True
-    else:
-        rejected = False
-    errors = list(result.guard_errors) if result else []
-    answer = None
-    if result is not None and result.result_text:
-        answer = run_dir / "answer.md"
-        answer.write_text(result.result_text)
-    code = CommonReturnCode.RET_PARTIAL if errors else CommonReturnCode.RET_DRY_RUN if dry_run else CommonReturnCode.RET_OK  # fmt: skip
-    response = ApiAgentResponse(
-        pool=pool,
-        model=model or "none",
-        worktree=str(worktree),
-        dry_run=dry_run,
-        argv=argv,
-        usage=result.usage if result else None,
-        result_path=str(answer) if answer else None,
-        changed_files=changed,
-        timestamp=stamp,
-        timestamp_unix_ns=ns,
-        errors=errors,
-        returns=[ReturnEntry(code=code)],
-    )  # fmt: skip
-    log = get_logger("api_runner")
-    report_cost(response, log)
-    log.info("api_agent_finished", response=response)
-    _print(response, json_out)
-    return 2 if rejected else 1 if errors else 0
+                    ignore_signals()
+                    try:
+                        reap()
+                    except RunnerError as exc:
+                        late.append(exc.entry)
+                    except Exception as exc:
+                        late.append(
+                            _failed(f"agent cleanup failed ({type(exc).__name__})")
+                        )
+                    finally:
+                        for number, handler in before_run.items():
+                            signal.signal(number, handler)
+                # Report edits after a failed run too. A signal still exits straight after cleanup.
+                try:
+                    changed = changes(root, before, git_before, **inspect)
+                except Exception as exc:
+                    reason = str(exc) if isinstance(exc, RunnerError) else type(exc).__name__  # fmt: skip
+                    late.append(_failed(f"the run is finished, but its changes could not be listed: {reason}"))  # fmt: skip
+        except (RunnerError, OSError, ValueError) as exc:
+            text = str(exc.errors()[0]["msg"]) if isinstance(exc, ValidationError) else str(exc)  # fmt: skip
+            entry = exc.entry if isinstance(exc, RunnerError) else ApiRunnerErrorEntry(code=ApiRunnerErrorCode.ERR_INVALID_INPUT, message=text[:300])  # fmt: skip
+            result = ApiRunnerRunResult(guard_errors=[entry])
+            rejected = True
+        else:
+            rejected = False
+        errors = [*(result.guard_errors if result else []), *late]
+        answer = None
+        if result is not None and result.result_text:
+            answer = run_dir / "answer.md"
+            answer.write_text(result.result_text)
+        code = CommonReturnCode.RET_PARTIAL if errors else CommonReturnCode.RET_DRY_RUN if dry_run else CommonReturnCode.RET_OK  # fmt: skip
+        response = ApiAgentResponse(
+            pool=pool,
+            model=model or "none",
+            worktree=str(worktree),
+            dry_run=dry_run,
+            argv=argv,
+            usage=result.usage if result else None,
+            result_path=str(answer) if answer else None,
+            changed_files=changed,
+            timestamp=stamp,
+            timestamp_unix_ns=ns,
+            errors=errors,
+            returns=[ReturnEntry(code=code)],
+        )  # fmt: skip
+        log = get_logger("api_runner")
+        report_cost(response, log)
+        log.info("api_agent_finished", response=response)
+        _print(response, json_out)
+        return 2 if rejected else 1 if errors else 0
 
 
 def _print(response: ApiAgentResponse, json_out: bool) -> None:

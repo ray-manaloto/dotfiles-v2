@@ -17,6 +17,7 @@
       },
       "models": {
         "gpt-6.3-astra:free": {
+          "disabled": true,
           "name": "GPT-6.3 Astra (free)",
           "capabilities": {
             "tools": true,
@@ -91,6 +92,7 @@
       "repowise": {
         "type": "local",
         "command": ["repowise", "mcp"],
+        "disabled": true,
         "environment": {
           "DO_NOT_TRACK": "1",
           "REPOWISE_TELEMETRY_DISABLED": "1"

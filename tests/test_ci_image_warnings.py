@@ -10,10 +10,11 @@ from tasks_py_loader import load_module
 warnings = load_module("ci_warnings")
 doctor = load_module("doctor_checks")
 
+_OUTPUTS = "${{ env.IMAGE_CACHE_EXPORT == 'true' && 'type=image,push=false' || 'type=cacheonly' }}"
 _STEP = (
     "jobs:\n  b:\n    steps:\n"
     "      - name: Build\n        uses: docker/build-push-action@x\n        with:\n"
-    "          outputs: type=image,push=false\n"
+    f"          outputs: {_OUTPUTS}\n"
     "      - name: Cmd\n"
 )
 _INSTALL = (
@@ -333,6 +334,25 @@ def test_every_build_push_action_step_needs_its_own_exporter(tmp_path):
     assert len(errors) == 1 and "Second" in errors[0], errors
 
 
+@pytest.mark.parametrize(
+    "output",
+    [
+        "type=image,push=false",
+        "type=cacheonly",
+        _OUTPUTS.replace("==", "!="),
+        _OUTPUTS.replace("push=false", "push=true"),
+        _OUTPUTS.replace("type=cacheonly", ""),
+        _OUTPUTS + "\n          outputs: type=cacheonly",
+    ],
+)
+def test_exporter_must_distinguish_reader_and_writer(tmp_path, output):
+    root = _tree(tmp_path, "", GOOD_DOCKERFILE)
+    ci = root / ".github/workflows/ci.yml"
+    ci.write_text(_STEP.replace(_OUTPUTS, output), encoding="utf-8")
+    errors = doctor.check_ci_image_warnings(root)
+    assert len(errors) == 1 and "outputs:" in errors[0], errors
+
+
 def test_no_build_push_action_step_is_an_error(tmp_path):
     root = _tree(tmp_path, "", GOOD_DOCKERFILE)
     (root / ".github/workflows/ci.yml").write_text("jobs: {}\n", encoding="utf-8")
@@ -395,6 +415,45 @@ def test_a_log_without_an_image_build_is_not_clean():
     assert warnings.image_built(_fixture_lines())
     assert not warnings.image_built(["##[group]Run actions/checkout", "all good"])
     assert warnings.main(["--root", str(ROOT), "--log", str(FIXTURE)]) == 0
+
+
+def test_cache_only_build_still_checks_warnings(tmp_path):
+    prefix = "Image Build (linux/arm64)\tUNKNOWN STEP\t2026-12-27T00:00:00.0Z "
+    log = tmp_path / "reader.log"
+    log.write_text(
+        f"{prefix}  outputs: type=cacheonly\n"
+        f"{prefix}##[group]Metadata\n"
+        f'{prefix}  "buildx.build.ref": "builder/node/abcd1234",\n',
+        encoding="utf-8",
+    )
+    args = ["--root", str(ROOT), "--log", str(log)]
+    assert warnings.main(args) == 0
+    with log.open("a", encoding="utf-8") as stream:
+        stream.write(f"{prefix}##[warning]unexpected\n")
+    assert warnings.main(args) == 1
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["outputs: type=cacheonly", "##[error]buildx failed with: exit code: 1"],
+        ["outputs: type=cacheonly", "##[group]Reference", "builder/node/abcd1234"],
+        [
+            "outputs: type=cacheonly",
+            "#8 0.1 ##[group]Metadata",
+            '#8 0.2 "buildx.build.ref": "builder/node/abcd1234"',
+        ],
+        ["outputs: type=cacheonly", '"buildx.build.ref": "builder/node/abcd1234"'],
+        ["outputs: type=cacheonly", "##[group]Metadata", '"buildx.build.ref": ""'],
+        [
+            "outputs: type=image,push=false",
+            "##[group]Metadata",
+            '"buildx.build.ref": "builder/node/abcd1234"',
+        ],
+    ],
+)
+def test_unfinished_build_or_missing_writer_digest_is_not_clean(lines):
+    assert not warnings.image_built(lines)
 
 
 def test_main_rejects_a_log_with_no_image_build(tmp_path):

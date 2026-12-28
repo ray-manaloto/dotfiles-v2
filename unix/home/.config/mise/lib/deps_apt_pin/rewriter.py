@@ -28,7 +28,6 @@ APT_ARCH_TO_MISE_OS: dict[str, str] = {
 }
 
 _APT_MAX_EPOCH = 2147483647
-_APT_PKG_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]+$")
 _APT_KEY_RE = re.compile(r"^apt:([a-z0-9][a-z0-9+.-]+)(?::(amd64|arm64))?$")
 _UPSTREAM_RE = re.compile(r"^[0-9][A-Za-z0-9.+~:-]*$")
 _REVISION_RE = re.compile(r"^[A-Za-z0-9.+~]+$")
@@ -787,12 +786,3 @@ def resolve_container_config_files(
                     seen_paths.add(path)
                     matched.append(path)
     return matched, unmatched
-
-
-def list_container_config_files(
-    repo_root: Path,
-    file_filters: Sequence[str] | None = None,
-) -> list[Path]:
-    """Return sorted `unix/home/.config/mise/config.container*.toml` paths matching *file_filters*."""
-    matched, _ = resolve_container_config_files(repo_root, file_filters)
-    return matched

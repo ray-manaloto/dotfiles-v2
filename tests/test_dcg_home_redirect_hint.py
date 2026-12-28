@@ -171,14 +171,3 @@ def test_self_check_survives_unusual_tmpdir(tmp_path: Path, name: str) -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert "home_truncate_redirects_hinted" in json.loads(proc.stdout)["checks"]
-
-
-def test_self_check_covers_home_redirects() -> None:
-    proc = subprocess.run(
-        [sys.executable, "-I", "-B", str(HOOK), "--self-check"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0
-    assert "home_truncate_redirects_hinted" in json.loads(proc.stdout)["checks"]

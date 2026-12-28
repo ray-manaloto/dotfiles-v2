@@ -1471,29 +1471,6 @@ def _collect_target_inventory_with_discovered(
     return sanitize_model(raw_model, merged_ctx), tuple(extra_homes), tuple(extra_users)
 
 
-def collect_target_inventory(
-    target: InventoryTargetKind,
-    *,
-    ssh_host: str = "pc",
-    image_tag: str = DEFAULT_IMAGE_TAG,
-    state_dir: Path | None = None,
-    repo_root: Path | None = None,
-    runner: CommandRunner | None = None,
-    privacy_ctx: Mapping[str, Any] | None = None,
-) -> TargetInventory:
-    """Collect, sanitize, and validate inventory for a single canonical *target*."""
-    inv, _, _ = _collect_target_inventory_with_discovered(
-        target,
-        ssh_host=ssh_host,
-        image_tag=image_tag,
-        state_dir=state_dir,
-        repo_root=repo_root,
-        runner=runner,
-        privacy_ctx=privacy_ctx,
-    )
-    return inv
-
-
 def _write_bytes_atomic(path: Path, payload: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))

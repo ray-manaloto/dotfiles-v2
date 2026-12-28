@@ -248,7 +248,9 @@ run_one_target() (
 		esac
 		target_image="dotfiles-v2-cpp-cert:${short_sha}-${run_id}"
 		apt_cache="$(resolve_apt_cache_url || true)"
-		local -a bcmd=("${dcmd[@]}" buildx build --builder "${build_builder}" --platform "${build_platform}" --progress=plain --load --sbom=true --provenance=mode=max -t "${target_image}" -f "${dockerfile}")
+		local -a bcmd=("${dcmd[@]}" buildx build --builder "${build_builder}" --platform "${build_platform}" --progress=plain
+			"--output=type=docker,compression=zstd" --sbom=false --provenance=mode=max
+			-t "${target_image}" -f "${dockerfile}")
 		[[ -n ${apt_cache} ]] && bcmd+=(--build-arg "DOTFILES_APT_CACHE=${apt_cache}")
 		# Every Mac (Docker Desktop) build is disk-gated (#649): >= 40 GiB free to start, stopped under 25 GiB.
 		# (No empty-array expansion: macOS /bin/bash 3.2 treats "${a[@]}" of an empty array as unbound under set -u.)

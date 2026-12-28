@@ -1,4 +1,18 @@
 {
+  "agy-autonomy-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I -B ./hooks/agy-autonomy-guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
   "agy-code-review-guard": {
     "PreToolUse": [
       {
@@ -92,6 +106,20 @@
       }
     ]
   },
+  "gh-flag-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I -B ./hooks/gh-flag-guard.py --harness agy",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
   "heredoc-script-hint": {
     "PreToolUse": [
       {
@@ -106,7 +134,30 @@
       }
     ]
   },
+  "herdr-resume": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 -I -B ./hooks/herdr-resume.py agy",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 -I -B ./hooks/herdr-resume.py agy",
+        "timeout": 5
+      }
+    ]
+  },
   "post-task-learn": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 -I -B ./hooks/post-task-learn.py",
+        "timeout": 5
+      }
+    ],
     "SessionStart": [
       {
         "type": "command",

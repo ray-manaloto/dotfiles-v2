@@ -5,11 +5,12 @@ declared no `#USAGE flag "--group ..."` and never forwarded it. Every unit test 
 directly and passed, while the option could not be reached through `mise run api:run`.
 
 Scope (deliberately narrow, to stay precise): a task that invokes a repo cyclopts CLI by
-`"${ledger_cli[@]}"` (api_ledger, via `api_ledger/task-env.sh`) or by the inline
-`from <pkg>.cli import main` launcher, where `<pkg>/cli.py` lives in
-`unix/home/.config/mise/lib/`. The CLI's options come from that file's `@app.command`
-functions, read with `ast` (never imported). An option is a keyword-only parameter, or a
-positional-or-keyword one with a default or an explicit `--` name. Its name is
+`"${ledger_cli[@]}"` (api_ledger, via `api_ledger/task-env.sh`), by the inline
+`from <pkg>.cli import main` launcher, or by `<pkg>_exec` / `<pkg>_direct` from a sourced
+`<pkg>/launch.sh`, where `<pkg>/cli.py` lives in `unix/home/.config/mise/lib/`.
+The CLI's options come from that file's `@app.command` functions, read with `ast` (never
+imported). An option is a keyword-only parameter, or a positional-or-keyword one
+with a default or an explicit `--` name. Its name is
 `--<name-with-hyphens>`, or what `Annotated[..., Parameter(name=...)]` gives it (directly or
 through a module-level alias such as `JsonFlag`); a bool flag is also set by `--no-<name>`
 unless `negative=""`.
@@ -42,6 +43,7 @@ ALLOW = re.compile(r"usage-parity-ok:\s*(--[A-Za-z0-9][\w-]*)\s+\w")
 USAGE_FLAG = re.compile(r'^#USAGE\s+flag\s+"(?:-\w\s+)?(--[A-Za-z0-9][\w-]*)')
 LAUNCH = re.compile(
     r'"\$\{ledger_cli\[@\]\}"|from\s+([a-z_][a-z0-9_]*)\.cli\s+import\s+main[^\n]*?\$\{lib_dir\}"'
+    r"|(?<![^\s;&|])([a-z_][a-z0-9_]*)_(?:exec|direct)(?=\s)"
 )
 ARGS_START = re.compile(r"(?<![\w+])args=\(\s*([a-z][\w-]*)")
 ARRAY = re.compile(r"(?<![\w])\w*args\+?=\(")
@@ -210,7 +212,7 @@ def scan_text(text: str, lib: Path = LIB) -> list[tuple[int, str]]:
     used = {"--" + m.group(1) for part in forwarding for m in OPTION.finditer(part)}
     hits = set()
     for launch in launches:
-        pkg = launch.group(1) or "api_ledger"
+        pkg = launch.group(1) or launch.group(2) or "api_ledger"
         commands = cli_commands(pkg, lib)
         if not commands:
             continue
