@@ -15,8 +15,8 @@ firebase = "npm:firebase-tools"
 "aqua:owenlamont/ryl" = "0.31.0"
 age = "1.4.0"
 agent-browser = "0.45.1"
-apm = "1.0.1"
-arbitre = { version = "3.1.0", minimum_release_age = "0s" }
+apm = "1.0.2"
+arbitre = { version = "3.2.0", minimum_release_age = "0s", identity_prefix = "https://github.com/jdx/arbitre/.github/workflows/release-v3.yaml@", issuer = "https://token.actions.githubusercontent.com" }
 bat = "0.27.0"
 betterleaks = "2.0.3"
 bottom = "0.16.1"
@@ -33,7 +33,7 @@ editorconfig-checker = "4.1.0"
 fd = "10.5.2"
 firebase = "16.0.1"
 fnox = { version = "1.55.0", workflow = "release.yml", minimum_release_age = "0s" }
-fzf = "0.76.0"
+fzf = "0.77.0"
 # webclaw installs the prebuilt browser artifact published by
 # .github/workflows/webclaw-browser-release.yml: upstream release assets are plain
 # `cargo build --release` without `--features`, so they lack `browser` and `webclaw --version`
@@ -58,7 +58,7 @@ fzf = "0.76.0"
 # fails when it dangles after a prune. Releases ship per-arch tarballs with the bare binary at the archive root.
 "github:DeusData/codebase-memory-mcp" = { version = "0.13.0", minimum_release_age = "0s", asset_pattern = '{% raw %}codebase-memory-mcp-{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% if os() == "linux" %}-portable{% endif %}.tar.gz{% endraw %}', postinstall = { when = "always", run = '''d="$HOME/.local/share/codebase-memory-mcp/bin"; b="$MISE_TOOL_INSTALL_PATH/codebase-memory-mcp"; [ -x "$b" ] || b="$(find "$MISE_TOOL_INSTALL_PATH" -type f -name codebase-memory-mcp | head -n 1)"; [ -n "$b" ] || { echo "codebase-memory-mcp binary not found under $MISE_TOOL_INSTALL_PATH" >&2; exit 1; }; mkdir -p "$d" && ln -sfn "$b" "$d/codebase-memory-mcp"''' } }
 "github:Dicklesworthstone/destructive_command_guard" = { version = "0.18.1", bin = "dcg", asset_pattern = '{% raw %}dcg-{% if os() == "macos" %}aarch64-apple-darwin{% elif arch() == "arm64" %}aarch64-unknown-linux-gnu{% else %}x86_64-unknown-linux-musl{% endif %}.tar.xz{% endraw %}' }
-"github:agent-sh/agnix" = { version = "0.67.1", minimum_release_age = "0s" }
+"github:agent-sh/agnix" = { version = "0.68.0", minimum_release_age = "0s" }
 # gh extensions: mise owns the pinned binary; the postinstall hook links it into gh's extension dir with a pinned
 # manifest (what `gh extension install --pin` writes), so `gh extension upgrade` leaves it alone and `mise upgrade --pr` bumps
 # the version here. Releases ship bare per-platform binaries, so select by OS and architecture and rename the executable.
@@ -79,7 +79,7 @@ jscpd = "5.4.4"
 kingfisher = "2.25.0"
 lychee = "0.24.2"
 # mbx and packslip are declared for their skills (mise skills sync installs every jdx tool's skills/).
-mbx = { version = "2.6.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
+mbx = { version = "2.6.1", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 mold = { version = "3.1.0", os = ["linux"] }
 ninja = "1.13.2"
 node = "26.15.1"
@@ -97,7 +97,7 @@ packslip = { version = "1.13.0", minimum_release_age = "0s", identity_prefix = "
 pinact = "5.0.2"
 "pypi:gcovr" = { version = "8.9", python = "3.14" }
 "pypi:google-colab-cli" = { version = "0.8.1", python = "3.13" }
-"pypi:graphifyy" = { version = "0.9.133", python = "3.14" }
+"pypi:graphifyy" = { version = "0.9.135", python = "3.14" }
 "pypi:modal" = { version = "1.7.1", python = "3.13" }
 "pypi:oci-cli" = { version = "3.99.1", python = "3.13" }
 # swig 4.x is SWIG_EXECUTABLE of the clang-p2996 darwin lldb Python build; declared so `mise prune` keeps it.
@@ -124,7 +124,7 @@ tart = { version = "2.43.0", os = ["macos"] }
 tombi = "1.12.8"
 ty = "1.5.0"
 typos = "1.53.0"
-usage = { version = "7.7.0", workflow = "publish-cli.yml", minimum_release_age = "0s" }
+usage = { version = "7.8.0", workflow = "publish-cli.yml", minimum_release_age = "0s" }
 uv = "0.14.0"
 yt-dlp = "2026.12.12"
 zizmor = "1.33.1"
@@ -136,7 +136,7 @@ os = ["macos"]
 postinstall = { when = "always", run = '''d="$HOME/.local/share/docker/cli-plugins" f="$HOME/.docker/config.json"; mkdir -p "$d" "$HOME/.docker"; ln -sfn "$MISE_TOOL_INSTALL_PATH/docker-cli-plugin-docker-buildx" "$d/docker-buildx"; [ -s "$f" ] || echo '{}' > "$f"; if command -v jq >/dev/null 2>&1; then jq -e --arg d "$d" '.cliPluginsExtraDirs[0] == $d' "$f" >/dev/null || { jq --arg d "$d" '.cliPluginsExtraDirs = [$d] + ((.cliPluginsExtraDirs // []) - [$d])' "$f" > "$f.new" && mv "$f.new" "$f"; }; fi''' }
 
 [tools.aube]
-version = "2.13.0"
+version = "2.14.0"
 workflow = ["release-plz.yml@refs/heads/main", "release.yml@refs/heads/main"]
 minimum_release_age = "0s"
 
