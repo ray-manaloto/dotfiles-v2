@@ -565,15 +565,21 @@ def collect(
 
 
 def main(
-    once: bool, follow_mode: bool = False, scheduled: bool = False, check: bool = False
+    once: bool,
+    follow_mode: bool = False,
+    scheduled: bool = False,
+    check: bool = False,
+    listen: bool = False,
 ) -> int:
-    if sum((once, follow_mode, scheduled, check)) > 1:
-        sys.stderr.write("Choose one of --once, --follow, --scheduled or --check\n")
+    if sum((once, follow_mode, scheduled, check, listen)) > 1:
+        sys.stderr.write(
+            "Choose one of --once, --follow, --scheduled, --check or --listen\n"
+        )
         return 2
-    if scheduled or check:
+    if scheduled or check or listen:
         from fleet.watch_run import run
 
-        return run(check=check)
+        return run(check=check, listen=listen)
     if once:
         snapshot = collect({})
         sys.stdout.write(snapshot.model_dump_json() + "\n")

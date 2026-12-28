@@ -12,7 +12,7 @@ from time import time_ns
 from filelock import FileLock, Timeout
 
 from dotfiles_py.generated.fleet_watch_run_schema import FleetWatchRun, ScreenAge
-from fleet import core, watch
+from fleet import core, watch, watch_alarm
 from herdr_roll.models import write_atomic
 
 MAX_AGE_NS = 600 * 10**9
@@ -95,7 +95,7 @@ def scan_host(host: core.FleetHost, path: Path) -> int:
     return 0 if state.complete else 2
 
 
-def run(*, check: bool) -> int:
+def run(*, check: bool, listen: bool = False) -> int:
     try:
         host = core.detect_local_host(core.default_runner)
         if host not in (core.FleetHost.MAC, core.FleetHost.PC):
@@ -105,6 +105,9 @@ def run(*, check: bool) -> int:
             Path.home() / ".local/state/dotfiles-v2/fleet-watch" / f"{host.value}.json"
         )
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if listen:
+            watch_alarm.listen(path.parent)
+            return 0
         if check:
             if awaiting_first_scan(path):
                 sys.stdout.write(
