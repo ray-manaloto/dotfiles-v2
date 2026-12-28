@@ -25,7 +25,7 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
 Targets (each runs: optional `*:up`, the sync steps, then its own `env:doctor --target <t>`; the union of the
 five per-target doctors is `env:doctor --target all`, and a held pc is never touched by it):
 mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted,
-then `bootstrap:skills` and `bootstrap:zsh-completions`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
+then Claude mirrors, `bootstrap:skills` and `bootstrap:zsh-completions`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
 vm (`vm:sync`).
 proj-<repo> (a dynamic class: every running `proj-*` guest on pc, discovered per run and synced in place with
 `container:sync --project`, then `mise doctor project` inside it; never recreated, volumes never touched; one failing
@@ -59,6 +59,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -323,6 +324,8 @@ def held_targets() -> tuple[dict[str, str], str]:
         for name in names:
             held.setdefault(name, reason or "hold file")
         source = f"{source} + {hold_file}" if source else str(hold_file)
+    if "pc" in held:
+        held.setdefault("ctr-pc", held["pc"])
     return held, source
 
 
@@ -386,6 +389,38 @@ def pending_recreates() -> dict[str, dict[str, Any]]:
     return found
 
 
+def _deferrals_covered(state: Path, last: dict) -> bool:
+    for name, key in PENDING_KEYS.items():
+        path = state / f"pending-recreate-{key}.json"
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode) or not (data := read_json(path)):
+                return False
+            written = path.lstat().st_mtime_ns
+            target = last["targets"][name]
+            start = max(last["started_unix_ns"], target["started_unix_ns"])
+            end = min(last["finished_unix_ns"], target["finished_unix_ns"])
+            since, updated = data["since_unix"], data["updated_unix"]
+            execs, ssh = data["exec_sessions"], data["ssh_logins"]
+        except FileNotFoundError:
+            continue
+        except (OSError, KeyError, TypeError, RecursionError):
+            return False
+        # container:up preserves since_unix. Stat after reading to catch same-second rewrites.
+        if (
+            target.get("up_ran") is not True
+            or data.get("key") != key
+            or not (isinstance(data.get("image"), str) and data["image"].strip())
+            or not all(type(n) is int for n in (start, end, since, updated, execs, ssh))
+            or not 0 < since <= updated
+            or min(execs, ssh) < 0
+            or execs + ssh == 0
+            or not start // 1_000_000_000 <= updated <= end // 1_000_000_000
+            or not start <= written <= end
+        ):
+            return False
+    return True
+
+
 def format_age(seconds: float) -> str:
     seconds = max(0, int(seconds))
     if seconds < 3600:
@@ -445,6 +480,18 @@ def target_plan(
                         "--apply",
                         "--strict",
                         str(main_root),
+                    ],
+                ),
+                # Reconcile from the deployed checkout even if no postinstall runs. A refusal must
+                # fail rollout before the warning-only skill refresh below can change the sources.
+                (
+                    "claude-mirrors",
+                    [
+                        sys.executable,
+                        "-I",
+                        "-B",
+                        str(main_root / "unix/home/.config/mise/lib/claude_mirrors.py"),
+                        "apply",
                     ],
                 ),
                 # This target runs no `mise bootstrap`, and a config that only loses a tool installs nothing, so no
@@ -773,6 +820,57 @@ def run_step(argv: list[str], log, cwd: Path, stdout=None) -> int:
         signal.signal(signal.SIGTERM, old)
 
 
+def run_mirrors(argv: list[str], log, root: Path, rollout: dict) -> int:
+    """Record only the mirror helper's own result, never arbitrary output from other steps."""
+    with (
+        tempfile.TemporaryFile(
+            mode="w+", encoding="utf-8", errors="replace"
+        ) as messages,
+        tempfile.TemporaryFile() as report,
+    ):
+        code = run_step(argv, messages, root, stdout=report)
+        messages.seek(0)
+        output = messages.read().replace(str(Path.home()), "~")
+        log.write(output)
+        if code:
+            rollout["reason"] = next(
+                (
+                    line[:300]
+                    for line in output.splitlines()
+                    if line.startswith("Claude skills: ")
+                ),
+                f"claude-mirrors exited {code}, see Mac log",
+            )
+            return code
+        report.seek(0)
+        try:
+            changes = json.load(report)
+        except ValueError:
+            changes = None
+
+    def skill_links(value: object) -> bool:
+        return isinstance(value, list) and all(
+            isinstance(link, str)
+            and re.fullmatch(r"skills/[^/]+", link)
+            and link not in ("skills/.", "skills/..")
+            for link in value
+        )
+
+    if not (
+        isinstance(changes, dict)
+        and changes.keys() == {"add", "remove"}
+        and skill_links(changes["add"])
+        # The legacy root symlink is replaced as a single unit.
+        and (changes["remove"] == ["skills"] or skill_links(changes["remove"]))
+    ):
+        rollout["reason"] = "claude-mirrors returned no valid add/remove report"
+        log.write(rollout["reason"] + "\n")
+        return 1
+    rollout["claude_mirrors"] = changes
+    log.write(json.dumps(changes) + "\n")
+    return 0
+
+
 @contextlib.contextmanager
 def guest_doctor_slot(run_dir: Path, log):
     """Hold one of GUEST_DOCTOR_SLOTS flock slots shared by this run's leaves (owner: two guest doctors at once)."""
@@ -929,6 +1027,9 @@ def image_inputs(recipe: str, dockerfile: str) -> list[str] | None:
         dockerfile + ".dockerignore",
         ".dockerignore",
         "tasks/container/up",
+        # up also reconciles launch-time ports, even if the image ID is unchanged.
+        "docker/ubuntu/guest-ports.json",
+        "docker/ubuntu/guest-ports.jq",
         *sources,
     ]
 
@@ -1150,12 +1251,16 @@ def cmd_target(args: argparse.Namespace) -> int:
     cleanup_rc = 0
     swap_deferred = False
     rc = 0
+    rollout_details: dict[str, Any] = {}
 
     with log_path.open("w", encoding="utf-8") as log:
 
         def step(label: str, argv: list[str]) -> int:
             t0 = time.monotonic()
-            code = run_step(argv, log, root)
+            if label == "claude-mirrors":
+                code = run_mirrors(argv, log, root, rollout_details)
+            else:
+                code = run_step(argv, log, root)
             steps.append(
                 {"name": label, "rc": code, "seconds": round(time.monotonic() - t0, 3)}
             )
@@ -1333,11 +1438,17 @@ def cmd_target(args: argparse.Namespace) -> int:
             )
         elif (eligible or args.needs_up or has_pending) and plan["up"]:
             rc = up()
-        for label, argv in plan["sync"] if rc == 0 else []:
+        sync_steps = plan["sync"] if rc == 0 else []
+        for index, (label, argv) in enumerate(sync_steps):
             rc = step(label, argv)
             if rc == EX_NEEDS_UP and plan["up"] and not up_ran:
                 rc = up() or step(label, argv)
             if rc != 0:
+                if skipped := [name for name, _ in sync_steps[index + 1 :]]:
+                    rollout_details["not_run"] = skipped
+                    log.write(
+                        f"sync:all: {label} failed, not run: {', '.join(skipped)}\n"
+                    )
                 break
         # Rollout verdict (blocks merges): up, the sync steps, then an explicit verify that the target runs the
         # synced sha with strict dotfiles and locked tools installed.
@@ -1466,6 +1577,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             "status": "ok" if rc == 0 else "failed",
             "rc": rc,
             "failed_steps": rollout_steps,
+            **rollout_details,
         },
         "health": {
             "status": (
@@ -1553,8 +1665,9 @@ def publish_receipt(receipt: dict) -> None:
     if (
         receipt["status"] == "ok"
         and receipt["ref"] == "main"
+        and receipt.get("explicit_targets", False) is False
         and set(TARGETS) <= set(receipt["targets"])
-    ):  # a subset or non-main run is never "the last all-target sync"; held targets count (see `held`)
+    ):  # Even a list of all five fixed targets skips project discovery.
         write_json(state / "last-success.json", receipt)
     per_target = read_json(state / "targets.json") or {}
     for name, res in receipt["targets"].items():
@@ -1596,6 +1709,10 @@ def verdicts(res: dict) -> str:
             else verdict.get("status")
         )
         parts.append(f"{key}={status}" + (f" ({', '.join(what)})" if what else ""))
+        if reason := verdict.get("reason"):
+            parts.append(reason)
+        if skipped := verdict.get("not_run"):
+            parts.append(f"not run: {', '.join(skipped)}")
     return " ".join(parts)
 
 
@@ -2780,7 +2897,7 @@ def ci_wait(root: Path, ref: str, watch_dirty: bool) -> tuple[str, str, str]:
     """Wait until origin/<ref>'s CI is green. Returns (verdict, sha, detail).
 
     verdict: go (green), superseded (a newer land marked dirty: the caller reruns for the newest sha),
-    or skip (red, or no usable verdict before the timeout; `detail` is the receipt reason).
+    defer (recheck a prior success on fallback), or skip (red or timeout).
     A cancelled run is treated as superseded by a newer merge: keep waiting on the newest sha.
     """
     poll = float(os.environ.get("DOTFILES_LOCKSTEP_CI_POLL", CI_POLL_S))
@@ -2817,6 +2934,17 @@ def ci_wait(root: Path, ref: str, watch_dirty: bool) -> tuple[str, str, str]:
             return "go", sha, detail
         if state == "red":
             return "skip", sha, f"main CI red at {sha[:12]}: {detail}{stale}"
+        # A fallback rechecks the saved success even after a skip or a targeted run.
+        if watch_dirty and not fetch_error and ref == "main":
+            marker = read_json(claimed_path()) or {}
+            saved = read_json(state_dir() / "last-success.json") or {}
+            if (
+                not _forced(marker)
+                and marker.get("sha") == sha
+                and sync_watch.covered_sha(saved, require_ci=False) == sha
+                and not sync_watch.covered_sha(saved, require_ci=True)
+            ):
+                return "defer", sha, f"main CI {state} at {sha[:12]}: {detail}"
         if time.monotonic() >= deadline:
             return (
                 "skip",
@@ -2958,6 +3086,11 @@ def run_once(
         verified_sha = sha
         if verdict == "superseded":
             return True  # a newer land is pending: the runner loop gates the newest sha
+        if verdict == "defer":
+            sys.stderr.write(
+                f"sync:all: {detail}. Retry on fallback or run `mise run sync:now`\n"
+            )
+            return False
         if verdict == "skip":
             started = time.time_ns()
             sys.stderr.write(f"sync:all: WARNING skipped: {detail}\n")
@@ -3082,24 +3215,18 @@ def _covered_by_last_sync(marker: dict, tip: str) -> bool:
     ):
         return False
     state = state_dir()
-    # Even a malformed deferral marker leaves the fixed guest's swap unconfirmed.
-    if any(
-        (state / f"pending-recreate-{key}.json").exists()
-        for key in PENDING_KEYS.values()
-    ):
-        return False
     last = read_json(state / "last.json") or {}
-    # publish_receipt copies the whole receipt to last-success for all fixed targets.
-    # Holds count there, and naming all five targets still skips project discovery.
+    require_ci = marker.get("require_ci") != "0"
+    # A deliberate hold counts for last-success, but a repeat must catch up held targets.
     return (
         last.get("status") == "ok"
         and last.get("ref") == "main"
-        and last.get("sha") == tip
+        and sync_watch.covered_sha(last, require_ci=require_ci) == tip
         and isinstance(last.get("run_id"), str)
         and bool(last["run_id"])
         and last.get("held", []) == []
-        and last.get("explicit_targets", False) is False
         and last == read_json(state / "last-success.json")
+        and _deferrals_covered(state, last)
     )
 
 
@@ -3488,6 +3615,14 @@ def main(argv: list[str] | None = None) -> int:
     add("status", cmd_status)
     add("doctor", cmd_doctor)
     args = parser.parse_args(argv)
+    # Releasing a hold triggers catch-up. Check before unlinking it or replacing
+    # a pending main sync's marker, even when another runner already has the lock.
+    releasing_hold = args.cmd == "hold" and args.off
+    if releasing_hold or (args.cmd == "trigger" and not guest_signal()):
+        root = Path(args.root).resolve()
+        common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not common or Path(common).resolve().parent != root:
+            die("run sync:hold --off and sync:all --trigger from the main checkout", 2)
     return args.func(args)
 
 

@@ -45,6 +45,7 @@ if [[ ${usage_check:-false} == "true" ]]; then
 	exec python3 -I -B "${lib_dir}/maintenance_daily.py" check --target "${target}"
 fi
 
+target=""
 scheduled=()
 if [[ ${usage_scheduled:-false} == "true" ]]; then
 	target="$(fleet_target)" || exit 1
@@ -60,10 +61,20 @@ if [[ ${usage_scheduled:-false} == "true" ]]; then
 			mise -C ~ run -q backup:plans scheduled || echo "maintenance:daily: plan backup failed" >&2
 		fi
 	fi
+else
+	target="$(fleet_target 2>/dev/null || true)"
 fi
 
 # The Mac/VM pitchfork cron and the pc systemd timer fire hourly; the runner decides whether a run is due.
-want="${DOTFILES_MAINTENANCE_HOUR:-4}"
+# Default preferred local hour is staggered per fleet host (pc=02:00, mac=04:00, vm=05:00) so scheduled
+# remote Codex catalog reads never overlap across machines (#1302); DOTFILES_MAINTENANCE_HOUR overrides.
+default_hour=4
+case "${target}" in
+pc) default_hour=2 ;;
+mac) default_hour=4 ;;
+vm) default_hour=5 ;;
+esac
+want="${DOTFILES_MAINTENANCE_HOUR:-${default_hour}}"
 if [[ ! ${want} =~ ^[0-9]{1,2}$ ]] || ((10#${want} > 23)); then
 	echo "maintenance:daily: invalid DOTFILES_MAINTENANCE_HOUR='${want}' (want 0-23)" >&2
 	exit 2

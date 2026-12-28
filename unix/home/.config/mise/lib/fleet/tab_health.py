@@ -13,8 +13,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-# Shared threshold contract with fleet-watch (to be extracted into one shared
-# module once fleet-watch merges): watcher alerts early at 85% agy context
+# The watcher alerts early at 85% agy context
 # used, while doctor warns at 90% used for imminent exhaustion; both use 15%
 # Codex context left. Weekly quota warns at 10% left for every harness (lead
 # ruling 2026-12-04), the point where the shepherd moves work to the next one.
@@ -46,6 +45,23 @@ HOOK_FAILURE = re.compile(
     r"\b[^\n]{0,160}\bhook (?:error|failed|timed out)\b)",
     re.I | re.M,
 )
+_CONTEXT = {
+    "codex": re.compile(r"(?:^|·)[ \t]*Context (\d{1,3})% left\b", re.M | re.I),
+    "agy": re.compile(
+        r"(?:^|\|)[ \t]*ctx (?:[\d.]+[km]?/~?[\d.]+[km]? *\()?(\d{1,3})%",
+        re.M | re.I,
+    ),
+    "claude": re.compile(r"[▓░]{8} (\d{1,3})% (?:to compact|of window)\b"),
+}
+
+
+def context(agent: str, screen: str) -> int | None:
+    """Read only the harness footer. Codex reports remaining context, the others used."""
+    pattern = _CONTEXT.get(HARNESSES.get(agent, agent))
+    if not pattern:
+        return None
+    values = pattern.findall("\n".join(screen.rstrip().splitlines()[-6:]))
+    return int(values[-1]) if values and int(values[-1]) <= 100 else None
 
 
 class Deadline:
@@ -78,26 +94,11 @@ def tab_health(agent: str, cwd: str | None, screen: str) -> tuple[list[str], lis
             errors.append(
                 "hook failed; inspect the hook error and working directory before resuming"
             )
-    # Only the harness footer describes this tab. A transcript may quote another tab.
-    footer = "\n".join(screen.rstrip().splitlines()[-6:])
-    if agent == "codex":
-        values = re.findall(
-            r"(?:^|·)\s*Context\s+(\d{1,3})% left\b", footer, re.M | re.I
-        )
-        if values and int(values[-1]) <= CODEX_CONTEXT_LEFT:
-            warnings.append(
-                f"Codex context {values[-1]}% left; checkpoint before continuing"
-            )
-    elif agent == "antigravity":
-        values = re.findall(
-            r"(?:^|\|)\s*ctx\s+(?:[\d.]+[km]?/~?[\d.]+[km]?\s*\()?([0-9]{1,3})%",
-            footer,
-            re.M | re.I,
-        )
-        if values and AGY_DOCTOR_CONTEXT_USED <= int(values[-1]) <= 100:
-            warnings.append(
-                f"agy context {values[-1]}% used; checkpoint and restart this tab"
-            )
+    pct = context(agent, screen)
+    if agent == "codex" and pct is not None and pct <= CODEX_CONTEXT_LEFT:
+        warnings.append(f"Codex context {pct}% left; checkpoint before continuing")
+    if agent == "antigravity" and pct is not None and pct >= AGY_DOCTOR_CONTEXT_USED:
+        warnings.append(f"agy context {pct}% used; checkpoint and restart this tab")
     return errors, warnings
 
 

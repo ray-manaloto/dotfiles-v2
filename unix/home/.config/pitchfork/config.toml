@@ -62,6 +62,20 @@ run = 'test ! -d ~/dev/github/ray-manaloto/dotfiles-v2 || { command -v mise >/de
 mise = true
 cron = { schedule = "0 23 */2 * * *", retrigger = "finish" }
 
+# The Mac scans local Herdr tabs every five minutes. pc has a systemd timer.
+# {% if not 'pc' in mise_env | default(value=[]) %}
+[daemons.fleet-watch]
+run = '''
+command -v mise >/dev/null || . "$HOME/.config/pitchfork/mise-missing.sh" || exit 78
+[ "$(uname -s)" = Darwin ] || exit 0
+config=$(realpath "${XDG_CONFIG_HOME:-$HOME/.config}/mise/config.toml") &&
+checkout=$(git -C "$(dirname "$config")" rev-parse --show-toplevel) || exit 1
+exec mise -C "$checkout" run fleet:watch --scheduled
+'''
+mise = true
+cron = { schedule = "0 */5 * * * *", retrigger = "finish" }
+# {% endif %}
+
 # Allowance watch (docs/allowance-watch.md): one zero-token `env:quota` reading every 15 minutes, never more often (a tool that
 # asked Claude once a minute was blocked). `--scheduled` skips every machine but the Mac host. Doctor: allowance-watch-job.
 [daemons.allowance-watch]

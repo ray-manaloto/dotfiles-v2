@@ -15,6 +15,7 @@ from tasks_py_loader import load_module
 
 legs = load_module("remote_gate_legs")
 receipt_mod = load_module("local_gate_receipt")
+scope_mod = load_module("pytest_scope")
 
 HEAD = "a" * 40
 PLAN_OK = {
@@ -257,6 +258,57 @@ def test_receipt_written_only_when_every_remote_leg_passed(
     monkeypatch.setattr(legs, "run_remote_legs", lambda *a, **k: ([], ""))
     assert receipt_mod.run_remote_gates(receipt_env, Path.cwd()) == 0
     assert receipt_env.read_text() == HEAD + "\n"
+
+
+FOCUS = scope_mod.stamp(HEAD, "c" * 40, ["tests/test_offload.py"])
+
+
+@pytest.mark.parametrize(
+    ("result", "focus", "needle"),
+    [
+        ({"pytest_receipt": "", "pytest_focused": FOCUS.strip()}, FOCUS, ""),
+        ({"pytest_receipt": HEAD, "pytest_focused": ""}, FOCUS, ""),
+        ({"pytest_receipt": "", "pytest_focused": ""}, FOCUS, "remote focused pytest"),
+        (
+            {"pytest_receipt": "", "pytest_focused": f"{HEAD} {'c' * 40} {'0' * 64}"},
+            FOCUS,
+            "remote focused pytest",
+        ),
+        (
+            {"pytest_receipt": "", "pytest_focused": FOCUS.strip()},
+            "",
+            "remote full pytest",
+        ),
+    ],
+)
+def test_the_guest_must_prove_the_run_that_was_asked_for(
+    tmp_path: Path, result: dict, focus: str, needle: str
+) -> None:
+    reasons = legs.evaluate(write_results(tmp_path, result=result), HEAD, focus)
+    assert bool(reasons) == bool(needle)
+    assert needle in "".join(reasons)
+
+
+def test_a_focused_run_reaches_the_guest_and_writes_only_its_own_receipt(
+    receipt_env, monkeypatch, tmp_path: Path
+) -> None:
+    guest = FakeGuest(
+        write_results(
+            tmp_path / "guest",
+            result={"pytest_receipt": "", "pytest_focused": FOCUS.strip()},
+        )
+    )
+    real = legs.run_remote_legs
+    monkeypatch.setattr(
+        legs, "run_remote_legs", lambda *a, **k: real(*a, run=guest, **k)
+    )
+    monkeypatch.setattr(receipt_mod, "plan_focus", lambda head, root: FOCUS)
+    assert receipt_mod.run_remote_gates(receipt_env, Path.cwd()) == 0
+    ran = next(c for c in guest.calls if c[0] == "ssh" and "run" in c)
+    assert ran[-1] == "c" * 40
+    assert not receipt_env.exists()
+    focused = receipt_env.with_name(scope_mod.GATES_RECEIPT)
+    assert focused.read_text() == FOCUS
 
 
 @pytest.mark.parametrize("keep", [False, True])

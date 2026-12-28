@@ -76,12 +76,14 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
 2. **Gates on the exact head**, in order:
    1. Run `MISE_YES=1 mise run pr:ship-gates </dev/null` on the clean commit (no lane: the default remote legs use no
       Mac CPU; the explicit all-Mac form is `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates --local </dev/null`). This runs
-      `hk check --all` (including full pytest) and repo-scoped `mise doctor project`. It checks hk's effective plan for exclusions, its JUnit result for pytest
+      `hk check --all` (including the pytest modules of [the focused run](#which-tests-run-before-the-push)) and repo-scoped `mise doctor project`. It checks hk's effective plan for exclusions, its JUnit result for pytest
       and the clean commit before and after the run, then atomically stores the SHA in the worktree's Git directory.
       The hk pytest step and an unfiltered `py:test` run from the repository root share a per-worktree full-suite receipt
       for a clean commit. Targeted runs such as `mise run py:test tests/test_gate_slot.py` execute independently of the receipt, inside a shared gate:slot lane (never a bare `uv run pytest -n auto`).
       During shipping, shipkit captures the commit before invoking the local gates. Reuse of a matching combined
-      receipt checks the current worktree, hk plan and effective file exclusions again. An ignored local hk
+      receipt checks the current worktree, hk plan and effective file exclusions again. The plan must list
+      pytest exactly once. Only file selection and false conditions can explain a skipped step.
+      If the plan is empty or unreadable, inspect it with `hk check --all --plan --json` in the worktree. An ignored local hk
       override or a user configuration that disables required checks invalidates the receipt.
       Pre-push reuses pytest when every outgoing head matches the receipt. Other pushes run the ordinary pre-push
       pytest check in the current worktree. The separate review-receipts step checks each pushed stack commit.
@@ -185,10 +187,28 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
         The `verification-altitude-reviewer` agent (Stage 1, read-only) is the owner of this item: its findings
         must be addressed or explained, a deletion outside a staged reduction series is refused, and the Tier A
         set of the project's reduction plan is never dropped.
+      **Reuse (`reuse`, required).** One answer about new code and about mise. `{"result": "nothing-new"}` is the whole
+        answer when the change adds or grows no script, wrapper, shim or hook and uses mise and the jdx tools as before.
+        Otherwise `"result": "new-code"` with three short answers: `needed` (why it cannot go away, and why no doctor check,
+        hk step, hk builtin or existing tool can do it), `shared` (the library functions that exist already, and where the
+        shared part lives: shipkit, until its move the Python library) and `tools` (`documented`, or the link to the
+        documentation and the reason). The reviewer compares the answer with the diff. Nobody has to approve it.
+        A report without `reuse` is refused, except on a branch whose first commit is older than the item
+        (`STAGE1_REUSE_SINCE` in the guard): there `--record` only prints a warning, so no open pull request stops.
+        hk-config's pre-push step `script-reuse` (#1615) runs here and in each project whose `hk.pkl` picks it. It checks what can
+        be counted against main: no new script of more than 25 code lines without a library file, no second copy of a
+        library function, no block of six or more lines copied from another file. A good reason goes into a
+        `Reuse-Justification: <reason>` commit trailer. Library files are those in a `lib` folder, so a new program in
+        `tasks/py/` counts as a script. The trailer changes the commit, so run the check before Stage 1:
+        `hk run pre-push --step script-reuse </dev/null`. In this repository `pr:ship`
+        also runs it before the paid review.
 
    3. Record Stage 1 (`agy-code-review-guard.py --record --review-report .planning/<PLAN_ID>/reviews/<name>.md
 --summary ...`) and Stage 2 (`--verify --run ... --proof ... [--red-run ...]`; the `--run` command must exit 0, and a
       failed `--verify` records nothing). The pre-push `review-receipts` step refuses the push otherwise (see [Enforcement](#enforcement)).
+   - Run `--verify` in the worktree at the requested commit. The guard checks HEAD before each command and before
+     recording the result. A trailing `||` must propagate failure, for example `|| false`, `|| exit 1` or `|| exit "$?"`.
+     `|| echo false` is refused because echo prints the word and returns success.
    - **Stage 2 must be able to fail.** A receipt from a command that cannot exit non-zero proves nothing, so `--verify`
      classifies each `--run` before running it, in three tiers:
      1. *Refused* (obvious always-0 shapes, heuristic): a tail of `|| true` / `; exit 0` / `; true` / `&& true`; a
@@ -207,6 +227,30 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
      The classification is a heuristic on the command text (quotes and comments are masked) and one script file, not a
      proof; only the last `&&`/`;` statement is judged, so an earlier failing check is not caught; the reviewer still reads
      the proof.
+
+## Which tests run before the push
+
+GitHub runs the full suite on the exact submitted commit, and nothing merges without that check. So the shipping gates
+run only the tests that fit the change (#1179). `tasks/py/pytest_scope.py` picks them from Git, offline:
+
+- every test module that changed, or that names a changed file by path, file name, Python module or mise task
+  (`git grep -F -w` over the changed names between the merge base and the commit);
+- always four modules that GitHub skips in part or runs differently: `test_pc_host`, `test_zsh_path_dedupe` and
+  `test_agentsview_ops` (zsh and gio) and `test_offload` (container branch).
+
+The gate prints the list. When no module names a changed file it says so and still runs the four; it never treats that
+as "all tests" or as a pass without tests. hk's other steps and the repo doctor run as before.
+A Mac also runs its `macos_host` tests, with `--local` and in the VM too, because GitHub tests only on Linux.
+
+The gate prints the reason and runs the **full suite** instead when GitHub does not cover the commit: the target branch
+or the commit has no `tasks/py/ci_test_proof.py` yet, the branch changes that file or `ci.yml`, CI can skip the tests of a
+root Markdown change, the target is neither `main` nor `wt/*`, or Git cannot answer. `pr:ship-gates --full` (or
+`DOTFILES_GATE_FULL=1` for a shipkit-launched `pr:ship`) asks for it.
+
+A focused run writes its own receipts, `dotfiles-local-pytest-focused-v1` and `dotfiles-local-gates-focused-v1`, with the
+commit, the merge base and a digest of the module list. They count only while all three still match, only for a push to a
+`wt/*` branch, and never as a full receipt. For an upper layer run the gates with `DOTFILES_PR_BASE=wt/<parent>`, as
+`pr:ship --base` does.
 
 ## Receipt reuse after a main merge
 
@@ -230,6 +274,7 @@ proof requires fresh evidence. Stack pushes and upper layers still need the exac
 | Stage 2 | Code pushes and reships require a passing run on the outgoing tree (D133). If the tree changed, repeat `--verify --run ... --proof ...` on the merged head. The guard keeps the latest merged proof alongside the original review and run. A new review clears both runs. |
 | Pre-push review | Use the original tree and merge-base pair. Keep all findings, and a blocker that still stops. |
 | Full pytest | Tests read scripts, hooks, schemas, tool settings, hk and Markdown runbooks. Rerun except for an unchanged tree or independent edits and additions to root `*.txt` and root lint settings (`.editorconfig`, `_typos.toml`, `rumdl.toml`, `ryl.toml`, `tombi.toml`). |
+| Focused gates | No reuse. The merged commit has a new merge base; run the gates again on it. |
 | Combined local gates | Recheck cleanliness, mutable hk inputs and the effective plan. Reuse for unchanged trees or independent edits and additions to root `*.txt`. Rerun hk and doctor for other changes. Local hk can use unaffected pytest evidence. A remote miss reruns all bundled legs because they issue one result. |
 | Standalone Linux gate | Follow the task brief for Python and task changes. A local receipt does not stand in for the committed-head result from `gate:pc`. |
 | Push, CI and enqueue | Always check the actual outgoing ref and run ordinary pre-push safeguards. Required checks and expected queue head stay bound to the actual PR SHA. CI never uses a local receipt. |

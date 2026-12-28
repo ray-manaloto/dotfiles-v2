@@ -42,8 +42,16 @@ def entries():
     if p.returncode:
         raise RuntimeError("dot status failed (rc %d): %s" % (p.returncode, (p.stderr or p.stdout).strip()[-200:]))
     data = json.loads(p.stdout)
-    es = [e for key in ("files", "edits") for e in data.get(key) or []]
-    if strict:  # a file mise would remove (orphaned) is drift too
+    if not isinstance(data, dict):
+        raise ValueError("expected a dotfile inventory object")
+    groups = [data.get(k, []) for k in ("files", "edits")]
+    if strict and (not any(groups) or not all(isinstance(g, list) for g in groups)):
+        raise ValueError("missing or invalid dotfile inventory")
+    es = [e for group in groups for e in group or []]
+    if strict:
+        if any(not isinstance(e, dict) or not isinstance(e.get("state"), str) or not e["state"].strip() for e in es):
+            raise ValueError("invalid dotfile inventory entry")
+        # A file mise would remove (orphaned) is drift too.
         for key in ("orphaned", "orphaned_changed"):
             for o in data.get(key) or []:
                 o = dict(o) if isinstance(o, dict) else {"target": str(o)}
@@ -150,11 +158,15 @@ while IFS= read -r line; do
 	esac
 done <<<"${out}"
 last="${out##*$'\n'}"
-case "${last}" in
-OK* | SKIP*) echo "pr:land: dotfiles: ${last}" ;;
-APPLIED*) echo "pr:land: dotfiles: ${last} (mise -C ~ dot apply)" ;;
+case "${rc}:${last}" in
+0:OK* | 0:SKIP*) echo "pr:land: dotfiles: ${last}" ;;
+0:APPLIED*) echo "pr:land: dotfiles: ${last} (mise -C ~ dot apply)" ;;
 *)
-	echo "pr:land: ERROR: dotfiles not in sync after the land (rc ${rc}); fix forward with 'mise -C ~ dot apply' from the main checkout:" >&2
+	hint="fix forward with 'mise -C ~ dot apply'"
+	if [[ ${out} == *"FAIL could not verify dotfiles:"* ]]; then
+		hint="inspect 'mise -C ~ dot status --json'"
+	fi
+	echo "pr:land: ERROR: dotfiles not in sync after the land (rc ${rc}); ${hint} from the main checkout:" >&2
 	printf '%s\n' "${out}" | sed 's/^/pr:land:   /' >&2
 	exit 1
 	;;

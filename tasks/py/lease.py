@@ -22,6 +22,7 @@ import argparse
 import contextlib
 import fcntl
 import json
+import math
 import os
 import secrets
 import shlex
@@ -180,16 +181,36 @@ def load(lease_id: str) -> dict:
     return json.loads(path.read_text())
 
 
-def all_leases() -> list[dict]:
-    root = state_dir()
-    if not root.is_dir():
+def all_leases(*, strict: bool = False) -> list[dict]:
+    try:
+        records = sorted(state_dir().iterdir())
+    except FileNotFoundError:
+        return []
+    except OSError:
+        if strict:
+            raise SystemExit("lease: restore lease directory access") from None
         return []
     leases = []
-    for path in sorted(root.glob("*.json")):
-        try:
-            leases.append(json.loads(path.read_text()))
-        except (OSError, json.JSONDecodeError):
+    for path in records:
+        if path.suffix != ".json":
             continue
+        try:
+            record = json.loads(path.read_text())
+            if strict and (
+                not isinstance(record, dict)
+                or not all(isinstance(record.get(k), str) for k in ("id", "name"))
+                or any(type(record.get(k)) is not int for k in ("pid", "pgid"))
+                or not isinstance(record.get("started"), (str, type(None)))
+                or type(record.get("deadline")) not in (int, float)
+                or not math.isfinite(record["deadline"])
+            ):
+                raise ValueError
+            leases.append(record)
+        except FileNotFoundError:
+            continue  # The watchdog removed it after enumeration.
+        except (OSError, ValueError, OverflowError, RecursionError):
+            if strict:
+                raise SystemExit(f"lease: repair record {path.name}") from None
     return leases
 
 
@@ -571,7 +592,7 @@ def cmd_kill(args: argparse.Namespace) -> int:
 
 def cmd_sweep(args: argparse.Namespace) -> int:
     expired = dead = survivors = 0
-    for lease in all_leases():
+    for lease in all_leases(strict=args.check):
         state = pid_state(lease)
         if state == "gone":
             dead += 1
@@ -580,6 +601,12 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             else:
                 lease_path(lease["id"]).unlink(missing_ok=True)
         elif state == "unknown":
+            if args.check and time.time() >= float(lease["deadline"]):
+                expired += 1
+                emit(
+                    f"UNKNOWN {lease['id']} expired, kept. Check with `ps -p {lease['pid']}`"
+                )
+                continue
             emit(
                 f"UNKNOWN {lease['id']} {lease['name']} pid={lease['pid']} cannot verify session; kept"
             )
