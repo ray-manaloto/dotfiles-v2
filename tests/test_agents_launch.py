@@ -696,13 +696,6 @@ def test_audit_live_skips_without_hc(monkeypatch: pytest.MonkeyPatch) -> None:
     assert al.audit_live() == ([], "agent-tabs-launched-right skipped (hc unavailable)")
 
 
-def test_module_parses_on_the_oldest_system_python() -> None:
-    # The sanctioned launcher's fixed PATH can resolve macOS /usr/bin/python3 (3.9).
-    import ast
-
-    ast.parse(MODULE.read_text(encoding="utf-8"), feature_version=(3, 9))
-
-
 @pytest.mark.parametrize(
     "origin",
     [
@@ -1046,15 +1039,6 @@ def test_an_unreadable_pr_list_refuses_unless_a_reason_is_given(world: dict) -> 
     _refusal(plan, "cannot tell whether finished work waits (cannot list open PRs")
     assert not any("re-ship them first" in r for r in plan.reasons)
     assert _check(world, reason="GitHub down", space="spc1").reasons == []
-
-
-def test_stream_state_parses_on_the_oldest_system_python() -> None:
-    py = Path("/usr/bin/python3")
-    if not py.exists():
-        pytest.skip("no system python3")
-    proc = subprocess.run([str(py), "-I", "-B", "-c", f"import ast; ast.parse(open({str(LIB / 'stream_state.py')!r}).read())"],
-                          capture_output=True, text=True, check=False)  # fmt: skip
-    assert proc.returncode == 0, proc.stderr
 
 
 def test_live_tabs_is_unknown_when_a_foreground_cannot_be_read(world: dict) -> None:

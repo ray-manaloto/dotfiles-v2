@@ -58,3 +58,10 @@ def test_a_failing_check_still_shows_its_degraded_warn() -> None:
         "WARN  pc-host  reviewer plugins: x unreachable",
         "FAIL  pc-host  drift",
     ]
+
+
+def test_info_line_is_shown_on_pass_row_not_as_warn() -> None:
+    out = "INFO: codex remote marketplace openai-curated-remote: verified from local install records (coderabbit@openai-curated-remote); remote catalog not queried"
+    assert _rows(0, out) == [
+        "PASS  pc-host  reviewer plugins: every declared plugin is installed (codex remote marketplace openai-curated-remote: verified from local install records (coderabbit@openai-curated-remote); remote catalog not queried)"
+    ]

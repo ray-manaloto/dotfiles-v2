@@ -1,0 +1,5 @@
+#:schema https://raw.githubusercontent.com/openai/codex/rust-v0.180.0/codex-rs/core/config.schema.json
+# Opt in with codex --profile astra-persistent.
+
+model = "{{ vars.codex_astra_model }}"
+model_reasoning_effort = "persistent"

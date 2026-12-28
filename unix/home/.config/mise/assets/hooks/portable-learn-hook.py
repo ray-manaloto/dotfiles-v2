@@ -9,7 +9,9 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -362,6 +364,7 @@ def _parse_pwf_plan(text: str) -> tuple[int, int, int, int, bool]:
 
 
 def _count_plan_errors(text: str) -> int:
+    text = re.sub(r"(?m)^[ \t]*\|.*\n(?=[ \t]*\|[ \t]*:?-{2,}[-: \t|\r]*$)", "", text)
     in_section = False
     err_level = 0
     fence_char = ""
@@ -412,6 +415,164 @@ def _count_plan_errors(text: str) -> int:
             continue
         count += 1
     return count
+
+
+def _contents(path):
+    if not path.exists() and not path.is_symlink():
+        return b""
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 4194304:
+        raise ValueError("unsafe plan input")
+    return path.read_bytes()
+
+
+def _capture(root, *cmd, timeout=2, env=None):
+    return subprocess.check_output(
+        cmd, cwd=root, stderr=subprocess.DEVNULL, timeout=timeout, env=env
+    )
+
+
+def _decision_ids(cells):
+    for lo, hi in re.findall(r"\bD(\d{1,4})(?:-D?(\d{1,4}))?\b", "\n".join(cells)):
+        yield from range(int(lo), int(hi or lo) + 1)
+
+
+def _missing_requests(folder, text):
+    requests = folder / "requests.md"
+    if not requests.exists():
+        return 0
+    rows = _contents(requests).decode()
+    pattern = r"(?:^|[\x60(\s])([~/\w.-]*(?:decision-ids|decisions)[\w-]*\.md)\b"
+    link = re.search(pattern, rows + "\n" + text)
+    if not link:
+        return 0
+    path = (folder / Path(link[1]).expanduser()).resolve()
+    roots = (folder.parent.parent, os.getenv("DOTFILES_SCRATCH_ROOT") or folder)
+    if not path.is_file() or not any(path.is_relative_to(r) for r in roots):
+        raise ValueError("missing decision list")
+    heads = r"(?m)^[ \t#*|-]*(D\d+(?:-D?\d+)?)\b"
+    wanted = _decision_ids(re.findall(heads, _contents(path).decode()))
+    covered = _decision_ids(re.findall(r"(?m)^[ \t]*\|([^|\n]+)\|", rows))
+    return len(set(wanted) - set(covered))
+
+
+def plan_gaps(root, folder, timeout=2):
+    """Read local evidence. Never include plan text or injector output in diagnostics."""
+    if not _valid_slug(folder.name) or folder.resolve() != folder:
+        raise ValueError("invalid plan")
+    store = Path.home() / ".local/share/agy-pwf/current"
+    release = json.loads((store / ".agy-pwf-release.json").read_bytes())
+    pkg = store / release["skill_pkg_rel"]
+    plan = folder / "task_plan.md"
+    data = _contents(plan)
+    text = data.decode()
+    gaps = []
+    templates = pkg / "templates"
+    files = (templates / "findings.md", *templates.glob("*_findings.md"))
+    starter = {s.strip() for f in files for s in f.read_text("utf-8").splitlines()}
+    starter.add("[Record constraints, decisions and sources.]")
+    findings = _contents(folder / "findings.md").decode().splitlines()
+    if not any(s.strip() not in starter and re.search(r"\w", s) for s in findings):
+        gaps.append("findings.md: add a result or file pointer")
+    progress = _contents(folder / "progress.md").decode()
+    labels = r"(?im)^(#{1,6})[ \t]+(?:errors|error log)[ \t\r]*$"
+    logged = _count_plan_errors(re.sub(labels, r"\1 Errors Encountered", progress))
+    for log in folder.glob("ledger-*.jsonl"):
+        rows = _contents(log).splitlines()
+        logged += sum(json.loads(r).get("event") == "error" for r in rows if r.strip())
+    if logged and not _count_plan_errors(text):
+        gaps.append("task_plan.md: add a row under Errors Encountered")
+    commit = _capture(root, "git", "log", "-1", "--format=%ct", timeout=timeout)
+    if not _parse_pwf_plan(text)[-1] or plan.stat().st_mtime + 86400 < int(commit):
+        gaps.append("task_plan.md: update missing or stale phase status")
+    missing = _missing_requests(folder, text)
+    if missing:
+        gaps.append(f"requests.md: add rows for {missing} missing decisions")
+    expected = hashlib.sha256(data).hexdigest().encode()
+    if _contents(folder / ".attestation").strip() != expected:
+        gaps.append(".attestation: missing or stale")
+    # Ask for the standard preview even when the original signature is stale.
+    with tempfile.TemporaryDirectory() as scratch:
+        (Path(scratch) / "task_plan.md").write_bytes(data)
+        cmd = (sys.executable, "-I", "-B", pkg / "scripts/inject-plan.py")
+        out = _capture(scratch, *cmd, timeout=timeout, env={"HOME": scratch})
+        header = rb"(?m)^===BEGIN-PWF-DATA kind=plan .* truncated=(true|false)===$"
+        frame = re.search(header, out)
+        if not frame:
+            raise ValueError("missing preview")
+        if frame[1] == b"true":
+            gaps.append("task_plan.md: truncated, move details to progress.md")
+    if not gaps:
+        return ""
+    command = f"sh ~/{pkg.relative_to(Path.home())}/scripts/attest-plan.sh --target {folder.name}"
+    return "PWF: " + ". ".join(gaps) + f". After plan edits run: {command}"
+
+
+def _work(root, folder):
+    git = ("git", "--no-optional-locks", "status", "--porcelain", "-zuall")
+    changed = _capture(root, *git, "--no-renames", "--", ".", ":(exclude).planning")
+    digest = hashlib.sha256(_capture(root, "git", "rev-parse", "HEAD") + changed)
+    for entry in changed.split(b"\0")[:-1]:
+        path = root / os.fsdecode(entry[3:])
+        if path.exists():
+            digest.update(str(path.lstat().st_mtime_ns).encode())
+    lines = _contents(folder / "progress.md").splitlines()
+    return digest.hexdigest(), sum(bool(line.strip()) for line in lines)
+
+
+def plan_note(p, harness, event):
+    sid = p.get("conversationId") or p.get("session_id")
+    cwd = p.get("cwd") or (p.get("workspacePaths") or [None])[0]
+    if os.getenv("PLANNING_DISABLED") == "1" or p.get("agent_id") or not cwd:
+        return ""
+    root = _resolve_repo_root(Path(cwd))
+    plans = _plans_for_root(root) if (root / ".mode").is_file() else []
+    if not plans or p.get("rootConversationId") not in (None, "", sid):
+        return ""
+    folder = plans[0].parent
+    if event == "PreCompact":
+        return plan_gaps(root, folder)
+    if not sid or p.get("source") == "compact":
+        return ""
+    key = hashlib.sha256(f"{harness}:{sid}:{root}:{folder}".encode()).hexdigest()
+    state = _resolve_state_dir() / f"pwf-{key}"
+    state.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_NOFOLLOW | os.O_RDWR | os.O_CREAT
+    with os.fdopen(os.open(state, flags, 0o600), "r+") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        saved = json.loads(stream.read() or "{}")
+        note = ""
+        if event == "SessionStart":
+            cmd = _capture(root, "ps", "-ww", "-o", "args=", "-p", str(os.getppid()))
+            if re.search(
+                rb"(?:^|[/ ])(?:(?:claude|agy)(?:\s+.*)?\s(?:-p|--print|--prompt)|"
+                rb"codex(?:-exec|(?:\s+-\S+(?:\s+[^-\s]\S*)?)*\s+(?:exec|review|e)))(?:[=\s]|$)",
+                cmd,
+            ):
+                stream.truncate(0)
+                return ""
+            if saved and p.get("source") == "resume":
+                return ""
+        elif not saved or p.get("executionNum"):
+            return ""
+        elif event == "Stop":
+            loops = ("stop_hook_active", "continuationActive", "continuation_active")
+            idle = p.get("fullyIdle") and p.get("terminationReason") == "NO_TOOL_CALL"
+            if any(map(p.get, loops)) or (harness == "agy" and not idle):
+                return ""
+        if event != "PreInvocation":
+            work, lines = _work(root, folder)
+            if work == saved.get("work") and lines < saved["lines"] + 5:
+                return ""
+            saved.update(work=work, lines=lines)
+        if event in ("Stop", "PreInvocation"):
+            note = plan_gaps(root, folder)
+            stamp = hashlib.sha256(note.encode() + _contents(plans[0])).hexdigest()
+            note = "" if saved.get(event) == stamp else note
+            saved[event] = stamp
+        stream.seek(0)
+        json.dump(saved, stream)
+        stream.truncate()
+        return note
 
 
 def _append_owing_review(
@@ -697,7 +858,9 @@ def main(argv: list[str] | None = None) -> int:
         description="Portable /learn SessionStart & Stop hook adapter for Claude Code and Codex CLI."
     )
     parser.add_argument("--harness", choices=("claude", "codex"), default="claude")
-    parser.add_argument("--event", choices=("session-start", "stop"), default="stop")
+    parser.add_argument(
+        "--event", choices=("session-start", "stop", "precompact"), default="stop"
+    )
     parser.add_argument("--self-check", action="store_true")
     args = parser.parse_args(argv)
 
@@ -714,10 +877,19 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, json.JSONDecodeError):
         payload = {}
 
-    if args.event == "session-start":
+    try:
+        note = plan_note(payload, args.harness, payload.get("hook_event_name"))
+    except Exception as exc:
+        sys.stderr.write(f"Plan check skipped ({type(exc).__name__}), continuing\n")
+        note = ""
+    if args.event == "precompact":
+        out = {"systemMessage": note} if note else {}
+    elif args.event == "session-start":
         out = _handle_session_start(payload)
     else:
         out = _handle_stop(payload, args.harness)
+        if note:
+            out.update(decision="block", reason=note + "\n" + out.get("reason", ""))
     sys.stdout.write(json.dumps(out) + "\n")
     return 0
 

@@ -44,7 +44,10 @@ elif args[0] == "ls":
 elif args[0] == "get":
     busy = case.startswith("working") and not has("waited")
     state = "working" if busy or case=="working-timeout" else "idle"
-    argv = ["codex", "--no-daemon"] if case=="no-id" else ["codex","resume",os.environ["RESTART_UUID"],"--no-daemon","-m","model","-c","a=b","-C",str(root)]
+    argv = ["codex", "--no-daemon"] if case=="no-id" else [
+        "codex","resume",os.environ["RESTART_UUID"],"--no-daemon",
+        "-m","model","-c","model_reasoning_effort=high","-c","a=b","-C",str(root),
+    ]
     write({"state":"finished" if has("quit") else "live", "status":{"state":state,"app":"codex"},
            "cwd":str(root),"foreground":{"pid":101 if case=="fresh" else 100,"argv":argv,"cwd":str(root)}})
 elif args[0] == "wait":
@@ -62,7 +65,7 @@ elif args[:2] == ["do","tab.new"]:
     resume=json.loads(args[args.index("--argv")+1])
     assert resume[:2] == ["/usr/bin/env","CODEX_HOME="+str(root)]
     resume=resume[2:]
-    assert resume[:-1]==["codex","resume",os.environ["RESTART_UUID"],"--no-daemon","-m","model","-c","a=b","-C",str(root)]
+    assert resume[:-1]==["codex","resume",os.environ["RESTART_UUID"],"--no-daemon","-c","a=b","-C",str(root)]
     (root / "prompt").write_text(resume[-1])
     write({"terminal":"t2"})
 elif args[0] == "read":

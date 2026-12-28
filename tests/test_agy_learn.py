@@ -662,6 +662,15 @@ def test_heal_check_surfaces_bare_slug_drift_non_fatally(tmp_path: Path) -> None
     assert agy_learn_cli_main(["heal", "--check", "--state-dir", str(state_dir)]) == 0
 
 
+@pytest.mark.parametrize("ledger", ["reviews.jsonl", "proposals.jsonl"])
+def test_heal_text_locates_invalid_rows_without_contents(tmp_path, capsys, ledger):
+    (tmp_path / ledger).write_text('\n{"bad":"private-input"}\n')
+    assert agy_learn_cli_main(["heal", "--check", "--state-dir", str(tmp_path)]) == 1
+    output = capsys.readouterr().out
+    assert f"[ERR_INVALID_INPUT] {ledger}:2" in output
+    assert "private-input" not in output and str(tmp_path) not in output
+
+
 def test_declined_30_day_buffer_and_recurrence_auto_escalation(
     tmp_path: Path,
 ) -> None:

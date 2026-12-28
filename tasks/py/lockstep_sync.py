@@ -1027,6 +1027,9 @@ def image_inputs(recipe: str, dockerfile: str) -> list[str] | None:
         dockerfile + ".dockerignore",
         ".dockerignore",
         "tasks/container/up",
+        # up also reconciles launch-time ports, even if the image ID is unchanged.
+        "docker/ubuntu/guest-ports.json",
+        "docker/ubuntu/guest-ports.jq",
         *sources,
     ]
 
@@ -3612,6 +3615,14 @@ def main(argv: list[str] | None = None) -> int:
     add("status", cmd_status)
     add("doctor", cmd_doctor)
     args = parser.parse_args(argv)
+    # Releasing a hold triggers catch-up. Check before unlinking it or replacing
+    # a pending main sync's marker, even when another runner already has the lock.
+    releasing_hold = args.cmd == "hold" and args.off
+    if releasing_hold or (args.cmd == "trigger" and not guest_signal()):
+        root = Path(args.root).resolve()
+        common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not common or Path(common).resolve().parent != root:
+            die("run sync:hold --off and sync:all --trigger from the main checkout", 2)
     return args.func(args)
 
 
