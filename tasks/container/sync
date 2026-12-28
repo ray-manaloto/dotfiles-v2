@@ -679,7 +679,18 @@ finish_project_sync() {
 			# this run's and neither the pid nor any process of the group is left. A missing or foreign record (an
 			# earlier run, or a docker exec that never started the shell), a live process, or any docker or ssh
 			# error keeps the lock.
-			probe_out="$("${pc_docker[@]}" exec "${guest_id}" /bin/bash -c 'command -v pgrep >/dev/null || exit 4; read -r o p g </tmp/.dotfiles-v2-sync-bootstrap.pid && [[ ${o} == "$1" && ${p} =~ ^[0-9]+$ && ${g} =~ ^[0-9]+$ ]] || exit 3; if [[ -d /proc/${p} ]] || pgrep -g "${g}" >/dev/null; then echo running; else echo idle; fi' bash "${project_lock_owner:-none}" 2>/dev/null)" || probe_out=""
+			probe_out="$("${pc_docker[@]}" exec "${guest_id}" /bin/bash -c '
+				command -v pgrep >/dev/null || exit 4
+				read -r o p g </tmp/.dotfiles-v2-sync-bootstrap.pid &&
+					[[ ${o} == "$1" && ${p} =~ ^[1-9][0-9]*$ && ${g} =~ ^[1-9][0-9]*$ ]] || exit 3
+				if [[ -d /proc/${p} ]] || pgrep -g "${g}" >/dev/null; then
+					echo running
+				elif [[ $? == 1 ]]; then
+					echo idle
+				else
+					exit 4
+				fi
+			' bash "${project_lock_owner:-none}" 2>/dev/null)" || probe_out=""
 			if [[ ${probe_out} == idle ]]; then
 				echo "container:sync: bootstrap failed inside ${guest_id} and its setup shell has exited; releasing the project lock" >&2
 			else
