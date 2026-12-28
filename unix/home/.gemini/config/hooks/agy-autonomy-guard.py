@@ -627,6 +627,7 @@ GROUPS = {"{": "}", "if": "fi", "case": "esac"}
 GROUPS.update(dict.fromkeys(["for", "select", "until", "while"], "done"))
 LINKS = {"&&", "||", "|", "|&"}
 OPENERS = {"{", "!", "do", "elif", "else", "if", "then", "until", "while"}
+MOVES = {"cd", "pushd", "popd", "eval", ".", "source"}
 CONTROL = {"case", "for", "function", "if", "select", "until", "while"}
 # The options with which a reading program names a file that it writes.
 OUTPUT_FLAGS = {
@@ -1510,6 +1511,7 @@ class CommandCheck:
         between = [gaps[id([*a, *t][0])] for a, t, _ in commands]
         fronts = [gap.strip("()\n") for gap in between]
         apart = self._apart(commands, between, fronts)
+        defined = self._functions(commands, between)
         for n, (argv, targets, sep) in enumerate(commands):
             # In order: a substitution runs after the `cd` and the assignments in front of it.
             for w in [*argv, *targets]:
@@ -1538,7 +1540,9 @@ class CommandCheck:
                 if shells and not shells[-1]:
                     shells.pop()
                 else:  # the `)` of a pattern cut `$(case ...)` short: its `cd`s counted here
-                    cut = True
+                    cut = cut or self._moved_in_cut(commands, between, n)
+            if argv and argv[0].text in ("trap", "alias"):
+                cut = cut or any(MOVES & {*re.split(r"[^\w.]+", w.text)} for w in argv)
             if fronts[n] not in ("&&", "|", "|&"):
                 self._may_be(self.pending)
                 self.pending = []
@@ -1548,16 +1552,64 @@ class CommandCheck:
                 self._may_be(self.pending)
             if cut:
                 self._may_be([(folder, "") for folder in self.visited])
-            if between[n + 1 : n + 2] and between[n + 1].startswith("()"):
-                self.functions.add(argv[-1].text if argv else "")
-            elif argv and argv[0].text == "function":
-                self.functions.update(w.text for w in argv[1:2])
-            elif self.looks_back and self.functions & {*self._leading(argv)[-1:]}:
+            called = [w for w in self._leading(argv) if w not in OPENERS]
+            words = [w.text for w in argv if not re.match(r"\w+\+?=", w.text)]
+            if n not in defined and self.functions & {*called[-1:], *words[:1]}:
                 self._may_be([(folder, "") for folder in self.visited])
         for item in items:
             if not isinstance(item, str) and id(item) not in checked:
                 for sub in item.subs:
                     self.check(sub, depth + 1)
+
+    def _functions(self, commands: list[Any], between: list[str]) -> set[int]:
+        """Remember the functions that can change the folder. Returns where functions are defined."""
+        uses: dict[str, set[str]] = {}
+        defined: set[int] = set()
+        for n, (argv, _, _) in enumerate(commands):
+            words = [w.text for w in argv]
+            brackets = "".join(between[n + 1 : n + 2]).startswith("()")
+            if not words or not (brackets or words[0] == "function"):
+                continue
+            defined.add(n)
+            inline = "{" in words and not brackets
+            name = words[-1] if brackets else "".join(words[1:2])
+            body = uses.setdefault(name, set())
+            depth = 1 if inline else 0
+            if inline:
+                body.update(words[2:])
+            for argv, _, _ in [] if len(uses) > 200 else commands[n + 1 :]:
+                texts = [w.text for w in argv]
+                body.update(texts)
+                depth += sum(w in GROUPS for w in self._leading(argv))
+                depth -= texts[:1] != [] and texts[0] in CLOSERS
+                if depth < 1:
+                    break
+        if len(uses) > 200:
+            self.functions.update(uses)
+        moving = MOVES | self.functions
+        while True:
+            more = {name for name, body in uses.items() if body & moving} - moving
+            if not more:
+                break
+            moving |= more
+        self.functions |= moving & {*uses}
+        return defined
+
+    @staticmethod
+    def _moved_in_cut(commands: list[Any], between: list[str], n: int) -> bool:
+        """Did a `$(case ...)` that the `)` of a pattern cut short change the folder? Its `esac` is n."""
+        start = n
+        while start and not any(
+            re.search(r"\bcase\b", body) for w in commands[start][0] for body in w.subs
+        ):
+            start -= 1
+        end, depth = n + 1, 0
+        while end < len(commands):
+            depth += between[end].count(")") - between[end].count("(")
+            if depth > 0:
+                break
+            end += 1
+        return any(w.text in MOVES for argv, _, _ in commands[start:end] for w in argv)
 
     @staticmethod
     def _leading(argv: list[Any]) -> list[str]:
@@ -1824,11 +1876,16 @@ class CommandCheck:
                     why = _exposes(path, False)
                 else:
                     level = path.count("/")
-                    path = re.sub(r"\[[^]]*\[:\w+:\][^]]*\]", "?", path).casefold()
+                    deep = "**" in path
+                    path = path.casefold()
+                    if re.search(r"\[[:=.]", path) and "]" in path:  # `[[:alpha:]]`
+                        path = (
+                            path[: path.index("[")] + "*" + path[path.rindex("]") + 1 :]
+                        )
                     shown = any(
                         fnmatch.fnmatchcase(f.casefold(), path)
                         for f in secrets
-                        if "**" in path or f.count("/") == level
+                        if deep or f.count("/") == level
                     )
                     why = "matches a secret file" if shown else None
                 if why and not self._only_shows(self.command):
