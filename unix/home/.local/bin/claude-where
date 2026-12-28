@@ -101,13 +101,8 @@ fi
 if [ "${fresh}" -eq 0 ]; then
 	tsb=$(ts_bin)
 	if [ -n "${tsb}" ]; then
-		# A wedged tailscaled must not pile up helpers: bound the call where `timeout` exists
-		# (guests); the mod also kills the helper after 5 s.
-		if command -v timeout >/dev/null 2>&1; then
-			set -- timeout 3 "${tsb}"
-		else
-			set -- "${tsb}"
-		fi
+		# A wedged tailscaled must not pile up helpers; the mod also kills the helper after 5 s.
+		set -- timeout 3 "${tsb}"
 		sock="${XDG_STATE_HOME:-${HOME}/.local/state}/tailscale/tailscaled.sock"
 		[ "${kind}" = vm ] && [ -S "${sock}" ] && set -- "$@" --socket "${sock}"
 		line=

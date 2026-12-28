@@ -823,8 +823,8 @@ def test_dry_run_sends_zero_prompts_and_fails_on_broken_probe() -> None:
                 "exec",
                 "-m",
                 "gpt-6-luna",
-                "-c",
-                'model_reasoning_effort="low"',
+                "--effort",
+                "low",
                 "--ephemeral",
                 "-s",
                 "read-only",
@@ -914,6 +914,7 @@ def test_smoke_commands_match_contract(
     else:
         assert runner.SKILL_PROMPT in skill
     if harness == EnvSmokeHarness.CODEX:
+        assert skill[skill.index("--effort") + 1] == "low"
         assert "read-only" not in skill
         assert "workspace-write" in skill
         assert "sandbox_workspace_write.network_access=true" in skill
@@ -2630,3 +2631,21 @@ def test_resolve_binary_harness_install_dirs_and_model_fallbacks(
     )
     assert out.status == EnvSmokeStatus.OK
     assert out.model == quota.HERMES_FALLBACK_MODEL
+
+
+def test_resolve_state_dir_rules(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    rel = Path("rel/state")
+    assert cli.resolve_env_smoke_state_dir(rel) is rel
+    assert cli.resolve_env_smoke_state_dir() == tmp_path / "dotfiles-v2"
+    assert not (tmp_path / "dotfiles-v2").exists()
+    monkeypatch.setenv("XDG_STATE_HOME", "  ~/data  ")
+    assert cli.resolve_env_smoke_state_dir() == home / "data" / "dotfiles-v2"
+    default = home / ".local" / "state" / "dotfiles-v2"
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    assert cli.resolve_env_smoke_state_dir() == default
+    for blank in ("", "   "):
+        monkeypatch.setenv("XDG_STATE_HOME", blank)
+        assert cli.resolve_env_smoke_state_dir() == default

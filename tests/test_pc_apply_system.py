@@ -129,6 +129,9 @@ def test_classify_disk_health_apply_restarts_only_its_units(helper: ModuleType) 
             res("file", "/etc/snapper/configs/root", "update"),
             res("file", "/etc/systemd/system/scrutiny.service", "create"),
             res("file", "/usr/local/sbin/hw-watch", "update"),
+            res("file", "/usr/local/sbin/pc-silent", "create"),
+            res("file", "/etc/systemd/system/pc-silent.service", "update"),
+            res("file", "/etc/systemd/system/pc-silent-cancel.service", "update"),
             res("service", "smartd.service", "update"),
             res("service", "scrutiny.service", "unknown"),
             res("package", "pacman:zsh", "update"),
@@ -316,6 +319,7 @@ def run_apply(
     (tmp_path / "stamp").write_text("100")
     stub(bindir, "flock", f"exit {flock_rc}")
     stub(bindir, "sudo", 'shift; exec "$@"')
+    stub(bindir, "sysctl", f'echo "sysctl $*" >> "{calls}"')
     # The first `plan -J` returns plan0, later ones the next fixture (the last repeats).
     stub(
         bindir,
@@ -762,6 +766,35 @@ def test_a_failed_restart_stays_queued_until_it_succeeds(
     assert queue.read_text().strip() == ""
 
 
+@pytest.mark.parametrize(
+    "active", ["systemd-modules-load.service systemd-sysctl.service", ""]
+)
+def test_bridge_module_then_value_are_loaded_before_the_slots_return(
+    tmp_path: Path, host: Path, active: str
+) -> None:
+    """Also when both units failed at boot (not active)."""
+    plan = {
+        "resources": [
+            res("file", "/etc/sysctl.d/90-dotfiles-dev.conf", "update"),
+            res("file", "/etc/modules-load.d/br_netfilter.conf", "create"),
+        ]
+    }
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        plans=(plan, CLEAN_PLAN),
+        active=active,
+    )
+    assert result.returncode == 0, result.stderr
+    # Our own sysctl file only: systemd-sysctl itself is never restarted.
+    assert calls[-4:] == [
+        "systemctl reload-or-restart -- systemd-modules-load.service",
+        "sysctl -p /etc/sysctl.d/90-dotfiles-dev.conf",
+        "systemctl start gha-slot@glaze.service",
+        "systemctl start gha-slot@dotfiles.service",
+    ]
+
+
 def test_a_dead_queued_unit_is_dropped_instead_of_wedging_every_apply(
     tmp_path: Path, host: Path
 ) -> None:
@@ -787,6 +820,17 @@ def test_a_dead_queued_unit_is_dropped_instead_of_wedging_every_apply(
         ("", "", [("agents-secrets-timer", False), ("other", True)], 11),
         ("", "", [("host-reclaim", False), ("host-reclaim-timer", False)], 10),
         ("", "", [("drive-offload", False), ("drive-offload-timer", False)], 10),
+        ("", "", [("fleet-watch", False), ("fleet-watch-timer", False)], 10),
+        (
+            "",
+            "",
+            [
+                ("fleet-watch", True),
+                ("fleet-watch-timer", True),
+                ("agents-secrets", False),
+            ],
+            10,
+        ),
         ("", "", [("other", False)], 11),
     ],
 )

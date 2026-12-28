@@ -20,6 +20,7 @@ import contextlib
 import json
 import os
 import re
+import runpy
 import sys
 
 LIMIT = 9500  # Claude Code cuts each PreCompact hook's output at 10,000 characters.
@@ -181,6 +182,15 @@ def build(payload, header=INSTRUCTIONS, limit=LIMIT, size=len):
         )
         plan_id = _plan_id(top)
         if plan_id:
+            try:
+                hook = "~/.config/mise/assets/hooks/portable-learn-hook.py"
+                check = runpy.run_path(os.path.expanduser(hook))["plan_note"]
+                if note := check(payload, "compact", "PreCompact"):
+                    parts.append(note)
+            except Exception as exc:
+                sys.stderr.write(
+                    f"Plan check skipped ({type(exc).__name__}), continuing\n"
+                )
             plan_path = os.path.join(top, ".planning", plan_id, "task_plan.md")
             plan_text = _read(plan_path, PLAN_READ_LIMIT + 1)
             truncated = len(plan_text) > PLAN_READ_LIMIT

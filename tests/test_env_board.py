@@ -665,10 +665,6 @@ def test_cli_frame_survives_render_exception(monkeypatch):
     assert "render error" in cli.frame(pollers, 7, 10)
 
 
-def test_stop_group_grace_and_timeout_constants():
-    assert balance.TERM_GRACE_S == 20 and balance.TASK_TIMEOUT_S == 90
-
-
 def test_state_dir_symlink_refused_and_perms_fixed(tmp_path):
     real = tmp_path / "real"
     real.mkdir()

@@ -153,18 +153,32 @@ if [[ -f ${agy_settings} ]]; then
 	done
 fi
 missing_codex=()
-if [[ -f ${codex_config} ]]; then
-	for repo in ${repos[@]+"${repos[@]}"}; do
+if [[ -f ${codex_config} ]] && ((${#repos[@]})); then
+	# Parse once and return array indices so unusual path names stay intact.
+	missing="$(printf '%s\0' "${repos[@]}" | python3 -I -B -c '
+import sys, tomllib
+from pathlib import Path
+
+try:
+    with open(sys.argv[1], "rb") as config:
+        projects = tomllib.load(config).get("projects", {})
+    if not isinstance(projects, dict):
+        raise ValueError
+except (OSError, ValueError):
+    sys.exit("host:trust: repair the projects table in ~/.codex/config.toml")
+for index, repo in enumerate(sys.stdin.read().split("\0")[:-1]):
+    if repo not in projects:
+        print(index)
+    elif not isinstance(projects[repo], dict) or projects[repo].get("trust_level") != "trusted":
+        sys.exit(f"host:trust: check trust_level for {Path(repo).name} in ~/.codex/config.toml (expected trusted, unchanged)")
+' "${codex_config}")"
+	while read -r index; do
+		[[ -n ${index} ]] || continue
+		repo="${repos[index]}"
 		# A path with a quote or backslash would need TOML escaping; leave it to Codex's own prompt.
 		[[ ${repo} == *[\"\\]* ]] && continue
-		# Codex writes basic-string keys. Match the table header on an uncommented line, allowing
-		# trailing whitespace or a trailing comment.
-		awk -v h="[projects.\"${repo}\"]" '
-			{ sub(/^[ \t]+/, "") }
-			substr($0, 1, length(h)) == h && substr($0, length(h) + 1) ~ /^[ \t]*(#.*)?$/ { found = 1 }
-			END { exit !found }' \
-			"${codex_config}" || missing_codex+=("${repo}")
-	done
+		missing_codex+=("${repo}")
+	done <<<"${missing}"
 fi
 
 missing_claude=()

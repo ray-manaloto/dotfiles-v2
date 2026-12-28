@@ -1,24 +1,72 @@
 #!/usr/bin/env bash
 #MISE description="Install or move forward the system mise at /usr/local/bin/mise to the floor (min_version): mise.run for a first install, otherwise a signature-checked mise self-update; never downgrades"
 #USAGE arg "[floor]" help="Version to reach (default: min_version of the global mise config)"
+#USAGE flag "--check-path" help="Check the existing system mise path without changing or running it"
 # Plain bash with no mise needed: pc:up and vm:up pipe this file to the remote host with the floor as $1, and a
 # machine whose mise is gone runs it directly: bash ~/.config/mise/tasks/host/mise-install
 set -euo pipefail
+# Do not look up stat, sudo or install in the directory we are about to secure.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 bin=/usr/local/bin/mise
 floor="${1:-}"
+check_only="${usage_check_path:-false}"
+[[ $floor != --check-path ]] || check_only=true
 cd /
-uid_of() { stat -c %u "$1" 2>/dev/null || stat -f %u "$1" 2>/dev/null || true; }
-# Every task runs this binary, so never run, accept or update one a non-root user could have replaced: the link and
-# what it resolves to must both be root-owned before anything below executes it (floor discovery included).
-# Refuse rather than delete; a human decides what the file is.
-if [[ -e $bin || -L $bin ]]; then
-	for path in "$bin" "$(readlink -f "$bin" 2>/dev/null || echo "$bin")"; do
-		owner="$(uid_of "$path")"
-		if [[ $owner != 0 ]]; then
-			echo "host:mise-install: refusing: $path is owned by uid ${owner:-unknown}, not root. Move it aside (sudo mv $bin $bin.untrusted) and run this again." >&2
-			exit 1
-		fi
+fail() {
+	echo "host:mise-install: $*" >&2
+	exit 1
+}
+protected() {
+	local meta
+	meta="$(stat -c '%u:%a' "$1" 2>/dev/null || stat -f '%u:%Lp' "$1")" || fail "cannot inspect $1"
+	[[ $meta =~ ^([0-9]+):([0-7]{1,4})$ ]] || fail "cannot read owner and mode of $1"
+	[[ ${BASH_REMATCH[1]} == 0 ]] && (((8#${BASH_REMATCH[2]} & 0022) == 0)) &&
+		[[ $EUID == 0 || ! -w $1 ]]
+}
+
+# The Cirrus image gives admin ownership of /usr/local/bin. Protect the directory
+# before even checking the installed version. Never follow a link or change an ancestor.
+for dir in / /usr /usr/local /usr/local/bin; do
+	[[ ! -L $dir && (! -e $dir || -d $dir) ]] || fail "expected a real directory at $dir"
+	if [[ -d $dir ]] && protected "$dir"; then
+		continue
+	fi
+	[[ $check_only != true ]] || fail "unsafe or missing $dir; run host:mise-install first"
+	[[ $dir == /usr/local/bin || ($dir == /usr/local && ! -e $dir) ]] || fail "restore root ownership and remove non-root write access on $dir"
+	# Group 0 is wheel on macOS and root on Linux. BSD install can warn and still exit 0.
+	sudo -H install -d -o 0 -g 0 -m 0755 "$dir" </dev/null
+	protected "$dir" || fail "$dir is still replaceable by a non-root user"
+done
+
+# Check each link, including the directories holding intermediate links, before
+# executing mise even for floor discovery. A human decides what to move aside.
+check_binary() {
+	local path=$bin dir owner link hops=0
+	while [[ -L $path ]]; do
+		((++hops <= 40)) || fail "too many links at $bin"
+		owner="$(stat -c %u "$path" 2>/dev/null || stat -f %u "$path")" || fail "cannot inspect $path"
+		[[ $owner == 0 ]] || fail "refusing a non-root link at $path"
+		link="$(readlink "$path")" || fail "cannot read $path"
+		[[ $link == /* ]] || link="${path%/*}/$link"
+		path=$link
+		dir="${path%/*}"
+		while [[ -n $dir && $dir != /usr/local/bin ]]; do
+			if [[ -L $dir || ! -d $dir ]] || ! protected "$dir"; then
+				fail "unsafe directory $dir in the target of $bin"
+			fi
+			dir="${dir%/*}"
+		done
 	done
+	if [[ ! -f $path ]] || ! protected "$path"; then
+		fail "refusing unsafe $bin; move it aside and reinstall as root"
+	fi
+}
+if [[ -e $bin || -L $bin ]]; then
+	check_binary
+fi
+if [[ $check_only == true ]]; then
+	[[ -x $bin ]] || fail "missing executable $bin"
+	exit 0
 fi
 if [[ -z $floor && -x $bin ]]; then
 	# A mise below the config's min_version refuses to load it; the plain read below covers that case.
@@ -46,4 +94,5 @@ if [[ $have =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]]; then
 fi
 [[ -e $bin ]] && echo "host:mise-install: $bin does not run; reinstalling $floor with mise.run" >&2
 curl -fsSL https://mise.run | sudo -H env MISE_INSTALL_PATH="$bin" MISE_VERSION="v$floor" MISE_INSTALL_HELP=0 sh
+check_binary
 "$bin" --version </dev/null

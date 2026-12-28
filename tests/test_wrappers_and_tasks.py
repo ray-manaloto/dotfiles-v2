@@ -246,6 +246,20 @@ def _make_stub(directory: Path, name: str, script_body: str) -> Path:
     return path
 
 
+@pytest.mark.parametrize("required", [None, [], ["write"], ["read"]])
+def test_stored_login_needs_a_scope_policy(tmp_path: Path, required) -> None:
+    _make_stub(tmp_path, "gh", "echo read")
+    policy = tmp_path / "scopes.json"
+    data = {"$schema": "schema", "required": required, "any_of": []}
+    policy.write_text("" if required is None else json.dumps(data))
+    task = (MISE_TASKS_DIR / "gh/login-check").read_text()
+    cmd = ["bash", "-c", task.replace("/run/agent-secrets", "./no-mount")]
+    env = {"HOME": str(tmp_path), "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    env.update(GH_SCOPES_FILE=str(policy), usage_check="scopes")
+    result = subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True)
+    assert result.returncode == (0 if required == ["read"] else 1), result.stderr
+
+
 @pytest.mark.parametrize(
     "fragment",
     ["conf.d/40-sync-gemini.toml", "conf.d/sync-gemini/mise.toml"],
@@ -1220,7 +1234,7 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
     (fake_home / ".gemini" / "config" / "skills" / "pwf-status").mkdir(parents=True)
     (
         (fake_home / ".gemini" / "config" / "skills" / "pwf-status") / "SKILL.md"
-    ).symlink_to("../../.agents/skills/pwf-status/SKILL.md")
+    ).symlink_to("../../../../.agents/skills/pwf-status/SKILL.md")
     zcode_skills = fake_home / ".zcode" / "skills"
     zcode_skills.mkdir(parents=True)
     (zcode_skills / "pwf-status").symlink_to("../../.agents/skills/pwf-status")
@@ -1659,6 +1673,7 @@ def test_maintenance_daily_scheduled_applies_all_leaves(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune --apply" in lines
+    assert "run host:harden-bins --scheduled" in lines
     assert "run agentsview:maintenance --scheduled" in lines
     assert [line for line in lines if "host:lock-reap" in line] == [
         "run host:lock-reap"
@@ -1690,7 +1705,9 @@ def test_maintenance_daily_scheduled_skips_after_a_recent_success(
     assert not log.exists()
 
 
-@pytest.mark.parametrize("failed_task", ["host:prune", "host:lock-reap"])
+@pytest.mark.parametrize(
+    "failed_task", ["host:prune", "host:lock-reap", "host:harden-bins"]
+)
 def test_maintenance_daily_records_a_failed_leaf_and_runs_the_rest(
     tmp_path: Path,
     failed_task: str,
@@ -1739,6 +1756,7 @@ def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
     assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune" in lines
+    assert "run host:harden-bins --scheduled --dry-run" in lines
     assert "run agentsview:maintenance" in lines
     assert [line for line in lines if "host:lock-reap" in line] == [
         "run host:lock-reap --check"
@@ -1747,10 +1765,10 @@ def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
     assert not any("--apply" in line for line in lines), lines
 
 
-def test_codex_remote_plugins_check_runs_host_then_containers_sequentially(
+def test_maintenance_runs_host_then_containers_sequentially(
     tmp_path: Path,
 ) -> None:
-    """Scheduled remote check runs on host first, then running dotfiles-v2/proj-* containers one by one."""
+    """Scheduled checks run on the host first, then each running development guest."""
     bin_stub = tmp_path / "bin"
     bin_stub.mkdir()
     home = tmp_path / "home"
@@ -1761,11 +1779,6 @@ def test_codex_remote_plugins_check_runs_host_then_containers_sequentially(
 
     _make_stub(bin_stub, "uname", "echo Darwin")
     _make_stub(bin_stub, "sysctl", "echo 0")
-    _make_stub(
-        bin_stub,
-        "timeout",
-        'case "$1" in --kill-after=*) shift ;; esac\nshift\nexec "$@"',
-    )
     _make_stub(
         bin_stub,
         "docker",
@@ -1835,6 +1848,31 @@ def test_codex_remote_plugins_check_runs_host_then_containers_sequentially(
         for e in entries[1:]
     ), entries
 
+    # The daily full walk must reach the same running guests in the same order.
+    order_log.unlink()
+    installs = home / "installs"
+    installs.mkdir()
+    harden = ["bash", str(MISE_TASKS_DIR / "host/harden-bins")]
+    harden_env = {**base_env, "usage_dir": str(installs), "usage_scheduled": "true"}
+    preview = subprocess.run(
+        harden,
+        env={**harden_env, "usage_dry_run": "true"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "would run full binary hardening in container proj-alpha" in preview.stdout
+    assert len(order_log.read_text().splitlines()) == 1  # host preview only
+    order_log.unlink()
+    subprocess.run(harden, env=harden_env, check=True)
+    host, *guests = order_log.read_text().splitlines()
+    assert host.startswith("host:") and f"mise_binaries.py {installs} --full" in host
+    assert guests == [
+        "docker:exec -u dev -e MISE_AUTO_INSTALL=0 -e MISE_NOT_FOUND_AUTO_INSTALL=0 "
+        f"{name} mise -E container,linux -C /home/dev run --skip-tools host:harden-bins --full"
+        for name in ("dotfiles-v2", "proj-alpha", "proj-beta")
+    ]
+
     # F4: docker inspect daemon error mid-exec must fail closed, never SKIP.
     _make_stub(
         bin_stub,
@@ -1865,6 +1903,57 @@ def test_codex_remote_plugins_check_runs_host_then_containers_sequentially(
     )
     assert non_fleet.returncode == 0
     assert "not a fleet host: macos-other" in non_fleet.stdout
+
+
+def test_mise_update_moves_the_machine_and_each_running_guest(tmp_path: Path) -> None:
+    """The newest release goes to host:mise-install here and in our own running containers; a failure is reported."""
+    bin_stub, home, _ = _daily_env(tmp_path)
+    tasks = tmp_path / "host"
+    tasks.mkdir()
+    shutil.copy(MISE_TASKS_DIR / "host" / "mise-update", tasks)
+    log = tmp_path / "installs.log"
+    (tasks / "mise-install").write_text(f'echo "${{GUEST:-machine}} $1" >> "{log}"\n')
+    _make_stub(bin_stub, "mise", """echo '{'; echo '  "latest": "2026.12.20",'""")
+    _make_stub(
+        bin_stub,
+        "docker",
+        """[ "$1 $2" = "--context desktop-linux" ] && [ -z "${DOCKER_HOST:-}" ] || exit 9
+shift 2
+case "$1" in
+ps) printf '%s\\n' 'dotfiles-v2|' 'pc-hub-caddy|' 'proj-a|x/a' 'proj-b|x/b' 'proj-none|' 'proj-a-candidate-1|x/a' ;;
+exec) [ "$3" = dotfiles-v2 ] || exit 1; export GUEST="$3"; shift 3; exec "$@" ;;
+inspect) case "$*" in *proj-b) echo running ;; *) echo exited ;; esac ;;
+esac""",
+    )
+
+    def run(**env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(tasks / "mise-update")],
+            env={
+                "HOME": str(home),
+                "PATH": f"{bin_stub}:/usr/bin:/bin",
+                "DOCKER_HOST": "ssh://other-engine",
+                **env,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    assert run().returncode == 0
+    assert not log.exists()  # a preview installs nothing
+    proc = run(usage_apply="true")
+    assert log.read_text().splitlines() == [
+        "machine 2026.12.20",
+        "dotfiles-v2 2026.12.20",
+    ]
+    # proj-a stopped meanwhile, which is no failure; proj-b still runs, so its failure counts.
+    assert proc.returncode == 1
+    assert "proj-b did not reach" in proc.stderr and "proj-a" not in proc.stderr
+    log.unlink()
+    _make_stub(bin_stub, "mise", """echo '{'; echo '  "latest": null'""")
+    assert run(usage_apply="true").returncode == 1
+    assert not log.exists()
 
 
 def test_maintenance_daily_staggers_default_hour_on_vm_without_mise_env(

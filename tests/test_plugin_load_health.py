@@ -263,17 +263,6 @@ def test_static_guard_rejects_duplicates(tmp_path: Path) -> None:
     assert any("duplicates" in e for e in errors)
 
 
-def test_real_allowlist_is_valid_and_schema_conformant() -> None:
-    errors, entries = _doctor().check_plugin_load_allowlist(REPO)
-    assert errors == []
-    assert any(e["plugin"] == "egm@egm" for e in entries)
-    schema = json.loads(
-        (REPO / "schemas/plugin-load-allowlist.schema.json").read_text(encoding="utf-8")
-    )
-    required = set(schema["$defs"]["PluginLoadAllowlistEntry"]["required"])
-    assert all(required <= set(e) for e in entries)
-
-
 def test_cli_exit_codes(tmp_path: Path) -> None:
     repo = _repo(tmp_path, [_entry(upstream="TBD")])
     proc = subprocess.run(

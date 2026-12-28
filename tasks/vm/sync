@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 #MISE description="Sync dotfiles-v2 inside dotfiles-v2-macos VM and apply Option A mise bootstrap"
 #USAGE flag "--ref <ref>" help="Git branch or ref to sync (default: current branch)"
+#USAGE flag "--name <name>" default="dotfiles-v2-macos" help="Local Tart VM name"
 #USAGE flag "--sha <sha>" help="Pin the guest checkout to this commit (40 hex, must be on origin/<ref>) instead of the branch tip"
 #USAGE flag "--allow-rewind" help="Allow moving the guest checkout to a ref that does not contain its HEAD"
 # Exit codes: 3 refused by the clean-tree or monotonic guard, 5 guest mise older than the min_version floor, 4 VM not reachable, 75 another
-# vm:sync holds the lock. Bootstrap runs `--only dotfiles,tools,task`, then applies `[bootstrap.packages]`: launchd agents, services and
-# the other `files`-style parts belong to `vm:up`, so a sync never restarts the guest's tailscaled.
+# vm:sync holds the lock. Reconcile the VM sudoers files separately, then run `--only dotfiles,tools,task` and
+# apply `[bootstrap.packages]`. Leave other system files, launchd and services to vm:up so sync never restarts tailscaled.
 set -euo pipefail
 
-VM_NAME="dotfiles-v2-macos"
+VM_NAME="${usage_name:-dotfiles-v2-macos}"
+if [[ ! ${VM_NAME} =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+	echo "vm:sync: invalid VM name '${VM_NAME}'" >&2
+	exit 64
+fi
 REPO_URL="https://github.com/ray-manaloto/dotfiles-v2.git"
 root="$(git rev-parse --show-toplevel)"
 
@@ -34,9 +39,13 @@ fi
 
 # One vm:sync per host at a time; macOS has no flock(1), so the lock fd is taken by python3 and
 # held by the supervising helper for exactly the life of the command.
+lock_name="vm-sync"
+if [[ ${VM_NAME} != "dotfiles-v2-macos" ]]; then
+	lock_name="vm-sync-${VM_NAME}"
+fi
 if [[ -z ${DOTFILES_VM_SYNC_LOCKED:-} ]]; then
 	export DOTFILES_VM_SYNC_LOCKED=1
-	exec python3 -I -B "${root}/unix/home/.config/mise/lib/flock_exec.py" vm-sync -- "$0" "$@"
+	exec python3 -I -B "${root}/unix/home/.config/mise/lib/flock_exec.py" "${lock_name}" -- "$0" "$@"
 fi
 
 ref="$(resolve_ref)"
@@ -55,7 +64,13 @@ if ! tart exec "${VM_NAME}" true >/dev/null 2>&1; then
 	exit 4
 fi
 
-tart exec -i "${VM_NAME}" env REF="${ref}" SYNC_SHA="${sha}" REPO_URL="${REPO_URL}" ALLOW_REWIND="${usage_allow_rewind:-false}" /bin/bash -euo pipefail <<'GUEST'
+# Sync never installs mise. Refuse an unsafe path before the floor probe runs it.
+if ! tart exec -i "${VM_NAME}" /bin/bash -s -- --check-path <"${root}/unix/home/.config/mise/tasks/host/mise-install"; then
+	echo "vm:sync: check the system mise before syncing (mise run vm:up --name ${VM_NAME} --ref ${ref})" >&2
+	exit 1
+fi
+
+tart exec -i "${VM_NAME}" env REF="${ref}" SYNC_SHA="${sha}" ALLOW_REWIND="${usage_allow_rewind:-false}" /bin/bash -euo pipefail <<'GUEST'
 export PATH="${HOME}/.local/share/mise/shims:${HOME}/.opencode/bin:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"
 co="${HOME}/dev/dotfiles-v2"
 git -C "${co}" fetch -q origin main "${REF}"
@@ -109,6 +124,33 @@ mise_floor_guard() {
 }
 mise_floor_guard /usr/local/bin/mise "${co}/unix/home/.config/mise/config.toml" vm:up
 # mise-floor-guard:end
+GUEST
+
+# Refresh the skill's endpoint after the guards, before bootstrap. As in
+# container:sync, an unavailable pc must not block the other targets.
+if ! mise -C "${root}" run -q hub:sync-clients --target vm --vm-name "${VM_NAME}" </dev/null; then
+	echo "vm:sync: WARN client refresh failed; retry mise run hub:sync-clients --target vm --vm-name ${VM_NAME}" >&2
+fi
+
+tart exec -i "${VM_NAME}" env REPO_URL="${REPO_URL}" /bin/bash -euo pipefail <<'GUEST'
+export PATH="${HOME}/.local/share/mise/shims:${HOME}/.opencode/bin:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:${PATH}"
+co="${HOME}/dev/dotfiles-v2"
+export MISE_TRUSTED_CONFIG_PATHS="${co}:${HOME}/.config/mise"
+export MISE_LOCKED=1
+export MISE_YES=1
+# Run before changing login files. A verified pin can predate this helper.
+# Only an absent tree entry skips it. A Git error or missing tracked file must fail.
+helper=unix/home/.config/mise/assets/vm/sudoers.sh
+tracked="$(git -C "${co}" ls-tree --name-only HEAD -- "${helper}" </dev/null)"
+if [[ -n "${tracked}" ]]; then
+  if [[ ! -f "${co}/${helper}" || -L "${co}/${helper}" ]]; then
+    echo "vm:sync: missing or unexpected tracked VM sudoers helper" >&2
+    exit 1
+  fi
+  /bin/bash "${co}/${helper}" </dev/null
+else
+  echo "vm:sync: selected revision has no sudoers helper, leaving system files alone" >&2
+fi
 if [[ -e "${HOME}/.config/mise" && ! -L "${HOME}/.config/mise" ]]; then
   rm -rf "${HOME}/.config/mise"
 fi
@@ -137,12 +179,9 @@ if [[ -e /usr/local/bin/git-credential-manager || -e /usr/local/share/gcm-core ]
   exit 1
 fi
 # gcm-retire:end
-export MISE_TRUSTED_CONFIG_PATHS="${HOME}/dev/dotfiles-v2:${HOME}/.config/mise"
-export MISE_LOCKED=1
-export MISE_YES=1
 /usr/local/bin/mise -E macos,vm bootstrap \
   --from "${REPO_URL}" \
-  --from-dir "${HOME}/dev/dotfiles-v2" \
+  --from-dir "${co}" \
   --config-dir unix/home/.config/mise \
   --only dotfiles,tools,task \
   --force-dotfiles --yes
@@ -153,6 +192,8 @@ export MISE_YES=1
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run host:prune-codex-otel --apply
 # Trust the checkout and the managed config dir for agy and Codex (harness-trust).
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run -q host:trust </dev/null
+# Refresh the checkout's venv before the offline hook repair, as in vm:up.
+/usr/local/bin/mise -C "${co}" deps </dev/null
 # Trust managed pinned Codex plugin hooks and the repo-declared user hooks (D37, D103); leave every other modified/untrusted hook for explicit review.
 /usr/local/bin/mise -E macos,vm -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null ||
 	echo "vm:sync: WARN codex:hook-trust --repair --managed-plugins-only failed; the codex-hook-trust check will report it" >&2
@@ -176,5 +217,4 @@ if [[ -e /opt/homebrew/bin/codex ]]; then
   echo "unexpected /opt/homebrew/bin/codex still present after Homebrew cleanup; inspect and remove the unmanaged entry" >&2
   exit 1
 fi
-/usr/local/bin/mise -C "${HOME}/dev/dotfiles-v2" deps
 GUEST

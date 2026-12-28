@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -470,6 +471,29 @@ def test_kill_never_signals_a_reused_pid(capsys):
     finally:
         keeper.kill()
         os.kill(original, signal.SIGTERM)
+
+
+@pytest.mark.parametrize(
+    "damage", [None, {}, {"pid": "private-input"}, {"deadline": float("nan")}]
+)
+def test_doctor_reports_unverifiable_leases(tmp_path, monkeypatch, capsys, damage):
+    monkeypatch.chdir(Path(__file__).resolve().parents[1])
+    monkeypatch.setenv("PATH", str(tmp_path))  # ps is unavailable
+    doctor = load_module("lease_ownership_check")
+    record = dict(id="test", name="job", pid=99999999, pgid=99999999, started="x")
+    lease.save({**record, "deadline": time.time() + 60})
+    assert doctor.main() == 0
+    path = lease.lease_path("test")
+    if damage is None:
+        path.write_text("{")
+    else:
+        lease.save({**record, "deadline": 0, **damage})
+    assert doctor.main() == 1
+    error = capsys.readouterr().err
+    assert ("UNKNOWN test" if damage == {} else "test.json") in error
+    assert "private-input" not in error
+    if not damage:
+        assert lease.main(["sweep"]) == 0 and path.exists()
 
 
 def test_sweep_check_flags_then_kills_an_expired_lease(capsys, monkeypatch):

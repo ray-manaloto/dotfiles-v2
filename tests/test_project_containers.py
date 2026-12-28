@@ -21,6 +21,7 @@ from test_container_up_preflight import (
     REPO_ROOT,
     _function_source,
     _harness,
+    _pending,
     _records,
     _write_executable,
 )
@@ -29,6 +30,74 @@ GH_WRAPPER = REPO_ROOT / "unix/home/.config/agent-secrets/bin/gh"
 CONTAINER_DOWN = REPO_ROOT / "tasks/container/down"
 # Split so secret scanners never see a token-shaped literal.
 FAKE_TOKEN = "ghs" + "_" + "not-a-real-one"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux guest doctor")
+@pytest.mark.parametrize("mode", ["port", "state", "binds", "ignored"])
+def test_guest_check_distinguishes_missing_from_empty_lists(tmp_path: Path, mode: str):
+    assets = tmp_path / "docker/ubuntu"
+    assets.mkdir(parents=True)
+    for name in ("guest-state.jq", "guest-ports.jq"):
+        (assets / name).symlink_to(REPO_ROOT / "docker/ubuntu" / name)
+    _write_executable(tmp_path / "findmnt", '#!/bin/bash\necho "${@: -1}"\n')
+    _write_executable(tmp_path / "mise", "#!/bin/bash\necho '[]'\n")
+    script = (REPO_ROOT / "unix/home/.config/mise/lib/guest-state-check.sh").read_text()
+    check = script.replace("/etc/dotfiles-v2-guest/env.sh", "./env.sh")
+    cmd = ["bash", "-c", check, "_", mode]
+    env = {"DOTFILES_V2_ROOT": ".", "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    ports = {"guest": "proj-x", "udp": 2345, "proxy": 3456}
+    state = {"guest": "proj-x"}
+    jq = "jq --arg guest proj-x --arg home /host -f guest-state.jq guest-state.json"
+    (assets / "guest-state.json").write_text(json.dumps([state]))
+    deployed = json.loads(subprocess.check_output(jq.split(), cwd=assets))["env"]
+    directory = deployed["DOTFILES_GUEST_STATE_DIR"]
+    (tmp_path / "env.sh").write_text(
+        f"export DOTFILES_GUEST_NAME=proj-x DOTFILES_GUEST_STATE_DIR={directory}\n"
+    )
+
+    def probe():
+        (assets / "guest-ports.json").write_text(json.dumps([ports]))
+        (assets / "guest-state.json").write_text(json.dumps([state]))
+        return subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True)
+
+    assert probe().returncode == 0
+    if mode == "port":
+        ports["tcp"] = {"PORT": 1234}
+    elif mode == "state":
+        state["state_dirs"] = {"DATA": "db"}
+    else:
+        state["home_binds"] = ["store"]
+    stale = probe()
+    assert stale.returncode == 1 and b"container:project-up" in stale.stderr
+
+
+@pytest.mark.parametrize("stall", ["where", "list", "add", "start", "none"])
+def test_guest_daemons_bounds_startup(tmp_path: Path, stall: str) -> None:
+    for tool in ("mise", "pitchfork"):
+        _write_executable(
+            tmp_path / tool,
+            '#!/bin/sh\necho "$*" >>calls\n'
+            'if [ "$1" = start ]; then trap "" TERM; fi\n'
+            'case " $* " in *" $STALL "*) sleep 3; echo overdue;; esac\n',
+        )
+    (tmp_path / "config").touch()
+    proc = subprocess.run(
+        [REPO_ROOT / "docker/ubuntu/guest-daemons", "1"],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "DOTFILES_GUEST_DAEMONS": "config|.|demo",
+            "DOTFILES_GUEST_TOOLS": "demo",
+            "STALL": stall,
+        },
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert ("start" if stall == "none" else stall) in (tmp_path / "calls").read_text()
+    assert proc.returncode in ((0,) if stall == "none" else (124, 137)), proc.stderr
+    assert "overdue" not in proc.stdout
 
 
 @pytest.mark.parametrize("field", ["guest", "udp", "proxy"])
@@ -341,8 +410,7 @@ def test_default_run_is_still_the_dotfiles_v2_container(tmp_path: Path) -> None:
         "agents:register 'dotfiles-v2' 'ray-manaloto/dotfiles-v2'"
         in ssh_log.read_text(encoding="utf-8")
     )
-    # No project lock (or its EXIT trap, which would clobber --target all's shared cleanup).
-    assert "project-locks" not in ssh_log.read_text(encoding="utf-8")
+    assert "project-locks/fixture-daemon/dotfiles-v2.flock" in ssh_log.read_text()
     state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2/inventory"
     assert not (state / "buildx-pc.metadata.json").exists()
 
@@ -888,6 +956,7 @@ def test_lease_writer_delivers_patterns_and_records_requested_permissions(
     _write_executable(
         tmp_path / "fnox",
         """#!/bin/sh
+case " $* " in *" get "*) if [ -n "${PARTIAL:-}" ]; then echo "$PARTIAL"; exit 1; fi ;; esac
 case " $* " in
   *" lease create gh-fixture "*) printf "export GH_TOKEN='%s'\\n" "$FIXTURE_VALUE" ;;
   *" get CLAUDE_CODE_OAUTH_TOKEN "* | *" get AGY_OAUTH_TOKEN_JSON "*) echo fixture ;;
@@ -938,6 +1007,16 @@ esac
         assert "proj-fixture: PRIVATE_PATTERNS_TXT unavailable" in result.stderr
         assert not patterns.exists()
         return
+    # A nonempty prefix on stdout is not proof that the lookup completed.
+    files = [patterns, guest / "claude-oauth-token", guest / "agy-oauth-token"]
+    before = [p.read_bytes() for p in files]
+    partial = "not" + "-complete"
+    failed = subprocess.run(
+        [writer], env={**env, "PARTIAL": partial}, text=True, capture_output=True
+    )
+    assert failed.returncode == 1
+    assert partial not in failed.stdout + failed.stderr
+    assert all(p.read_bytes() == old for p, old in zip(files, before, strict=True))
     # The --github-only rotation records its mint too.
     (guest / "gh-token.permissions.json").unlink()
     subprocess.run(
@@ -1508,6 +1587,7 @@ def test_project_reuse_keeps_rollback_through_setup(
 ) -> None:
     functions = (
         "up_pc",
+        "check_candidate",
         "start_existing_container",
         "finish_project",
         "restart_stopped_guest",
@@ -1543,6 +1623,7 @@ def test_project_reuse_keeps_rollback_through_setup(
             apt_mirror_image() { echo scratch; }
             needs_recreate() { return 1; }
             read_build_image_id() { echo image; }
+            require_build_platform() { :; }
             cleanup_build_metadata() { :; }
             remember_workspace() { workspace_before=original; }
             sync_project_workspace() { echo updated >workspace; }
@@ -1558,6 +1639,7 @@ def test_project_reuse_keeps_rollback_through_setup(
             publish_guest_env() { :; }
             run_phase2_bootstrap() { :; }
             ensure_project_checkout() { [[ $OUTCOME == success ]]; }
+            finish_guest_setup() { :; }
             docker_stub() {
                 case "$1" in
                     start) echo start >>calls; echo true >state ;;
@@ -1684,7 +1766,7 @@ printf '%s\\n' "$*" >>"$CALLS"
 
     # The wiring: the project trap restarts it, the ID is recorded before `docker stop`, and it is
     # cleared only once the old guest has been removed.
-    up = CONTAINER_UP.read_text(encoding="utf-8")
+    up = _function_source("up_pc")
     assert "trap finish_project EXIT" in up
     assert up.index('stopped_guest_id="${old_id}"') < up.index(
         'stop_paused_guest "${old_id}"'
@@ -1738,7 +1820,9 @@ def _live_project_guest(
 _CANDIDATE_ID = "0" * 63 + "1"
 
 
-def _with_replacement_that_starts(env: dict[str, str], fail: str = "") -> None:
+def _with_replacement_that_starts(
+    env: dict[str, str], fail: str = "", hostname: str = "proj-cpp-core-pc"
+) -> None:
     """Let a project recreate run to the end: `create` yields a candidate that reads back as correct.
 
     The shared stub fails the replacement on purpose (empty `create`), so a recreate rolls back.
@@ -1786,7 +1870,7 @@ def _with_replacement_that_starts(env: dict[str, str], fail: str = "") -> None:
     tailscale = json.dumps(
         {
             "BackendState": "Running",
-            "Self": {"HostName": "proj-cpp-core-pc", "Tags": ["tag:dev-env"]},
+            "Self": {"HostName": hostname, "Tags": ["tag:dev-env"]},
         }
     )
     _write_executable(
@@ -1840,11 +1924,35 @@ case " $* " in
   *" $cand "*) case "$1" in exec)
     log "$@"
     [ "$fail" != exec ] || {{ echo "replacement exec failed" >&2; exit 1; }}
+    case "$fail $*" in
+      "origin "*"git -C /project remote get-url origin"*|"trust "*host:trust*)
+        echo "replacement $fail failed" >&2; exit 1 ;;
+    esac
     exit 0 ;; esac ;;
 esac
 exec "${{0%/*}}/docker-replacement-base" "$@"
 """,
     )
+
+
+def test_codex_backup_does_not_relax_project_mounts(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    guest = _live_project_guest(env, tmp_path)
+    guest["FIXTURE_MOUNTS"] = json.dumps(
+        [
+            m
+            for m in json.loads(guest["FIXTURE_MOUNTS"])
+            if m["Destination"] != "/home/dev/.codex"
+        ]
+    )
+    result = _run_up(
+        guest,
+        target="pc",
+        project="ray-manaloto/cpp-core",
+        codex_state_backed_up="true",
+    )
+    assert result.returncode and "unexpected persistent mounts" in result.stderr
+    assert not any(a.startswith(("stop ", "create ", "rm ")) for _, a in _records(log))
 
 
 @pytest.mark.parametrize("kind", ["ACTIVE_EXECS", "ACTIVE_SESSIONS"])
@@ -1896,17 +2004,23 @@ def test_project_session_appearing_during_the_pause_unpauses_and_defers(
     assert not Path(env["PAUSED_STATE"]).exists()
 
 
-@pytest.mark.parametrize("step", ["create", "start", "exec"])
+@pytest.mark.parametrize("step", ["create", "start", "exec", "origin", "trust"])
 def test_project_recreate_whose_replacement_fails_is_not_success(
     tmp_path: Path, step: str
 ) -> None:
     env, log = _harness(tmp_path)
     guest = _live_project_guest(env, tmp_path)
     _with_replacement_that_starts(guest, step)
+    marker = _pending(env, "proj-cpp-core")
+    marker.parent.mkdir(parents=True)
+    marker.write_text('{"since_unix":1}')
     result = _run_up(guest, target="pc", project="ray-manaloto/cpp-core")
     assert result.returncode != 0
     assert f"replacement {step} failed" in result.stderr
+    assert marker.read_text() == '{"since_unix":1}'
     records = [args for _, args in _records(log)]
+    if step == "origin":
+        assert not any("run -q host:trust" in args for args in records)
     # The old guest is restarted and never removed.
     assert records[-1] == "start existing-container-id", records
     assert "rm existing-container-id" not in records
@@ -1940,6 +2054,19 @@ def test_project_idle_guest_is_paused_before_it_is_stopped(tmp_path: Path) -> No
     assert "pause" in verbs and "stop" in verbs
     assert verbs.index("pause") < verbs.index("stop")
     assert not Path(env["PAUSED_STATE"]).exists()
+
+
+def test_first_project_launch_trusts_the_verified_checkout(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    guest = _live_project_guest(env, tmp_path, SIMULATE_EXISTING="false")
+    _with_replacement_that_starts(guest)
+    result = _run_up(guest, target="pc", project="ray-manaloto/cpp-core")
+    assert result.returncode == 0, result.stderr
+    commands = "\n".join(cmd for _, cmd in _records(log) if cmd.startswith("exec "))
+    clone = commands.index("git clone -q")
+    verify = commands.index("git -C /project remote get-url origin")
+    assert commands.index("mise -E container,linux bootstrap") < clone < verify
+    assert verify < commands.index("run -q host:trust")
 
 
 PROJECT_LOCK_DRIVER = """

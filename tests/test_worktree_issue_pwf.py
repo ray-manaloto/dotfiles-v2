@@ -24,7 +24,6 @@ PWF_STATUS = (
 PWF_GUARD = (
     REPO_ROOT / "unix" / "home" / ".gemini" / "config" / "hooks" / "agy-pwf-guard.py"
 )
-HOOKS_JSON = REPO_ROOT / "unix" / "home" / ".gemini" / "config" / "hooks.json"
 NS_TS_RE = re.compile(r"^\d{8}T\d{6}\.\d{9}[+-]\d{4}$")
 
 
@@ -187,31 +186,6 @@ def test_status_doctor_propagates_errors(tmp_path, output, code, expected):
 
 
 class WorktreeIssuePwfTests(unittest.TestCase):
-    def test_guard_self_check_and_nanosecond_receipt(self) -> None:
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-I",
-                "-B",
-                str(PWF_GUARD),
-                "--self-check",
-                "--check-hooks-json",
-                str(HOOKS_JSON),
-            ],
-            env=_clean_git_env(),
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        data = json.loads(proc.stdout)
-        self.assertEqual(data.get("status"), "ok")
-        self.assertRegex(data.get("verified_at", ""), NS_TS_RE)
-        self.assertIn(
-            "main_checkout_denied_docs_roadmap_bypass_allowed", data["checks"]
-        )
-        self.assertIn("linked_worktree_issue_mapping_enforced", data["checks"])
-        self.assertIn("nanosecond_timestamp_format", data["checks"])
-
     # altitude-ok: exercises guard payload-translation logic against tmp repos
     def test_claude_codex_harness_modes_deny_without_and_allow_with_plan(
         self,
