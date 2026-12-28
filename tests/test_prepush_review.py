@@ -351,6 +351,16 @@ def test_without_a_review_md_claude_gets_the_shared_blocker_rules(no_rules, tmp_
     assert "\n## " not in pr.shared_rules()  # only that section
 
 
+def test_a_review_under_older_shared_rules_is_not_reused(
+    no_rules, tmp_path, monkeypatch
+):
+    args = install(tmp_path)
+    for text, reviews in (("# One", 1), ("# One", 1), ("# Two", 2)):
+        monkeypatch.setattr(pr, "shared_rules", lambda text=text: text)
+        assert run(no_rules, *args) == 0
+        assert len(calls(tmp_path, A)) == reviews
+
+
 def test_without_a_review_md_an_unproven_or_missing_rule_text_does_not_count(
     no_rules, tmp_path, monkeypatch
 ):

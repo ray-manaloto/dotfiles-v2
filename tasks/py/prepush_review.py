@@ -295,9 +295,7 @@ def shared_rules() -> str:
     found = re.search(
         r"(?ms)^## Which Important findings are blockers\n.*?(?=^## |\Z)", text
     )
-    if not found:
-        raise Unproven("the base has no REVIEW.md, and the shared rules are missing")
-    return found[0].strip()
+    return found[0].strip() if found else ""
 
 
 def run_claude(
@@ -311,6 +309,7 @@ def run_claude(
     there = git(root, "ls-tree", base, "--", "REVIEW.md")
     rules = git(root, "show", f"{base}:REVIEW.md") if there else ""
     shared = "" if rules else shared_rules()
+    need(rules or shared, "no REVIEW.md on the base, and the shared rules are missing")
     # The review runs as a subagent: pin its model too, over any user-level CLAUDE_CODE_SUBAGENT_MODEL.
     env = {"CLAUDE_CODE_SUBAGENT_MODEL": CLAUDE_MODEL}
     if shared:
@@ -350,10 +349,10 @@ def run_claude(
     shown = [re.sub(r"(?m)^ *\d+\t", "", str(b.get("content"))) for b in ran]
     need_patch(root, merge_base, shown)
     if shared:
-        # What the program itself sent to the model, not what a command printed.
-        want = json.dumps(shared, ensure_ascii=False)[1:-1]
-        sent = [r for r in log if r["type"] not in ("user", "assistant")]
-        got = any(want in json.dumps(r, ensure_ascii=False) for r in sent)
+        # Only what the program gave it as instructions. The other rows repeat what a command printed.
+        given = [r["attachment"] for r in log if r["type"] == "attachment"]
+        files = [f for a in given if a["type"] == "instructions" for f in a["files"]]
+        got = any(shared in str(f.get("content")) for f in files)
         need(got, "it did not get the shared rules")
     else:
         need(any(rules in x for x in shown), "it did not read REVIEW.md")
@@ -684,6 +683,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 3
     rules = git_or_empty(root, *spec, f"{base_sha}:REVIEW.md")
+    rules = rules or hashlib.sha256(shared_rules().encode()).hexdigest()
     old = rnd if rnd and rnd["status"] == "reviewed" else None
     if rnd and not rnd["findings"]:
         rnd = old if old and old.get("rules") == rules else None
