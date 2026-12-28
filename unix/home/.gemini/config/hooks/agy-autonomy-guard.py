@@ -410,7 +410,6 @@ NAME_PROGRAMS = set(
         "return",
         "select",
         "seq",
-        "set",
         "sleep",
         "stat",
         "test",
@@ -1927,9 +1926,8 @@ class CommandCheck:
                     for f in sorted(_forms(os.path.dirname(p)))
                 ]
             for path in paths:
-                if finds:
-                    why = _exposes(path, False)
-                else:
+                why = _exposes(path, False) if finds else None
+                if not why and re.search(r"[*?\[]", path):
                     # `fnox/./*.age`, `x/../*.age`, `//`; POSIX keeps two leading slashes.
                     path = "/" + os.path.normpath(path).lstrip("/")
                     level = path.count("/")
@@ -2177,7 +2175,7 @@ class CommandCheck:
 
     def _names_from(self, body: str) -> str:
         """The pattern of the file names that a substitution such as `$(find x | head -1)` prints, or ``."""
-        if not LISTERS.search(body):
+        if not LISTERS.search(body) and not re.search(r"\b(?:echo|printf|ls)\b", body):
             return ""
         listed = ""
         try:
@@ -2232,6 +2230,19 @@ class CommandCheck:
             plain = rest + folders
         elif name in NO_NAMES or "xargs" in names[: last + 1]:
             return listed if name == "ls" else ""
+        elif name in ("echo", "printf") or (
+            name == "ls" and any(re.match(r"-[a-zA-Z]*d", t) for t in texts[last:])
+        ):
+            for k in plain:
+                for text in self._marked(words[k]):
+                    if re.search(r"\s", text):
+                        continue
+                    for path in _resolve(text, [self.here or "."]):
+                        try:
+                            _judge(path, BELOW | STORES, self.here, [])
+                        except Refuse:  # the receiver decides whether that matters
+                            return path
+            return listed
         else:
             return listed
         only_files = name not in ("fd", "fdfind", "find") or any(
