@@ -1,0 +1,33 @@
+#!/bin/sh
+# One sequence ID for both the ten-minute renewal and manual cancellation.
+set -eu
+topic=/etc/hw-watch/ntfy-topic
+if ! grep -q '[^[:space:]]' "$topic"; then
+	echo 'pc-silent: topic missing, unreadable or empty' >&2
+	exit 1
+fi
+
+action=$1
+case "$action" in
+renew)
+	set -- --retry 3 --retry-max-time 60 \
+		-H 'In: 30m' -H 'Priority: high' -H 'Title: pc is silent' \
+		-d 'No sign of life for 30 minutes. pc is off, stuck at start, or the internet at home is out.'
+	;;
+cancel)
+	set -- -X DELETE
+	;;
+*) exit 2 ;;
+esac
+
+# Keep the topic out of argv, curl diagnostics and the journal. A redirect also exits 0,
+# and a failed transfer can still have received a 200 header. Require both signals.
+if ! code=$(/usr/bin/curl -qfs -m 20 -o /dev/null -w '%{response_code}' \
+	--variable "t@$topic" --expand-url 'https://ntfy.sh/{{t:trim}}/pc-silent' \
+	"$@" 2>/dev/null) || [ "$code" != 200 ]; then
+	echo "pc-silent: $action failed, expected a completed HTTP 200" >&2
+	exit 1
+fi
+if [ "$action" = renew ]; then
+	touch /var/lib/pc-silent/renewed
+fi

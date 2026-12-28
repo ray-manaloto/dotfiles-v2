@@ -252,7 +252,9 @@ def _install_fake_timeout(tools) -> None:
     )
 
 
-def _run_launch(tmp_path, claude_body: str = FAKE_CLAUDE, mise_body: str | None = None):
+def _run_launch(
+    tmp_path, claude_body: str = FAKE_CLAUDE, mise_body: str | None = None, native=False
+):
     """Run the guest helper with fake script/timeout/claude and a spaced TMPDIR; return (proc, scratch dir)."""
     spaced = tmp_path / "tmp dir; x"
     spaced.mkdir()
@@ -289,6 +291,11 @@ def _run_launch(tmp_path, claude_body: str = FAKE_CLAUDE, mise_body: str | None 
         "ZT_PROBE_CLAUDE_BIN": str(claude_dir / "claude"),
         "ZT_PROBE_SCREEN_SECS": "0",
     }
+    if native:
+        del env["ZT_PROBE_CLAUDE_BIN"]
+        env["HOME"] = str(tmp_path)
+        # Keep the old absolute-path version search inside the fixture, too.
+        _tool(tools / "find", '#!/bin/sh\necho "$HOME/.local/share/claude/versions/2"')
     proc = subprocess.run(
         ["bash", str(GUEST)], env=env, capture_output=True, text=True, timeout=60
     )
@@ -393,6 +400,19 @@ def test_trusted_fixture_with_clean_launches_is_green(tmp_path) -> None:
     assert "not trusted" not in proc.stdout, proc.stdout
     assert "VERDICT=GREEN" in proc.stdout, proc.stdout
     assert proc.returncode == 0
+
+
+def test_launch_follows_active_native_version(tmp_path) -> None:
+    versions = tmp_path / ".local/share/claude/versions"
+    versions.mkdir(parents=True)
+    _tool(versions / "1", FAKE_CLAUDE)
+    _tool(versions / "2", "#!/bin/sh\necho wrong-version\n")
+    launcher = tmp_path / ".local/bin/claude"
+    launcher.parent.mkdir()
+    launcher.symlink_to(versions / "1")
+    proc, _ = _run_launch(tmp_path, mise_body=TRUSTING_MISE, native=True)
+    assert proc.returncode == 0, proc.stdout
+    assert "wrong-version" not in proc.stdout
 
 
 def test_untrusted_fixture_fails_fast_with_its_cause(tmp_path) -> None:

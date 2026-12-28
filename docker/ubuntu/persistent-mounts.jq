@@ -9,7 +9,9 @@ def bind($src; $dst; $rw): ["bind", $src, $dst, $rw];
   volume("board"; "/home/dev/.config/board"),
   volume("build"; "/build"),
   volume("claude"; "/home/dev/.claude"),
-  volume("codex"; "/home/dev/.codex"),
+  # A backed-up legacy default guest can lack this mount. A present mount must still match exactly.
+  (if $project or $ARGS.named.codex_backed_up != true or any(.[]; .Destination == "/home/dev/.codex")
+   then volume("codex"; "/home/dev/.codex") else empty end),
   volume("opencode"; "/home/dev/.local/share/opencode"),
   volume("zcode"; "/home/dev/.zcode"),
   volume("tailscale"; "/home/dev/.local/state/tailscale"),

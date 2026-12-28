@@ -12,7 +12,7 @@
 #USAGE flag "--no-cuda" help="Return the pc container to the standard image without GPU access"
 #USAGE flag "--project <ray-manaloto/repo>" help="Bring up the project guest proj-<repo> on pc for this repository instead of the dotfiles-v2 container (docs/project-containers.md)"
 set -euo pipefail
-unset DOCKER_CONTEXT BUILDX_BUILDER
+unset DOCKER_CONTEXT DOCKER_DEFAULT_PLATFORM BUILDX_BUILDER
 
 target="${usage_target:-pc}"
 host="${usage_host:-pc}"
@@ -28,6 +28,8 @@ slug_repo="ray-manaloto/dotfiles-v2"
 root="$(git rev-parse --show-toplevel)"
 # shellcheck source=tasks/lib/project-workspace.sh
 source "${root}/tasks/lib/project-workspace.sh"
+# shellcheck source=tasks/lib/shared-checkout.sh
+source "${root}/tasks/lib/shared-checkout.sh"
 # shellcheck source=tasks/lib/apt-cache.sh
 source "${root}/tasks/lib/apt-cache.sh"
 # shellcheck source=tasks/lib/guest-state.sh
@@ -243,12 +245,15 @@ run_phase2_bootstrap() {
 			(set +eu +o pipefail; . "${HOME}/.config/agent-secrets/env.sh") ||
 				echo "container:up: WARN could not apply ~/.config/agent-secrets/env.sh" >&2
 		fi
+	' bash "${repo_url}" "${rollback}"
+}
+
+# The clone needs the bootstrapped Git credential helper. Trust needs the verified clone.
+finish_guest_setup() {
+	# shellcheck disable=SC2016
+	"$@" exec -w /workspace "${guest_id:?}" /bin/bash -euo pipefail -c '
 		mise -E container,linux -C "${HOME}" run host:prune-codex-otel --apply
-		# Trust /workspace and the managed config dir once, for agy, Codex and Claude Code, so a fresh
-		# container never prompts (container:sync does the same).
-		# host:trust writes Claude folder trust only under a trust root. New images list /project in
-		# the ENV and profile.d; /etc/profile.d is rendered only at image build, so an older-image
-		# guest still lacks it: append /project here so sync grants it on every image.
+		# Older images lack /project in the trust roots rendered at image build.
 		case ":${MISE_TRUSTED_CONFIG_PATHS:-}:" in
 		*:/project:*) ;;
 		*) MISE_TRUSTED_CONFIG_PATHS="${MISE_TRUSTED_CONFIG_PATHS:+${MISE_TRUSTED_CONFIG_PATHS}:}/project" ;;
@@ -267,7 +272,7 @@ run_phase2_bootstrap() {
 		# Trust managed pinned plugin hooks and the repo-declared user hooks (D37, D103) so codex-hook-trust passes.
 		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null ||
 			echo "WARN  codex:hook-trust --repair --managed-plugins-only failed in the guest; run it by hand (docs/codex-hook-trust.md)" >&2
-	' bash "${repo_url}" "${rollback}"
+	' </dev/null
 }
 
 # Project guests: clone the project into /project inside the guest, over https with the guest's own
@@ -422,6 +427,7 @@ finish_project() {
 	if [[ -n ${previous_id} ]]; then
 		"${pc_docker[@]}" rename "${previous_id}" "${name}" || recovered=false
 	fi
+	if [[ ${checkout_moved:-false} == true && ${recovered} == true ]]; then run_rollback || recovered=false; fi
 	if [[ -n ${workspace_before} && ${recovered} == true ]]; then
 		restore_workspace || {
 			echo "could not restore workspace at ${workspace_before}; previous guest left stopped" >&2
@@ -437,9 +443,9 @@ finish_project() {
 		[[ -z ${guest_env_dir:-} ]] ||
 			echo "container:up: ${guest_env_dir}/env.sh may hold this run's replacement; move ${guest_env_backup} back over it before starting ${name}" >&2
 	fi
-	release_project_lock || rc=1
 	cleanup_build_metadata || rc=1
-	rm -rf "${profile_tmp_dir:?}"
+	release_project_lock || rc=1
+	[[ ${target:-} == all ]] || rm -rf "${profile_tmp_dir:?}"
 	exit "${rc}"
 }
 
@@ -460,6 +466,12 @@ needs_recreate() {
 	[[ ${guest_id} != none ]] || return 0
 	image="$("$@" container inspect --format '{{.Image}}' "${guest_id}")" || exit 1
 	[[ ${image} == "${want_image}" ]] || return 0
+	# An acknowledged migration still needs a replacement when the image hasn't changed.
+	if [[ -z ${project_repo} && ${usage_codex_state_backed_up:-false} == true ]]; then
+		local mounted
+		mounted="$("$@" container inspect --format "${codex_volume_format}" "${guest_id}")" || exit 1
+		[[ ${mounted} == "${name}-codex" ]] || return 0
+	fi
 	runtime="$("$@" container inspect --format '{{json .HostConfig}}' "${guest_id}" |
 		jq -L "${root}/docker/ubuntu" -r --argjson cuda "${cuda}" --argjson is_pc "${is_pc}" \
 			--arg host_entry "${hostname}:127.0.1.1" \
@@ -566,6 +578,16 @@ read_build_image_id() {
 	printf '%s' "${image_id}"
 }
 
+require_build_platform() {
+	local image="$1" expected="$2" actual
+	shift 2
+	actual="$("$@" image inspect --format '{{.Os}}/{{.Architecture}}' "${image}")" || return 1
+	if [[ ${actual} != "${expected}" ]]; then
+		echo "container:up: expected ${expected} for ${image}, got ${actual}" >&2
+		return 1
+	fi
+}
+
 # `docker rm -f` and `docker stop` kill every process in the guest. Tailscale SSH logins and
 # `docker exec` sessions are not children the operator sees, so a recreate silently ended a running
 # lease check. Guests host long-lived sessions, so live ones DEFER the recreate (status 10, see
@@ -639,9 +661,12 @@ count_sessions() {
 		echo "container:up: WARN refusing to recreate ${name}: could not list its processes, so live SSH logins cannot be ruled out." >&2
 		return 1
 	}
-	procs="$(grep -c 'tailscaled be-child ssh --login-shell' <<<"${top_out}" || true)"
-	[[ ${execs:-0} =~ ^[0-9]+$ ]] || execs=0
-	[[ ${procs:-0} =~ ^[0-9]+$ ]] || procs=0
+	[[ ${execs} =~ ^(0|[1-9][0-9]{0,8})$ ]] || return 1
+	awk 'NR == 1 { if ($1 != "PID") exit 1; next }
+		$1 !~ /^[1-9][0-9]*$/ || NF < 2 { exit 1 }
+		END { if (NR < 2) exit 1 }' <<<"${top_out}" || return 1
+	procs="$(grep -c 'tailscaled be-child ssh --login-shell' <<<"${top_out}")" || [[ $? == 1 ]] || return 1
+	[[ ${procs} =~ ^[0-9]+$ ]]
 }
 
 # Settle a guest in restart backoff. Status 0: not restarting (or it came up and stayed up), so the caller's
@@ -718,7 +743,8 @@ require_no_active_sessions() {
 		return 1
 	}
 	# A stopped guest has no sessions to kill.
-	[[ ${running} == "true" ]] || return 0
+	[[ ${running} != false ]] || return 0
+	[[ ${running} == true ]] || return 1
 	# Docker reports Running=true for a guest in restart backoff (a crash loop), and refuses `docker top`,
 	# `exec` and `pause` on it, so the checks below could never pass (#1051). Settle it first: with restarts
 	# turned off the guest either stays down (no session can exist, proceed) or comes up and stays up (the
@@ -739,7 +765,7 @@ require_no_active_sessions() {
 		echo "container:up: WARN refusing to recreate ${name}: it is already paused (an earlier run was killed?). Run: docker unpause ${container_id}" >&2
 		return 1
 	fi
-	count_sessions "${container_id}" "${dcmd[@]}" || return 1
+	[[ ${paused} == false ]] && count_sessions "${container_id}" "${dcmd[@]}" || return 1
 	if ((execs > 0 || procs > 0)); then
 		live_execs="${execs}"
 		live_ssh="${procs}"
@@ -773,17 +799,21 @@ pending_recreate_file() {
 
 # Record the deferred recreate where lock-step status and its next run read it.
 defer_recreate() {
-	local file dir since tmp
+	local file dir since tmp now
 	file="$(pending_recreate_file)"
 	dir="$(dirname "${file}")"
-	mkdir -p "${dir}" && chmod 0700 "${dir}"
+	mkdir -p "${dir}" && chmod 0700 "${dir}" || return 1
 	since=""
-	[[ ! -f ${file} ]] || since="$(sed -n 's/.*"since_unix": *\([0-9][0-9]*\).*/\1/p' "${file}" | head -n 1)"
-	[[ -n ${since} ]] || since="$(date +%s)"
-	tmp="$(mktemp "${dir}/.pending-recreate.XXXXXX")"
-	printf '{"key": "%s", "since_unix": %s, "updated_unix": %s, "exec_sessions": %s, "ssh_logins": %s, "image": "%s"}\n' \
-		"${pending_key:-${name}}" "${since}" "$(date +%s)" "${live_execs}" "${live_ssh}" "${want_image:-unknown}" >"${tmp}"
-	mv -f "${tmp}" "${file}"
+	[[ ! -f ${file} ]] || since="$(sed -n 's/.*"since_unix": *\([0-9][0-9]*\).*/\1/p' "${file}" | head -n 1)" || return 1
+	now="$(date +%s)" || return 1
+	tmp="$(mktemp "${dir}/.pending-recreate.XXXXXX")" || return 1
+	if ! printf '{"key": "%s", "since_unix": %s, "updated_unix": %s, "exec_sessions": %s, "ssh_logins": %s, "image": "%s"}\n' \
+		"${pending_key:-${name}}" "${since:-${now}}" "${now}" "${live_execs}" "${live_ssh}" "${want_image:-unknown}" >"${tmp}" ||
+		[[ -d ${file} ]] || ! mv -f "${tmp}" "${file}"; then
+		rm -f "${tmp}"
+		return 1
+	fi
+	[[ -z ${paused_guest_id} ]] || return 0 # EXIT retries the thaw and propagates failure
 	echo "container:up: WARN recreate deferred: $((live_execs + live_ssh)) live sessions (${live_execs} exec, ${live_ssh} SSH) in ${name}; the new image is built and the guest keeps running." >&2
 	echo "container:up: run container:sync to apply ${ref:-the ref} in place; the next lock-step run retries the recreate once no session is live (--allow-active-sessions forces it now)." >&2
 }
@@ -797,11 +827,13 @@ session_gate() {
 	local rc=0
 	require_no_active_sessions "$@" || rc=$?
 	if [[ ${rc} -eq 10 ]]; then
-		defer_recreate
+		defer_recreate || {
+			echo "container:up: cannot save deferral for ${pending_key:-${name}}. Check write access with ls -ld \"\${XDG_STATE_HOME:-\$HOME/.local/state}/dotfiles-v2/lockstep\"" >&2
+			return 1
+		}
 		return 10
 	fi
-	# Idle (or forced): the recreate proceeds now, so any earlier deferral is settled.
-	[[ ${rc} -ne 0 ]] || clear_pending_recreate
+	[[ ${rc} == 0 ]] || echo "container:up: check guest state with docker inspect $1 and docker top $1 -eo pid,args" >&2
 	return "${rc}"
 }
 
@@ -831,27 +863,29 @@ run_pre_remove() {
 	return 1
 }
 
-# The command that puts the guest checkout back where it was before run_pre_remove moved it; run when
-# the old guest is kept after all (docker rm -f failed), so it never resumes over the new checkout.
+checkout_moved=false # Restore the checkout before restarting a kept guest.
 rollback_cmd=()
-# Prints a shell command restoring <dir> to <head> on <branch> (detached when no branch); prints nothing
-# without a head (a fresh clone has nothing to go back to).
-checkout_restore_cmd() {
-	[[ $2 =~ ^[0-9a-f]{40}$ ]] || return 0
-	if [[ -n $3 ]]; then
-		printf "git -C '%s' -c core.hooksPath=/dev/null checkout -q -B '%s' '%s'" "$1" "$3" "$2"
-	else
-		printf "git -C '%s' -c core.hooksPath=/dev/null checkout -q --detach '%s'" "$1" "$2"
-	fi
+remote_checkout() {
+	[[ -n $3 ]] || return 0 # fresh clone
+	printf '%s\n' "$(declare -f shared_checkout)" 'shared_checkout "$@"' |
+		ssh -o BatchMode=yes "${host}" "bash -se -- $(printf '%q ' "$@")"
 }
 run_rollback() {
 	((${#rollback_cmd[@]})) || return 0
 	"${rollback_cmd[@]}" && return 0
-	echo "container:up: WARN could not put the ${name} guest checkout back (output above); the kept guest now sees the new checkout" >&2
+	echo "container:up: ${name} left stopped. Run git status in the host checkout mounted at /workspace on ${pending_key} and restore ${rollback_cmd[3]} before starting it." >&2
 	return 1
 }
 
-remove_container_for_recreate() {
+# SIGKILL frees the lock, but a started candidate can still be using the guest's ports and volumes.
+check_candidate() {
+	local live
+	live="$("${pc_docker[@]}" ps -q --filter "name=^/${name}-candidate-" --filter "volume=${name}-build")" && [[ -z ${live} ]] && return 0
+	echo "container:up: check for an interrupted replacement with docker ps --filter volume=${name}-build" >&2
+	return 1
+}
+
+prepare_replacement() {
 	local expected="$1"
 	shift
 	local -a dcmd=("$@")
@@ -868,7 +902,7 @@ remove_container_for_recreate() {
 		release_pause
 		return 1
 	}
-	if [[ ${have_codex_volume} != "${name}-codex" && ${usage_codex_state_backed_up:-false} != "true" ]]; then
+	if [[ ${have_codex_volume} != "${name}-codex" && (-n ${have_codex_volume} || ${usage_codex_state_backed_up:-false} != true) ]]; then
 		release_pause
 		echo "container:up: ${name} does not use the writable ${name}-codex volume. Recreating it could discard Codex state." >&2
 		printf 'Inspect or back up /home/dev/.codex before retrying with --codex-state-backed-up. To copy it to a private directory, use:\n  ' >&2
@@ -876,18 +910,23 @@ remove_container_for_recreate() {
 		printf '/path/to/private-backup/\n' >&2
 		return 1
 	fi
-	run_pre_remove || {
-		release_pause
+	if ((${#rollback_cmd[@]} == 0)); then
+		echo "container:up: cannot restore /workspace. Check git rev-parse HEAD in the guest checkout before retrying." >&2
 		return 1
-	}
-	"${dcmd[@]}" rm -f "${container_id}" >/dev/null || {
-		# The old guest stays: put its checkout back before it resumes.
-		run_rollback || true
-		release_pause
-		return 1
-	}
-	# The guest is gone: nothing is left to unpause or give its restart policy back.
-	paused_guest_id="" settled_guest_id=""
+	fi
+	old_id=${container_id}
+	[[ ${expected##*|} != true ]] || stopped_guest_id=${old_id}
+	stop_paused_guest "${old_id}" "${dcmd[@]}" || return 1
+	checkout_moved=true # SSH can fail after the checkout has already moved.
+	run_pre_remove || return 1
+	launch=(create) launch_name="${name}-candidate-${profile_tmp_dir##*.}"
+}
+
+promote_candidate() {
+	"${pc_docker[@]}" rename "${old_id}" "${launch_name}-previous" || return 1
+	previous_id="${old_id}"
+	"${pc_docker[@]}" rename "${guest_id}" "${name}" || return 1
+	candidate_id="" previous_id="" stopped_guest_id="" checkout_moved=false
 }
 
 # The image is built from the local tree (${root}) but Phase 2 bootstraps the
@@ -930,7 +969,10 @@ workspace_sha=""
 require_build_context_matches_ref
 apt_cache_url="$(resolve_apt_cache_url)"
 inventory_state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/inventory"
-build_args=(docker buildx build --progress=plain --load --sbom=true --provenance=mode=max -t "${tag}" -f "${root}/docker/ubuntu/Dockerfile")
+# The Docker exporter is --load with zstd for new layers. Lock-step reads provenance even without a local SBOM.
+build_args=(docker buildx build --progress=plain
+	"--output=type=docker,compression=zstd" --sbom=false --provenance=mode=max
+	-t "${tag}" -f "${root}/docker/ubuntu/Dockerfile")
 if [[ -n ${apt_cache_url} ]]; then
 	build_args+=(--build-arg "DOTFILES_APT_CACHE=${apt_cache_url}")
 fi
@@ -947,7 +989,7 @@ up_pc() {
 	local guest_id remote_home remote_dir keys want_image ts_hostname="${name}-pc" meta_file iid_tmp build_succeeded existing_snapshot existing_cuda
 	local did_recreate=false
 	local old_id=none launch_name="${name}" launch=(run -d)
-	local -a pc_build=("${pc_docker[@]}" "${build_args[@]:1}" --builder default) gpu_flags=() project_args=() guest_flags=()
+	local -a pc_build=("${pc_docker[@]}" "${build_args[@]:1}" --builder default --platform linux/amd64) gpu_flags=() project_args=() guest_flags=()
 	local apt_mirror_image
 	guest_run_flags pc "${ts_hostname}" || return 1
 	if [[ -n ${project_repo} ]]; then
@@ -983,7 +1025,7 @@ up_pc() {
 		[[ ${existing_cuda} != true ]] || cuda=true
 	fi
 	if [[ ${cuda} == true ]]; then
-		pc_build+=(--platform linux/amd64 --target pc-cuda)
+		pc_build+=(--target pc-cuda)
 		gpu_flags+=(--gpus 'device=0,"capabilities=compute,utility"')
 	fi
 	remote_home="$(ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"
@@ -1036,21 +1078,21 @@ up_pc() {
 	}
 	chmod 0644 "${meta_tmp}"
 	rm -f "${iid_tmp}"
+	require_build_platform "${want_image}" linux/amd64 "${pc_docker[@]}" || return 1
 
-	local remote_checkout_cmd="true"
 	if [[ -z ${project_repo} ]]; then
+		take_project_lock || return 1
+		trap finish_project EXIT
 		# Fetch now; check out only after the session gate (or on the reuse path), so a refused or deferred
 		# recreate never moves the running guest's checkout (#1051). FETCH_HEAD is pinned to its commit here.
 		local remote_target
 		remote_target="$(ssh -o BatchMode=yes "${host}" \
-			"mkdir -p '${remote_home}/dev/containers' && if [ -d '${remote_dir}/.git' ]; then git -C '${remote_dir}' -c core.hooksPath=/dev/null fetch -q origin '${ref}' && git -C '${remote_dir}' rev-parse --verify 'FETCH_HEAD^{commit}'; else git -c core.hooksPath=/dev/null clone -q -b '${ref}' '${repo_url}' '${remote_dir}'; fi")"
-		remote_target="${workspace_sha:-${remote_target}}"
-		if [[ -n ${remote_target} ]]; then
-			remote_checkout_cmd="git -C '${remote_dir}' -c core.hooksPath=/dev/null checkout -q -B '${ref}' '${remote_target}'"
-		fi
+			"mkdir -p '${remote_home}/dev/containers' && if [ -d '${remote_dir}/.git' ]; then git -C '${remote_dir}' -c core.hooksPath=/dev/null fetch -q origin '${ref}' && git -C '${remote_dir}' rev-parse --verify 'FETCH_HEAD^{commit}'; else git -c core.hooksPath=/dev/null clone -q -b '${ref}' '${repo_url}' '${remote_dir}' && { [ -z '${workspace_sha}' ] || git -C '${remote_dir}' rev-parse --verify HEAD; }; fi")"
+		pre_remove_cmd=(remote_checkout "${remote_dir}" "${ref}" "${workspace_sha:-${remote_target}}" "${remote_target}")
 		project_args+=(-v "${remote_dir}:/workspace")
 	fi
 
+	check_candidate || return 1
 	if needs_recreate "${want_image}" "${ts_hostname}" "${cuda}" true "${pc_docker[@]}"; then
 		# Exercise the exact security and GPU settings before replacing the existing container.
 		preflight_image "${want_image}" "${cuda}" pc "${pc_docker[@]}" || return 1
@@ -1077,13 +1119,11 @@ up_pc() {
 				launch_name="${name}-candidate-${profile_tmp_dir##*.}"
 			fi
 		else
-			local remote_state remote_head remote_branch remote_restore
+			local remote_state remote_head remote_branch
 			remote_state="$(ssh -o BatchMode=yes "${host}" "printf '%s|%s' \"\$(git -C '${remote_dir}' rev-parse -q --verify HEAD)\" \"\$(git -C '${remote_dir}' symbolic-ref -q --short HEAD)\"")" || remote_state=""
 			IFS='|' read -r remote_head remote_branch <<<"${remote_state}"
-			remote_restore="$(checkout_restore_cmd "${remote_dir}" "${remote_head}" "${remote_branch}")"
-			[[ -z ${remote_restore} ]] || rollback_cmd=(ssh -o BatchMode=yes "${host}" "${remote_restore}")
-			pre_remove_cmd=(ssh -o BatchMode=yes "${host}" "${remote_checkout_cmd}")
-			remove_container_for_recreate "${existing_snapshot}" "${pc_docker[@]}" || {
+			[[ ! ${remote_head} =~ ^[0-9a-f]{40}$ ]] || rollback_cmd=(remote_checkout "${remote_dir}" "${remote_branch}" "${remote_head}" "${remote_target}")
+			prepare_replacement "${existing_snapshot}" "${pc_docker[@]}" || {
 				[[ $? -eq 10 ]] && return 0
 				return 1
 			}
@@ -1099,9 +1139,11 @@ up_pc() {
 			${project_args[@]+"${project_args[@]}"} \
 			-v "${keys}:/run/agent-secrets:ro" \
 			"${want_image}")" || return 1
-		if [[ -n ${project_repo} ]]; then
+		if [[ ${launch[0]} == create ]]; then
 			[[ ${guest_id} =~ ^[0-9a-f]{64}$ ]] || return 1
 			candidate_id="${guest_id}"
+		fi
+		if [[ -n ${project_repo} ]]; then
 			# The created container pins its volumes. Check their labels again
 			# before either the workspace helper or the guest consumes them.
 			for v in "${project_volumes[@]}"; do
@@ -1114,8 +1156,8 @@ up_pc() {
 			fi
 			if [[ ${old_id} != none ]]; then remember_workspace "${want_image}" || return 1; fi
 			sync_project_workspace apply "${want_image}" "${pc_docker[@]}" || return 1
-			"${pc_docker[@]}" start "${guest_id}" >/dev/null || return 1
 		fi
+		[[ -z ${candidate_id} ]] || "${pc_docker[@]}" start "${guest_id}" >/dev/null || return 1
 	else
 		if [[ -n ${project_repo} ]]; then
 			local previous_cuda previous_running
@@ -1135,7 +1177,7 @@ up_pc() {
 			sync_project_workspace apply "${want_image}" "${pc_docker[@]}" || return 1
 		else
 			# Same image: its mise already meets this tree's floor, so the running guest can take the new checkout.
-			ssh -o BatchMode=yes "${host}" "${remote_checkout_cmd}" || return 1
+			run_pre_remove || return 1
 		fi
 		start_existing_container "${existing_snapshot}" "${pc_docker[@]}" || return 1
 	fi
@@ -1147,12 +1189,11 @@ up_pc() {
 	ensure_tailscale_container "${ts_hostname}" "${pc_docker[@]}"
 	run_phase2_bootstrap "${pc_docker[@]}"
 	ensure_project_checkout "${pc_docker[@]}"
+	finish_guest_setup "${pc_docker[@]}"
 	ensure_guest_services "${pc_docker[@]}" || return 1
 	[[ "$("${pc_docker[@]}" inspect --format '{{.State.Running}}' "${guest_id}")" == true ]] || return 1
 	if [[ ${old_id} != none ]]; then
-		"${pc_docker[@]}" rename "${old_id}" "${launch_name}-previous" || return 1
-		previous_id="${old_id}"
-		"${pc_docker[@]}" rename "${guest_id}" "${name}" || return 1
+		promote_candidate || return 1
 	fi
 	workspace_before=""
 	reused_guest_id=""
@@ -1200,11 +1241,13 @@ require_lockstep_checkout() {
 # Move the Mac guest checkout to the fetched commit; an empty target keeps a fresh clone where it is.
 apply_local_checkout() {
 	[[ -n $2 ]] || return 0
-	git -C "$1" -c core.hooksPath=/dev/null checkout -q -B "${ref}" "$2"
+	shared_checkout "$1" "${ref}" "${workspace_sha:-$2}" "$2"
 }
 
 up_mac() {
 	pending_key="mac"
+	local old_id=none launch_name="${name}" launch=(run -d)
+	pc_docker=(env -u DOCKER_HOST docker --context desktop-linux) # Also used for promotion and recovery.
 	local guest_id local_dir keys want_image ts_hostname="${name}-mac" meta_file iid_tmp existing_snapshot
 	local -a guest_flags=()
 	guest_run_flags mac "${ts_hostname}" || return 1
@@ -1228,6 +1271,13 @@ up_mac() {
 	guest_id="${existing_snapshot%%|*}"
 	require_persistent_mounts "${root}/docker/ubuntu" "${keys}" "${local_dir}" true env -u DOCKER_HOST docker --context desktop-linux || return 1
 	mkdir -p "${HOME}/dev/containers"
+	# Hold the same kernel lock locally through recovery. macOS has no flock(1).
+	if ! exec 9<>"${local_dir}.flock" ||
+		! python3 -I -B -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; then
+		echo "container:up: cannot lock ${name}. Retry mise run container:up --target mac after the current run finishes." >&2
+		return 1
+	fi
+	check_candidate || return 1
 	# Fetch now, check out only once the guest may change (#1051): the image builds from ${root}, and the
 	# running guest reads this checkout, so moving it before the build or the session gate can refuse left a
 	# newer mise floor under an older guest.
@@ -1238,8 +1288,8 @@ up_mac() {
 		checkout_target="$(git -C "${local_dir}" rev-parse --verify 'FETCH_HEAD^{commit}')"
 	else
 		git -c core.hooksPath=/dev/null clone -q -b "${ref}" "${repo_url}" "${local_dir}"
+		[[ -z ${workspace_sha} ]] || checkout_target="$(git -C "${local_dir}" rev-parse --verify HEAD)"
 	fi
-	[[ -z ${workspace_sha} ]] || checkout_target="${workspace_sha}"
 
 	mkdir -p "${inventory_state_dir}"
 	meta_file="${inventory_state_dir}/buildx-mac.metadata.json"
@@ -1256,7 +1306,7 @@ up_mac() {
 		iid_tmp="$(mktemp "${inventory_state_dir}/.buildx-mac.iid.XXXXXX")"
 		# Every Mac build is disk-gated (#649): >= 40 GiB free to start, stopped under 25 GiB (tasks/py/mac_build_guard.py).
 		local build_rc=0
-		DOCKER_BUILDKIT=1 python3 -I -B "${root}/tasks/py/mac_build_guard.py" -- env -u DOCKER_HOST docker --context desktop-linux "${build_args[@]:1}" --build-arg "APT_MIRROR_IMAGE=${apt_mirror_image}" --builder desktop-linux --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}" || build_rc=$?
+		DOCKER_BUILDKIT=1 python3 -I -B "${root}/tasks/py/mac_build_guard.py" -- env -u DOCKER_HOST docker --context desktop-linux "${build_args[@]:1}" --build-arg "APT_MIRROR_IMAGE=${apt_mirror_image}" --builder desktop-linux --platform linux/arm64 --metadata-file "${meta_tmp}" --iidfile "${iid_tmp}" "${root}" || build_rc=$?
 		if [[ ${build_rc} -ne 0 ]]; then
 			rm -f "${iid_tmp}"
 			exit "${build_rc}"
@@ -1267,6 +1317,7 @@ up_mac() {
 		}
 		rm -f "${iid_tmp}"
 	fi
+	require_build_platform "${want_image}" linux/arm64 env -u DOCKER_HOST docker --context desktop-linux || return 1
 	chmod 0644 "${meta_tmp}"
 	if [[ -n ${DOTFILES_LOCKSTEP_BUILD_METADATA:-} ]]; then
 		cp "${meta_tmp}" "${DOTFILES_LOCKSTEP_BUILD_METADATA}" || return 1
@@ -1274,19 +1325,19 @@ up_mac() {
 
 	if needs_recreate "${want_image}" "${ts_hostname}" false false env -u DOCKER_HOST docker --context desktop-linux; then
 		preflight_image "${want_image}" false mac env -u DOCKER_HOST docker --context desktop-linux || return 1
-		local local_head local_branch local_restore
+		local local_head local_branch
 		local_head="$(git -C "${local_dir}" rev-parse -q --verify HEAD)" || local_head=""
 		local_branch="$(git -C "${local_dir}" symbolic-ref -q --short HEAD)" || local_branch=""
-		local_restore="$(checkout_restore_cmd "${local_dir}" "${local_head}" "${local_branch}")"
-		[[ -z ${local_restore} ]] || rollback_cmd=(bash -c "${local_restore}")
+		[[ ! ${local_head} =~ ^[0-9a-f]{40}$ ]] || rollback_cmd=(shared_checkout "${local_dir}" "${local_branch}" "${local_head}" "${checkout_target}")
 		pre_remove_cmd=(apply_local_checkout "${local_dir}" "${checkout_target}")
-		remove_container_for_recreate "${existing_snapshot}" env -u DOCKER_HOST docker --context desktop-linux || {
+		trap finish_project EXIT
+		prepare_replacement "${existing_snapshot}" "${pc_docker[@]}" || {
 			[[ $? -eq 10 ]] && return 0
 			return 1
 		}
-		guest_id="$(env -u DOCKER_HOST docker --context desktop-linux run -d \
+		guest_id="$("${pc_docker[@]}" "${launch[@]}" \
 			"${guest_flags[@]}" \
-			--name "${name}" \
+			--name "${launch_name}" \
 			-e "DOTFILES_TS_UDP_PORT=${ts_udp_port}" \
 			-e "DOTFILES_TS_PROXY_PORT=${ts_proxy_port}" \
 			-e MISE_ENV=container \
@@ -1302,6 +1353,11 @@ up_mac() {
 			-v "${name}-tailscale:/home/dev/.local/state/tailscale" \
 			--mount "type=volume,src=${name}-agy,dst=/home/dev/.gemini/antigravity-cli,volume-nocopy" \
 			"${want_image}")" || return 1
+		if [[ ${old_id} != none ]]; then
+			[[ ${guest_id} =~ ^[0-9a-f]{64}$ ]] || return 1
+			candidate_id="${guest_id}"
+			"${pc_docker[@]}" start "${guest_id}" >/dev/null || return 1
+		fi
 	else
 		# Same image: its mise already meets this tree's floor, so the running guest can take the new checkout.
 		apply_local_checkout "${local_dir}" "${checkout_target}" || return 1
@@ -1312,7 +1368,12 @@ up_mac() {
 		/bin/sh -ec 'd=/home/dev/.gemini/antigravity-cli; [ ! -d "$d" ] || { chown dev:dev "$d" && chmod 700 "$d"; }' || return 1
 	ensure_tailscale_container "${ts_hostname}" env -u DOCKER_HOST docker --context desktop-linux
 	run_phase2_bootstrap env -u DOCKER_HOST docker --context desktop-linux
+	finish_guest_setup env -u DOCKER_HOST docker --context desktop-linux
 	[[ "$(env -u DOCKER_HOST docker --context desktop-linux inspect --format '{{.State.Running}}' "${guest_id}")" == true ]] || return 1
+	if [[ ${old_id} != none ]]; then
+		promote_candidate || return 1
+		"${pc_docker[@]}" rm "${old_id}" >/dev/null || return 1
+	fi
 	mv -f "${meta_tmp}" "${meta_file}" || return 1
 	meta_tmp=""
 	clear_pending_recreate
@@ -1328,10 +1389,8 @@ run_all_containers() {
 	log_mac="${_tmp_all_dir}/mac.log"
 
 	# Each parallel worker owns its metadata temp; the parent owns the shared profile and logs.
-	(
-		trap cleanup_build_metadata EXIT
-		up_pc
-	) >"${log_pc}" 2>&1 &
+	# The pc lock monitor follows $$, so give its worker a distinct shell PID.
+	usage_target=pc bash "${BASH_SOURCE[0]}" >"${log_pc}" 2>&1 &
 	pid_pc=$!
 	(
 		trap cleanup_build_metadata EXIT

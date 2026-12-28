@@ -166,8 +166,7 @@ def test_recreate_protects_legacy_codex_state(
                 ;;
             'pause '*|'unpause '*)
                 ;;
-            'rm -f')
-                test "$3" = existing
+            'stop existing')
                 touch "$REMOVAL_LOG"
                 ;;
             *) exit 1 ;;
@@ -181,7 +180,7 @@ def test_recreate_protects_legacy_codex_state(
         [
             "/bin/bash",
             "-c",
-            functions + '\nremove_container_for_recreate "$2" "$1"',
+            functions + '\nrollback_cmd=(:); prepare_replacement "$2" "$1"',
             "bash",
             str(docker),
             "none|false|false" if container == "absent" else "existing|false|true",

@@ -32,6 +32,9 @@
     "verification_altitude": {
       "$ref": "#/$defs/VerificationAltitude"
     },
+    "reuse": {
+      "$ref": "#/$defs/Reuse"
+    },
     "rounds": {
       "type": "array",
       "description": "One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.",
@@ -62,6 +65,57 @@
         },
         "note": {
           "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      }
+    },
+    "Reuse": {
+      "description": "Scripts, wrappers, shims and hooks that this change adds or grows, and its use of mise and the jdx tools. `new-code` needs all three answers; `TODO` placeholders are refused.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ReuseNothingNew"
+        },
+        {
+          "$ref": "#/$defs/ReuseNewCode"
+        }
+      ]
+    },
+    "ReuseNothingNew": {
+      "type": "object",
+      "description": "No script, wrapper, shim or hook was added or grown, and nothing uses mise or a jdx tool in a new way.",
+      "additionalProperties": false,
+      "required": ["result"],
+      "properties": {
+        "result": {
+          "const": "nothing-new"
+        }
+      }
+    },
+    "ReuseNewCode": {
+      "type": "object",
+      "description": "Anything else, with all three answers.",
+      "additionalProperties": false,
+      "required": ["result", "needed", "shared", "tools"],
+      "properties": {
+        "result": {
+          "const": "new-code"
+        },
+        "needed": {
+          "type": "string",
+          "description": "Why it cannot go away, and why no doctor check, hk step, hk builtin or existing tool can do it.",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "shared": {
+          "type": "string",
+          "description": "Which library functions exist already, and where the shared part lives (shipkit; until its move, the Python library).",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "tools": {
+          "type": "string",
+          "description": "`documented` when mise and the jdx tools are used the documented way or not at all; else the link to the documentation and the reason.",
           "minLength": 1,
           "maxLength": 1000
         }

@@ -30,6 +30,133 @@ def test_foreign_links_are_not_legacy(tmp_path: Path) -> None:
     assert legacy_entries(gemini, agents) == []
 
 
+@pytest.mark.parametrize(
+    "target",
+    [
+        "project/.agents/skills/alpha",
+        "project/mise/installs/alpha",
+        "project/unix/home/.agents/skills/alpha",
+        ".agents/skills/../../project/.agents/skills/alpha",
+    ],
+)
+def test_cleanup_preserves_links_outside_managed_roots(
+    tmp_path: Path, target: str
+) -> None:
+    agents, _, root = _layout(tmp_path)
+    custom = root / "custom"
+    (tmp_path / target).mkdir(parents=True)
+    custom.symlink_to(tmp_path / target)
+    mirror = root / "alpha"
+    mirror.symlink_to(agents / "alpha")
+
+    assert legacy_entries(root, agents) == [mirror]
+    _refuse(tmp_path, cleanup=True, match="unverified Gemini skill")
+    assert custom.readlink() == tmp_path / target
+    assert mirror.readlink() == agents / "alpha"
+
+
+def test_cleanup_recognizes_only_the_checkout_used_by_the_shared_skill(
+    tmp_path: Path,
+) -> None:
+    agents, _, root = _layout(tmp_path)
+    source = tmp_path / "checkout/unix/home/.agents/skills/tool"
+    other = tmp_path / "project/unix/home/.agents/skills/tool"
+    source.mkdir(parents=True)
+    other.mkdir(parents=True)
+    (agents / "tool").symlink_to(source)
+    mirror = root / "tool"
+    mirror.symlink_to(other)
+    _refuse(tmp_path, cleanup=True, match="unverified Gemini skill")
+    assert mirror.readlink() == other
+    mirror.unlink()
+    # Older bootstrap:skills linked to the resolved shared entry.
+    mirror.symlink_to(source)
+    gemini.manage(tmp_path, cleanup=True)
+    assert not root.exists()
+    assert (agents / "tool").resolve(strict=True) == source
+
+
+@pytest.mark.parametrize("data_dir", [".local/share/mise", "xdg/mise", "/opt/mise"])
+def test_cleanup_retires_links_into_managed_mise_installs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, data_dir: str
+) -> None:
+    _, _, root = _layout(tmp_path)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    mirror = root / "alpha"
+    mirror.symlink_to(tmp_path / data_dir / "installs/alpha/1.0/skills/alpha")
+
+    gemini.manage(tmp_path, cleanup=True)
+
+    assert not root.exists()
+
+
+@pytest.mark.parametrize(
+    "python",
+    [
+        sys.executable,
+        pytest.param(
+            "/usr/bin/python3",
+            marks=pytest.mark.skipif(
+                sys.platform != "darwin" or not Path("/usr/bin/python3").exists(),
+                reason="requires macOS system Python",
+            ),
+        ),
+    ],
+    ids=["venv", "macos-system"],
+)
+@pytest.mark.parametrize("location", ["root", "entry", "wrapper"])
+def test_cleanup_warns_on_symlink_loop_without_changes(
+    tmp_path: Path, python: str, location: str
+) -> None:
+    agents, _, root = _layout(tmp_path)
+    loop = agents / "loop"
+    loop_target = root if location == "root" else Path("loop")
+    loop.symlink_to(loop_target)
+    target = loop
+    if location == "root":
+        root.rmdir()
+        link = root
+    else:
+        (root / "alpha").symlink_to(agents / "alpha")
+        link = root / "omega"
+        if location == "wrapper":
+            link.mkdir()
+            link /= "SKILL.md"
+            target /= "SKILL.md"
+    link.symlink_to(target)
+
+    result = subprocess.run(
+        [python, "-I", "-B", gemini.__file__, "--cleanup", "--warn-on-refusal"],
+        env={"HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "WARN: Gemini skills left unchanged: symlink loop" in result.stderr
+    assert link.readlink() == target
+    assert loop.readlink() == loop_target
+    if location != "root":
+        assert (root / "alpha").readlink() == agents / "alpha"
+
+
+def test_unrelated_inventory_refuses_distro_symlink_loop(tmp_path: Path) -> None:
+    _, _, root = _layout(tmp_path)
+    base = tmp_path / ".apm"
+    base.mkdir()
+    (base / "apm.yml").write_text("name: unrelated\n")
+    skill = tmp_path / ".local/share/omarchy/default/agents/skills/omarchy"
+    skill.parent.mkdir(parents=True)
+    skill.symlink_to(skill.name)
+    mirror = root / skill.name
+    mirror.symlink_to(skill)
+
+    _refuse(tmp_path, cleanup=True, match="symlink loop")
+    assert mirror.readlink() == skill
+    assert skill.readlink() == Path(skill.name)
+
+
 def test_link_into_agents_skills_is_legacy(tmp_path: Path) -> None:
     agents, foreign, gemini = _layout(tmp_path)
     (gemini / "omarchy").symlink_to(foreign)
