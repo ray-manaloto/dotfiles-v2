@@ -642,11 +642,14 @@ KEEPS_LAST = PRINTERS | {"[", "export", "test", "type"}  # for `$_`
 HANDS_ON = re.compile(r"\b(?:echo|ls|printf|readlink|realpath)\b")
 LS_NAMES = re.compile(r"-[a-zA-Z0-9]*d|--directory$")
 USES_LAST = re.compile(r"\$_\b|\$\{_\W")
-# What can read a list of paths that was saved to a file, or printed by a group or a function.
+# What can read a list of paths that was saved to a file, or printed by a function.
 READS_LIST = re.compile(
-    r"\b(?:xargs|cpio|parallel|mapfile|readarray|read|source|eval|bash|dash|ksh|sh|zsh|python3?|perl|awk|node|ruby)\b"
-    r"|(?<!\S)-\w*T|(?<!\S)-@|--files|(?<!<)<(?![<(])|(?:^|[;|&({\n]) *\. "
+    r"\b(?:xargs|cpio|parallel)\b|(?<!\S)-\w*T|(?<!\S)-@|--files|(?<!<)<(?![<(])"
+    r"|(?:^|[;|&({'\"\n]|\b(?:do|else|env|if|sudo|then|until|while)\b|!) *(?:\w+=\S* +)*(?:eval|mapfile|read|readarray)\b"
     r"|(?:\$\(|`|<\()[^)`$]*(?:<|\b(?:cat|grep|head|sed|sort|tail)\b)"
+)
+RUNS_FILE = re.compile(
+    r"(?:(?<![\w.-])(?:awk|bash|dash|ksh|node|perl|python3?|ruby|sh|source|zsh)|(?:^|[;|&({\n]) *\.)(?![\w./-])([^;|&\n]*)"
 )
 # Filters whose output is text on the terminal. `sed` and `awk` only in forms that run and write nothing.
 FILTERS = set(
@@ -1517,6 +1520,7 @@ class CommandCheck:
         self.whole = ""  # the complete command without quotes
         # Words read by `<`, `<<` and `<<<`; every other redirect writes. Nested commands add to it.
         self.reads: list[Any] = []
+        self.numbers: list[Any] = []
 
     def risky(self, text: str) -> bool:
         plain = self.lx._squash(text)
@@ -1583,6 +1587,14 @@ class CommandCheck:
 
     def _line(self, command: str, depth: int) -> None:
         items = self._items(command)
+        self.numbers += [  # `2>&1`, `>&2`, `2>&-` name no file
+            item
+            for op, item in zip(items, items[1:])
+            if isinstance(op, str)
+            and op[-1:] == "&"
+            and not isinstance(item, str)
+            and re.fullmatch(r"\d+|-", item.text)
+        ]
         self.reads += [
             item
             for op, item in zip(items, items[1:])
@@ -1608,11 +1620,11 @@ class CommandCheck:
         between = [gaps[id([*a, *t][0])] for a, t, _ in commands]
         fronts = [gap.strip("()\n") for gap in between]
         apart = self._apart(commands, between, fronts)
-        defined = self._functions(commands, between)
+        defined, bodies = self._functions(commands, between)
         outer = self.kept
         for n, (argv, targets, sep) in enumerate(commands):
             self.kept = functools.partial(
-                self._stays, n, commands, between, fronts, outer
+                self._stays, n, commands, between, fronts, n in bodies, outer
             )
             # In order: a substitution runs after the `cd` and the assignments in front of it.
             for w in [*argv, *targets]:
@@ -1675,12 +1687,16 @@ class CommandCheck:
                     self.kept = lambda: False
                     self.check(sub, depth + 1)
 
-    def _functions(self, commands: list[Any], between: list[str]) -> set[int]:
-        """Remember the words of each function. Returns where functions are defined."""
+    def _functions(
+        self, commands: list[Any], between: list[str]
+    ) -> tuple[set[int], set[int]]:
+        """Remember the words of each function. Returns where functions are defined, and which commands are in one."""
         defined: set[int] = set()
+        bodies: set[int] = set()
         for n, (argv, _, _) in enumerate(commands):
             words = [w.text for w in argv]
             if words[:1] == ["alias"]:
+                bodies.add(n)
                 for name, _, value in (w.partition("=") for w in words[1:]):
                     self.functions.setdefault(name, (set(), {}))[0].update(
                         _script_words(value)
@@ -1690,13 +1706,19 @@ class CommandCheck:
             if not words or not (brackets or words[0] == "function"):
                 continue
             defined.add(n)
+            bodies.add(n)
+            if re.match(r"\(\)\s*\(", "".join(between[n + 1 : n + 2])):
+                bodies.update(range(n + 1, len(commands)))  # `f() ( ... )`
             inline = "{" in words and not brackets
             texts, given = self.functions.setdefault(
                 words[-1] if brackets else "".join(words[1:2]), (set(), {})
             )
             cases = 0
             depth = 0
-            for part, _, _ in [([*argv[2:]], 0, 0)] * inline + commands[n + 1 :]:
+            for at, (part, _, _) in enumerate(
+                [([*argv[2:]], 0, 0)] * inline + commands[n + 1 :], n + 1 - inline
+            ):
+                bodies.add(at)
                 self.sizes += 1
                 if self.sizes > 20000:
                     raise Refuse("the functions of the command are too long to check")
@@ -1716,7 +1738,7 @@ class CommandCheck:
                     depth -= 1
                 if depth < 1:
                     break
-        return defined
+        return defined, bodies
 
     def _moves(self, names: list[str], itself: bool = True) -> bool:
         """Can one of these commands change the folder? Not itself: only the functions among them."""
@@ -2049,44 +2071,50 @@ class CommandCheck:
         shows = bool(words) and words[0].text in ("echo", "printf", "[", "[[", "test")
         return shows and any(w is word for w in words) and kept()
 
-    def _written(self, targets: list[Any]) -> list[Any]:
-        return [t for t in targets if not any(t is r for r in self.reads)]
+    def _written(self, targets: list[Any]) -> list[str]:
+        """The files that these redirects write."""
+        inputs = [*self.reads, *self.numbers]
+        return [
+            w.text
+            for w in targets
+            if not any(w is x for x in inputs) and not w.text.startswith("/dev/")
+        ]
 
-    def _stays(
-        self,
-        n: int,
-        commands: list[Any],
-        between: list[str],
-        fronts: list[str],
-        outer: Any,
-    ) -> bool:
-        """Does what this command prints only reach the terminal?"""
-        saved = short = False
+    def _piped(
+        self, n: int, commands: list[Any], fronts: list[str]
+    ) -> tuple[bool, bool, list[str], int]:
+        """Follow the pipe behind command n: only text filters? Only a number at the end? Files written, last command."""
+        saved: list[str] = []
+        short = False
+        first = os.path.basename(commands[n][0][0].text) if commands[n][0] else ""
         k = n
         while True:
-            argv, targets = commands[k][0], self._written(commands[k][1])
+            argv, targets, _ = commands[k]
+            if any(w.subs for w in targets):  # `> >(xargs cat)`
+                return False, False, saved, k
             words = [w for w in argv if not NAME_VALUE.match(w.text)]
             texts = [w.text for w in words if w.text not in KEYWORDS]
             name = os.path.basename(texts[0]) if texts else ""
             plain = [x for x in texts[1:] if x[:1] != "-"]
             if k > n:
-                if any(w.dynamic or w.subs for w in words):
-                    return False
                 scripted = name in ("sed", "awk") and (
                     len(plain) == 1
                     and PLAIN_SCRIPT.fullmatch(plain[0])
                     and all(x in ("-n", "-E", "-r") for x in texts[1:] if x[:1] == "-")
                 )
-                if name not in FILTERS and not scripted:
-                    return False
-                saved = saved or name == "tee" or (name == "uniq" and bool(plain))
-                saved = saved or (
-                    name == "sort"
-                    and any(re.match(r"-[a-zA-Z]*o|--o", x) for x in texts[1:])
-                )
-                first = (
-                    os.path.basename(commands[n][0][0].text) if commands[n][0] else ""
-                )
+                if any(w.dynamic or w.subs for w in words) or (
+                    name not in FILTERS and not scripted
+                ):
+                    return False, False, saved, k
+                output = any(re.match(r"-[a-zA-Z]*o|--o", x) for x in texts[1:])
+                if "--files0-from" in " ".join(texts):  # reads the files themselves
+                    return False, False, saved, k
+                if not short and (
+                    name in ("tee", "uniq") or (name == "sort" and output)
+                ):
+                    saved += [
+                        re.sub(r"^(?:-[a-zA-Z]*o|--output=)", "", x) for x in texts[1:]
+                    ]
                 short = short or name == "wc"
                 short = short or (
                     first == "du" and texts in (["cut", "-f1"], ["awk", "{print $1}"])
@@ -2097,25 +2125,73 @@ class CommandCheck:
                 )
                 short = bool(form) and not re.search(r"%[-\d.]*[nN]", form.group(1))
             if not short:  # `wc -l > n` saves a number, `tee l | wc -l` the path
-                saved = saved or any(not w.text.startswith("/dev/") for w in targets)
+                saved += self._written(targets)
             if k + 1 == len(commands) or fronts[k + 1] not in ("|", "|&"):
-                break
+                return True, short, [x for x in saved if x and x[:1] != "-"], k
             k += 1
-        if short and not saved:  # a number or a size, no path
+
+    def _group_end(
+        self, k: int, commands: list[Any], between: list[str], fronts: list[str]
+    ) -> int:
+        """Where the output of the group around command k goes on: at its `}`, or at what follows its `)`. 0: nowhere."""
+        words = brackets = 0
+        for j in range(k + 1, len(commands)):
+            argv, targets, _ = commands[j]
+            closed = False
+            for c in between[j]:
+                brackets += (c == "(") - (c == ")")
+                if brackets < 0:
+                    brackets, closed = 0, True
+            if closed and not argv and targets:  # `( ... ) > file`
+                return j
+            if closed and fronts[j] in ("|", "|&"):
+                return j - 1
+            first = argv[0].text if argv else ""
+            if first in CLOSERS:
+                words -= 1
+                if words < 0:
+                    return j
+            words += sum(w in GROUPS for w in self._leading(argv))
+        return 0
+
+    def _read_again(self, saved: list[str]) -> bool:
+        """Can something on the command line read the paths from one of these files?"""
+        if self.reads_list:
             return True
-        for j in range(k + 1, len(commands)):  # the group around it hands the text on
-            argv, targets = commands[j][0], self._written(commands[j][1])
-            after = fronts[j + 1 : j + 2]
-            closes = bool(argv) and argv[0].text in CLOSERS
-            if (closes and (targets or after in (["|"], ["|&"]))) or re.search(
-                r"\).*\|(?!\|)", between[j]
+        names = {os.path.basename(x) for x in saved}
+        for m in RUNS_FILE.finditer(self.command):
+            words = set(re.split(r"[\s/'\"=]+", m.group(1)))
+            if (
+                not m.group(1).strip()
+                or re.search(r"[$*?`]", m.group(1))
+                or words & {*names, "-c", "-e"}
             ):
-                saved = True
-        if (saved or self.functions) and self.reads_list:
-            return False
-        if self.functions:  # `$(f)`, `f | ...`, `f > ...` hand on what `f` prints
+                return True
+        return False
+
+    def _stays(
+        self,
+        n: int,
+        commands: list[Any],
+        between: list[str],
+        fronts: list[str],
+        in_function: bool,
+        outer: Any,
+    ) -> bool:
+        """Does what this command prints only reach the terminal?"""
+        at = n
+        while True:
+            filters, short, saved, k = self._piped(at, commands, fronts)
+            if not filters or (saved and self._read_again(saved)):
+                return False
+            if short and not saved:  # a number or a size, no path
+                return True
+            at = self._group_end(k, commands, between, fronts)
+            if not at:
+                break
+        if in_function:  # `$(f)`, `f | ...`, `f > ...` hand on what `f` prints
             called = "|".join(map(re.escape, self.functions))
-            if re.search(
+            if self.reads_list or re.search(
                 rf"(?:\$\(|`|<\()[^)`$]*(?<![\w-])(?:{called})(?![\w-])"
                 rf"|(?<![\w-])(?:{called})(?![\w-])[^;&|\n]*(?:\|(?!\|)|>)",
                 self.command,
@@ -2197,9 +2273,9 @@ class CommandCheck:
             if texts[:1] == ["grep"] and any(w.dynamic or w.subs for w in words[1:]):
                 return False  # `grep x $D` reads the file that $D names
             if texts[:1] in (["sort"], ["uniq"]) and any(
-                t[:1] != "-" or re.match(r"-[a-zA-Z]*o|--o", t) for t in texts[1:]
+                t[:1] != "-" or re.match(r"-[a-zA-Z]*o|--[of]", t) for t in texts[1:]
             ):
-                return False  # they can write the names to a file
+                return False  # they can write the names to a file, or read the files
             subs = [s for w in [*argv, *targets] for s in w.subs]
             if not all(map(self._only_shows, subs)):
                 return False
