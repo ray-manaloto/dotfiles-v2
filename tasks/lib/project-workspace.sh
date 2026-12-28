@@ -64,8 +64,9 @@ project_workspace_helper_name=""
 project_workspace_helper_was_dead=false
 
 # Keep Docker in the rollout's process group so cancellation reaches it while Bash waits.
-# Allow a slow Git fetch, but bound the much shorter lifecycle requests separately.
+# Creating the helper can take longer than a control request, even during rollback.
 project_workspace_control=(timeout --foreground -k 5 30)
+project_workspace_start_seconds=180
 project_workspace_git_limit=(timeout --foreground -k 5 600)
 
 start_project_workspace_helper() {
@@ -85,10 +86,26 @@ start_project_workspace_helper() {
 	# holding the volume forever; --init reaps children and exits promptly on `docker stop`.
 	# pc-docker.sh selects the endpoint in the caller.
 	# shellcheck disable=SC2154
-	id="$("${project_workspace_control[@]}" "${pc_docker[@]}" run -d --init -e container=docker --ipc private \
+	id="$(timeout --foreground -k 5 "${project_workspace_start_seconds}" "${pc_docker[@]}" run -d --init -e container=docker --ipc private \
 		${name_args[@]+"${name_args[@]}"} \
 		--mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}" -w /workspace \
-		"${image}" /bin/sleep "${ttl}" </dev/null)" || return
+		"${image}" /bin/sleep "${ttl}" </dev/null)" || {
+			local rc=$? state removed
+			((rc == 124 || rc == 137)) || return "${rc}"
+			echo "container:sync: helper-start timed out after ${project_workspace_start_seconds}s (${helper_name})" >&2
+			local -a docker=("${project_workspace_control[@]}" "${pc_docker[@]}")
+			# Docker refuses non-forced rm if a late start wins the race. Once
+			# removal begins, the daemon rejects further starts of that ID.
+			if [[ -n ${helper_name} ]] &&
+				state="$("${docker[@]}" container inspect --format '{{.State.Status}}|{{.State.StartedAt}}|{{.Id}}' "${helper_name}" </dev/null)" &&
+				[[ ${state} =~ ^created\|(0001-01-01T00:00:00Z)?\|([0-9a-f]{64})$ ]]; then
+				id="${BASH_REMATCH[2]}"
+				if removed="$("${docker[@]}" rm "${id}" </dev/null)" && [[ ${removed} == "${id}" ]]; then
+					project_workspace_helper_name=""
+				fi
+			fi
+			return 124
+		}
 	if [[ ! ${id} =~ ^[0-9a-f]{64}$ ]]; then
 		echo "project guest: invalid workspace helper ID" >&2
 		return 1

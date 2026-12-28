@@ -645,8 +645,9 @@ finish_project_sync() {
 					rc=1
 				fi
 			else
+				local start_rc=$?
 				echo "container:sync: could not start rollback helper; leaving ${guest_id} paused for recovery" >&2
-				stop_project_workspace_helper || true
+				((start_rc == 124)) || stop_project_workspace_helper || true
 				can_resume=false
 				rc=1
 			fi
