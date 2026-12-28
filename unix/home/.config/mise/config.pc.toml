@@ -528,6 +528,22 @@ persistent = true
 randomized_delay_sec = "5min"
 unit = "host-reclaim"
 
+# Scan only pc's Herdr tabs and Docker guests. The Mac uses pitchfork.
+# Keep both unit names in pc_system_apply.USER_SYSTEMD_UNITS for pc:apply-system.
+[bootstrap.linux.systemd.units.fleet-watch]
+description = "Scan local agent tabs and review queues"
+type = "oneshot"
+exec_start = "/usr/local/bin/mise run fleet:watch --scheduled"
+working_directory = "{{ vars.dev_root }}/dotfiles-v2"
+environment = { PATH = "%h/.local/bin:/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
+start = false
+wanted_by = []
+
+[bootstrap.linux.systemd.units.fleet-watch-timer]
+description = "Scan local agent tabs every five minutes"
+on_calendar = "*-*-* *:00/5:00"
+unit = "fleet-watch"
+
 # Daily maintenance umbrella, preferring DOTFILES_MAINTENANCE_HOUR (default 4 = 04:00 local): host:prune --apply
 # plus agentsview retention. The timer fires hourly and the task runs only when due (last success 20h+ old and
 # before the latest slot; a lock makes the duplicate pitchfork trigger a no-op).

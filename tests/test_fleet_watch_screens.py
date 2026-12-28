@@ -23,6 +23,22 @@ Out of AI credits  (Google AI Ultra)
   Add AI credits
 Keyboard: ↑/↓ Navigate  enter Select  esc Close
 Orchestrator (Neon) | ctx 392k/~508k (77% · ~116k left) | q:85%"""
+RUN = """Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for commands that start with 'git show
+c30bad4e4cb3...'
+  4. No, cancel
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+[tool_use] | Gemini Neon (XHigh) | ctx 341k/~508k (67% · ~167k left) | q:0% | plan:example"""
+CODEX_LIMIT = """• Finished the first part.
+■ You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at
+Jan 2nd, 2027 10:34 PM."""
+CODEX_MENU = """  Approaching rate limits
+  Switch to gpt-6-luna for lower credit usage?
+› 1. Switch to gpt-6-luna                   Fast and affordable model for easier tasks.
+  2. Keep current model
+  enter select · esc back"""
+FLAGGED = "■ Your request was flagged for possible cybersecurity risk."
 STATUS = """⚠ Statusline Error
   ⎿  ⚠ Statusline error:
      command failed: signal: killed (stderr: )"""
@@ -99,9 +115,38 @@ def test_permission_wait_has_only_the_question(agent):
     assert not findings("An example:\n" + screen, agent)
 
 
+# Herdr's status lagged behind these screens, so none of them may depend on it.
+@pytest.mark.parametrize("status", ["blocked", "working", "error", "idle"])
+@pytest.mark.parametrize(
+    ("agent", "screen", "expected"),
+    [
+        ("antigravity", RUN, ["PERMISSION-REQUEST"]),
+        ("antigravity", LIMIT + "\n" + RUN, ["PERMISSION-REQUEST"]),
+        ("antigravity", LIMIT + "\n[hc] incomplete: older output", ["QUOTA-MENU"]),
+        ("codex", CODEX_LIMIT + "\n› Ask Codex", ["USAGE-LIMIT"]),
+        ("codex", CODEX_LIMIT + "\n• Hook failed", ["USAGE-LIMIT"]),
+        ("codex", CODEX_LIMIT + "\n" + CODEX_MENU, ["USAGE-LIMIT", "QUOTA-MENU"]),
+        ("codex", CODEX_MENU, ["QUOTA-MENU"]),
+        ("codex", FLAGGED + "\n" + CODEX_LIMIT, ["USAGE-LIMIT"]),
+        ("codex", CODEX_LIMIT + "\n" + FLAGGED, ["CONTENT-CHECK-STOP"]),
+        ("antigravity", RUN + "\nplan:wrapped-footer", ["PERMISSION-REQUEST"]),
+        ("antigravity", RUN + "\n" + STATUS, ["PERMISSION-REQUEST"]),
+    ],
+)
+def test_stopped_session(agent, screen, expected, status):
+    assert [kind.value for kind, _ in rules.dialogs(agent, status, screen)] == expected
+
+
 @pytest.mark.parametrize(
     ("agent", "screen"),
     [
+        ("antigravity", RUN + "\n● Ran the command"),
+        ("claude-code", RUN),
+        ("codex", CODEX_LIMIT + "\n• Working (3s)"),
+        ("codex", CODEX_LIMIT + "\n› continue\n◦ Working (3s)"),
+        ("codex", CODEX_LIMIT + "\n› continue\n› Ask Codex"),
+        ("codex", CODEX_MENU + "\n• Working (3s)"),
+        ("claude-code", CODEX_LIMIT),
         ("claude-code", PLUGIN),
         ("claude-code", "  └ dcg unavailable: guard fails closed"),
         ("claude-code", APPROVAL),
@@ -125,6 +170,12 @@ def test_permission_wait_has_only_the_question(agent):
 )
 def test_conversation_or_stale_dialog(agent, screen):
     assert not findings(screen, agent)
+
+
+def test_old_limit_never_hides_a_live_approval():
+    ask = "Would you like to run the following command?"
+    screen = f"{CODEX_LIMIT}\n› continue\n{ask}\n› 1. Yes\n  2. No"
+    assert findings(screen, "codex", "blocked") == {"PERMISSION-REQUEST": ask}
 
 
 def test_recent_output_never_reopens_a_dialog_or_stop():
