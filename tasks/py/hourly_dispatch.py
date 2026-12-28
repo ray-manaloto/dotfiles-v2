@@ -10,8 +10,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib")
+)
 
 import ref_publish
+
+from github_workflow_runs import ACTIVE, parse_runs, started
 
 TARGETS = (
     Path(__file__).resolve().parents[2]
@@ -20,7 +25,6 @@ TARGETS = (
 TIMER = "dev.mise.hourly-dispatch-timer.timer"
 CGROUP = Path("/proc/self/cgroup")
 AGENTS_ID = 358133101  # ray-manaloto-agents[bot], the sender allowed by both receivers
-ACTIVE = {"in_progress", "queued", "waiting", "pending", "requested"}
 
 
 def targets() -> list[dict[str, str]]:
@@ -47,38 +51,6 @@ def targets() -> list[dict[str, str]]:
     return items
 
 
-def runs(api: ref_publish.Runner, path: str) -> list[dict]:
-    data = json.loads(api(path).stdout)
-    rows = data["workflow_runs"]
-    if not isinstance(rows, list) or (not rows and data["total_count"] != 0):
-        raise ValueError
-    # Anybody with Contents write can send the event. A rejected run must not suppress the timer.
-    return [
-        row
-        for row in rows
-        if row["event"] != "repository_dispatch" or row["actor"]["id"] == AGENTS_ID
-    ]
-
-
-def started(row: dict) -> datetime | None:
-    if row["status"] not in ACTIVE | {"completed"}:
-        raise ValueError
-    if (
-        row["status"] in {"queued", "pending", "requested"}
-        or row["conclusion"] == "skipped"
-    ):
-        return None
-    stamp = row["run_started_at"]
-    if stamp is None and (
-        row["status"] == "waiting" or row["conclusion"] == "cancelled"
-    ):
-        return None
-    value = datetime.fromisoformat(stamp)
-    if value.tzinfo is None:
-        raise ValueError
-    return value
-
-
 def process(
     repository: str, workflow: str, ref: str, *, check: bool, now: datetime
 ) -> tuple[bool, str]:
@@ -88,8 +60,14 @@ def process(
     try:
         token = ref_publish.mint_token(f"gh-{repository.split('/')[1]}")
         api = ref_publish.github_api(token)
+
+        def runs(query: str) -> list[dict]:
+            return parse_runs(
+                api(f"{path}&{query}").stdout, dispatch_actor_id=AGENTS_ID
+            )
+
         step = "read workflow starts"
-        rows = runs(api, f"{path}&per_page=100")
+        rows = runs("per_page=100")
         last = max(
             (stamp for row in rows if (stamp := started(row)) is not None), default=None
         )
@@ -104,7 +82,7 @@ def process(
         if last is not None and now - last < timedelta(minutes=45):
             return True, "started within 45 minutes"
         # A rerun can be older than the first page by creation time.
-        if runs(api, f"{path}&status=in_progress&per_page=1"):
+        if runs("status=in_progress&per_page=1"):
             return True, "already running"
         step = "verify the default branch"
         if api(root, "--jq", ".default_branch").stdout.strip() != ref:
@@ -123,7 +101,7 @@ def process(
         step = "confirm the dispatched run"
         for _ in range(12):
             time.sleep(5)
-            for row in runs(api, f"{path}&event=repository_dispatch&per_page=10"):
+            for row in runs("event=repository_dispatch&per_page=10"):
                 if row["id"] in previous or row["event"] != "repository_dispatch":
                     continue
                 if (stamp := started(row)) is not None and stamp >= now.replace(
