@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -775,6 +776,96 @@ esac
         assert " uninstall --all --yes python" in calls
     assert " cache prune --dry-run" in calls
     assert " cache prune\n" in calls
+
+
+def test_incremental_binary_integrity(tmp_path: Path, monkeypatch) -> None:
+    doctor = load_module("doctor_checks")
+    root = _repo_root()
+    installs = tmp_path / "installs"
+    state = tmp_path / "state"
+    task = root / "unix/home/.config/mise/tasks/host/harden-bins"
+    monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doctor.shutil, "which", lambda _cmd: None)
+
+    def install(version: str) -> Path:
+        binary = installs / "tool" / version / "libexec" / "helper"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"\x7fELF")
+        binary.chmod(0o755)
+        os.utime(binary.parents[1], (1, 1))  # restored archive mtime
+        return binary
+
+    def harden(full: bool = False) -> None:
+        subprocess.run(
+            ["bash", str(task)],
+            env={
+                "HOME": str(tmp_path),
+                "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                "MISE_DATA_DIR": str(tmp_path),
+                "XDG_STATE_HOME": str(state),
+                "usage_full": str(full).lower(),
+            },
+            check=True,
+        )
+
+    old = install("1")
+    harden()
+    assert old.stat().st_mode & 0o777 == 0o555
+    old.chmod(0o755)
+    # An old nested permission change is deferred. A warm check must not enter that tree.
+    scan = doctor._mise_lib("mise_binaries")
+    with monkeypatch.context() as patch:
+        visited = []
+        scandir = os.scandir
+        patch.setattr(os, "scandir", lambda path: visited.append(path) or scandir(path))
+        start = time.monotonic()
+        assert scan.writable_binaries(installs) == []
+        assert time.monotonic() - start < 1
+        assert visited == [installs, installs / "tool"]
+    new = install("2")
+    (installs / "tool/latest").symlink_to("2")
+    errors, _ = doctor.check_mise_binary_integrity(root)
+    assert len(errors) == 1 and str(new) in errors[0] and str(old) not in errors[0]
+    harden()
+    assert new.stat().st_mode & 0o777 == 0o555
+    assert old.stat().st_mode & 0o777 == 0o755
+    assert scan.writable_binaries(installs, full=True) == [str(old)]
+    harden(full=True)
+    assert old.stat().st_mode & 0o777 == 0o555
+
+    # A missed timer cannot hide old changes for another day.
+    old.chmod(0o755)
+    (stamp,) = (state / "dotfiles-v2").iterdir()
+    os.utime(stamp, (1, 1))
+    errors, _ = doctor.check_mise_binary_integrity(root)
+    assert len(errors) == 1 and str(old) in errors[0]
+
+
+def test_only_successful_full_hardening_sets_checkpoint(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_binaries
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    binary = tmp_path / "installs/tool/1/bin/tool"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"\x7fELF")
+    binary.chmod(0o755)
+
+    def denied(*args):
+        raise PermissionError("denied")
+
+    scan = mise_binaries.writable_binaries
+    monkeypatch.setattr(os, "fchmod", denied)
+    assert scan(tmp_path / "installs") == [str(binary)]
+    with pytest.raises(PermissionError):
+        scan(tmp_path / "installs", harden=True)
+    assert not list((tmp_path / "state/dotfiles-v2").iterdir())
+    assert scan(tmp_path / "installs") == [str(binary)]
 
 
 def test_harden_bins_and_integrity_skip_macos_app_bundles(

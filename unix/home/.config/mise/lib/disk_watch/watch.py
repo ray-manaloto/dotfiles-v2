@@ -136,19 +136,36 @@ def write_atomic(path: Path, text: str) -> str | None:
     return None
 
 
+def swap_status(description: str) -> str:
+    """Show current values when available. A failed measurement must never swallow the alert."""
+    try:
+        swap = f"{psutil.swap_memory().used / GIB:.1f} GB of swap in use"
+    except (OSError, psutil.Error, NotImplementedError):
+        swap = description
+    try:
+        free, _ = disk_usage(data_path())
+    except OSError:
+        return f"{swap}. Free disk space unknown."
+    return f"{swap}. {free // GIB} GB free on disk."
+
+
 def alert(
     env: dict[str, str], folder: Path, osascript: str = OSASCRIPT
 ) -> tuple[MonitAlert, list[str]]:
     """Post the notification first (it needs no disk), then record the alert. Returns the record and failures."""
     service = env.get("MONIT_SERVICE") or "monit"
     description = env.get("MONIT_DESCRIPTION") or "an alert with no description"
-    unsent = notify(service, description, osascript)
+    event = env.get("MONIT_EVENT") or ""
+    if event == "Swap usage matched limit":
+        unsent = notify("Mac swap usage", swap_status(description), osascript)
+    else:
+        unsent = notify(service, description, osascript)
     ts, ns = now_ns_pair()
     record = MonitAlert(
         timestamp=ts,
         timestamp_unix_ns=ns,
         service=service,
-        event=env.get("MONIT_EVENT") or "",
+        event=event,
         description=description,
         notified=unsent is None,
     )
@@ -174,7 +191,7 @@ def probe_slow(
     load: float | None = None,
     cores: int | None = None,
 ) -> tuple[ProbeSlow, list[str]]:
-    """A monit program check (disk:log) timed out or was killed: the host is overloaded, the disk is not filling.
+    """A monit disk:log timeout or kill gives no reading of the current disk status.
     Records probe-slow.json every time, but posts the (differently titled) notification at most once per QUIET_NS,
     so a sustained overload gives one warning, not one per minute. Returns the record and failures."""
     service = env.get("MONIT_SERVICE") or "monit"
@@ -195,10 +212,15 @@ def probe_slow(
     quiet = last is not None and 0 <= ns - last < QUIET_NS
     unsent: str | None = None
     if not quiet:
+        sample = last_sample(folder)
+        space = (
+            f"{sample.free_bytes // GIB} GB free at the last sample."
+            if sample is not None
+            else "No previous sample, disk status is unknown."
+        )
         unsent = notify(
-            f"probe slow ({service})",
-            f"{description}; load average {load:.0f} on {cores} cores. The disk probe failed and took no sample; "
-            "disk status is unknown from this run (the space-usage alert rule still watches it; see monit-alert.json).",
+            "Mac overloaded",
+            f"Load average {load:.0f} on {cores} cores. Disk check cut off. {space}",
             osascript,
         )
     notified = not quiet and unsent is None
@@ -351,6 +373,13 @@ def last_record(log: Path) -> DiskSample | None:
     return None
 
 
+def last_sample(folder: Path) -> DiskSample | None:
+    """After rotation the first append may have failed, leaving the last good sample in the older log."""
+    return last_record(folder / "samples.jsonl") or last_record(
+        folder / "samples.jsonl.1"
+    )
+
+
 def repair_tail(log: Path) -> None:
     """Cut a partial last line (an append that hit ENOSPC) so the next record starts on a line of its own."""
     with contextlib.suppress(OSError):
@@ -392,8 +421,7 @@ def _sample(
     clock: Callable[[], int],
 ) -> tuple[DiskSample, str | None]:
     log, kept = folder / "samples.jsonl", folder / "written.json"
-    # After a rotation whose first append failed, the newest good sample is in the rotated log.
-    previous = last_record(log) or last_record(folder / "samples.jsonl.1")
+    previous = last_sample(folder)
     since: int | None = None
     # The baseline names the sample it was taken with; any other baseline (missing, from an older sample because
     # its write failed, unreadable) would credit several intervals' writes to this one, so it is not used.

@@ -142,7 +142,8 @@ day's run. On the Mac host its `host:packages` step upgrades the declared Homebr
 (`docs/mise-services.md`). Every fleet host also runs `codex:remote-plugins-check --scheduled`, which checks declared
 remote Codex plugins with `--force-remote` (40-minute per-target limit for the ~360 MB catalog) on the host and then on
 each running `dotfiles-v2`/`proj-*` container strictly one after the other, so account-side disablement or removal still
-surfaces even though routine syncs read local install records (#1302). The Mac/VM pitchfork cron and the pc systemd timer both fire **hourly**; the runner
+surfaces even though routine syncs read local install records (#1302). Its last step, `host:mise-update --apply`, moves
+mise itself to the newest release there and in the same containers (D407, `docs/deps/upgrade-prs.md`). The Mac/VM pitchfork cron and the pc systemd timer both fire **hourly**; the runner
 (`lib/maintenance_daily.py`) takes a lock and runs only when due: the last successful applying run is
 at least 20h old and older than the latest `DOTFILES_MAINTENANCE_HOUR` slot (`tasks/maintenance/daily`,
 staggered by default as `2` on pc, `4` on Mac, `5` on the VM so fleet hosts do not run remote catalog <!-- env-policy: ok staggered maintenance hours serialize fleet catalog downloads over one line -->

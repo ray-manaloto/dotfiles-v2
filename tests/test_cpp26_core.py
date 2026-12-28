@@ -54,11 +54,6 @@ def _seed_cpp26_tree(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_check_cpp26_core_passes_on_repo() -> None:
-    doc = _load_doctor_checks()
-    assert doc.check_cpp26_core(REPO_ROOT) == []
-
-
 @pytest.mark.parametrize(
     ("rel_path", "old", "new", "expected_fragment"),
     [

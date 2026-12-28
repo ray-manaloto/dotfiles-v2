@@ -23,6 +23,7 @@ SAFE_FILES = frozenset(
         "/etc/disk-health.conf",
         "/usr/local/sbin/smartd-notify",
         "/usr/local/sbin/hw-watch",
+        "/usr/local/sbin/pc-silent",
         "/etc/systemd/system/scrutiny.service",
         "/etc/systemd/system/hw-watch.service",
         "/etc/systemd/system/hw-watch.timer",

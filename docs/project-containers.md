@@ -230,14 +230,29 @@ brings the guest to the floor, not to the tag), `container:sync`
 runs `sudo -n env HOME=/root MISE_YES=1 mise self-update <floor> --yes --no-plugins` inside the guest (the guest has passwordless sudo and a root-owned
 `/usr/local/bin/mise`), re-reads `mise --version`, and continues only when it equals the floor. A running task keeps its old
 binary (the swap is a rename). A guest at or above the floor is never touched. If the update fails the sync exits 5 with
-mise's output and the usual `container:up` rebuild hint. `mise self-update` verifies the release signature before it replaces the binary. For a `--project` guest the update runs in the preflight, before the
-workspace moves; the default pc and Mac guests run it after `checkout_workspace`, so a failed update there leaves the checkout already moved. The sync rollback does not restore the mise binary: a later failure leaves the newer mise in place, which is
+mise's output and the usual `container:up` rebuild hint. `mise self-update` verifies the release signature before it replaces the binary.
+Both the default and `--project` guests check the floor before moving `/workspace` (#1051).
+A later failure leaves the newer mise in place, which is
 the intended forward-only state. This covers the dotfiles guests and `--project` guests; the pc
 host, the VM and the Mac reach the floor with `host:mise-install` (`mise.run` for a first install, `sudo -H mise self-update`
 otherwise; `pc:up` and `vm:up` pipe it to their machine). Lock-step still runs `container:up` for
 `ctr-pc` and `ctr-mac` when the Dockerfile `FROM` line changes (a changed image); when live sessions defer that recreate, the
 in-place sync is what brings the guest's mise forward. The `guest-mise-not-below-pin` doctor row reports any
 running guest below the pin.
+
+The same preflight reads the selected commit's package declarations and locks from a temporary
+archive. It compares the installed packages, apt snapshot and runtime source with those pins.
+On drift it restores the image's pinned source and refreshes apt against that snapshot.
+Only missing or mismatched packages trigger `mise bootstrap packages apply --yes` and a second status
+check. A failure stops sync before checkout. Apt may already have installed some packages, so correct
+the reported error and repeat sync to finish the repair.
+
+After bootstrap, `host:harden-bins` and `mise-binary-integrity` check versions whose directory change
+time is at least as recent as the start of the last complete hardening pass. Only a successful complete
+pass records that time. A missing or day-old record forces a full scan. `maintenance:daily` runs a full pass
+on the host and in each running development guest. To check an older installation immediately, use
+`mise run host:harden-bins --full --dry-run`, then omit `--dry-run` to repair it. The separate
+`mise-cache-writable` check still checks every owner because cache entries can change inside existing directories.
 
 ## Recording with rr on pc
 
@@ -429,8 +444,11 @@ both, and `theme` is not needed (first runs captured in a scratch copy of a gues
 
 The image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`, so guest Claude reads `~/.claude/.claude.json` and ignores
 `~/.claude.json`. The container config renders the onboarding flag and the MCP servers into that file.
-Every sync path (`container:up`, `container:sync`, `pc:sync`, `vm:up`, `vm:sync` and `pr:land` on the Mac host) runs `host:trust` and then `codex:hook-trust --repair --managed-plugins-only` (D37, D103), which verifies and trusts the same
-managed Codex plugin hooks and the repo-declared user hooks in `hooks.json`, while leaving other modified or untrusted hooks for explicit review.
+Every sync path (`container:up`, `container:sync`, `pc:sync`, `vm:up`, `vm:sync` and `pr:land` on the Mac host) runs
+`host:trust` and then `codex:hook-trust --repair --managed-plugins-only` (D37, D103). The repair trusts managed
+Codex plugin hooks and repo-declared user hooks in `hooks.json`. Other modified or untrusted hooks require
+explicit review. On pc and in the guests, `mise deps` prepares the checkout's Python environment before
+the offline repair, including on first boot.
 
 The `guest-harness-trust` deep doctor check (`mise -C mise/doctor doctor project`, macOS host) fails for any
 registered `proj-*` guest that lacks the onboarding flag or `/project` trust in `$CLAUDE_CONFIG_DIR/.claude.json`,
@@ -606,6 +624,54 @@ New tools are declared in dotfiles-v2, not in the project (D205).
 The GCC and Clang C/C++ drivers (`cc`, `c++`, `gcc`, `g++`, `cpp`, `clang`, `clang++`, `clang-cl`, with any
 target prefix or version suffix) never qualify, so a project cannot pin an extra GCC or LLVM driver past B2.
 
+## Tart VM capacity and side-by-side upgrades
+
+On a fresh clone, `vm:up` pins the Cirrus macOS/Xcode 27.3 image by digest, disables
+auto-prune (`TART_NO_AUTO_PRUNE=1`), clones into `<name>-provisioning`, writes the
+`.dotfiles-base-pending` marker, sets the disk to 192 GB (`tart set --disk-size 192`),
+and renames it to `<name>` before first boot. Existing VMs skip sizing and cleanup.
+
+On that first boot, `tasks/py/vm_provision.py` waits up to 120 seconds for the guest's
+`tart-guest-daemon` to expand the Data APFS container to at least 186 GB while keeping
+the trailing `Apple_APFS_Recovery` partition intact (never delete Recovery). It then
+removes the base image's undeclared `~/flutter`, `~/android-sdk` and `~/.rbenv` trees
+and the two exact Android and Flutter PATH entries in `~/.zprofile`/`~/.profile`, and
+`vm:up` clears `.dotfiles-base-pending`. An interrupted clone stays under
+`<name>-provisioning` or retains `.dotfiles-base-pending` so a retry never replays
+deletion on an existing VM.
+
+`vm:up` and `vm:sync` read the pc Hub's client settings over SSH from the Mac and install them in the
+selected guest before bootstrap generates its AgentsView skill. If pc is unavailable, `vm:up` stops.
+`vm:sync` warns and continues, so a pc outage does not hold up the other targets. To refresh just the
+client files, run `mise run hub:sync-clients --target vm --vm-name <name>` on the Mac.
+
+Bootstrap starts the Pitchfork supervisor. Its hourly maintenance and 04:41 disk reclaim jobs may
+first fire after setup finishes. `vm:up` runs `maintenance:daily --scheduled` with its usual due check.
+It also runs `host:reclaim --scheduled --enforce-cap` when the local log has no record of an
+applying run. Previews do not count. `maintenance:daily --check` verifies both results.
+`vm:sync` leaves the schedule alone.
+
+To stage a replacement VM without touching `dotfiles-v2-macos`, pass a second name:
+
+```sh
+mise run vm:up --name dotfiles-v2-macos-27 --ref main
+mise run vm:shell --name dotfiles-v2-macos-27 'sw_vers && xcodebuild -version && mise doctor project'
+```
+
+`vm:up`, `vm:sync`, `vm:shell` and `vm:stop` accept `--name`. Non-default names default
+to their own Tailscale hostname (`--hostname` overrides it), get their own read-only
+`agent-secrets/<name>` lease folder refreshed by the host's `dev.mise.agents-secrets`
+LaunchAgent, keep guest LaunchAgents and `[dotfiles]` sync isolated inside that VM, and
+stay untouched by `sync:all` and `host:reclaim` (`fleet-drift` warns that the extra VM
+is undeclared until cutover). In the old guest, run
+`/opt/homebrew/bin/tailscale --socket="$HOME/.local/state/tailscale/tailscaled.sock" logout`
+and confirm `status --json` on the same socket reports `NeedsLogin`. Then stop both VMs, delete the old VM (or
+rename it aside if keeping a temporary rollback copy), rename the new VM to
+`dotfiles-v2-macos`, run `mise run vm:up --ref main` to attach the canonical share and
+Tailscale hostname `dotfiles-v2-vm`, and unregister the temporary secret folder.
+`vm:up` waits up to 30 seconds for the hostname and first MagicDNS label to agree with the
+requested name. If the label has a numeric suffix, sign out the node still holding the name.
+
 ## Starting a new project
 
 Owner-only steps, once per repository:
@@ -658,7 +724,7 @@ one owner and one check.
 | Class | Diverges when | Reviewed mechanism (owner) |
 |---|---|---|
 | Permissions | a Claude, Codex or agy permission or sandbox setting differs by environment | none |
-| Plugins | the loaded plugin set or `CLAUDE_CODE_PLUGIN_DIRS` differs | codex repowise MCP off where the plugin env lacks `MISE_DATA_DIR` (`assets/codex/config-container.toml`) |
+| Plugins | the loaded plugin set or `CLAUDE_CODE_PLUGIN_DIRS` differs | none |
 | Hooks | a hook (for example dcg `PreSkillShellCommand`) runs in one environment only | none |
 | MCP | the MCP server set differs | none |
 | Ship route | an environment lacks `pr:ship` or the READY stop, or has its own merge rule | none |

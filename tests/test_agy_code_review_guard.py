@@ -8,10 +8,13 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
+from functools import cache
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -858,18 +861,31 @@ def _git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+@pytest.fixture(scope="module")
+def repo_seed(tmp_path_factory: pytest.TempPathFactory) -> Callable[[], Path]:
+    # Build once per worker, after the function-scoped home isolation takes effect.
+    @cache
+    def build() -> Path:
+        seed = tmp_path_factory.mktemp("guard-history")
+        _git(seed, "init", "-q", ".")
+        _git(seed, "commit", "-q", "--allow-empty", "-m", "base")
+        (seed / "f.txt").write_text("x", encoding="utf-8")
+        _git(seed, "add", "f.txt")
+        _git(seed, "commit", "-q", "-m", "fix")
+        (seed / "g.txt").write_text("y", encoding="utf-8")
+        _git(seed, "add", "g.txt")
+        _git(seed, "commit", "-q", "-m", "other")
+        return seed
+
+    return build
+
+
 @pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo_seed: Callable[[], Path]
+) -> Path:
     monkeypatch.setenv("PLAN_ID", "p")
-    _git(tmp_path, "init", "-q", ".")
-    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "base")
-    (tmp_path / "f.txt").write_text("x", encoding="utf-8")
-    _git(tmp_path, "add", "f.txt")
-    _git(tmp_path, "commit", "-q", "-m", "fix")
-    (tmp_path / "g.txt").write_text("y", encoding="utf-8")
-    _git(tmp_path, "add", "g.txt")
-    _git(tmp_path, "commit", "-q", "-m", "other")
-    return tmp_path
+    return shutil.copytree(repo_seed(), tmp_path, dirs_exist_ok=True, symlinks=True)
 
 
 def _head(repo: Path) -> str:
