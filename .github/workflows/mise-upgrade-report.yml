@@ -28,9 +28,9 @@ jobs:
     name: Report failed checks
     # CI on main also matches the branch filter (needed for mise-upgrade's runs); only its upgrade-branch runs count.
     if: >-
-      github.repository == 'ray-manaloto/dotfiles-v2' &&
-      (github.event.workflow_run.event != 'repository_dispatch' || github.event.workflow_run.actor.id == 358133101) &&
-      (github.event.workflow_run.name == 'mise-upgrade' || startsWith(github.event.workflow_run.head_branch, 'mise/upgrade-'))
+      ${{ github.repository == 'ray-manaloto/dotfiles-v2' &&
+          (github.event.workflow_run.event != 'repository_dispatch' || github.event.workflow_run.actor.id == 358133101) &&
+          (github.event.workflow_run.name == 'mise-upgrade' || startsWith(github.event.workflow_run.head_branch, 'mise/upgrade-')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:

@@ -4,6 +4,7 @@ import json
 import subprocess
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from tasks_py_loader import load_module
@@ -78,12 +79,38 @@ def api(tmp_path, monkeypatch):
             rows = state.after
         else:
             rows = state.rows
-        return subprocess.CompletedProcess(
-            cmd, 0, json.dumps({"total_count": len(rows), "workflow_runs": rows})
-        )
+        params = parse_qs(urlsplit(path).query)
+        size = int(params["per_page"][0])
+        start = (int(params.get("page", ["1"])[0]) - 1) * size
+        response = {
+            "total_count": len(rows),
+            "workflow_runs": rows[start : start + size],
+        }
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(response))
 
     monkeypatch.setattr(hourly.ref_publish.subprocess, "run", fake)
     return state
+
+
+def test_rejected_events_cannot_hide_a_start_on_the_next_page(api):
+    rejected = [
+        run(0, id=i, event="repository_dispatch", actor={"id": 42})
+        for i in range(100, 200)
+    ]
+    api.rows = [*rejected, run(15)]
+    assert hourly.process(**TARGET, check=True, now=NOW)[0]
+    assert hourly.process(**TARGET, check=False, now=NOW)[0]
+    assert not api.posts
+    api.rows = [run(80)]
+    api.after = [*rejected, dispatched(id=2)]
+    assert hourly.process(**TARGET, check=False, now=NOW)[0]
+    assert len(api.posts) == 1
+
+
+def test_no_post_when_rejected_events_reach_the_github_search_limit(api):
+    api.rows = [run(0, event="repository_dispatch", actor={"id": 42})] * 1000
+    assert not hourly.process(**TARGET, check=False, now=NOW)[0]
+    assert not api.posts
 
 
 @pytest.mark.parametrize(

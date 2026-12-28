@@ -168,6 +168,7 @@ BOX = "- [{}] <!-- mise rebase --> Tick to have mise redo this pull request\n"
         ("workflow_dispatch", "2", "true"),
     ],
 )
+# altitude-ok: execute the real cadence script with a fake clock and synthetic GitHub events.
 def test_hourly_cadence_at_03_utc(tmp_path, event, every, expected):
     workflow = (
         Path(__file__).resolve().parents[1] / ".github/workflows/mise-upgrade.yml"
@@ -203,6 +204,7 @@ def test_hourly_cadence_at_03_utc(tmp_path, event, every, expected):
         "description-unreadable-comments",
     ],
 )
+# altitude-ok: run the workflow's rebase and group selection logic against fake pull requests.
 def test_a_ticked_rebase_box_is_read_in_both_places(
     tmp_path, event, body, author, comment, redone, code
 ):

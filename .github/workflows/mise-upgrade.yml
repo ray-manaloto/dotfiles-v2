@@ -50,8 +50,8 @@ jobs:
   gate:
     name: Cadence
     if: >-
-      github.repository == 'ray-manaloto/dotfiles-v2' && github.ref == 'refs/heads/main' &&
-      (github.event_name != 'repository_dispatch' || github.event.sender.id == 358133101)
+      ${{ github.repository == 'ray-manaloto/dotfiles-v2' && github.ref == 'refs/heads/main' &&
+          (github.event_name != 'repository_dispatch' || github.event.sender.id == 358133101) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}

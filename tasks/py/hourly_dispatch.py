@@ -15,7 +15,7 @@ import ref_publish
 
 sys.path.insert(0, str(ref_publish.REPO_ROOT / "unix/home/.config/mise/lib"))
 
-from github_workflow_runs import ACTIVE, parse_runs, started
+from github_workflow_runs import ACTIVE, PAGE_SIZE, recent_runs, started
 
 TARGETS = ref_publish.REPO_ROOT / "unix/home/.config/mise/assets/hourly-dispatch.json"
 TIMER = "dev.mise.hourly-dispatch-timer.timer"
@@ -57,13 +57,16 @@ def process(
         token = ref_publish.mint_token(f"gh-{repository.split('/')[1]}")
         api = ref_publish.github_api(token)
 
-        def runs(query: str) -> list[dict]:
-            return parse_runs(
-                api(f"{path}&{query}").stdout, dispatch_actor_id=AGENTS_ID
+        def runs(query: str = "") -> list[dict]:
+            return recent_runs(
+                lambda page: (
+                    api(f"{path}{query}&per_page={PAGE_SIZE}&page={page}").stdout
+                ),
+                dispatch_actor_id=AGENTS_ID,
             )
 
         step = "read workflow starts"
-        rows = runs("per_page=100")
+        rows = runs()
         last = max(
             (stamp for row in rows if (stamp := started(row)) is not None), default=None
         )
@@ -78,7 +81,7 @@ def process(
         if last is not None and now - last < timedelta(minutes=45):
             return True, "started within 45 minutes"
         # A rerun can be older than the first page by creation time.
-        if runs("status=in_progress&per_page=1"):
+        if runs("&status=in_progress"):
             return True, "already running"
         step = "verify the default branch"
         if api(root, "--jq", ".default_branch").stdout.strip() != ref:
@@ -97,7 +100,7 @@ def process(
         step = "confirm the dispatched run"
         for _ in range(12):
             time.sleep(5)
-            for row in runs("event=repository_dispatch&per_page=10"):
+            for row in runs("&event=repository_dispatch"):
                 if row["id"] in previous or row["event"] != "repository_dispatch":
                     continue
                 if (stamp := started(row)) is not None and stamp >= now.replace(
