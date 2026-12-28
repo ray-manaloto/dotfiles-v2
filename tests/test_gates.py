@@ -4316,7 +4316,7 @@ case "$*" in
     printf '%s\\n' '[{{"number":7}}]' ;;
   "pr view"*)
     head_oid="$(git rev-parse HEAD)"
-    printf '{{"state":"OPEN","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/7","isDraft":false,"isCrossRepository":false,"headRefName":"wt/demo","baseRefName":"main","headRefOid":"%s","mergeCommit":null,"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"autoMergeRequest":null,"comments":[]}}\\n' "$head_oid" ;;
+    printf '{{"state":"OPEN","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/7","isDraft":false,"isCrossRepository":false,"headRefName":"wt/demo","baseRefName":"main","headRefOid":"%s","mergeCommit":null,"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"body":"- [x] post-task-learn rev-demo | no new proposals","autoMergeRequest":null,"comments":[]}}\\n' "$head_oid" ;;
   "pr comment"*) ;;
   *actions/workflows*)
     python3 -I -c 'import json, os; rows = [l.split("\\t") for l in os.environ.get("FAKE_GH_WORKFLOWS", "").splitlines() if l.strip()]; print(json.dumps([dict(workflows=[dict(name=r[0], state=r[1], path=r[2]) for r in rows])]))' ;;
@@ -4351,6 +4351,11 @@ esac
         encoding="utf-8",
     )
     fake.chmod(0o755)
+    state = tmp_path / "state" / "agy-learn"
+    state.mkdir(parents=True)
+    (state / "reviews.jsonl").write_text(
+        '{"plan_id":"demo","review_id":"rev-demo","outcome":"no_new_proposals","timestamp_unix_ns":1}\n'
+    )
     env = {
         # Drop the caller's usage_* flags: under `mise run pr:ship` the outer run's --body-file and
         # --title leak into this sandboxed pr:ship and change its verdicts.
@@ -4358,6 +4363,8 @@ esac
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "usage_skip_local_gates": "1",
         "usage_max_waits": "2",
+        "PLAN_ID": "demo",
+        "XDG_STATE_HOME": str(state.parent),
         "SHIPKIT_NO_SLEEP": "1",
         # The sandbox push must not run this host's global config-based git hooks (hk, gh-doctor).
         "HK": "0",

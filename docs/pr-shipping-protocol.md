@@ -15,6 +15,9 @@ See [shipping roles](shipping/review-and-receipts.md#roles).
 
 ## Steps
 
+After the first commit, record `post-task-learn` before final review and tests (D438). Include small fixes in the
+same PR and put its [learning checklist](shipping/review-and-receipts.md#steps) in the PR body.
+
 See [worktree, gate, review, and receipt steps](shipping/review-and-receipts.md#steps) and [shipping, waiting, merging, and landing](shipping/pr-finish.md#pr-finish).
 
 ## Pre-push review

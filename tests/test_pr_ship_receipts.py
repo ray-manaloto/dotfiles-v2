@@ -34,6 +34,8 @@ EMPTY_TABLE = "## Errors Encountered\n| Error | Resolution |\n|-------|---------
 GIT_HOOK_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 UNCACHED_TEST_ENV = (
     "CI",
+    "CODEX_THREAD_ID",
+    "CODEX_SESSION_ID",
     "DOTFILES_PR_BASE",
     "DOTFILES_PREPUSH_REVIEW",  # pr:ship exports it, and its own gates run this suite
     "SHIPKIT_BASE",
@@ -193,6 +195,71 @@ def repo(tmp_path: Path, repo_seed: Repo) -> Repo:
     return Repo(tmp_path, repo_seed)
 
 
+LEARN_LINE = "- [x] post-task-learn rev-demo | no new proposals"
+
+
+def seed_learn(env, **changes):
+    state = Path(env["XDG_STATE_HOME"]) / "agy-learn"
+    state.mkdir(parents=True, exist_ok=True)
+    row = {
+        "review_id": "rev-demo",
+        "plan_id": PLAN,
+        "worktree_slug": "demo",
+        "timestamp_unix_ns": 1_800_000_000_000_000_000,
+        "outcome": "no_new_proposals",
+        "survivor_count": 0,
+        "proposal_ids": [],
+    }
+    with (state / "reviews.jsonl").open("a") as reviews:
+        reviews.write(json.dumps(row | changes) + "\n")
+
+
+def test_learn_line_covers_only_the_latest_finished_reviews_proposals(
+    tmp_path, monkeypatch
+):
+    check = load_module("pr_ship_receipts").require_learn_checklist
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("PLAN_ID", "different-plan")
+    (tmp_path / "mise.local.toml").write_text(f'[env]\nPLAN_ID = "{PLAN}"\n')
+    view = {"commits": [{"committedDate": "2026-01-01T00:00:00Z"}]}
+    seed_learn(os.environ, plan_id="different-plan")
+    seed_learn(os.environ, timestamp_unix_ns=1)
+    seed_learn(os.environ, outcome="owing_learn")
+    with pytest.raises(ValueError, match="finished review"):
+        check(tmp_path, dict(view, body=LEARN_LINE))
+    seed_learn(
+        os.environ, review_id="rev-before", timestamp_unix_ns=1_770_000_000_000_000_000
+    )
+    seed_learn(
+        os.environ,
+        outcome="proposed",
+        survivor_count=3,
+        proposal_ids=["prop-a", "prop-b", "prop-c"],
+    )
+    line = "- [x] post-task-learn rev-demo | prop-a applied here | prop-b queued | prop-c declined - already fixed"
+    check(tmp_path, dict(view, body=f"## Changes\r\n\r\n{line}\r\n"))
+    for bad in (
+        LEARN_LINE.replace("rev-demo", "rev-before"),
+        LEARN_LINE,
+        line.replace("prop-a applied here | ", ""),
+        line.replace("prop-b", "prop-a"),
+        line.replace("prop-b", "prop-other"),
+        line.replace(" - already fixed", ""),
+        line.replace("[x]", "[ ]"),
+        f"<!--\n{line}\n-->",
+        f"~~~markdown\n{line}\n~~~",
+        f"{line}\n{line}",
+    ):
+        with pytest.raises(ValueError):
+            check(tmp_path, dict(view, body=bad))
+    seed_learn(os.environ, outcome="applied", survivor_count=1)
+    with pytest.raises(ValueError, match="surviving proposal ID"):
+        check(tmp_path, dict(view, body=line))
+    (tmp_path / "agy-learn/reviews.jsonl").write_text("{")
+    with pytest.raises(ValueError, match="cannot read"):
+        check(tmp_path, dict(view, body=line))
+
+
 @pytest.mark.parametrize(
     ("source", "elapsed", "ready"),
     [
@@ -207,6 +274,8 @@ def repo(tmp_path: Path, repo_seed: Repo) -> Repo:
         ("agy-unreviewed", None, False),
         ("claude", None, True),
         ("shell", None, True),
+        ("missing-line", None, False),
+        ("existing-missing-line", None, False),
         ("stage1", None, False),
         ("stage1", 1800, False),
         ("stage1", 1801, True),
@@ -217,7 +286,11 @@ def repo(tmp_path: Path, repo_seed: Repo) -> Repo:
 def test_ship_creates_draft_and_promotes_only_reviewed_head(
     repo, tmp_path, source, elapsed, ready
 ):
-    repo.env["CODEX_THREAD_ID"] = "" if source in {"claude", "shell"} else "test-codex"
+    repo.env["CODEX_THREAD_ID"] = (
+        ""
+        if source in {"claude", "shell"} or "missing-line" in source
+        else "test-codex"
+    )
     repo.env["CODEX_SESSION_ID"] = ""
     head = repo.commit("README.md", "reviewed content")
     repo.plan(EMPTY_TABLE)
@@ -276,13 +349,19 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
         (tmp_path / reviewer).chmod(0o755)
     calls = tmp_path / "gh.log"
     gh = tmp_path / "gh"
+    if not source.startswith("no-ai"):
+        seed_learn(repo.env)
     view = {
         "state": "OPEN",
+        "commits": [{"committedDate": "2026-01-01T00:00:00Z"}],
+        "body": ""
+        if "missing-line" in source or source.startswith("no-ai")
+        else LEARN_LINE,
         "headRefName": "wt/demo",
         "headRefOid": head,
         "baseRefName": "main",
         "autoMergeRequest": None,
-        "isDraft": True,
+        "isDraft": source != "existing-missing-line",
         "isCrossRepository": False,
         "url": "https://github.com/org/repo/pull/9",
         "comments": [],
@@ -321,6 +400,8 @@ echo READY
         capture_output=True,
     )
     commands = calls.read_text().splitlines()
+    if "missing-line" in source:
+        assert "post-task-learn" in result.stderr and "READY" not in result.stdout
     assert started.exists() is not source.startswith("no-ai")
     if ready:
         origin = repo.git("remote", "get-url", "origin")
@@ -629,6 +710,17 @@ def gate_tools(repo: Repo, tmp_path: Path):
     )
     uv.chmod(0o755)
     return run, call, env, count, junit, plan, env_plan, tools
+
+
+@pytest.mark.parametrize("mode", ["run", "remote"])
+def test_missing_worktree_plan_stops_before_local_or_remote_gates(
+    repo, gate_tools, mode
+):
+    run, _, _, count, *_ = gate_tools
+    repo.commit(".mode", "autonomous\n")
+    refused = run(mode)
+    assert refused.returncode == 1 and "plan" in refused.stderr.lower(), refused.stderr
+    assert not count.exists()
 
 
 @pytest.mark.parametrize("mode", ["check", "push", "run"])
@@ -1289,6 +1381,7 @@ def test_behind_mergeable_enqueues_the_ready_head(repo, tmp_path, gate_tools):
         dict(
             view,
             mergeStateStatus="BEHIND",
+            body=LEARN_LINE,
             isDraft=True,
             autoMergeRequest=None,
             url="https://github.com/o/r/pull/9",
@@ -1322,6 +1415,14 @@ def test_behind_mergeable_enqueues_the_ready_head(repo, tmp_path, gate_tools):
         CODEX_THREAD_ID="",
         CODEX_SESSION_ID="",
     )
+    env["XDG_STATE_HOME"] = str(f.state)
+    # Between the two commits in make_fx. Shipping and landing must agree on this review.
+    seed_learn(
+        env,
+        plan_id="PID",
+        worktree_slug="fixture",
+        timestamp_unix_ns=1_767_268_800_000_000_000,
+    )
     shipped = subprocess.run(
         [str(ROOT / "tasks/pr/ship")], cwd=f.wt, env=env, text=True, capture_output=True
     )
@@ -1331,6 +1432,7 @@ def test_behind_mergeable_enqueues_the_ready_head(repo, tmp_path, gate_tools):
     assert "gh pr ready 9" in f.log()
     result = finish(f, *NO_NEW, env=env_for(f, HOME=repo.env["HOME"]))
     assert result.returncode == 0, result.stderr
+    assert "learn:record-review" not in f.log() and "pr:land" in f.log()
     assert f"gh pr merge 9 -R o/r --merge --match-head-commit {f.sha}\n" in f.log()
     assert (
         "merged by the queue" in result.stdout

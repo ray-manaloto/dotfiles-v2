@@ -283,6 +283,10 @@ report_failed_hooks() {
 }
 ship_marker="$(mktemp)"
 trap 'rm -f "${ship_marker}"' EXIT
+unset DOTFILES_DRAFT_LEARN
+if [[ -z ${no_ai} ]]; then
+	export DOTFILES_DRAFT_LEARN="${ship_marker}"
+fi
 # Run shipkit as a child so the report can follow a refusal. The git and gh adapters accept a call only from shipkit's own pid, so the
 # child shell sets its own pid for both (`exec` keeps it), and for the git adapter only when this ship installed it, never from an outer ship's.
 ship_rc=0
@@ -313,8 +317,9 @@ if ((ship_rc == 0)) || [[ $(git rev-parse -q --verify "refs/remotes/origin/$(git
 	[[ -z ${no_ai} ]] || echo "Not reviewed. Once the required checks pass, merge with: ~/.local/bin/dotfiles-sanctioned pr:finish --pr <N> --sha ${DOTFILES_DRAFT_HEAD}" >&2
 fi
 if ((ship_rc != 0)); then
+	[[ ! -s ${ship_marker} ]] || cat "${ship_marker}" >&2
 	report_failed_hooks
 elif [[ -z ${no_ai} ]]; then
-	printf '%s\n' 'At READY, run post-task-learn and record the review for the pinned PLAN_ID now. Report to the lead and stop. The lead merges and verifies the review after merge.' >&2
+	printf '%s\n' 'Report the READY sha, existing post-task-learn review ID and proposal dispositions to the lead and stop. The lead merges.' >&2
 fi
 exit "${ship_rc}"

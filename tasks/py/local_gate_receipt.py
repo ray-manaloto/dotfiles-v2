@@ -755,6 +755,15 @@ def main(mode: str, pytest_args: list[str] | None = None) -> int:
         return run_suite(
             receipt.with_name("dotfiles-local-pytest-v2"), pytest_args or [], repo_root
         )
+    if (
+        mode in {"run", "remote"}
+        and (repo_root / ".mode").exists()
+        and git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo_root).startswith("wt/")
+    ):
+        proof = runpy.run_path(str(Path(__file__).with_name("pr_ship_receipts.py")))
+        if problem := proof["worktree_plan_error"](repo_root):
+            sys.stderr.write(f"pr:ship-gates: REFUSED before gates: {problem}\n")
+            return 1
     if mode == "run":
         return run_gates(receipt, repo_root)
     if mode == "remote":
