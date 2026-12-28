@@ -636,15 +636,16 @@ cancel_project_sync() {
 
 finish_project_sync() {
 	local rc=$? can_resume=true state probe_out helper_was_dead=false git_locks=""
-	# The client timed out. Do not turn that into a successful teardown on a second try.
+	local paused_read=false
+	if [[ ${paused} == true && ${checkout_started} == false ]]; then paused_read=true; fi
 	if ((rc == 124)) && [[ -n ${project_workspace_helper} || -n ${project_workspace_helper_name} ]]; then
 		echo "container:sync: workspace helper request timed out" >&2
-		cancel_project_sync "${rc}"
+		[[ ${paused_read} == true ]] || cancel_project_sync "${rc}"
 	fi
 	project_lock_quiesce # recovery below must not be interrupted by the lock monitor
-	# Before checkout starts (and once fetch has finished), the helper has no background writer:
-	# clean up fetch_ref inside it so a pre-checkout failure needs no second container.
-	if [[ -n ${fetch_ref} && -n ${project_workspace_helper} && ${fetch_done} == true && ${checkout_started} != true && ${rc} != 137 ]]; then
+	# A paused origin, safety or snapshot read may still be running. Drain and remove
+	# its helper below before cleaning fetch_ref in a one-shot container or resuming.
+	if [[ ${paused_read} == false && -n ${fetch_ref} && -n ${project_workspace_helper} && ${fetch_done} == true && ${checkout_started} != true && ${rc} != 137 ]]; then
 		if project_workspace_git update-ref -d "${fetch_ref}"; then
 			fetch_ref=""
 		elif [[ $? == 124 || $? == 137 ]]; then

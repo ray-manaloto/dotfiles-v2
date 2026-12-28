@@ -562,6 +562,10 @@ exec)
 		echo "Error response from daemon: container ${target} is not running" >&2
 		exit 1
 	fi
+	if [[ -n ${FAKE_PAUSED_READ:-} && "$*" == *"${FAKE_PAUSED_READ}"* && $(<"${FAKE_STATE}/guest_paused") == true ]]; then
+		printf '%d\n' "${FAKE_EXEC_DRAIN_POLLS:-0}" >"${FAKE_STATE}/containers/${target}.exec_polls"
+		trip_ssh_drop
+	fi
 	CURRENT_HELPER_ID="${target}" run_workspace_cmd "$@"
 	exit $?
 	;;
@@ -1291,6 +1295,51 @@ def test_cancelled_sync_retains_lock_before_drain(tmp_path: Path) -> None:
     )
 
 
+PAUSED_READS = (
+    "config --local --get-all remote.origin.url",
+    "ls-files -v",
+    "symbolic-full-name HEAD",
+)
+
+
+def _assert_paused_read_recovered(rig: ProjectSyncRig) -> None:
+    assert rig.workspace_head() == rig.commit_a
+    assert not rig.guest_paused() and not rig.lock_retained()
+    assert "CLOSED" in rig.lock_log.read_text()
+    assert not rig.surviving_containers() and not rig.sync_refs()
+    calls = rig.docker_calls()
+    removed = next(i for i, c in enumerate(calls) if c.startswith("rm "))
+    assert removed < calls.index(f"unpause {GUEST_ID}")
+    assert not (rig.state / "force_rm_used").exists()
+
+
+@pytest.mark.parametrize("command", PAUSED_READS)
+@pytest.mark.parametrize("fault", ["recovered", "busy", "offline", "remove-failed"])
+def test_connection_lost_during_paused_read(
+    tmp_path: Path, command: str, fault: str
+) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    res = rig.run_sync(
+        FAKE_PAUSED_READ=command,
+        FAKE_SSH_STAYS_DOWN="1" if fault == "offline" else "0",
+        FAKE_EXEC_DRAIN_POLLS="2" if fault == "busy" else "0",
+        FAKE_RM_FAILS="1" if fault == "remove-failed" else "0",
+        DOTFILES_WORKSPACE_HELPER_DRAIN_TRIES="1",
+    )
+    assert res.returncode != 0 and "Connection reset by peer" in res.stderr
+    if fault == "recovered":
+        _assert_paused_read_recovered(rig)
+    else:
+        assert rig.guest_paused() and rig.lock_retained()
+        assert rig.surviving_containers() and rig.workspace_head() == rig.commit_a
+        calls = rig.docker_calls()
+        assert not any(c.startswith("unpause ") or "update-ref -d" in c for c in calls)
+        if fault == "remove-failed":
+            assert "could not remove workspace helper" in res.stderr
+        else:
+            assert not any(c.startswith(("stop ", "rm ")) for c in calls)
+
+
 @pytest.mark.parametrize(
     ("command", "phase"),
     [
@@ -1301,8 +1350,7 @@ def test_cancelled_sync_retains_lock_before_drain(tmp_path: Path) -> None:
         (":docker/ubuntu/host-equivalent.jq", "preflight"),
         ("maintenance.auto=false show", "failed-preflight"),
         ("docker run --rm", "failed-fetch"),
-        ("ls-files -v", "paused"),
-        ("symbolic-full-name HEAD", "paused"),
+        *((command, "paused-read") for command in PAUSED_READS),
         ("maintenance.auto=false checkout", "paused"),
         ("maintenance.auto=false update-ref -d", "paused"),
         ("maintenance.auto=false update-ref -d", "rollback"),
@@ -1311,7 +1359,7 @@ def test_cancelled_sync_retains_lock_before_drain(tmp_path: Path) -> None:
         ("docker rm", "paused"),
     ],
 )
-def test_helper_timeout_cannot_be_undone_by_exit_cleanup(
+def test_helper_timeout_recovers_only_paused_reads(
     tmp_path: Path, command: str, phase: str
 ) -> None:
     rig = ProjectSyncRig(tmp_path)
@@ -1321,7 +1369,8 @@ def test_helper_timeout_cannot_be_undone_by_exit_cleanup(
     _exe(
         rig.bin_dir / "timeout",
         r"""#!/usr/bin/env bash
-if [[ "$*" == *"$FAKE_TIMEOUT_AT"* && ! -e $FAKE_STATE/timeout ]]; then
+if [[ "$*" == *"$FAKE_TIMEOUT_AT"* && ! -e $FAKE_STATE/timeout &&
+      ($FAKE_PHASE != paused-read || $(<"$FAKE_STATE/guest_paused") == true) ]]; then
     printf '%s\n' "$*" >"$FAKE_STATE/timeout"
     while [[ $1 != env ]]; do shift || exit 98; done
     export FAKE_SLOW_DOCKER=1
@@ -1333,6 +1382,7 @@ exec "$REAL_TIMEOUT" "$@"
     res = rig.run_sync(
         REAL_TIMEOUT=real_timeout,
         FAKE_TIMEOUT_AT=command,
+        FAKE_PHASE=phase,
         FAKE_DROP_SSH_AT="fetch" if phase == "failed-fetch" else "",
         FAKE_FLOOR_FAIL="1" if phase == "failed-preflight" else "0",
         FAKE_FAIL_CHECKOUT="1" if phase == "rollback" else "0",
@@ -1340,6 +1390,11 @@ exec "$REAL_TIMEOUT" "$@"
     )
     assert (rig.state / "timeout").exists(), command
     limit = (rig.state / "timeout").read_text().split(" env ", 1)[0]
+    if phase == "paused-read":
+        assert res.returncode == 124, res.stderr
+        assert limit.endswith(" 30" if "origin.url" in command else " 600")
+        _assert_paused_read_recovered(rig)
+        return
     if "merge-base" in command or "host-equivalent" in command or "show" in command:
         assert limit.endswith(" 30")
     elif "fetch" in command or "checkout" in command:
