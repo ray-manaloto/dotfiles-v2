@@ -126,11 +126,16 @@ project_lock_quiesce() {
 }
 
 take_project_lock() {
+	# shellcheck disable=SC2154 # pc-docker.sh supplies the caller's Docker command.
+	take_project_lock_with_docker "${pc_docker[@]}"
+}
+
+# Only the daemon ID read takes the supplied command. Sync passes its bounded
+# read wrapper while up and down use the ordinary Docker client.
+take_project_lock_with_docker() {
 	local daemon reply b64 lock_file attempt ssh_rc
 	: "${host:?}" "${name:?}"
-	# Only the daemon ID read takes the caller's optional deadline/retry prefix.
-	# shellcheck disable=SC2154
-	daemon="$("$@" "${pc_docker[@]}" info --format '{{.ID}}')" || {
+	daemon="$("$@" info --format '{{.ID}}')" || {
 		echo "could not inspect daemon; nothing changed" >&2; return 1
 	}
 	[[ ${daemon} =~ ^[a-zA-Z0-9:-]+$ ]] || return 1

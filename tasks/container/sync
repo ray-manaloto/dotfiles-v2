@@ -457,7 +457,7 @@ sync_project() {
 	# shellcheck source=tasks/lib/project-lock.sh
 	source "${root}/tasks/lib/project-lock.sh"
 	local -a read_docker=(sync_retry read "${project_workspace_control[@]}" "${pc_docker[@]}")
-	take_project_lock sync_retry read "${project_workspace_control[@]}"
+	take_project_lock_with_docker "${read_docker[@]}"
 	sync_step_log lock
 	paused=false
 	pause_requested=false
