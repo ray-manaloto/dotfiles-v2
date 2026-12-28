@@ -98,6 +98,7 @@ def test_ship_checks_lock_trailer_and_reuse_before_review(tmp_path: Path) -> Non
     assert "Verification-Justification" in ship(3)
     run("git", "reset", "-q", "--hard", "HEAD^")
     (work / "one-off").touch()
+    (work / "hk.pkl").write_text('// ["script-reuse"] = step\n')
     assert "reached receipts" in ship(1)  # hk.pkl has no such step yet
     (work / "hk.pkl").write_text('["script-reuse"] = step\n')
     refused = ship(3, usage_skip_local_gates="1")
