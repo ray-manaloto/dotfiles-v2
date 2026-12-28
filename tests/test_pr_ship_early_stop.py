@@ -8,7 +8,7 @@ SHIP = Path(__file__).resolve().parents[1] / "tasks/pr/ship"
 ORIGIN = "https://github.com/ray-manaloto/dotfiles-v2.git"
 
 
-def test_ship_checks_merged_lock_and_trailer_before_review(tmp_path: Path) -> None:
+def test_ship_checks_lock_trailer_and_reuse_before_review(tmp_path: Path) -> None:
     work = tmp_path / "caller"
     work.mkdir()
     mise = shutil.which("mise")
@@ -65,6 +65,12 @@ def test_ship_checks_merged_lock_and_trailer_before_review(tmp_path: Path) -> No
             'case "$*" in *pr_ship_receipts.py*) echo "reached receipts" >&2;; esac\n'
             "exit 1"
         ),
+        # Like hk with the step script-reuse: refuses while the branch holds a file named one-off.
+        "hk": (
+            'test "$*" = "-q run pre-push --step script-reuse" || exit 9\n'
+            'test -z "${MISE_IGNORED_CONFIG_PATHS+x}" || exit 8\n'
+            'test ! -e one-off || { echo "script-reuse: one-off" >&2; exit 1; }'
+        ),
     }.items():
         (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n")
         (tmp_path / name).chmod(0o755)
@@ -90,5 +96,15 @@ def test_ship_checks_merged_lock_and_trailer_before_review(tmp_path: Path) -> No
     run("git", "add", "tests/test_demo.py")
     run("git", "commit", "-qm", "missing justification")
     assert "Verification-Justification" in ship(3)
+    run("git", "reset", "-q", "--hard", "HEAD^")
+    (work / "one-off").touch()
+    assert "reached receipts" in ship(1)  # hk.pkl has no such step yet
+    (work / "hk.pkl").write_text('["script-reuse"] = step\n')
+    refused = ship(3, usage_skip_local_gates="1")
+    assert "script-reuse: one-off" in refused
+    assert "reached receipts" not in refused
+    (work / "one-off").unlink()
+    assert "reached receipts" in ship(1)
+    (work / "one-off").touch()
     run("git", "remote", "set-url", "origin", "https://github.com/example/other.git")
     assert "reached receipts" in ship(1)

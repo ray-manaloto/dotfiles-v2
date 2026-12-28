@@ -117,6 +117,15 @@ if [[ ${origin} =~ ^(https://([^/@]+@)?github\.com/|git@github\.com:|ssh://git@g
 		echo "pr:ship: verification-budget failed (exit $?)." >&2
 		exit 3
 	}
+	# The push runs this step again. Here it stops a one-off script or a copy before anyone reviews it: the reason goes into
+	# a commit, and a new commit needs a new review (#1615). A branch from before the step has nothing to run.
+	if grep -qF '"script-reuse"' hk.pkl 2>/dev/null; then
+		env -u MISE_IGNORED_CONFIG_PATHS -u MISE_TRUSTED_CONFIG_PATHS -u UV_PYTHON \
+			timeout -k 5 120 hk -q run pre-push --step script-reuse </dev/null >/dev/null || {
+				echo "pr:ship: script-reuse failed (exit $?)." >&2
+				exit 3
+			}
+	fi
 fi
 
 author_email="${usage_author_email:-}"
