@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from fleet import core, watch, watch_rules
+from fleet import core, watch, watch_alarm, watch_rules
 from herdr_roll import herdr
 
 
@@ -138,7 +138,10 @@ def scan(tmp_path, monkeypatch):
     monkeypatch.setattr(
         watch, "output", lambda *_: pytest.fail("scheduled git or GitHub query")
     )
+    lines = []
+    monkeypatch.setattr(watch_alarm, "send", lambda _, line: lines.append(line) is None)
     return SimpleNamespace(
+        lines=lines,
         run=watch_run.run,
         state=tmp_path / ".local/state/dotfiles-v2/fleet-watch/pc.json",
         queue=queue,
@@ -147,6 +150,58 @@ def scan(tmp_path, monkeypatch):
         reads=reads,
         time=time,
     )
+
+
+def test_still_clock_is_status_time_not_screen_age(scan, capsys, monkeypatch):
+    scan.rows["t1"][2] = (scan.time.now - 900) * 1000 + 1
+    assert scan.run(check=False) == 0
+    assert not scan.lines
+    scan.time.fraction = 1_000_000
+    assert scan.run(check=False) == 0
+    assert scan.lines == ["STANDS-STILL pc/t1 idle for 15 min"]
+    scan.screens["t1"] = "private statusline changed"
+    since = scan.rows["t1"][2]
+    scan.rows["t1"][2] = None
+    assert scan.run(check=False) == 0
+    scan.rows["t1"][2] = since
+    with monkeypatch.context() as mp:
+        mp.setattr(herdr, "run_json", lambda _: {})
+        assert scan.run(check=False) == 2
+    capsys.readouterr()
+    for seconds in (300, 6899):
+        scan.time.now += seconds
+        assert scan.run(check=False) == 0
+        assert not capsys.readouterr().out.count("STANDS-STILL")
+    assert len(scan.lines) == 1
+    scan.time.now += 1
+    assert scan.run(check=False) == 0
+    assert scan.lines[1] == "STANDS-STILL pc/t1 idle for 135 min"
+    # A new episode at the same address starts its own reminder clock.
+    scan.rows["t1"][1:] = ["error", (scan.time.now - 901) * 1000]
+    assert scan.run(check=False) == 0
+    assert scan.lines[2] == "STANDS-STILL pc/t1 error for 15 min"
+
+
+@pytest.mark.parametrize("resumed", [True, False])
+def test_missed_delivery_survives_restart_and_recovery(
+    scan, capsys, monkeypatch, resumed
+):
+    with monkeypatch.context() as mp:
+        mp.setattr(watch_alarm, "send", lambda *_: False)
+        assert scan.run(check=False) == 0
+    assert scan.run(check=True) == 0
+    assert "alarm delivery pending" in capsys.readouterr().out
+    assert json.loads(scan.state.read_text())["alarms"][0]["sent_at"] is None
+    if resumed:
+        scan.rows["t1"][1] = "working"
+    scan.time.now += 300
+    assert scan.run(check=False) == 0
+    assert "ERROR DELIVERY-MISS pc/t1" in capsys.readouterr().out
+    assert "DELIVERY-MISS" in scan.lines[0]
+    assert scan.lines[0].startswith("DELIVERY-MISS" if resumed else "STANDS-STILL")
+    assert scan.run(check=False) == 0
+    assert len(scan.lines) == 1
+    assert "private" not in scan.state.read_text()
 
 
 def test_scheduled_queue(scan, capsys):

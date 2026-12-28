@@ -254,17 +254,38 @@ def claude_usage_path() -> Path:
     return Path.home() / ".cache" / "claude-usage.json"
 
 
+def _claude_usage() -> tuple[dict, int]:
+    data = json.loads(claude_usage_path().read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or type(data.get("written_at_unix_ns")) is not int:
+        raise ValueError("invalid Claude usage snapshot")
+    return data, data["written_at_unix_ns"]
+
+
+def claude_exhausted(now: float) -> bool:
+    """Use the live statusline instead of polling Claude on a five-minute loop."""
+    data, written = _claude_usage()
+    if not 0 <= now - written / 1e9 <= CLAUDE_USAGE_STALE_SECONDS:
+        return False
+    for key, _ in CLAUDE_WINDOWS:
+        window = data.get(key)
+        if isinstance(window, dict):
+            used = _percent(window.get("used_percentage"))
+            reset = window.get("resets_at")
+            if (
+                used is not None
+                and used > 95
+                and type(reset) in (int, float)
+                and reset > now
+            ):
+                return True
+    return False
+
+
 def claude_quota(now: float | None = None) -> tuple[list[str], list[str]]:
     """Return (table rows, warnings) from the statusline's claude-usage.json."""
     now = time.time() if now is None else now
-    path = claude_usage_path()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise TypeError("expected an object")
-        written_ns = data.get("written_at_unix_ns")
-        if isinstance(written_ns, bool) or not isinstance(written_ns, int):
-            raise TypeError("written_at_unix_ns missing")
+        data, written_ns = _claude_usage()
     except FileNotFoundError:
         return [], [
             "claude quota unknown: ~/.cache/claude-usage.json missing; "
