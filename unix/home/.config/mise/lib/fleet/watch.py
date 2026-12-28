@@ -135,6 +135,14 @@ class Sources:
         self.terminal = cache(lambda address: build_terminal(self.live, address, None))
         self.claude_name = cache(self._claude_name)
 
+    @classmethod
+    def local(cls):
+        return cls(LiveClient(local_only=True))
+
+    @property
+    def inventory_valid(self) -> bool:
+        return self.live.listed and self.live.inventory_valid
+
     def _claude_name(self, address):
         term = self.terminal(address)
         record = claude_record_for_tree(term.fg_pid, self.live.tree(address))
@@ -166,9 +174,7 @@ def collect(
 ) -> FleetWatchSnapshot:
     stamp, ns = now_ns_pair()
     now = ns / 1e9
-    sources = sources or Sources(
-        LiveClient(local_only=True) if scheduled_host else None
-    )
+    sources = sources or (Sources.local() if scheduled_host else Sources())
     live = sources.live
     command = sources.command
     errors: list[ErrorEntry] = []
@@ -177,7 +183,11 @@ def collect(
     active: set[tuple] = set()
     waiters: dict[int, list[str]] = {}
 
-    def error(message: str) -> None:
+    def error(message: str, address: str | None = None) -> None:
+        if address is not None:
+            if scheduled_host and not re.fullmatch(r"t[a-z0-9]+", address):
+                address = "unknown tab"
+            message += f" for {address}"
         errors.append(
             ErrorEntry(code=CommonErrorCode.ERR_SUBPROCESS_FAILED, message=message)
         )
@@ -219,7 +229,7 @@ def collect(
             ],
         )
 
-    if not live.listed or not live.inventory_valid:
+    if not sources.inventory_valid:
         error("hc ls unavailable or malformed")
         return snapshot()
     open_prs_complete = True
@@ -330,12 +340,12 @@ def collect(
         if changed is not None and address not in changed:
             continue
         if scheduled_host and not live.info.get(address):
-            error(f"Tab metadata unavailable for {address}")
+            error("Tab metadata unavailable", address)
         agent, status = tab_status(row, live.info.get(address, {}))
         if not isinstance(agent, str) or agent not in WATCHED:
             continue
         if status is not None and not isinstance(status, str):
-            error(f"Malformed status for {address}")
+            error("Malformed status", address)
             status = None
         selected[address] = agent, status
     if changed is None:
@@ -370,14 +380,14 @@ def collect(
         if screen:
             active.add(key)
             if changed is None and sources.recent.get(address) == "":
-                error(f"Recent output unavailable for {address}")
+                error("Recent output unavailable", address)
         else:
-            error(f"Screen unavailable for {address}")
+            error("Screen unavailable", address)
         clock = ns // 10**9 if scheduled_host else time.monotonic()
         age = elapsed_screen(history, key, screen, clock) if screen else 0
         since = info.get("status_ms")
         if since is not None and (type(since) is not int or since < 0):
-            error(f"Invalid status time for {address}")
+            error("Invalid status time", address)
             since = None
         status_age = max(0, now - since / 1000) if since else age
         head = branch = local_repo = None
@@ -540,7 +550,11 @@ def collect(
             if not scheduled_host:
                 error("Review queue unavailable")
         except OSError as exc:
-            error(f"Review queue unavailable: {exc}")
+            error(
+                "Local review queue unavailable"
+                if scheduled_host
+                else f"Review queue unavailable: {exc}"
+            )
         guest_queues(now, emit, error, host, idle, scheduled_host is not None)
         if scheduled_host:
             return snapshot()
