@@ -168,8 +168,8 @@ herdr-mods = ["*"]
 minimum_release_age = "0s"
 
 # The mise release at every binary pin site (images, the pc runner, mise-action `version`), never a floor: a floor
-# rises in its own pull request once the fleet runs the release (docs/deps/upgrade-prs.md); the machines install the
-# floor with host:mise-install. Never auto-merged: a new release needs a live proof on every environment (#858).
+# rises in its own pull request once the fleet runs the release (docs/deps/upgrade-prs.md); the machines update
+# themselves daily with host:mise-update (D407). It merges itself when only pins move in its CI files (D411).
 [upgrade_prs.groups.mise]
 bootstrap-pins = ["*"]
 minimum_release_age = "0s"

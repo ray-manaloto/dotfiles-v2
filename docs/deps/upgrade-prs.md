@@ -17,10 +17,10 @@ without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommen
 | `tools` | Every tool in `unix/home/.config/mise` (base config and the `pc` and `container` overlays, their locks and `locks/` sidecars), Tailscale included, raising exact pins (`bump`) | scheduled | yes, unless a tool's major version moves |
 | `ollama` | `ollama` (pinned only in `config.pc.toml`) | scheduled | no: CI never installs it, so the pc proves it |
 | `held-hk`, `held-agentsview`, `held-hk-config`, `held-herdr-mods` | hk; agentsview; the `hk.pkl` hk-config commit; `HERDR_MODS_PIN` in `config.macos.toml` (private repository, read with its own App token) | dispatch only | no |
-| `mise` | the mise release at every binary pin site (images, the pc runner, mise-action `version`), never a floor (`bootstrap-pins` provider; the machines install the floor: see "Raising the mise floor") | scheduled | no: a new floor needs a live proof on every environment (#858) |
+| `mise` | the mise release at every binary pin site (images, the pc runner, mise-action `version`), never a floor (`bootstrap-pins` provider; the machines update themselves: see "Raising the mise floor") | scheduled | yes, when only pins move (D411) |
 | `python` | `uv.lock` (`uv lock --upgrade`, `uv-lock` provider) | scheduled | yes, unless a package's major version moves in `uv.lock` |
 | `npm` | `tasks/doctor/.deps` | scheduled | yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
-| `actions` | GitHub Actions commit pins and [the workflow lockfile](#workflow-lockfile) in the same pull request | scheduled | no: workflow files wait for a yes (D198); a major opens its own pull request |
+| `actions` | GitHub Actions commit pins and [the workflow lockfile](#workflow-lockfile) in the same pull request | scheduled | yes, when only pins move (D411); a major opens its own pull request, never auto-merged |
 | `docker` | literal `FROM` images in Dockerfiles and workflows (`tests/` excluded) | scheduled | no: CI and image build files wait for a yes (D198) |
 | `llvm` | `docker/ubuntu/llvm/mise.toml` and `mise.lock`: the LLVM release tarballs and source within the `"23"` request | scheduled | no: merge after the image build and `cpp:cert` |
 | `llvm-major` | the same, raising the `"23"` request | dispatch only | no: the Dockerfile's `/usr/lib/llvm-<major>` paths move by hand |
@@ -147,6 +147,17 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   the tip being mise's own commit. mise may also write a tool's signer fields (`identity_prefix`, `issuer`) into the
   config, as it does for `packslip`; those merge with the version. A draft is never armed; mark it ready and the next
   run decides it again.
+- **Pins in CI files (D411).** One case no longer waits for that yes: a pull request in which every changed line only
+  moves the version, commit or digest of an action or tool that was already there, in the workflows and `actions.lock`.
+  The mise image pin counts too, because the pull requests for mise itself change it: in `docker/ubuntu/Dockerfile`,
+  `docker/apt-mirror/Dockerfile` and the pc runner's `gha-runner.Dockerfile`. `CI_PIN_LINES` in the same file lists the
+  files and the line shapes. The diff decides, not the title or the branch. Any other line in these files (so the
+  `docker` and `gha-runner` groups), any other file next to them, a new, removed or moved line, a `min_version` floor, a
+  new file mode and a major version still wait. A release named after its year, as mise's, has no major. The
+  required checks build only `docker/ubuntu/Dockerfile` and run `ci.yml`: a bad pin in the other two Dockerfiles, or in
+  a workflow that a pull request does not start (`mise-upgrade`, `apt-mirror`, `health`, `webclaw-browser-release`),
+  shows only after the merge. `Verify actions.lock`, the job that checks each action commit against its repository, is
+  not a required check: the merge does not wait for it, and a red one does not stop it.
 - **Tool entries.** A `[tools.<name>]` table comes last in the file and so on `PATH`: before moving an entry between
   the inline and the table form, check that no other tool ships the same command.
 - **Failures.** `mise-upgrade-report.yml` lists every open upgrade pull request whose checks failed, and a failed
@@ -197,7 +208,14 @@ The machines (pc, the Mac, the VM) carry no binary pin: every one runs the root-
 `host:mise-install` (`unix/home/.config/mise/tasks/host/mise-install`, plain bash) installs or moves it forward to a
 version, the floor by default, with jdx's `mise.run` for a first install and a signature-checked
 `sudo -H mise self-update <version> --yes --no-plugins` otherwise; it never downgrades. `pc:up` and `vm:up` pipe it to
-their machine with the floor. Containers get the release from the image pin the `mise` group moves.
+their machine with the floor. A new container starts with the image pin the `mise` group moves.
+
+After that every machine moves its own mise forward (D407): `host:mise-update`, the last step of `maintenance:daily` on
+pc, the Mac and the VM, passes mise's newest release (past the global `minimum_release_age`) to `host:mise-install`, on
+the machine and then in each of its running `dotfiles-v2`/`proj-*` containers. So a machine is often ahead of the pins
+and of the other machines; every check asks only for the floor or newer. mise's own `self_update.auto` stays off: it
+needs a person's terminal and write access to the mise folder, and `/usr/local/bin` is root-only
+(`mise-sanctioned-path`).
 
 The lead raises a floor by hand in its own pull request, after the `mise` group's pull request has merged and every
 machine runs the new release: run `bash ~/.config/mise/tasks/host/mise-install <version>` on the Mac and the same

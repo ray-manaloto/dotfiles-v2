@@ -105,6 +105,13 @@ STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
         "--dry-run",
         "run `mise run codex:remote-plugins-check` and re-enable or reinstall any missing remote Codex plugin",
     ),
+    (
+        # Last: the steps above finish on the mise they started with (D407).
+        "host:mise-update",
+        "--apply",
+        None,
+        "run `mise run host:mise-update --apply` from a terminal; it names the machine or container that failed",
+    ),
 )
 
 RECLAIM_FIX = (
