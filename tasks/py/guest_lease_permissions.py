@@ -366,8 +366,10 @@ def main(argv: list[str] | None = None) -> int:
         if errors:
             sys.stderr.write("\n".join(errors) + "\n")
             return 1
+        minimum = ", ".join(f"{scope} {level}" for scope, level in REQUIRED.items())
         sys.stdout.write(
-            f"{LABEL}: all registered projects covered, {len(leases)} guest leases grant the same permissions, including issues write and actions, checks and statuses read\n"
+            f"{LABEL}: all registered projects covered, {len(leases)} guest leases "
+            f"grant the same permissions, including {minimum}\n"
         )
         return 0
     config = args.config or Path(__file__).resolve().parents[2] / CONFIG_REL

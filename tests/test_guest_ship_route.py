@@ -379,7 +379,11 @@ def test_probe_exact_trusted_paths_and_non_bot_identity(tmp_path: Path) -> None:
         env=git_env,
         check=True,
     )
+    land = home / ".config/fnox/land"
+    land.mkdir(parents=True)
+    (land / "guest-linux.toml").write_text('import = ["guest-proxy.toml"]\n')
     facts_bad = _run_probe()
+    assert "fnox-config" in facts_bad["land"]
     assert facts_bad["repo"] == "ray-manaloto/demo"
     assert f"trusted_config_paths:{work}" in facts_bad["tools"]
     assert facts_bad["identity"] == "fail"
@@ -417,7 +421,9 @@ def test_probe_exact_trusted_paths_and_non_bot_identity(tmp_path: Path) -> None:
         env=git_env,
         check=True,
     )
+    (land / "guest-proxy.toml").write_text("[proxy]\n")
     facts_ok = _run_probe()
+    assert "fnox-config" not in facts_ok["land"]
     assert f"trusted_config_paths:{work}" not in facts_ok["tools"]
     assert facts_ok["identity"] == "ok"
 

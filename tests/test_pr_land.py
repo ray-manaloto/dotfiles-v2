@@ -11,8 +11,53 @@ from pathlib import Path
 
 import pytest
 
+from mise_config_files import global_config
+
 LAND = Path(__file__).resolve().parents[1] / "tasks/pr/land"
 REPO_ROOT = LAND.parents[2]
+
+
+def test_retire_only_managed_host_landing_links(tmp_path: Path) -> None:
+    home = tmp_path / "isolated home"
+    land = home / ".config/fnox/land"
+    land.mkdir(parents=True)
+    config = REPO_ROOT / "unix/home/.config/mise"
+    hook = (
+        global_config(config)["bootstrap"]["hooks"]["pre-dotfiles"]["run"]
+        .replace("{{ config_root }}", str(home))
+        .replace("{{ mise_config_dir }}", str(config))
+    )
+
+    def apply_twice() -> None:
+        for _ in range(2):
+            subprocess.run(
+                ["sh", "-ec", hook],
+                cwd=home,
+                env={
+                    "HOME": str(home),
+                    "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+                    "CLAUDE_CONFIG_DIR": str(home / ".claude"),
+                    "CODEX_HOME": str(home / ".codex"),
+                },
+                stdin=subprocess.DEVNULL,
+                check=True,
+                timeout=30,
+            )
+
+    first = land / "host-dotfiles-v2.toml"
+    second = land / "host-shipkit.toml"
+    source = tmp_path / "old/unix/home"
+    first.symlink_to(source / ".config/mise/../../.config/fnox/land" / first.name)
+    second.symlink_to(source / ".config/fnox/land" / second.name)
+    apply_twice()
+    assert not os.path.lexists(first) and not os.path.lexists(second)
+
+    first.write_text("keep")
+    other = tmp_path / "custom" / second.name
+    second.symlink_to(other)
+    apply_twice()
+    assert first.read_text() == "keep"
+    assert second.readlink() == other
 
 
 @pytest.mark.parametrize(
