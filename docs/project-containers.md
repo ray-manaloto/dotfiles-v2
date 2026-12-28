@@ -635,10 +635,14 @@ to their own Tailscale hostname (`--hostname` overrides it), get their own read-
 `agent-secrets/<name>` lease folder refreshed by the host's `dev.mise.agents-secrets`
 LaunchAgent, keep guest LaunchAgents and `[dotfiles]` sync isolated inside that VM, and
 stay untouched by `sync:all` and `host:reclaim` (`fleet-drift` warns that the extra VM
-is undeclared until cutover). After verification, stop both VMs, delete the old VM (or
+is undeclared until cutover). In the old guest, run
+`/opt/homebrew/bin/tailscale --socket="$HOME/.local/state/tailscale/tailscaled.sock" logout`
+and confirm `status --json` on the same socket reports `NeedsLogin`. Then stop both VMs, delete the old VM (or
 rename it aside if keeping a temporary rollback copy), rename the new VM to
 `dotfiles-v2-macos`, run `mise run vm:up --ref main` to attach the canonical share and
 Tailscale hostname `dotfiles-v2-vm`, and unregister the temporary secret folder.
+`vm:up` waits up to 30 seconds for the hostname and first MagicDNS label to agree with the
+requested name. If the label has a numeric suffix, sign out the node still holding the name.
 
 ## Starting a new project
 

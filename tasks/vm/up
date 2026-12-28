@@ -281,20 +281,25 @@ fi
 GUEST
 
 ts_exec() {
+	local limit="$1"
+	shift
 	# shellcheck disable=SC2016
-	tart exec "${VM_NAME}" /bin/bash -euo pipefail -c '
+	timeout -k 1 "${limit}" tart exec "${VM_NAME}" /bin/bash -euo pipefail -c '
 		sock="${HOME}/.local/state/tailscale/tailscaled.sock"
 		/opt/homebrew/bin/tailscale --socket="${sock}" "$@"
 	' bash "$@"
 }
 
-status_json="$(ts_exec status --json 2>/dev/null || true)"
-ts_state="$(printf '%s' "${status_json}" | jq -r '.BackendState // empty' 2>/dev/null || true)"
+if ! status_json="$(ts_exec 30 status --json 2>/dev/null)" ||
+	! ts_state="$(jq -er '.BackendState | strings | select(length > 0)' <<<"${status_json}" 2>/dev/null)"; then
+	echo "vm:up: cannot read initial Tailscale status in ${VM_NAME}" >&2
+	exit 1
+fi
 if [[ ${ts_state} == "Running" ]]; then
 	cur_hostname="$(printf '%s' "${status_json}" | jq -r '.Self.HostName // empty')"
-	run_ssh="$(ts_exec debug prefs 2>/dev/null | jq -r '.RunSSH // false' 2>/dev/null || echo false)"
+	run_ssh="$(ts_exec 30 debug prefs 2>/dev/null | jq -r '.RunSSH // false' 2>/dev/null || echo false)"
 	if [[ ${cur_hostname} != "${TS_HOSTNAME}" || ${run_ssh} != "true" ]]; then
-		ts_exec set --ssh --hostname="${TS_HOSTNAME}" --accept-dns=false
+		ts_exec 30 set --ssh --hostname="${TS_HOSTNAME}" --accept-dns=false
 	fi
 else
 	key="$(mint_tailscale_authkey "${TS_HOSTNAME}")"
@@ -310,15 +315,30 @@ else
 	unset key
 fi
 
-status_json="$(ts_exec status --json)"
-ts_state="$(printf '%s' "${status_json}" | jq -r '.BackendState // empty')"
-cur_hostname="$(printf '%s' "${status_json}" | jq -r '.Self.HostName // empty')"
-if [[ ${ts_state} != "Running" || ${cur_hostname} != "${TS_HOSTNAME}" ]]; then
-	echo "unexpected Tailscale state in ${VM_NAME}: BackendState=${ts_state} HostName=${cur_hostname}" >&2
-	exit 1
-fi
-if ! printf '%s' "${status_json}" | jq -e '(.Self.Tags // []) | index("tag:dev-env") != null' >/dev/null; then
-	echo "Tailscale node ${cur_hostname} missing tag:dev-env" >&2
+# After a rename, HostName can change before MagicDNS. Require both in one snapshot.
+deadline=$((SECONDS + 30))
+reason="status unavailable"
+while :; do
+	remaining=$((deadline - SECONDS))
+	((remaining > 0)) || break
+	if status_json="$(ts_exec "${remaining}" status --json 2>/dev/null)" &&
+		reason="$(jq -er --arg name "${TS_HOSTNAME}" '
+			if .BackendState != "Running" then "backend is not Running"
+			elif .Self.HostName != $name then "hostname has not updated"
+			elif (.Self.DNSName // "") == "" then "MagicDNS name is missing"
+			elif (.Self.DNSName | split(".")[0]) != $name then
+				"MagicDNS label does not match. Sign out the node that still holds the name and retry"
+			elif (.Self.Tags | arrays // [] | index("tag:dev-env")) == null then "missing tag:dev-env"
+			else "ready" end
+		' <<<"${status_json}" 2>/dev/null)"; then
+		[[ ${reason} != ready ]] || break
+	else
+		reason="status unavailable"
+	fi
+	((SECONDS >= deadline)) || sleep 1
+done
+if [[ ${reason} != ready ]]; then
+	echo "vm:up: timed out after 30s waiting for Tailscale in ${VM_NAME}: ${reason}" >&2
 	exit 1
 fi
 
