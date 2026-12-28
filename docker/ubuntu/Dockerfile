@@ -5,7 +5,7 @@
 # snapshot instead (docker/ubuntu/apt-mirror-image.sh decides); never from an unpinned archive.
 ARG APT_MIRROR_IMAGE=ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:20261225T052747Z@sha256:69827fed8ff552a2447b0ac440643f8795445ca71324dec8a0dcdf7d5161a277
 
-FROM ghcr.io/jdx/mise:2026.12.18@sha256:df972b961bd7bd70fa65602b3e0ab170921af3e541a41ae1e54f0b86f94c7760 AS mise
+FROM ghcr.io/jdx/mise:2026.12.19@sha256:8e23abcdcdf40603b71e82b49dd31b6f139e5a62b8fb669cfda07e4a121693f1 AS mise
 
 # hadolint ignore=DL3006
 FROM ${APT_MIRROR_IMAGE} AS apt-mirror
@@ -231,7 +231,7 @@ USER 1000:1000
 # (tests/test_dockerfile_phase1b_inputs.py guards it). `unix/home/.config/mise/` stays out on purpose.
 COPY --chown=1000:1000 unix/home/.config/mise/config.toml unix/home/.config/mise/config.container.toml unix/home/.config/mise/config.linux.toml unix/home/.config/mise/miserc.toml unix/home/.config/mise/mise.lock unix/home/.config/mise/mise.container.lock /tmp/phase1b/
 COPY --chown=1000:1000 unix/home/.config/mise/locks/ /tmp/phase1b/locks/
-COPY --chown=1000:1000 unix/home/.config/mise/lib/retry-on-download-mismatch.sh unix/home/.config/mise/lib/reviewer_plugins.py unix/home/.config/mise/lib/claude_mirrors.py unix/home/.config/mise/lib/gemini_legacy_skills.py unix/home/.config/mise/lib/plugin_manifest.py /tmp/phase1b/lib/
+COPY --chown=1000:1000 unix/home/.config/mise/lib/retry-on-download-mismatch.sh unix/home/.config/mise/lib/reviewer_plugins.py unix/home/.config/mise/lib/claude_mirrors.py unix/home/.config/mise/lib/gemini_legacy_skills.py unix/home/.config/mise/lib/plugin_manifest.py unix/home/.config/mise/lib/mise_binaries.py /tmp/phase1b/lib/
 COPY --chown=1000:1000 unix/home/.config/mise/assets/claude/builtin-commands.txt /tmp/phase1b/assets/claude/
 COPY --chown=1000:1000 unix/home/.config/mise/assets/reviewer-plugins.json /tmp/phase1b/assets/
 COPY --chown=1000:1000 unix/home/.config/mise/tasks/bootstrap/ /tmp/phase1b/tasks/bootstrap/

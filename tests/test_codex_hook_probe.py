@@ -161,7 +161,7 @@ def test_probe_expands_plugin_root_for_codex_rows(tmp_path: Path) -> None:
             "trustStatus": "trusted",
             "handlerType": "command",
             "command": '"${PLUGIN_ROOT:-$CLAUDE_PLUGIN_ROOT}/scripts/te-hook" --host',
-            "timeoutSec": 5,
+            "timeoutSec": 60,  # a plain shell start took 25 s on a loaded host
             "sourcePath": str(plugin / "hooks" / "codex-hooks.json"),
             "pluginId": "te@te",
         }

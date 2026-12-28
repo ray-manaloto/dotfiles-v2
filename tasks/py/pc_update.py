@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -1103,16 +1104,16 @@ def verification(report: dict, checkout: str) -> None:
             "--no-save",
         ],
     }
-    # The doctor row excuses a held restart only while this process lives; a leftover run.json proves nothing.
-    write_json(os.path.join(STATE_DIR, "verifying.json"), os.getpid())
-    for name, argv in commands.items():
-        rc, out = sh(argv, timeout=900, env={**os.environ, "MISE_YES": "1"})
-        report["verification"][name] = {
-            "exit": rc,
-            "tail": " | ".join(out.strip().splitlines()[-4:])[:400],
-        }
-        step(report, name, "ok" if rc == 0 else "failed", f"exit {rc}")
-    os.unlink(os.path.join(STATE_DIR, "verifying.json"))
+    # Closing the descriptor releases the verification marker even on an interrupted run.
+    with open(os.path.join(STATE_DIR, "verifying.lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for name, argv in commands.items():
+            rc, out = sh(argv, timeout=900, env={**os.environ, "MISE_YES": "1"})
+            report["verification"][name] = {
+                "exit": rc,
+                "tail": " | ".join(out.strip().splitlines()[-4:])[:400],
+            }
+            step(report, name, "ok" if rc == 0 else "failed", f"exit {rc}")
 
 
 def failed_verification_note(report: dict) -> str:

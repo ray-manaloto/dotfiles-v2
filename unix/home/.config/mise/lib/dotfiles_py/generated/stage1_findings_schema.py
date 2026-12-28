@@ -42,6 +42,44 @@ class VerificationAltitude(BaseModel):
     note: Annotated[StrictStr, Field(max_length=1000, min_length=1)]
 
 
+class ReuseNothingNew(BaseModel):
+    """
+    No script, wrapper, shim or hook was added or grown, and nothing uses mise or a jdx tool in a new way.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    result: Literal["nothing-new"]
+
+
+class ReuseNewCode(BaseModel):
+    """
+    Anything else, with all three answers.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    result: Literal["new-code"]
+    needed: Annotated[StrictStr, Field(max_length=1000, min_length=1)]
+    """
+    Why it cannot go away, and why no doctor check, hk step, hk builtin or existing tool can do it.
+    """
+    shared: Annotated[StrictStr, Field(max_length=1000, min_length=1)]
+    """
+    Which library functions exist already, and where the shared part lives (shipkit; until its move, the Python library).
+    """
+    tools: Annotated[StrictStr, Field(max_length=1000, min_length=1)]
+    """
+    `documented` when mise and the jdx tools are used the documented way or not at all; else the link to the documentation and the reason.
+    """
+
+
 class Result1(StrEnum):
     """
     used: the route informed the work. no-hit: ran, found nothing relevant. failed: the route errored (note names the error and remediation). not-applicable: the route cannot bear on this change (note says why).
@@ -303,6 +341,12 @@ class Stage1Findings(BaseModel):
     The research gate, machine-checked: one entry per route (the eight canonical routes local, history, openwiki, ctx7, exa, firecrawl, last30days, github must each appear exactly once; extra routes are allowed). At least one of the eight canonical routes must be `used`. used, no-hit and failed need a `query`; failed and not-applicable need a `note`; `TODO` placeholders are refused.
     """
     verification_altitude: VerificationAltitude | None = None
+    reuse: Annotated[
+        ReuseNothingNew | ReuseNewCode | None, Field(discriminator="result")
+    ] = None
+    """
+    Scripts, wrappers, shims and hooks that this change adds or grows, and its use of mise and the jdx tools. `new-code` needs all three answers; `TODO` placeholders are refused.
+    """
     rounds: Annotated[list[Round], Field(max_length=200, min_length=1)]
     """
     One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.

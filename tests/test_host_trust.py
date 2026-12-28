@@ -105,6 +105,20 @@ def test_fresh_host_is_missing_trust_then_trusted_once_for_every_harness(
 
 
 @needs_tools
+@pytest.mark.parametrize("setting", ['trust_level = "untrusted"', ""])
+def test_codex_table_alone_is_not_trust(tmp_path: Path, setting: str) -> None:
+    env, home, repo = _scratch(tmp_path)
+    assert _run(env).returncode == 0
+    config = home / ".codex/config.toml"
+    content = f'[projects."{repo}"]\n{setting}\n'
+    config.write_text(content)
+    for args in [("--check",), ()]:
+        result = _run(env, *args)
+        assert result.returncode == 1 and "trust_level" in result.stderr
+        assert config.read_text() == content
+
+
+@needs_tools
 def test_new_worktree_needs_only_an_agy_folder_and_no_extra_claude_or_codex_entry(
     tmp_path: Path,
 ) -> None:
