@@ -915,7 +915,13 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   // Text that a script must or must never contain. Each line: must|never,
   // file, PCRE over the whole file, reason. rg exits 0 on a match and 1 on none; a missing file or a bad pattern fails.
   ["task-script-contracts"] = new Step {
-    glob = List("tasks/**", "unix/home/.config/mise/**", "unix/home/.local/bin/dotfiles-sanctioned")
+    glob =
+      List(
+        "hk.pkl",
+        "tasks/**",
+        "unix/home/.config/mise/**",
+        "unix/home/.local/bin/dotfiles-sanctioned",
+      )
     check =
       #"""
       rc=0
@@ -928,8 +934,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       c never tasks/py/pr_finish.py '^\s*exec /usr/bin/python3|DEFAULT_REPO' 'no system python and no built-in repository'
       c never tasks/pr/finish '^\s*exec /usr/bin/python3' 'no system python'
       c never tasks/pc/sync '--only (?!dotfiles,tools,task(?![a-z,-]))[a-z]' 'system parts belong to pc:apply-system'
-      c must tasks/pc/sync '^\s[^#\n]*--only dotfiles,tools,task --force-dotfiles' 'the bootstrap stays away from services and firewall'
-      c must tasks/vm/sync '^\s*--only dotfiles,tools,task \\\n\s*--force-dotfiles' 'the bootstrap stays away from services and firewall'
+      c must tasks/pc/sync '^\s*--config-dir (?=.*--only dotfiles,tools,task(?![a-z,-])).*--force-dotfiles' 'the bootstrap stays away from services and firewall'
+      c must tasks/vm/sync '^\s*--only dotfiles,tools,task(?![a-z,-])(?:.*\\\n)+?.*--force-dotfiles' 'the bootstrap stays away from services and firewall'
       c must tasks/pc/sync '^ssh_opts=.*ConnectTimeout=10' 'an unreachable pc must not hang the sync'
       c never tasks/pc/up '--only' 'pc:up only installs mise and hands over to pc:sync'
       c must tasks/pc/up 'tasks/host/mise-install' 'pc:up installs mise through the shared installer'
@@ -944,10 +950,11 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       c must tasks/pc/doctor '\[\[ \$channel == rc \]\]' 'pc:up sets the rc channel'
       c must tasks/py/pc_stack_doctor.py '\("runner-orphans", runner_orphans\)' 'the check is registered'
       c never tasks/py/pc_stack_doctor.py 'index \.Labels' 'docker ps gives .Labels as one string, so indexing it fails'
-      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^warm\(\) \{(?:(?!^\}).)*--label "gha-slot\.service-slot=\$SLOT"(?:(?!^\}).)*"\$\{warm_labels\[@\]\}" "\$\{OWNER_ARGS\[@\]\}"' 'the warm container carries the slot and owner labels'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^warm\(\) \{(?=(?:(?!^\}).)*--label "gha-slot\.service-slot=\$SLOT")(?=(?:(?!^\}).)*"\$\{warm_labels\[@\]\}")(?:(?!^\}).)*"\$\{OWNER_ARGS\[@\]\}"' 'the warm container carries the slot and owner labels'
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*WARM_SERVICE_ROUND=\$managed_service_round warm' 'a service round marks its warm step'
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*"\$\{OWNER_ARGS\[@\]\}"' 'the job container carries the owner labels'
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*\[\[ \$\(</proc/self/cgroup\) == \*/"gha-slot@\$SLOT\.service" \]\](?:(?!^test_run\(\)).)*if \[\[ "\$managed_service_round" == 1 \]\]; then(?:(?!^test_run\(\)).)*args\+=\(--label "gha-slot\.service-slot=\$SLOT"\)' 'the slot label needs the cgroup check first'
+      c never unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!"gha-slot@\$SLOT\.service"|^test_run\(\)).)*args\+=\(--label "gha-slot\.service-slot=' 'the slot label needs the cgroup check first'
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*elif \[\[ "\$REPO" == toolchains \]\]; then' 'toolchains has its own branch'
       c never unix/home/.config/mise/assets/pc/gha-slot '(?s)^memory_bytes\(\) \{(?:(?!^once\(\)).)*systemctl start' 'the budget check only reads'
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^memory_bytes\(\) \{(?:(?!^once\(\)).)*systemctl show --property=MemoryMax --value ghajobs\.slice' 'the budget check reads the limit of the slice'
@@ -959,13 +966,15 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       c never unix/home/.config/mise/tasks/bootstrap/reviewer-plugins '^(?!\s*#).*\|\| echo' 'a failure reaches the caller'
       c never unix/home/.config/mise/tasks/bootstrap/skills 'plugin list' 'the skills task does not poll plugin lists'
       c must tasks/container/sync '(?s)\A(?:(?!project-checkout-ff\.sh).)*floor_only=false bootstrap_phase2 "\$\{workspace_sha\}".*project-checkout-ff\.sh' 'the project fast-forward follows the bootstrap'
+      c never tasks/vm/up '(?s)\A(?:(?!^[^#\n]*/usr/local/bin/mise [^\n]*\bbootstrap\b).)*^\s*/usr/local/bin/mise [^\n]*run -q host:trust' 'trust follows the bootstrap'
+      c never tasks/pc/sync '(?s)\A(?:(?!^[^#\n]*/usr/local/bin/mise [^\n]*\bbootstrap\b).)*^\s*/usr/local/bin/mise [^\n]*run -q host:trust' 'trust follows the bootstrap'
       c must tasks/vm/up '^(?!\s*#).*/usr/local/bin/mise .*\bbootstrap\b(?s:.*)^\s*/usr/local/bin/mise .*run -q host:trust' 'trust follows the bootstrap'
       c must tasks/pc/sync '^(?!\s*#).*/usr/local/bin/mise .*\bbootstrap\b(?s:.*)^\s*/usr/local/bin/mise .*run -q host:trust' 'trust follows the bootstrap'
       c must tasks/container/up '(?s)\A(?=.*docker buildx build)(?=.*--metadata-file)(?=.*buildx-pc\.metadata\.json)(?=.*buildx-mac\.metadata\.json)(?=.*"\$\{build_args\[@\]:1\}").*run_all_containers' 'pc and mac build side by side, each with its own metadata'
       c must tasks/env/doctor '(?s)\A(?=.*log_pc=)(?=.*log_mac=)(?=.*log_vm=)(?=.*wait "\$\{pid_pc\}")(?=.*wait "\$\{pid_mac\}")(?=.*wait "\$\{pid_vm\}").*\[\[ \$\{fail_count\} -eq 0 \]\]' 'every target has its log, is waited for and counts'
-      c must tasks/pc/sync '(?s)\A(?:(?!target="\$checkout/).)*^\s*mise_floor_guard /usr/local/bin/mise "\$checkout/unix/home/\.config/mise/config\.toml" pc:up' 'the floor guard precedes the first mise use'
-      c must tasks/vm/sync '(?s)\A(?:(?!if \[\[ -e "\$\{HOME\}/\.config/mise").)*^\s*mise_floor_guard /usr/local/bin/mise "\$\{co\}/unix/home/\.config/mise/config\.toml" vm:up' 'the floor guard precedes the first mise use'
-      c must tasks/container/sync '(?s)\A(?:(?!MISE_LOCKED=1 /bin/bash -c "\$3").)*^\s*mise_floor_guard mise /workspace/unix/home/\.config/mise/config\.toml "container:up \$4" self-update' 'the floor guard precedes the first mise use'
+      c must tasks/pc/sync '(?s)\A(?:(?!target="\$checkout/).)*^\s*mise_floor_guard /usr/local/bin/mise "\$checkout/unix/home/\.config/mise/config\.toml" pc:up.*target="\$checkout/' 'the floor guard precedes the first mise use'
+      c must tasks/vm/sync '(?s)\A(?:(?!if \[\[ -e "\$\{HOME\}/\.config/mise").)*^\s*mise_floor_guard /usr/local/bin/mise "\$\{co\}/unix/home/\.config/mise/config\.toml" vm:up.*if \[\[ -e "\$\{HOME\}/\.config/mise"' 'the floor guard precedes the first mise use'
+      c must tasks/container/sync '(?s)\A(?:(?!MISE_LOCKED=1 /bin/bash -c "\$3").)*^\s*mise_floor_guard mise /workspace/unix/home/\.config/mise/config\.toml "container:up \$4" self-update.*MISE_LOCKED=1 /bin/bash -c "\$3"' 'the floor guard precedes the first mise use'
       c never tasks/pc/sync '(?s)mise-floor-guard:begin.*mise-floor-guard:begin' 'one guard block only'
       c never tasks/vm/sync '(?s)mise-floor-guard:begin.*mise-floor-guard:begin' 'one guard block only'
       c never tasks/container/sync '(?s)mise-floor-guard:begin.*mise-floor-guard:begin' 'one guard block only'
@@ -977,10 +986,10 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       c never tasks/container/up '(?s)container:sccache-cache.*container:sccache-cache' 'one cache check only'
       c never tasks/container/sync '(?s)container:sccache-cache.*container:sccache-cache' 'one cache check only'
       c must tasks/env/doctor '(?s)path_probe="\$\((?=(?:(?!^PROBE$).)*env -i HOME=)(?:(?!^PROBE$).)*@@PATH=' 'each shell starts from a clean environment'
-      c must tasks/env/doctor '(?s)^check_container\(\) \{(?:(?!doctor_out="\$\(|path_rows ).)*parity_rows (?:(?!doctor_out="\$\().)*path_rows ' 'rows come before the gate that can fail'
-      c must tasks/env/doctor '(?s)^check_vm\(\) \{(?:(?!tart exec -i|path_rows ).)*parity_rows (?:(?!tart exec -i).)*path_rows ' 'rows come before the gate that can fail'
+      c must tasks/env/doctor '(?s)^check_container\(\) \{(?:(?!doctor_out="\$\(|path_rows ).)*parity_rows (?:(?!doctor_out="\$\().)*path_rows .*doctor_out="\$\(' 'rows come before the gate that can fail'
+      c must tasks/env/doctor '(?s)^check_vm\(\) \{(?:(?!tart exec -i|path_rows ).)*parity_rows (?:(?!tart exec -i).)*path_rows .*tart exec -i' 'rows come before the gate that can fail'
       c must tasks/env/doctor '^[^#\n]*check_mac_host skip-ok &' 'the fan-out skips the Mac probe on other hosts'
-      c never tasks/env/doctor 'grep -vc \x27\^Tool"' 'a bare here-string counts its blank line'
+      c never tasks/env/doctor 'grep -vc \x27\^Tool' 'a bare here-string counts its blank line'
       exit $rc
       """#
   }

@@ -16,7 +16,6 @@ SCRIPTS = [
     ("tasks/vm/sync", "vm:up"),
     ("tasks/container/sync", "container:up"),
 ]
-# The shipped invocation line per script: the config path read and the remedy named.
 BLOCK = re.compile(r"# mise-floor-guard:begin\n(.*?)# mise-floor-guard:end", re.S)
 
 
