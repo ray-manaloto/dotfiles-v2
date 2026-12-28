@@ -236,3 +236,100 @@ def test_herdr_mods_pin_moves_and_reads_with_its_own_token(monkeypatch):
         "repos/ray-manaloto/herdr-mods/commits/main",
         "DEPS_UPGRADE_HERDR_MODS_TOKEN",
     )
+
+
+def test_macos_images_plan_and_apply_cover_tart_tag_digest_and_runner_label():
+    old_d, new_d = "a" * 64, "b" * 64
+    texts = {
+        prov.MACOS_VM_FILE: (
+            f'DISK_GB=192\nBASE_IMAGE="ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:{old_d}" # tag: 27.3\n'
+        ),
+        prov.MACOS_RUNNER_FILE: (
+            "          - runner: xcode-27\n            platform: macos-arm64\n"
+            "          - runner: ubuntu-24.04\n            platform: linux-x64\n"
+        ),
+    }
+    assert (
+        prov.macos_images_plan(
+            texts,
+            ("27.3", old_d, "2026-12-27T00:00:00Z"),
+            ("xcode-27", "2026-12-27T00:00:00Z"),
+        )
+        == []
+    )
+    # Same-tag monthly digest refresh + xcode-27 -> macos-27 (non-breaking within macOS 27).
+    changes = prov.macos_images_plan(
+        texts,
+        ("27.3", new_d, "2027-01-15T00:00:00Z"),
+        ("macos-27", "2027-01-15T00:00:00Z"),
+    )
+    assert [(c["path"], c["from"], c["to"], c["breaking"]) for c in changes] == [
+        (prov.MACOS_VM_FILE, f"27.3@{old_d[:12]}", f"27.3@{new_d[:12]}", False),
+        (prov.MACOS_RUNNER_FILE, "xcode-27", "macos-27", False),
+    ]
+    out = prov.macos_images_apply(dict(texts), changes, lambda _repo, _tag: new_d)
+    assert f'@sha256:{new_d}" # tag: 27.3' in out[prov.MACOS_VM_FILE]
+    assert (
+        "- runner: macos-27\n            platform: macos-arm64"
+        in out[prov.MACOS_RUNNER_FILE]
+    )
+    assert (
+        "- runner: ubuntu-24.04\n            platform: linux-x64"
+        in out[prov.MACOS_RUNNER_FILE]
+    )
+    assert (
+        prov.macos_images_plan(
+            out,
+            ("27.3", new_d, "2027-01-15T00:00:00Z"),
+            ("macos-27", "2027-01-15T00:00:00Z"),
+        )
+        == []
+    )
+    # Point release on the same macOS 27 codename (non-breaking) + major runner bump (breaking).
+    next_up = prov.macos_images_plan(
+        out, ("27.4", D1, "2027-03-01T00:00:00Z"), ("xcode-28", "2027-10-01T00:00:00Z")
+    )
+    assert [(c["to"], c["breaking"]) for c in next_up] == [
+        (f"27.4@{D1[:12]}", False),
+        ("xcode-28", True),
+    ]
+    out2 = prov.macos_images_apply(dict(out), next_up, lambda _repo, _tag: D1)
+    assert f'@sha256:{D1}" # tag: 27.4' in out2[prov.MACOS_VM_FILE]
+    assert (
+        "- runner: xcode-28\n            platform: macos-arm64"
+        in out2[prov.MACOS_RUNNER_FILE]
+    )
+
+
+def test_macos_images_plan_ignores_older_and_fails_on_missing_pin():
+    old_d = "a" * 64
+    texts = {
+        prov.MACOS_VM_FILE: f'BASE_IMAGE="ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:{old_d}" # tag: 27.3\n',
+        prov.MACOS_RUNNER_FILE: "          - runner: xcode-27\n            platform: macos-arm64\n",
+    }
+    assert (
+        prov.macos_images_plan(
+            texts,
+            ("27.2", D2, "2026-11-01T00:00:00Z"),
+            ("macos-26", "2026-11-01T00:00:00Z"),
+        )
+        == []
+    )
+    with pytest.raises(RuntimeError, match="Tart BASE_IMAGE pin not found"):
+        prov.macos_images_plan(
+            {
+                prov.MACOS_VM_FILE: "BASE_IMAGE=other\n",
+                prov.MACOS_RUNNER_FILE: texts[prov.MACOS_RUNNER_FILE],
+            },
+            ("27.3", old_d, "t"),
+            ("xcode-27", "t"),
+        )
+    with pytest.raises(RuntimeError, match="macos-arm64 runner not found"):
+        prov.macos_images_plan(
+            {
+                prov.MACOS_VM_FILE: texts[prov.MACOS_VM_FILE],
+                prov.MACOS_RUNNER_FILE: "runner: ubuntu-24.04\n",
+            },
+            ("27.3", old_d, "t"),
+            ("xcode-27", "t"),
+        )

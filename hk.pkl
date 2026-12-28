@@ -1,10 +1,10 @@
-// hk-config v3.0.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
+// hk-config v3.2.0 — pinned to the immutable commit SHA (tags are movable); bump SHA + version together.
 amends
-  "hk:/git/github.com/ray-manaloto/hk-config@7e2e6552f3bb9657499b6fec8488d5c9bb821356/presets.pkl"
+  "hk:/git/github.com/ray-manaloto/hk-config@57e122ff2c3b4118b63d7ee0a57d164f24dafb82/presets.pkl"
 
 import "hk:/Builtins.pkl"
 import
-  "hk:/git/github.com/ray-manaloto/hk-config@7e2e6552f3bb9657499b6fec8488d5c9bb821356/helpers.pkl"
+  "hk:/git/github.com/ray-manaloto/hk-config@57e122ff2c3b4118b63d7ee0a57d164f24dafb82/helpers.pkl"
 
 recheck_after_fix = true
 
@@ -290,6 +290,16 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         }
       done
       """#
+  }
+  ["mise-lock-cacheable"] = new Step {
+    glob =
+      List(
+        "unix/home/.config/mise/mise.lock",
+        "unix/home/.config/mise/mise.*.lock",
+        "docker/ubuntu/*/mise.lock",
+        "mise/conf.d/doctor-mise.toml",
+      )
+    check = "MISE_YES=1 mise run -q doctor:explain mise-lock-cacheable </dev/null"
   }
   ["mise-lock-integrity"] = new Step {
     glob =
@@ -653,10 +663,13 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/doctor/guest-harness-trust",
         "tasks/doctor/guest-mcp-auth",
         "unix/home/.gemini/config/hooks/*.py",
+        "unix/home/.config/mise/assets/hooks/*.py",
+        "unix/home/.local/share/claude-mods/compact-rulings/hooks/*.py",
         "unix/home/.agents/skills/*/scripts/*.py",
         "unix/home/.config/mise/lib/project_harness_overrides.py",
         "unix/home/.config/mise/lib/codex_catalog_warm.py",
         "unix/home/.config/mise/lib/stream_state.py",
+        "unix/home/.config/mise/lib/agents_launch.py",
         "tasks/py/metadata_gate_lint.py",
         "tasks/py/remote_ssh_lint.py",
         "tasks/py/doppler_token_lint.py",
@@ -666,14 +679,23 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/local_python_lint.py",
         "tasks/py/gate_slot.py",
         "tasks/py/local_gate_receipt.py",
+        "tasks/py/pytest_scope.py",
         "tasks/py/pr_ship_receipts.py",
         "tasks/py/mac_build_guard.py",
         "tasks/py/ci_changes.py",
         "tasks/py/image_inputs.py",
         "unix/home/.local/bin/agent-send",
+        "unix/home/.local/bin/dotfiles-sanctioned",
       )
     check =
       #"py=/usr/bin/python3; [ "$("$py" -I -B -c 'import sys; print(sys.version_info[:2] == (3, 9))' 2>/dev/null)" = True ] || py=python3; "$py" -I -B tasks/py/py39_compat.py {{ files }}"#
+  }
+  // macOS /bin/bash is 3.2 and rejects some scripts that bash 5 and shellcheck accept, such as an apostrophe in a
+  // comment of a quoted heredoc inside $(...) (#357). Only a run on the Mac finds those, so this is wired into pre-push.
+  ["bash-syntax"] = new Step {
+    glob = List("tasks/**", "unix/home/.config/mise/tasks/**")
+    check =
+      #"rc=0; for f in {{ files }}; do l=$(head -n 1 "$f") || rc=1; case "$l" in '#!'*bash*) /bin/bash -n "$f" || rc=1 ;; esac; done; exit $rc"#
   }
   // Lane plans (### Phase headings) are checked at commit and push; the check is a no-op when PLAN_ID is unset (main) (#99).
   ["pwf-worktree-plan"] = new Step {
@@ -1071,6 +1093,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["ty"] = fastSteps["ty"]
   ["agnix"] = fastSteps["agnix"]
   ["mise-config-load"] = fastSteps["mise-config-load"]
+  ["mise-lock-cacheable"] = fastSteps["mise-lock-cacheable"]
   ["mise-lock-integrity"] = fastSteps["mise-lock-integrity"]
   ["config-hygiene"] = fastSteps["config-hygiene"]
   ["container-apt-pins"] = fastSteps["container-apt-pins"]
@@ -1087,6 +1110,9 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["verification-budget"] = new Step {
     check = "bash tasks/pr/verification-budget"
   }
+  // #1615: no new one-off script and no new copy of shared code. Like verification-budget it reads the pushed commits.
+  // Library files are those in a `lib` folder. tasks/py isn't one: most of its files are scripts themselves.
+  ["script-reuse"] = helpers.lintSteps()["script-reuse"] as Step
   ["test-altitude"] = fastSteps["test-altitude"]
   ["usage-flag-parity"] = fastSteps["usage-flag-parity"]
   ["sanctioned-forms"] = fastSteps["sanctioned-forms"]
@@ -1134,6 +1160,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["metadata-gate-lint"] = fastSteps["metadata-gate-lint"]
   ["doppler-token-lint"] = fastSteps["doppler-token-lint"]
   ["py39-compat"] = fastSteps["py39-compat"]
+  ["bash-syntax"] = fastSteps["bash-syntax"]
   ["pwf-worktree-plan"] = fastSteps["pwf-worktree-plan"]
   ["credential-helper-path"] = fastSteps["credential-helper-path"]
   ["wrapper-name-callers"] = fastSteps["wrapper-name-callers"]

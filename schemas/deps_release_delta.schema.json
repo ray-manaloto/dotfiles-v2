@@ -104,8 +104,14 @@
           "type": "array",
           "items": { "$ref": "#/$defs/KeywordHit" }
         },
-        "notes": { "type": "string", "description": "Release body, truncated to the notes limit." },
-        "notes_truncated": { "type": "boolean" }
+        "notes": {
+          "type": "string",
+          "description": "Full upstream release body, or an empty string when the release published no body."
+        },
+        "notes_truncated": {
+          "type": "boolean",
+          "description": "Compatibility flag retained for legacy responses; always false when the full release body is supplied."
+        }
       }
     },
     "ReleaseDeltaStatus": {

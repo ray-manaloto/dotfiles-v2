@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+#MISE description="Run the full remote Codex plugin check on this machine and its running containers one after the other"
+#USAGE flag "--dry-run" help="Preview the targets that would be checked without contacting the remote Codex catalog"
+#USAGE flag "--scheduled" help="The maintenance:daily step: check this host and its running dotfiles-v2/proj-* containers sequentially"
+#USAGE flag "--timeout <seconds>" help="Per-target remote catalog read timeout in seconds (default: DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S or 2400)"
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+lib="$(cd "${script_dir}/../.." && pwd -P)/lib/reviewer_plugins.py"
+dry_run="${usage_dry_run:-false}"
+scheduled="${usage_scheduled:-false}"
+timeout_s="${usage_timeout:-${DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S:-2400}}"
+
+# Systemd units (pc's dev.mise.maintenance-daily) run with a minimal PATH without ~/.local/bin,
+# where native Codex is installed; prepend it so codex is always found on scheduled runs.
+case ":${PATH}:" in
+*":${HOME}/.local/bin:"*) ;;
+*) PATH="${HOME}/.local/bin:${PATH}" ;;
+esac
+export PATH
+
+if [[ ! ${timeout_s} =~ ^[1-9][0-9]*$ ]] || ((${#timeout_s} > 5 || 10#${timeout_s} > 86400)); then
+	echo "codex:remote-plugins-check: invalid timeout '${timeout_s}' (want 1..86400)" >&2
+	exit 2
+fi
+
+# shellcheck source=unix/home/.config/mise/lib/maintenance-containers.sh
+source "${script_dir}/../../lib/maintenance-containers.sh"
+
+role="$(host_role codex:remote-plugins-check)" || exit 1
+if [[ ${scheduled} == "true" && ${role} != "mac" && ${role} != "vm" && ${role} != "pc" ]]; then
+	echo "SKIP: codex:remote-plugins-check --scheduled (not a fleet host: ${role})"
+	exit 0
+fi
+
+failed=0
+run_host_check() {
+	if [[ ${dry_run} == "true" ]]; then
+		echo "DRY-RUN: would run full remote Codex plugin check on ${role} (timeout ${timeout_s}s)"
+		return 0
+	fi
+	if ! command -v codex >/dev/null 2>&1; then
+		echo "FAIL: codex:remote-plugins-check [${role}]: codex CLI not found on PATH (${HOME}/.local/bin checked)" >&2
+		failed=1
+		return 0
+	fi
+	echo "=== codex:remote-plugins-check [${role}] (timeout ${timeout_s}s) ==="
+	if ! DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S="${timeout_s}" python3 -I -B "${lib}" check --plugins-only --force-remote </dev/null; then
+		echo "FAIL: codex:remote-plugins-check [${role}]" >&2
+		failed=1
+	fi
+}
+
+run_guest_check() {
+	local cname="$1" exec_limit=$((10#$2 + 600))
+	run_local_docker "${exec_limit}" exec -e "DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S=${timeout_s}" "${cname}" \
+		python3 -I -B /home/dev/.config/mise/lib/reviewer_plugins.py check --plugins-only --force-remote </dev/null
+}
+
+run_host_check
+run_container_checks codex:remote-plugins-check "full remote Codex plugin check" "${timeout_s}" "${role}" || failed=1
+exit "${failed}"
