@@ -9,6 +9,45 @@ files, process metadata and screens without a live observer (including its
 own terminal). A disconnected fact stream exits with a diagnostic.
 Leave it running to detect a working screen that stays unchanged for 20 minutes.
 
+## Scheduled scans
+
+Every five minutes the Mac's `global/fleet-watch` pitchfork job and pc's
+`dev.mise.fleet-watch-timer.timer` each run `mise run fleet:watch --scheduled`.
+Each scans the local Herdr tabs and Docker guests. The scan filters peer
+addresses before reading tab details or screens. It skips GitHub, Git and
+the delivery inbox. Guests and the VM skip this mode. One scan runs at a time.
+
+The first scan can report a blocked prompt. Every later scan reports it
+again until it is gone, so a menu that survives `esc` stays in the log.
+`--follow` prints a finding once, when it starts. The 20-minute stall rule
+compares screen fingerprints across scans. A screen change, a replacement
+session or a gap over ten minutes starts the clock again. The private
+file `~/.local/state/dotfiles-v2/fleet-watch/<mac|pc>.json` stores only
+fingerprints, times and completion status. The service log lists event kinds,
+tab IDs and queue names, with short commit IDs for D24 requests. Use
+`--once --json` interactively for details.
+
+After merge, let the Mac sync its pitchfork config. The
+[supervisor reads new cron jobs on its next schedule check](https://github.com/jdx/pitchfork/blob/v2.41.0/src/supervisor/watchers.rs#L993-L1008).
+If its version is stale, use `mise -C ~ run host:pitchfork-refresh` as
+described in [Refreshing the supervisor](mise-services.md#refreshing-the-supervisor).
+After `pc:sync` has updated pc's checkout, preview `mise run pc:apply-system`
+and apply the user units with `mise run pc:apply-system --apply`.
+
+Run `mise run doctor:explain fleet-watch-last-run` or
+`mise run fleet:watch --check` to check the last scan without starting one.
+When no scan exists on first deployment, the check records the first check
+time separately and warns for up to ten minutes. Repeated checks cannot
+extend the window. A missing scan then fails. An unreadable, future-dated,
+incomplete or over-ten-minute-old scan fails immediately. A waiting
+permission prompt is a successful observation. A failed source makes the
+scan partial.
+
+| Host | Inspect the job | Read recent findings |
+| --- | --- | --- |
+| Mac | `pitchfork list --json` | `pitchfork logs global/fleet-watch --since 10min` |
+| pc | `systemctl --user status dev.mise.fleet-watch-timer.timer` | `journalctl --user -u dev.mise.fleet-watch.service --since '10 minutes ago' --no-pager` |
+
 Each tab has a Herdr address and name, harness status, session identifier,
 context percentage, seconds since its reported status changed, and local
 worktree and PR heads when available. The Codex percentage is context left.
@@ -35,8 +74,9 @@ a live finding.
 
 | Event | Evidence |
 | --- | --- |
-| `QUOTA-MENU` | Antigravity's limit or credit menu and its close control, even when the tab says working |
-| `PERMISSION-REQUEST` | An Antigravity approval panel with its controls or a recognized question or choice in a blocked tab |
+| `QUOTA-MENU` | Antigravity's limit or credit menu and its close control, or Codex's offer to switch models, even when the tab says working |
+| `USAGE-LIMIT` | Codex says that its usage limit is reached and has printed nothing since |
+| `PERMISSION-REQUEST` | An Antigravity approval panel or command prompt with its controls, or a recognized question or choice in a blocked tab |
 | `CODEX-CONFIG-DEPRECATED` | Codex reports its deprecated reasoning option |
 | `HOOK-APPROVAL-REQUIRED`, `HOOK-FAILED`, `HOOK-FAILED-ERR2` | Changed plugin trust, a hook failure or a missing executable |
 | `GUARD-UNAVAILABLE` | The command guard reports it has failed closed |
@@ -46,6 +86,7 @@ a live finding.
 | `RESULT-UNCOLLECTED` | Herdr reports done for over 10 minutes. A question instead produces `WAITING-ON-DECISION`, as does a blocked tab without a recognized permission prompt |
 | `CONTENT-CHECK-STOP` | A visible Codex notice says a content check stopped the request |
 | `REVIEW-UNCLAIMED` | An outstanding request has waited at least 30 minutes for a reader |
+| `REVIEW-RESULT-UNREAD` | The exact requester was already idle when the result arrived and has stayed idle |
 
 The done time is a cue to check for a result. Herdr cannot tell whether the
 lead already read it. Permission events include only a recognized question
@@ -62,11 +103,22 @@ That depth check applies to the local pool. Each guest has its own age
 check, with an unknown reviewer count. A matching result closes a request
 only in that queue.
 
+For D24 requests the newest request time for the exact slug in each queue
+supersedes older requests, even if a reader claimed or completed the newer
+one. A late result does not replace a newer request. Withdrawals do not count.
+The reader looks up `requester_tab` on the matching request or claim. The
+tab ID or name must identify one watched tab on that host. A missing or
+ambiguous match, an unknown idle time, or a status change at or after the
+write leaves the result unflagged. The signal is a cue to check with the
+requester. Herdr cannot confirm that someone read a file.
+
 The Mac checks running `dotfiles-v2` containers on Docker Desktop and pc,
 and the project containers on pc. On pc it checks local containers. A guest
 checks its own queue. The watcher verifies the project label and reads
-filenames, inodes and modification times as `dev` using the full container
-ID. A new guest can have no queue yet. A failed inventory or read produces
+filenames, inodes, modification times and the requester of a completed
+review as `dev` using the full container ID. The guest's system Python
+extracts the tab field locally. Briefs and review text stay in the guest.
+A new guest can have no queue yet. A failed inventory or read produces
 a partial snapshot with results from the other queues.
 
 When `agent:send` encounters an owner dialog (exit 9), it copies the requested
