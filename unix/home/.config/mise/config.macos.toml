@@ -101,7 +101,7 @@ stderr_path = "~/Library/Logs/dev.mise.beszel-agent.err.log"
 
 # Disk watch (docs/disk-watch.md), ported from the sunset dotfiles (owner, 2026-12-02: reuse monit, no new cron).
 # monit checks the data volume every minute. Its thresholds match the fleet registry (assets/fleet-registry.json:
-# warn 85%, fail 95%; tests/test_disk_watch.py keeps them equal) with the old absolute floors kept: under 150 and
+# warn 85%, fail 95%; the doctor check disk-watch-config keeps them equal) with the old absolute floors kept: under 150 and
 # 100 GiB free. Each rule runs the global task monit:alert (a macOS notification plus monit-alert.json for agents),
 # again every 240 cycles (4 hours) while it holds. Every minute disk:log records free space and the top writers;
 # at the fail line, under 100 GiB, or on a 20 GiB drop between two lines, disk:snapshot records what fills the disk.
