@@ -3504,6 +3504,13 @@ def test_a_red_guest_doctor_is_health_only_and_its_checks_are_rerun_into_the_log
         "rc": 1,
         "failed_steps": ["mise doctor project"],
         "failed_checks": ["host-hygiene"],
+        "reasons": [
+            {
+                "check": "host-hygiene",
+                "message": "Command exited with exit status: 1; second run: FAIL  explained: the check output",
+                "at": alpha["health"]["reasons"][0]["at"],
+            }
+        ],
     }
     log = Path(alpha["log"]).read_text(encoding="utf-8")
     assert "failed checks: host-hygiene" in log
@@ -3514,6 +3521,10 @@ def test_a_red_guest_doctor_is_health_only_and_its_checks_are_rerun_into_the_log
     assert "proj-alpha  rollout=ok health=FAILED (host-hygiene)" in proc.stdout
     status = lk.run("status")
     assert "rollout=ok health=FAILED (host-hygiene)" in status.stdout
+    assert (
+        "      host-hygiene: Command exited with exit status: 1; second run: FAIL  explained: the check output\n"
+        in status.stdout
+    )
 
 
 def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
@@ -3558,6 +3569,43 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
     assert "health=FAILED (mise-prune-health, git-index-locks)" in proc.stdout
     log = Path(targets["ctr-pc"]["log"]).read_text(encoding="utf-8")
     assert "env:doctor failed; failed rows: mise-prune-health, git-index-locks" in log
+    # #1654: a container's checks get a second run too, and the reason names a time limit as such.
+    assert [
+        (r["check"], r["message"]) for r in targets["ctr-pc"]["health"]["reasons"]
+    ] == [
+        (
+            "mise-prune-health",
+            "Command exited with exit status: 1; second run: FAIL  explained: the check output",
+        ),
+        (
+            "git-index-locks",
+            "timed out after 30s; second run: FAIL  explained: the check output",
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("script", "reason"),
+    [
+        (
+            "echo 'shell: sh -c'; echo; echo cause; echo more; exit 3",
+            "second run: cause",
+        ),
+        ("echo cause", "passed on a second run"),
+        ("exit 3", "second run: exit 3"),
+    ],
+)
+def test_a_second_run_is_summed_up_in_one_line(tmp_path: Path, script, reason) -> None:
+    import importlib.util
+    import io
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_reason", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    log = io.StringIO()
+    ls.rerun_check(["bash", "-c", script], log, tmp_path, timeout=20)
+    assert ls.rerun_reason(log.getvalue()) == reason
 
 
 def test_a_failed_rollout_verify_fails_the_rollout_and_skips_health(lk: Env) -> None:

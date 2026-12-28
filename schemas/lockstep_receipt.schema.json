@@ -45,6 +45,23 @@
         "remove": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "LockstepCheckReason": {
+      "type": "object",
+      "description": "Why one doctor check failed.",
+      "additionalProperties": false,
+      "required": ["check", "message", "at"],
+      "properties": {
+        "check": { "type": "string" },
+        "message": {
+          "type": "string",
+          "description": "The message of mise (exit status or time limit), then the first line of one second run."
+        },
+        "at": {
+          "type": "string",
+          "description": "When the doctor run that found it ended."
+        }
+      }
+    },
     "LockstepVerdict": {
       "type": "object",
       "description": "One of a target's two verdicts.",
@@ -77,6 +94,11 @@
           "type": "array",
           "description": "Health only: the `mise doctor project` checks that failed (their output is re-run into the leaf log), or for an `env:doctor` step the doctor rows its output names as failed (`<target>: <message>` for a row of its own).",
           "items": { "type": "string" }
+        },
+        "reasons": {
+          "type": "array",
+          "description": "Health only: why each doctor check failed. The full output of the second run is in the leaf log.",
+          "items": { "$ref": "#/$defs/LockstepCheckReason" }
         }
       }
     },

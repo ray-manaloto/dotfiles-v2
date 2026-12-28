@@ -77,6 +77,27 @@ class ClaudeMirrorChanges(BaseModel):
     remove: list[StrictStr]
 
 
+class LockstepCheckReason(BaseModel):
+    """
+    Why one doctor check failed.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    check: StrictStr
+    message: StrictStr
+    """
+    The message of mise (exit status or time limit), then the first line of one second run.
+    """
+    at: StrictStr
+    """
+    When the doctor run that found it ended.
+    """
+
+
 class LockstepVerdict(BaseModel):
     """
     One of a target's two verdicts.
@@ -108,6 +129,10 @@ class LockstepVerdict(BaseModel):
     failed_checks: list[StrictStr] | None = None
     """
     Health only: the `mise doctor project` checks that failed (their output is re-run into the leaf log), or for an `env:doctor` step the doctor rows its output names as failed (`<target>: <message>` for a row of its own).
+    """
+    reasons: list[LockstepCheckReason] | None = None
+    """
+    Health only: why each doctor check failed. The full output of the second run is in the leaf log.
     """
 
 
