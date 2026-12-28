@@ -54,10 +54,9 @@ timeout = "15s"
 description = "The only credential helper git runs for GitHub is the declared `gh auth git-credential`, its program exists and is executable (#1278), and a bounded `git credential fill` returns without hanging (a guest base image's Git Credential Manager in ~/.gitconfig shadows it, #930)"
 run = '''
 [ -z "${GITHUB_ACTIONS:-}" ] || { echo "skip: a CI runner never pushes through this helper"; exit 0; }
-t="$(command -v timeout || command -v gtimeout)" || { echo "no timeout(1) on PATH" >&2; exit 1; }
 cd "$HOME" || exit 1
 rc=0
-trace="$(printf 'protocol=https\nhost=github.com\n\n' | GIT_TRACE=1 GIT_TERMINAL_PROMPT=0 "$t" -k 3 15 git credential fill 2>&1 >/dev/null)" || rc=$?
+trace="$(printf 'protocol=https\nhost=github.com\n\n' | GIT_TRACE=1 GIT_TERMINAL_PROMPT=0 timeout -k 3 15 git credential fill 2>&1 >/dev/null)" || rc=$?
 helpers="$(printf '%s\n' "$trace" | sed -n "s/.*run_command: '\(.*\) get'\$/\1/p")"
 case "$helpers" in
 *"

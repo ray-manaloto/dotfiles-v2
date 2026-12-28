@@ -39,6 +39,7 @@ If one of the three is missing, it is not a blocker. Neither is a failure that i
 - Style, formatting, or anything `hk check` (ruff, shellcheck, tombi, typos, betterleaks) or the test suite would catch.
 - Speculative defects with no input or state that reaches them.
 - Behaviour the diff does not introduce, expose or worsen.
+- A missing `timeout` command on macOS: every machine has it, and the doctor check `timeout-command` proves it.
 
 ## Always check
 

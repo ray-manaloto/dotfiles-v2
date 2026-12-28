@@ -1781,11 +1781,6 @@ def test_maintenance_runs_host_then_containers_sequentially(
     _make_stub(bin_stub, "sysctl", "echo 0")
     _make_stub(
         bin_stub,
-        "timeout",
-        'case "$1" in --kill-after=*) shift ;; esac\nshift\nexec "$@"',
-    )
-    _make_stub(
-        bin_stub,
         "docker",
         'if [ -n "${DOCKER_HOST:-}" ]; then echo "ambient DOCKER_HOST leaked" >&2; exit 9; fi\n'
         'if [ "$1" = "--context" ] && [ "$2" = "desktop-linux" ]; then shift 2; fi\n'
