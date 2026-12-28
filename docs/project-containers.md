@@ -224,14 +224,29 @@ brings the guest to the floor, not to the tag), `container:sync`
 runs `sudo -n env HOME=/root MISE_YES=1 mise self-update <floor> --yes --no-plugins` inside the guest (the guest has passwordless sudo and a root-owned
 `/usr/local/bin/mise`), re-reads `mise --version`, and continues only when it equals the floor. A running task keeps its old
 binary (the swap is a rename). A guest at or above the floor is never touched. If the update fails the sync exits 5 with
-mise's output and the usual `container:up` rebuild hint. `mise self-update` verifies the release signature before it replaces the binary. For a `--project` guest the update runs in the preflight, before the
-workspace moves; the default pc and Mac guests run it after `checkout_workspace`, so a failed update there leaves the checkout already moved. The sync rollback does not restore the mise binary: a later failure leaves the newer mise in place, which is
+mise's output and the usual `container:up` rebuild hint. `mise self-update` verifies the release signature before it replaces the binary.
+Both the default and `--project` guests check the floor before moving `/workspace` (#1051).
+A later failure leaves the newer mise in place, which is
 the intended forward-only state. This covers the dotfiles guests and `--project` guests; the pc
 host, the VM and the Mac reach the floor with `host:mise-install` (`mise.run` for a first install, `sudo -H mise self-update`
 otherwise; `pc:up` and `vm:up` pipe it to their machine). Lock-step still runs `container:up` for
 `ctr-pc` and `ctr-mac` when the Dockerfile `FROM` line changes (a changed image); when live sessions defer that recreate, the
 in-place sync is what brings the guest's mise forward. The `guest-mise-not-below-pin` doctor row reports any
 running guest below the pin.
+
+The same preflight reads the selected commit's package declarations and locks from a temporary
+archive. It compares the installed packages, apt snapshot and runtime source with those pins.
+On drift it restores the image's pinned source and refreshes apt against that snapshot.
+Only missing or mismatched packages trigger `mise bootstrap packages apply --yes` and a second status
+check. A failure stops sync before checkout. Apt may already have installed some packages, so correct
+the reported error and repeat sync to finish the repair.
+
+After bootstrap, `host:harden-bins` and `mise-binary-integrity` check versions whose directory change
+time is at least as recent as the start of the last complete hardening pass. Only a successful complete
+pass records that time. A missing or day-old record forces a full scan. `maintenance:daily` runs a full pass
+on the host and in each running development guest. To check an older installation immediately, use
+`mise run host:harden-bins --full --dry-run`, then omit `--dry-run` to repair it. The separate
+`mise-cache-writable` check still checks every owner because cache entries can change inside existing directories.
 
 ## Recording with rr on pc
 

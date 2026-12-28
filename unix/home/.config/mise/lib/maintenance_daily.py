@@ -62,6 +62,12 @@ STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
         "are a WARN line, not a failure, and the mise-cache-writable doctor row prints their sudo chown fix",
     ),
     (
+        "host:harden-bins",
+        "--scheduled",
+        "--scheduled --dry-run",
+        "run `mise run host:harden-bins --full` on the named target and fix the reported scan error",
+    ),
+    (
         # A preview must not pass --scheduled, which prunes.
         "agentsview:maintenance",
         "--scheduled",
@@ -232,7 +238,7 @@ def gate(
 def _run_step(task: str, flag: str | None) -> tuple[int, list[str], float]:
     argv = ["mise", "run", task]
     if flag is not None:
-        argv.append(flag)
+        argv.extend(flag.split())
     tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
     started = time.monotonic()
     # AgentsView allows 10m for prune, 1h for compaction and 5m for hub recovery.

@@ -19,7 +19,6 @@ import re
 import shlex
 import shutil
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -35,14 +34,18 @@ from types import ModuleType
 from typing import Any
 
 
-def _mise_config_files() -> ModuleType:
-    """Load managed config readers only for checks that inspect mise config files."""
+def _mise_lib(name: str) -> ModuleType:
+    """Load the managed stdlib helpers only for checks that need them."""
     lib_dir = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
     sys.path.insert(0, str(lib_dir))
     try:
-        return importlib.import_module("mise_config_files")
+        return importlib.import_module(name)
     finally:
         sys.path.remove(str(lib_dir))
+
+
+def _mise_config_files() -> ModuleType:
+    return _mise_lib("mise_config_files")
 
 
 FORBIDDEN_PROJECT_RUNTIME_DEPS = frozenset(
@@ -70,22 +73,6 @@ EXPECTED_PROGRAMS: dict[str, list[str]] = {
     "codex": ["codex", "--no-daemon"],
     "opencode": ["opencode", "--standalone"],
 }
-COMPILED_BINARY_MAGICS = (
-    b"\x7fELF",
-    b"\xfe\xed\xfa\xce",
-    b"\xfe\xed\xfa\xcf",
-    b"\xce\xfa\xed\xfe",
-    b"\xcf\xfa\xed\xfe",
-    b"\xca\xfe\xba\xbe",
-    b"\xbe\xba\xfe\xca",
-)
-BINARY_HARDEN_SKIP_DIRS = frozenset(
-    {"site-packages", "node_modules", ".venv", ".git", "__pycache__"}
-)
-# vcpkg's own scratch (build trees, staged packages, source downloads) sits beside the installed
-# tool. It is skipped only directly under a vcpkg root, marked by a `.vcpkg-root` file, so a
-# `packages/` or `downloads/` folder anywhere else under installs/ is still checked.
-VCPKG_SCRATCH_DIRS = frozenset({"buildtrees", "packages", "downloads"})
 
 
 def _live_host_skipped() -> bool:
@@ -5664,36 +5651,12 @@ def check_mise_binary_integrity(repo_root: Path) -> tuple[list[str], str]:
         )
         installs_dir = data_dir / "installs"
         if installs_dir.is_dir():
-            writable_bins: list[str] = []
-            for cur_dir, dirnames, filenames in os.walk(
-                installs_dir, followlinks=False
-            ):
-                vcpkg_root = ".vcpkg-root" in filenames
-                dirnames[:] = [
-                    d
-                    for d in dirnames
-                    if d not in BINARY_HARDEN_SKIP_DIRS
-                    and not (vcpkg_root and d in VCPKG_SCRATCH_DIRS)
-                    and not (sys.platform == "darwin" and d.endswith(".app"))
-                    and not os.path.islink(os.path.join(cur_dir, d))
-                ]
-                for fname in filenames:
-                    fpath = os.path.join(cur_dir, fname)
-                    try:
-                        st = os.lstat(fpath)
-                    except OSError:
-                        continue
-                    if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o111) == 0:
-                        continue
-                    if (st.st_mode & 0o222) == 0:
-                        continue
-                    try:
-                        with open(fpath, "rb") as fh:
-                            hdr = fh.read(4)
-                    except OSError:
-                        continue
-                    if hdr in COMPILED_BINARY_MAGICS:
-                        writable_bins.append(fpath)
+            try:
+                writable_bins = _mise_lib("mise_binaries").writable_binaries(
+                    installs_dir
+                )
+            except OSError as exc:
+                return [*errors, f"mise-binary-integrity: scan failed: {exc}"], ""
             if writable_bins:
                 preview = ", ".join(writable_bins[:5])
                 extra = (
@@ -5707,7 +5670,7 @@ def check_mise_binary_integrity(repo_root: Path) -> tuple[list[str], str]:
 
     return (
         errors,
-        "mise-binary-integrity: harden-bins, dcg guardrails/hooks, and 0555 binary immutability verified",
+        "mise-binary-integrity: harden-bins, dcg guardrails/hooks, and binary permissions checked (full scan in maintenance:daily)",
     )
 
 
@@ -5778,16 +5741,6 @@ def check_agy_rc_health(
     return [], "agy-rc-health: Antigravity Remote Control daemon and token healthy"
 
 
-def _skill_module(name: str) -> ModuleType:
-    """Load a skill policy shared with host:sync-gemini."""
-    lib_dir = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
-    sys.path.insert(0, str(lib_dir))
-    try:
-        return importlib.import_module(name)
-    finally:
-        sys.path.remove(str(lib_dir))
-
-
 def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
     """Verify canonical ~/.agents/skills coverage across Codex, OpenCode, AGY, Claude, ZCode, and Hermes."""
     errors: list[str] = []
@@ -5840,10 +5793,10 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
     agents_skills = home / ".agents" / "skills"
     gemini_skills = home / ".gemini" / "config" / "skills"
     try:
-        _skill_module("claude_mirrors").reconcile(home)
+        _mise_lib("claude_mirrors").reconcile(home)
     except (ValueError, OSError) as exc:
         errors.append(f"skills-6harness-parity: {exc}")
-    gemini = _skill_module("gemini_legacy_skills")
+    gemini = _mise_lib("gemini_legacy_skills")
     for legacy in gemini.legacy_entries(gemini_skills, agents_skills):
         errors.append(
             f"skills-6harness-parity: legacy {legacy} still present; agy reads {agents_skills} natively (run `mise run host:sync-gemini`)"
@@ -7678,7 +7631,7 @@ def _mcp_plugin_declares_server(root: Path, harness: str) -> bool:
         return isinstance(servers, dict) and bool(servers)
 
     # Standalone doctor copies have no mise library. Load it only for plugin checks.
-    manifest = _skill_module("plugin_manifest").load(root, harness)
+    manifest = _mise_lib("plugin_manifest").load(root, harness)
     if declaration := manifest.get("mcpServers"):
         for entry in declaration if isinstance(declaration, list) else [declaration]:
             if isinstance(entry, dict) and entry:

@@ -395,8 +395,9 @@ def test_sync_validates_selected_revision_before_checkout(
 
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
-def test_a_failed_floor_preflight_leaves_the_checkout_unmoved(
-    rig: Rig, target: str
+@pytest.mark.parametrize("rc", [5, 1], ids=["floor", "packages"])
+def test_a_failed_preflight_leaves_the_checkout_unmoved(
+    rig: Rig, target: str, rc: int
 ) -> None:
     # #1051: moving /workspace before the guest mise floor check left a newer floor under an older guest.
     dest_home = Path(rig.env["HOME"]) if target == "mac" else rig.dir / "pc-home"
@@ -418,11 +419,9 @@ def test_a_failed_floor_preflight_leaves_the_checkout_unmoved(
     )
     _git("push", "-q", str(rig.seed.parent / "origin.git"), "main", cwd=rig.seed)
     (rig.dir / ("started-mac" if target == "pc" else "started-pc")).touch()
-    (rig.dir / f"rc-{target}").write_text(
-        "5"
-    )  # the guest floor guard: mise below the floor
+    (rig.dir / f"rc-{target}").write_text(str(rc))
     r = rig.run(target=target)
-    assert r.returncode == 5, _combined(r)
+    assert r.returncode == rc, _combined(r)
     assert "/workspace was not moved" in r.stderr
     execs = (rig.dir / f"exec-{target}").read_text().splitlines()
     assert len(execs) == 1 and " exec -i " in f" {execs[0]}"

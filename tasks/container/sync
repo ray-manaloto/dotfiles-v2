@@ -153,9 +153,40 @@ bootstrap_phase2() {
 		}
 		# mise-floor-guard:end
 		if [[ "$5" == true ]]; then
-			# The preflight can now run a self-update: record this run like the main phase so a lost transport keeps the lock.
+			# The preflight can update mise and apt. A lost transport must keep the lock.
 			echo "${6:-none} $$ $(ps -o pgid= -p $$ | tr -d " ")" >/tmp/.dotfiles-v2-sync-bootstrap.pid
 			mise_floor_guard mise /dev/stdin "" self-update
+			# Both kinds of guest have fetched $2, but /workspace and the global config symlink
+			# still point at the old pins. Use the selected commit before either checkout moves (#1051).
+			# Only floor/runtime drift requests recreation (5), never a failed package command.
+			trap "echo container:sync: package preflight for $2 failed before checkout >&2; exit 1" ERR
+			cfg="$(mktemp -d /tmp/dotfiles-packages.XXXXXXXX)"
+			trap "rm -rf -- $cfg" EXIT
+			git -C /workspace archive "$2:unix/home/.config/mise" config.toml config.container.toml config.linux.toml miserc.toml \
+				mise.lock mise.container.lock locks assets/container/apt-sources.sh assets/container/apt-snapshot.conf |
+				tar -xC "$cfg"
+			export MISE_CONFIG_DIR="$cfg" MISE_TRUSTED_CONFIG_PATHS="$cfg" MISE_LOCKED=1
+			packages=(mise -E container,linux -C "${HOME}" bootstrap packages)
+			# status --missing also exits 1 on a broken probe. Require a readable apt report first.
+			missing="$("${packages[@]}" status --json </dev/null | jq -er "
+				.apt | select(.available == true) | .packages | select(type == \"array\" and length > 0)
+				| select(all(.state == \"installed\" or .state == \"missing\" or .state == \"version_mismatch\"))
+				| map(select(.state != \"installed\")) | length")"
+			assets="$cfg/assets/container"
+			snapshot="$assets/apt-snapshot.conf"
+			pin="$(grep -Eo "[0-9]{8}T[0-9]{6}Z" "$snapshot")"
+			if [[ $missing != 0 ]] || ! cmp -s "$snapshot" /etc/apt/apt.conf.d/50-snapshot ||
+				! grep -Fqx "URIs: https://snapshot.ubuntu.com/ubuntu/$pin/" /etc/apt/sources.list.d/ubuntu.sources; then
+				sudo -n bash "$assets/apt-sources.sh" --final "$snapshot"
+				# Use the new pin for update, but publish it only after success so even a snapshot-only
+				# failure retries. The image helper pins the source URI itself (D87).
+				sudo -n apt-get -c "$snapshot" -o APT::Update::Error-Mode=any update
+				sudo -n install -m 0644 "$snapshot" /etc/apt/apt.conf.d/50-snapshot
+				if [[ $missing != 0 ]]; then
+					"${packages[@]}" apply --yes </dev/null
+					"${packages[@]}" status --missing </dev/null >/dev/null
+				fi
+			fi
 			# After a successful preflight, drop its record so the main phase never sees a stale same-token one before it writes its own.
 			rm -f /tmp/.dotfiles-v2-sync-bootstrap.pid
 			exit
@@ -191,6 +222,8 @@ bootstrap_phase2() {
 			mise -E container,linux -C "${HOME}" run -q host:trust </dev/null || echo "container:sync: WARN host:trust failed after the failed bootstrap (task may be unlinked); run it by hand" >&2
 			exit "${bootstrap_rc}"
 		fi
+		# Existing guests need a first complete pass even when no tool triggered the postinstall hook.
+		mise -E container,linux -C "${HOME}" run host:harden-bins --quiet </dev/null
 		# Seed agy login, onboarding cache and move aside stale unified files now, not only on a login shell.
 		if [ -r "${HOME}/.config/agent-secrets/env.sh" ]; then
 			(set +eu +o pipefail; . "${HOME}/.config/agent-secrets/env.sh") ||
@@ -268,7 +301,7 @@ workspace_op() {
 }
 
 # Every check that can refuse runs before /workspace moves (#1051): the runtime and /build checks, then the
-# guest mise floor preflight against the selected revision's config (it self-updates the guest mise in place).
+# guest mise floor and package preflight against the selected revision's config.
 # Moving the checkout first left a newer floor under an older guest when a later step failed.
 bootstrap_default_guest() {
 	local revision head_sha cid rc=0
@@ -390,7 +423,7 @@ sync_project() {
 	done
 	# Check the candidate config with the live guest's mise before changing its checkout.
 	local rc=0
-	# The preflight may self-update the guest mise: keep the lock until its shell is known to have exited.
+	# The preflight may update mise and apt: keep the lock until its shell is known to have exited.
 	# A preflight whose shell never started leaves no record, so the lock is retained (fail-safe, like the main phase); the retained-lock message names the lock to release.
 	bootstrap_pending=true
 	bootstrap_in_flight=true
