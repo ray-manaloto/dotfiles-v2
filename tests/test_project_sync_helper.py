@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from proc_group import run_in_group
 from test_container_sync_fanout import _guest_inspect
 
 REPO = Path(__file__).resolve().parents[1]
@@ -151,6 +152,11 @@ run_workspace_cmd() {
 				if [[ -n ${CURRENT_HELPER_ID:-} && ${FAKE_EXEC_DRAIN_POLLS:-0} -gt 0 ]]; then
 					printf '%d\n' "${FAKE_EXEC_DRAIN_POLLS}" >"${FAKE_STATE}/containers/${CURRENT_HELPER_ID}.exec_polls"
 				fi
+				if [[ ${FAKE_CANCEL_SYNC:-0} == 1 ]]; then
+					# run_sync starts a private process group, like lockstep_sync._step.
+					kill -TERM 0
+					exit 143
+				fi
 				trip_ssh_drop
 			fi
 			if [[ ${FAKE_DROP_SSH_AT:-} == checkout-dirty-lock && ! -f "${FAKE_STATE}/tripped_checkout" ]]; then
@@ -174,6 +180,9 @@ run_workspace_cmd() {
 				: >"${FAKE_WS}/.git/index.lock"
 				if [[ -n ${CURRENT_HELPER_ID:-} && -f "${FAKE_STATE}/containers/${CURRENT_HELPER_ID}" ]]; then
 					printf 'stopped\n' >"${FAKE_STATE}/containers/${CURRENT_HELPER_ID}"
+					if [[ ${FAKE_HELPER_GONE:-0} == 1 ]]; then
+						rm -f "${FAKE_STATE}/containers/${CURRENT_HELPER_ID}"
+					fi
 				fi
 				echo "Error response from daemon: container ${CURRENT_HELPER_ID:-unknown} is not running" >&2
 				exit 137
@@ -231,6 +240,10 @@ run_workspace_cmd() {
 
 log_call "$@"
 maybe_ssh_down
+if [[ ${FAKE_SLOW_DOCKER:-0} == 1 ]]; then
+	[[ ${FAKE_IGNORE_TERM:-0} != 1 ]] || trap '' TERM
+	exec sleep 10
+fi
 
 sub="${1:-}"
 shift || true
@@ -298,8 +311,15 @@ container)
 			esac
 			exit 0
 		fi
+		if [[ ${FAKE_INSPECT_WARNING:-0} == 1 ]]; then
+			echo "WARNING: fixture CLI configuration" >&2
+		fi
 		# Helper running + active exec count inspect.
 		if [[ ${fmt} == '{{.State.Running}}|{{len .ExecIDs}}' ]]; then
+			if [[ -n ${FAKE_INSPECT_ERROR:-} ]]; then
+				echo "${FAKE_INSPECT_ERROR}" >&2
+				exit 1
+			fi
 			if [[ ! -f "${FAKE_STATE}/containers/${target}" ]]; then
 				echo "Error: No such container: ${target}" >&2
 				exit 1
@@ -318,8 +338,12 @@ container)
 			printf '%s|%s\n' "${crunning}" "${exec_count}"
 			exit 0
 		fi
-		# Pending helper lookup by container name.
+		# Pending helper lookup by name or confirmation by immutable ID.
 		if [[ ${fmt} == '{{.Id}}' ]]; then
+			if [[ -f "${FAKE_STATE}/containers/${target}" ]]; then
+				printf '%s\n' "${target}"
+				exit 0
+			fi
 			if [[ -f "${FAKE_STATE}/names/${target}" ]]; then
 				cat "${FAKE_STATE}/names/${target}"
 				exit 0
@@ -568,6 +592,14 @@ rm)
 		rm -f "${FAKE_STATE}/names/$(cat "${FAKE_STATE}/containers/${cid}.name")"
 	fi
 	rm -f "${FAKE_STATE}/containers/${cid}" "${FAKE_STATE}/containers/${cid}.name"
+	if [[ ${FAKE_DROP_SSH_AT:-} == rm-after-remove && ! -f "${FAKE_STATE}/tripped_rm" ]]; then
+		: >"${FAKE_STATE}/tripped_rm"
+		trip_ssh_drop
+	fi
+	if [[ ${FAKE_RM_GONE:-0} == 1 ]]; then
+		echo "Error response from daemon: No such container: ${cid}" >&2
+		exit 1
+	fi
 	printf '%s\n' "${cid}"
 	exit 0
 	;;
@@ -752,14 +784,11 @@ class ProjectSyncRig:
         }
 
     def run_sync(self, **extra_env: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
+        return run_in_group(
             ["/bin/bash", str(SYNC)],
             cwd=REPO,
             env={**self.base_env, **extra_env},
-            capture_output=True,
-            text=True,
             timeout=180,
-            check=False,
         )
 
     def containers_started(self) -> list[str]:
@@ -846,18 +875,21 @@ def test_sync_starts_one_helper_and_removes_it_before_unpause(tmp_path: Path) ->
     )
     # Every git exec inside the persistent helper disables auto-gc/maintenance so fetch never
     # forks a daemonized git gc child that outlives its exec.
+    git_command = re.compile(r"(?: |\$\()git ")
     helper_git_execs = [
         c
         for c in calls
         if c.startswith("exec -w /workspace ")
         and f" {GUEST_ID} " not in c
-        and " git " in c
+        and git_command.search(c)
     ]
-    assert helper_git_execs, calls
+    assert sum("rev-parse --show-toplevel" in c for c in helper_git_execs) == 2, calls
     for call in helper_git_execs:
-        assert (
-            "-c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false" in call
-        ), call
+        for match in git_command.finditer(call):
+            assert call.startswith(
+                "-c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false ",
+                match.end(),
+            ), call
     fetch_calls = [
         c for c in helper_git_execs if "/bin/bash" not in c and " fetch " in c
     ]
@@ -885,7 +917,9 @@ def test_missing_workspace_volume_fails_closed(tmp_path: Path) -> None:
     assert res.returncode != 0
     assert rig.workspace_head() == rig.commit_a
     assert not rig.guest_paused()
-    assert not rig.lock_retained()
+    # run returned no immutable ID. Absence by name alone cannot confirm cleanup.
+    assert rig.lock_retained()
+    assert "could not inspect pending workspace helper" in res.stderr
     assert rig.surviving_containers() == []
 
 
@@ -1012,6 +1046,124 @@ def test_helper_killed_recovers_cleanly(tmp_path: Path, when: str) -> None:
     assert not (rig.state / "force_rm_used").exists()
 
 
+@pytest.mark.parametrize("fault", ["rm-after-remove", "rm-gone", "during-recovery"])
+def test_removed_helper_is_confirmed_by_full_id(tmp_path: Path, fault: str) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    recovering = fault == "during-recovery"
+    res = rig.run_sync(
+        FAKE_DROP_SSH_AT="rm-after-remove" if fault != "rm-gone" else "",
+        FAKE_RM_GONE="1" if fault == "rm-gone" else "0",
+        FAKE_FAIL_CHECKOUT="1" if recovering else "0",
+    )
+    assert (res.returncode != 0) == recovering, res.stderr
+    assert not rig.guest_paused(), res.stderr
+    assert not rig.lock_retained()
+    assert rig.surviving_containers() == []
+    assert not (rig.state / "force_rm_used").exists()
+    assert rig.workspace_head() == (rig.commit_a if recovering else rig.commit_b)
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_helper_inspect_ignores_stderr_warnings(tmp_path: Path, pending: bool) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    res = rig.run_sync(
+        FAKE_INSPECT_WARNING="1",
+        FAKE_DROP_SSH_AT="helper-start-after-create" if pending else "",
+    )
+    assert (res.returncode != 0) == pending, res.stderr
+    assert "WARNING: fixture CLI configuration" in res.stderr
+    assert not rig.guest_paused()
+    assert not rig.lock_retained(), res.stderr
+    assert rig.surviving_containers() == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "Error: No such container: " + "a" * 64,
+        "Error: No such container: 000000000001",
+        "ssh: Error: No such container: " + f"{1:064x}",
+        "Error: No such container: " + f"{1:064x}" + "\nconnection lost",
+    ],
+)
+def test_ambiguous_helper_inspect_keeps_lock(tmp_path: Path, error: str) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    res = rig.run_sync(FAKE_INSPECT_ERROR=error)
+    assert res.returncode != 0 and error in res.stderr
+    assert rig.guest_paused() and rig.lock_retained()
+    assert not any(c.startswith(("stop ", "rm ")) for c in rig.docker_calls())
+
+
+def test_cancelled_sync_retains_lock_before_drain(tmp_path: Path) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    res = rig.run_sync(
+        FAKE_CANCEL_SYNC="1",
+        FAKE_DROP_SSH_AT="checkout-after-write",
+        FAKE_EXEC_DRAIN_POLLS="30",
+        DOTFILES_WORKSPACE_HELPER_DRAIN_TRIES="2",
+    )
+    assert res.returncode == 143, res.stderr
+    assert rig.lock_retained() and rig.guest_paused(), res.stderr
+    assert not any(".ExecIDs" in c for c in rig.docker_calls())
+    assert not any(
+        c.startswith(("stop ", "rm ", "unpause ")) for c in rig.docker_calls()
+    )
+
+
+@pytest.mark.parametrize(
+    ("command", "phase"),
+    [
+        ("docker run -d", "preflight"),
+        ("maintenance.auto=false fetch", "preflight"),
+        ("+main:refs/remotes/origin/main", "preflight"),
+        ("maintenance.auto=false merge-base", "preflight"),
+        (":docker/ubuntu/host-equivalent.jq", "preflight"),
+        ("maintenance.auto=false show", "failed-preflight"),
+        ("docker run --rm", "failed-fetch"),
+        ("ls-files -v", "paused"),
+        ("symbolic-full-name HEAD", "paused"),
+        ("maintenance.auto=false checkout", "paused"),
+        ("maintenance.auto=false update-ref -d", "paused"),
+        ("maintenance.auto=false update-ref -d", "rollback"),
+        (".ExecIDs", "paused"),
+        ("docker stop", "paused"),
+        ("docker rm", "paused"),
+    ],
+)
+def test_helper_timeout_cannot_be_undone_by_exit_cleanup(
+    tmp_path: Path, command: str, phase: str
+) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    # Shorten just the first matching deadline. A second attempt would succeed.
+    real_timeout = shutil.which("timeout")
+    assert real_timeout
+    _exe(
+        rig.bin_dir / "timeout",
+        r"""#!/usr/bin/env bash
+if [[ "$*" == *"$FAKE_TIMEOUT_AT"* && ! -e $FAKE_STATE/timeout ]]; then
+    : >"$FAKE_STATE/timeout"
+    while [[ $1 != env ]]; do shift || exit 98; done
+    export FAKE_SLOW_DOCKER=1
+    exec "$REAL_TIMEOUT" --foreground -k 1 0.2 "$@"
+fi
+exec "$REAL_TIMEOUT" "$@"
+""",
+    )
+    res = rig.run_sync(
+        REAL_TIMEOUT=real_timeout,
+        FAKE_TIMEOUT_AT=command,
+        FAKE_DROP_SSH_AT="fetch" if phase == "failed-fetch" else "",
+        FAKE_FLOOR_FAIL="1" if phase == "failed-preflight" else "0",
+        FAKE_FAIL_CHECKOUT="1" if phase == "rollback" else "0",
+        FAKE_IGNORE_TERM="1" if command.endswith("checkout") else "0",
+    )
+    assert (rig.state / "timeout").exists(), command
+    assert res.returncode != 0, res.stderr
+    assert rig.guest_paused() == (phase in {"paused", "rollback"}), res.stderr
+    assert rig.lock_retained(), res.stderr
+    assert not any(c.startswith("unpause ") for c in rig.docker_calls())
+
+
 def test_helper_cannot_be_removed_keeps_guest_paused_and_lock_retained(
     tmp_path: Path,
 ) -> None:
@@ -1081,11 +1233,14 @@ def test_active_exec_refuses_stop_when_drain_times_out(tmp_path: Path) -> None:
     assert not any(c.startswith(f"unpause {GUEST_ID}") for c in calls), calls
 
 
+@pytest.mark.parametrize("gone", ["0", "1"])
 def test_helper_killed_during_checkout_with_stale_git_lock_fails_closed(
-    tmp_path: Path,
+    tmp_path: Path, gone: str
 ) -> None:
     rig = ProjectSyncRig(tmp_path)
-    res = rig.run_sync(FAKE_KILL_HELPER_AT="during-checkout-with-lock")
+    res = rig.run_sync(
+        FAKE_KILL_HELPER_AT="during-checkout-with-lock", FAKE_HELPER_GONE=gone
+    )
     assert res.returncode != 0
     assert rig.guest_paused()
     assert rig.lock_retained()
@@ -1144,14 +1299,13 @@ source "{PROJECT_WORKSPACE_LIB}"
 name=proj-demo
 ref=main
 workspace_sha={head}
-pc_docker=(fake_docker)
-fake_docker() {{
+pc_docker=(/bin/bash -c '
     if [[ $1 == exec ]]; then
         shift
         [[ $1 == -w ]] && shift 2
         shift # container id
         (cd "{ws}" && "$@")
-        return $?
+        exit $?
     fi
     # Fallback run --rm path: skip flags up to image and run git in ws.
     while (($#)); do
@@ -1159,7 +1313,7 @@ fake_docker() {{
         shift
     done
     (cd "{ws}" && "$@")
-}}
+' bash)
 project_workspace_helper=""
 remember_workspace img
 fb_branch=$workspace_branch fb_tip=$workspace_target_before fb_before=$workspace_before fb_status=$workspace_status_before
