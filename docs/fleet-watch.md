@@ -92,7 +92,10 @@ the tab first qualifies. It repeats after two hours while the same stop
 continues. A new Herdr status time starts a new stop. The clock survives
 scanner restarts. A missing listener or acknowledgement leaves a pending
 receipt. The next run logs `ERROR DELIVERY-MISS` and retries, reporting
-the missed delivery even if the tab has resumed. A complete scan with
+the missed delivery even if the tab has resumed or Herdr is unavailable.
+A temporary wait silences the alarm without resetting its reminder clock.
+Missing status times for unexplained stops and failed allowance probes
+make the scan partial. A complete scan with
 undelivered alarms makes `--check` warn. Restore the listener on that host.
 
 ### Exclusions and waits

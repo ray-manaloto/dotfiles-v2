@@ -13,7 +13,6 @@ from dotfiles_py.generated.env_quota_schema import EnvQuotaResponse
 from dotfiles_py.generated.fleet_watch_event_schema import WatchEventKind as Kind
 from dotfiles_py.generated.fleet_watch_parking_schema import (
     FleetWatchParking,
-    ParkedTab,
     WaitForOwner,
     WaitForPR,
     WaitForQuota,
@@ -34,21 +33,27 @@ def parking(error) -> FleetWatchParking:
         data = json.loads((directory() / "parked.json").read_bytes())
         if not isinstance(data, dict):
             raise ValueError
-        entries = data.pop("parked", [])
-        policy = FleetWatchParking.model_validate(data)
     except FileNotFoundError:
         return FleetWatchParking()
     except (OSError, ValueError):
         error("Invalid or unreadable fleet watch parking")
         return FleetWatchParking()
-    if not isinstance(entries, list):
-        error("Invalid parked session list")
-        return policy
-    for entry in entries:
-        try:
-            policy.parked.append(ParkedTab.model_validate(entry))
-        except ValueError:
-            error("Invalid parked session reason")
+    policy = FleetWatchParking()
+    for field in ("others", "parked"):
+        entries = data.pop(field, [])
+        if not isinstance(entries, list):
+            error(f"Invalid {field} list in fleet watch parking")
+            continue
+        for entry in entries:
+            try:
+                valid = FleetWatchParking.model_validate({field: [entry]})
+            except ValueError:
+                error(f"Invalid {field} entry in fleet watch parking")
+                continue
+            policy.others.extend(valid.others)
+            policy.parked.extend(valid.parked)
+    if data:
+        error("Unknown field in fleet watch parking")
     return policy
 
 
@@ -66,17 +71,18 @@ def findings(tabs, host, now, command, emit, error) -> None:
             report = EnvQuotaResponse.model_validate_json(
                 command("mise", "run", "-q", "env:quota", "--json", "--harness", tool)
             )
-            return (
-                bool(report.readings)
-                and not report.errors
-                and all(
-                    row.harness == tool
-                    and row.quota.probe_ok
-                    and row.quota.fresh
-                    and row.quota.percent_left is not None
-                    and 0 <= row.quota.percent_left < 5
+            if (
+                report.errors
+                or not report.readings
+                or any(
+                    row.harness != tool or not row.quota.probe_ok or not row.quota.fresh
                     for row in report.readings
                 )
+            ):
+                raise ValueError
+            return all(
+                row.quota.percent_left is not None and 0 <= row.quota.percent_left < 5
+                for row in report.readings
             )
         except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
             error("Could not verify the parked session allowance")
@@ -125,13 +131,15 @@ def findings(tabs, host, now, command, emit, error) -> None:
         key = f"{host}/{tab.address}"
         if (
             tab.status not in STOPPED
-            or tab.wait_seconds is None
-            or tab.wait_seconds < 900
+            or (tab.wait_seconds is not None and tab.wait_seconds < 900)
             or not re.fullmatch(r"t[a-z0-9]+", tab.address)
             or key in policy.others
             or any(holds(reason) for reason in reasons[key])
             or (tab.agent == "antigravity" and exhausted("agy"))
         ):
+            continue
+        if tab.wait_seconds is None:
+            error(f"Missing status time for stopped tab {tab.address}")
             continue
         emit(
             Kind.STANDS_STILL,

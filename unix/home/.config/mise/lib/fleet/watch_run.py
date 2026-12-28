@@ -82,24 +82,32 @@ def relay(host, path, state, old, sources, snapshot) -> None:
         state.alarms.append(AlarmReceipt(tab=tab, status_ms=since, sent_at=None))
         sys.stdout.write(f"STANDS-STILL {tab} {event.message}\n")
 
-    active = set(messages)
-    # A missing inventory or failed metadata read is not evidence of recovery.
-    unknown = {
-        tab.address
-        for tab in snapshot.tabs
-        if not tab.status or tab.wait_seconds is None
-    }
+    # Neither an unobserved tab nor a temporary wait ends a stopped episode.
+    continuing = set(messages)
+    observed = {tab.address: tab for tab in snapshot.tabs}
     for tab, row in previous.items():
-        if (
+        current = observed.get(tab)
+        info = sources.live.info.get(tab)
+        unknown = (
             not sources.inventory_valid
-            or tab in unknown
-            or (tab in sources.live.terminals and not sources.live.info.get(tab))
+            or (tab in sources.live.terminals and not info)
+            or (current and (not current.status or current.wait_seconds is None))
+        )
+        if unknown or (
+            current
+            and current.status in watch_still.STOPPED
+            and info
+            and info.get("status_ms") == row.status_ms
         ):
-            state.alarms.append(row)
-        elif row.sent_at is None:
-            messages[tab] = (
-                f"DELIVERY-MISS {host}/{tab} previous STANDS-STILL no longer observed"
+            continuing.add(tab)
+        if row.sent_at is None:
+            detail = (
+                "current status unavailable" if unknown else "now cleared or excused"
             )
+            messages[tab] = (
+                f"DELIVERY-MISS {host}/{tab} previous STANDS-STILL, {detail}"
+            )
+        if row.sent_at is None or tab in continuing:
             state.alarms.append(row)
 
     # Journal pending deliveries first. An interrupted scan can repeat at most
@@ -114,7 +122,7 @@ def relay(host, path, state, old, sources, snapshot) -> None:
             )
             continue
         state.alarms.remove(row)
-        if row.tab in active:
+        if row.tab in continuing:
             state.alarms.append(row.model_copy(update={"sent_at": now}))
         write_atomic(path, state.model_dump_json())
 

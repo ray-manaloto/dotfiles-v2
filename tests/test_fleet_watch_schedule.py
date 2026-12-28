@@ -162,8 +162,13 @@ def test_still_clock_is_status_time_not_screen_age(scan, capsys, monkeypatch):
     scan.screens["t1"] = "private statusline changed"
     since = scan.rows["t1"][2]
     scan.rows["t1"][2] = None
-    assert scan.run(check=False) == 0
+    assert scan.run(check=False) == 2
+    assert scan.run(check=True) == 1
     scan.rows["t1"][2] = since
+    policy = scan.state.parent / "parked.json"
+    wait = {"tab": "pc/t1", "reason": {"until": scan.time.now + 30, "why": "wait"}}
+    policy.write_text(json.dumps({"parked": [wait]}))
+    assert scan.run(check=False) == 0
     with monkeypatch.context() as mp:
         mp.setattr(herdr, "run_json", lambda _: {})
         assert scan.run(check=False) == 2
@@ -182,9 +187,9 @@ def test_still_clock_is_status_time_not_screen_age(scan, capsys, monkeypatch):
     assert scan.lines[2] == "STANDS-STILL pc/t1 error for 15 min"
 
 
-@pytest.mark.parametrize("resumed", [True, False])
+@pytest.mark.parametrize("next_state", ["working", "idle", "inventory", "metadata"])
 def test_missed_delivery_survives_restart_and_recovery(
-    scan, capsys, monkeypatch, resumed
+    scan, capsys, monkeypatch, next_state
 ):
     with monkeypatch.context() as mp:
         mp.setattr(watch_alarm, "send", lambda *_: False)
@@ -192,13 +197,22 @@ def test_missed_delivery_survives_restart_and_recovery(
     assert scan.run(check=True) == 0
     assert "alarm delivery pending" in capsys.readouterr().out
     assert json.loads(scan.state.read_text())["alarms"][0]["sent_at"] is None
-    if resumed:
-        scan.rows["t1"][1] = "working"
     scan.time.now += 300
-    assert scan.run(check=False) == 0
+    unavailable = next_state in {"inventory", "metadata"}
+    with monkeypatch.context() as mp:
+        if next_state == "inventory":
+            mp.setattr(herdr, "run_json", lambda _: {})
+        elif next_state == "metadata":
+            mp.setattr(herdr, "hc_get", lambda _: {})
+        else:
+            scan.rows["t1"][1] = next_state
+        assert scan.run(check=False) == (2 if unavailable else 0)
     assert "ERROR DELIVERY-MISS pc/t1" in capsys.readouterr().out
     assert "DELIVERY-MISS" in scan.lines[0]
-    assert scan.lines[0].startswith("DELIVERY-MISS" if resumed else "STANDS-STILL")
+    assert scan.lines[0].startswith(
+        "STANDS-STILL" if next_state == "idle" else "DELIVERY-MISS"
+    )
+    assert ("unavailable" in scan.lines[0]) == unavailable
     assert scan.run(check=False) == 0
     assert len(scan.lines) == 1
     assert "private" not in scan.state.read_text()
@@ -302,6 +316,7 @@ def test_scheduled_errors_omit_untrusted_text(scan, monkeypatch, capsys):
         ("idle", 4000, False),
         ("idle", 4001, False),
         ("idle", None, False),
+        ("idle", 0, False),
         ("working", 1000, False),
         ("done", 1000, False),
     ],
@@ -310,7 +325,7 @@ def test_idle_before_result_only(scan, capsys, status, since, expected):
     scan.rows["t1"][1:] = [status, since]
     put(scan.queue, "review-11111111", 2, "pc/t1")
     put(scan.queue, "review-11111111.result", 4)
-    assert scan.run(check=False) == 0
+    assert scan.run(check=False) == (0 if since else 2)
     assert ("REVIEW-RESULT-UNREAD" in capsys.readouterr().out) == expected
 
 

@@ -60,13 +60,15 @@ def test_only_stopped_owned_local_sessions_with_known_age(inspect_stops):
         tab("t10", "blocked"),
         tab("private\nbad"),
     ]
-    assert inspect_stops(tabs, others=["pc/t8", "mac/t1"]) == [
+    errors = []
+    assert inspect_stops(tabs, others=["pc/t8", "mac/t1"], errors=errors) == [
         "t1",
         "t2",
         "t3",
         "t4",
         "t10",
     ]
+    assert errors == ["Missing status time for stopped tab t7"]
 
 
 @pytest.mark.parametrize(
@@ -90,9 +92,15 @@ def test_bad_entry_never_hides_a_stop_or_cancels_valid_exclusions(inspect_stops)
     errors = []
     parked = [{"finished": True}, {"owner": "private question", "at": NOW}]
     assert inspect_stops(
-        [tab(), tab("t2"), tab("t3")], parked=parked, others=["pc/t3"], errors=errors
+        [tab(), tab("t2"), tab("t3")],
+        parked=parked,
+        others=["pc/t3", "invalid"],
+        errors=errors,
     ) == ["t1"]
-    assert errors == ["Invalid parked session reason"]
+    assert errors == [
+        "Invalid others entry in fleet watch parking",
+        "Invalid parked entry in fleet watch parking",
+    ]
 
 
 def test_pr_queried_once_each_scan_and_failure_cannot_excuse(inspect_stops):
@@ -119,17 +127,18 @@ def test_pr_queried_once_each_scan_and_failure_cannot_excuse(inspect_stops):
 
 
 @pytest.mark.parametrize(
-    ("numbers", "fresh", "quiet"),
+    ("numbers", "fresh", "probe_ok", "quiet"),
     [
-        ([0, 4.9], True, True),
-        ([0, 5], True, False),
-        ([0, None], True, False),
-        ([0], False, False),
-        ([], True, False),
+        ([0, 4.9], True, True, True),
+        ([0, 5], True, True, False),
+        ([0, None], True, True, False),
+        ([0], False, True, False),
+        ([0], True, False, False),
+        ([], True, True, False),
     ],
 )
 def test_only_all_fresh_groups_below_five_excuse_implicit_and_explicit_waits(
-    inspect_stops, numbers, fresh, quiet
+    inspect_stops, numbers, fresh, probe_ok, quiet
 ):
     calls = []
 
@@ -141,7 +150,9 @@ def test_only_all_fresh_groups_below_five_excuse_implicit_and_explicit_waits(
                 "readings": [
                     {
                         "harness": "agy",
-                        "quota": dict(row, probe_ok=True, fresh=fresh, percent_left=n),
+                        "quota": dict(
+                            row, probe_ok=probe_ok, fresh=fresh, percent_left=n
+                        ),
                     }
                     for n in numbers
                 ],
@@ -153,12 +164,15 @@ def test_only_all_fresh_groups_below_five_excuse_implicit_and_explicit_waits(
             }
         )
 
+    errors = []
     found = inspect_stops(
         [tab(), tab("t2", agent="antigravity")],
         parked=[{"quota": "agy"}],
         command=command,
+        errors=errors,
     )
     assert found == ([] if quiet else ["t1", "t2"])
+    assert bool(errors) == (not probe_ok or not fresh or not numbers)
     assert calls == [("mise", "run", "-q", "env:quota", "--json", "--harness", "agy")]
 
 
