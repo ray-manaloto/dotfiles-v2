@@ -44,6 +44,7 @@ def make_pr(**changes: Any) -> dict[str, Any]:
         "state": "open",
         "draft": False,
         "auto_merge": None,
+        "commits": 0,
         "user": {"login": "dev"},
         "head": {"ref": "wt/x", "sha": HEAD, "repo": dict(repo)},
         "base": {"ref": "main", "sha": "b" * 40, "repo": dict(repo)},
@@ -325,17 +326,61 @@ def test_openai_request_and_answer(monkeypatch: pytest.MonkeyPatch) -> None:
         agent.ask_openai(env, "p", "d", {})
 
 
-@pytest.mark.parametrize("answer", ["no json", "[]"])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "no json",
+        "[]",
+        "{}",
+        '{"findings": "none"}',
+        '{"findings": [{}]}',
+        json.dumps({"findings": [{**FINDING, "line": "2"}]}),
+        json.dumps({"findings": [{**FINDING, "severity": "low"}]}),
+    ],
+)
 def test_a_useless_answer_moves_on(
     monkeypatch: pytest.MonkeyPatch, answer: str
 ) -> None:
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    good = {"findings": [FINDING]}
     first = ("Claude", lambda *_: (answer, 1, 1))
-    monkeypatch.setattr(
-        agent, "PROVIDERS", [first, ("OpenAI", lambda *_: ("{}", 1, 1))]
+    second = ("OpenAI", lambda *_: (json.dumps(good), 1, 1))
+    monkeypatch.setattr(agent, "PROVIDERS", [first, second])
+    answers, missing = agent.ask({}, 1, "p", "d", agent.REVIEW_SCHEMA)
+    assert answers == [("OpenAI", good)] and missing[0].startswith("Claude")
+
+
+@pytest.mark.parametrize("content", [[{"type": "text"}], ["x"], 5])
+def test_a_reply_built_differently_moves_on(
+    monkeypatch: pytest.MonkeyPatch, content: Any
+) -> None:
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    reply = {"stop_reason": "end_turn", "content": content}
+    monkeypatch.setattr(agent, "claude_token", lambda _env: "t")
+    monkeypatch.setattr(agent, "http", lambda *_, **__: reply)
+    second = ("OpenAI", lambda *_: ('{"findings": []}', 1, 1))
+    monkeypatch.setattr(agent, "PROVIDERS", [("Claude", agent.ask_claude), second])
+    answers, missing = agent.ask(
+        {"CLAUDE_MODEL": "m"}, 1, "p", "d", agent.REVIEW_SCHEMA
     )
-    answers, missing = agent.ask({}, 1, "p", "d", {})
-    assert answers == [("OpenAI", {})] and missing[0].startswith("Claude")
+    assert answers == [("OpenAI", {"findings": []})] and len(missing) == 1
+
+
+def test_renaming_a_risky_file_keeps_two_reviewers(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = provide(monkeypatch, Claude={"findings": []}, OpenAI={"findings": []})
+    moved = {
+        "filename": "z.py",
+        "previous_filename": "hk.pkl",
+        "patch": PATCH,
+        "status": "renamed",
+    }
+    plain = {"filename": "a.py", "patch": PATCH, "status": "modified"}
+    run("review", {**pr_answers(), "pulls/7/files": [plain, moved]})
+    assert asked == ["Claude", "OpenAI"]
+    first = agent.pick_patches([plain, moved], limit=40)[0]
+    assert [p["file"] for p in first] == ["z.py"]
 
 
 # ---------------------------------------------------------------- who and what
@@ -394,6 +439,9 @@ def test_our_app_may_start_a_review(run: Any, monkeypatch: pytest.MonkeyPatch) -
         "OPENAI_API_KEY=not-a-" + "real-one",
         "GITHUB_TOKEN=not-a-" + "real-one",
         "password = 'notareal" + "password(1'",
+        'password = "notareal' + '[password]123"',
+        'password = "[notareal' + 'password"',
+        "password = \"it's-not-" + 'a-real1"',
     ],
 )
 def test_a_named_secret_is_not_sent(line: str) -> None:
@@ -403,7 +451,13 @@ def test_a_named_secret_is_not_sent(line: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "code", ["token = resolve_token(env)", "api_key = os.environ['SOME_NAME']"]
+    "code",
+    [
+        "token = resolve_token(env)",
+        "api_key = os.environ['SOME_NAME']",
+        'token = "${SOME_TOKEN_NAME}"',
+        'token = "<your-token-goes-here>"',
+    ],
 )
 def test_code_about_secrets_is_reviewed(code: str) -> None:
     patch = f"@@ -1 +1 @@\n+{code}"
@@ -550,9 +604,22 @@ def test_two_fixer_commits_are_the_end(
     got = provide(monkeypatch, Claude={"summary": "", "edits": [EDIT]})
     done = [{"commit": {"message": agent.commit_title("x")}}] * commits
     human = {"commit": {"message": "fix(ci): by hand"}}
-    answers = {**fix_answers(), "pulls/7/commits": [human, *done]}
+    answers = {
+        **fix_answers(commits=commits + 1),
+        "pulls/7/commits": [human, *done],
+    }
     run("propose", answers, RUN_ID="9", RUN_SHA=HEAD)
     assert got == asked
+
+
+def test_no_fix_when_github_cuts_off_the_commit_list(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = provide(monkeypatch, Claude={"summary": "", "edits": [EDIT]})
+    human = {"commit": {"message": "fix(ci): by hand"}}
+    answers = {**fix_answers(commits=252), "pulls/7/commits": [human] * 250}
+    _, summary, _ = run("propose", answers, RUN_ID="9", RUN_SHA=HEAD)
+    assert asked == [] and "did not list all commits" in summary
 
 
 @pytest.mark.parametrize(

@@ -72,10 +72,11 @@ SECRET_RE = re.compile(
     r"|\bdp\.st\.[A-Za-z0-9_.-]{4,}"
     r"|\bBearer\s+(?!\$|\{|<)[A-Za-z0-9._~+/=-]{20,}"
     r"|://[^/\s:@]{1,64}:[^/\s@]{8,}@"
-    # Not `\b`: the name may follow an underscore, as in DB_PASSWORD. A call such as
-    # `token = read_token(env)` is code, but a quoted value is a value, brackets or not.
+    # Not `\b`: the name may follow an underscore, as in DB_PASSWORD. In quotes every character up to the closing quote
+    # counts, except in a placeholder such as "${TOKEN}". Without quotes, a call such as `token = read_token(env)` is code.
     r"|(?<![A-Za-z0-9])(?:password|passwd|client_secret|api_?key|access_token|auth_token|secret_access_key|secret_key|token)"
-    r'["\']?\s*[:=]\s*(?:["\']|(?![\w.]+[(\[]))[A-Za-z0-9_+./=-]{12,}',
+    r'["\']?\s*[:=]\s*(?:(?P<q>["\'])(?!\$?\{[^"\'\n]*\}(?P=q)|<[^"\'\n]*>(?P=q)|\$\()(?:\\.|(?!(?P=q))[^\s\\]){12,}'
+    r"|(?![\w.]+[(\[])[A-Za-z0-9_+./=-]{12,})",
     re.IGNORECASE,
 )
 ACCOUNT_RE = re.compile(
@@ -380,6 +381,20 @@ PROVIDERS: list[tuple[str, Callable[..., tuple[str, int, int]]]] = [
 ]
 
 
+def fits(value: Any, schema: dict[str, Any]) -> bool:
+    """Does an answer have the shape we asked for? A provider's promise to keep to a schema is not proof."""
+    kind = schema.get("type")
+    if kind == "object":
+        return isinstance(value, dict) and all(
+            k in value and fits(value[k], s) for k, s in schema["properties"].items()
+        )
+    if kind == "array":
+        return isinstance(value, list) and all(fits(v, schema["items"]) for v in value)
+    if kind == "integer":
+        return type(value) is int
+    return isinstance(value, str) and value in schema.get("enum", [value])
+
+
 def ask(
     env: Any, want: int, prompt: str, data: str, schema: dict[str, Any]
 ) -> tuple[list[tuple[str, dict[str, Any]]], list[str]]:
@@ -392,12 +407,13 @@ def ask(
         try:
             text, tokens_in, tokens_out = provider(env, prompt, data, schema)
             got = json.loads(text)
-            if not isinstance(got, dict):
-                raise Unavailable("the answer is not an object")
-        except json.JSONDecodeError:
-            missing.append(f"{name} (the answer is not JSON)")
+            if not fits(got, schema):
+                raise Unavailable("the answer does not have the requested shape")
         except Unavailable as exc:
             missing.append(f"{name} ({exc})")
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            # A reply that is no JSON or is built differently must not keep the next provider from being asked.
+            missing.append(f"{name} (unreadable answer, {type(exc).__name__})")
         else:
             answers.append((name, got))
             note(f"{name} answered: {tokens_in} tokens in, {tokens_out} out.")
@@ -456,6 +472,11 @@ def annotate(patch: str) -> tuple[str, set[int]]:
     return "\n".join(out), added
 
 
+def risky(f: dict[str, Any]) -> bool:
+    """By the old name too: a rename must not take a file out of the risky ones."""
+    return bool(_POLICY.risky([f["filename"], f.get("previous_filename") or ""]))
+
+
 def pick_patches(
     files: list[dict[str, Any]], limit: int = MAX_DIFF_BYTES
 ) -> tuple[list[dict[str, str]], dict[str, set[int]], list[str]]:
@@ -464,7 +485,7 @@ def pick_patches(
     lines: dict[str, set[int]] = {}
     left_out: list[str] = []
     used = 0
-    for f in sorted(files, key=lambda f: not _POLICY.risky([f["filename"]])):
+    for f in sorted(files, key=lambda f: not risky(f)):
         path, patch = f["filename"], f.get("patch") or ""
         why = unreadable(path, patch)
         text, added = annotate(patch)
@@ -550,7 +571,7 @@ def review(env: Any) -> None:
         rules = file_text(repo, "REVIEW.md", pr["base"]["sha"])[:16_000]
     except Skip:
         rules = "(none)"
-    want = 2 if _POLICY.risky([f["filename"] for f in files]) else 1
+    want = 2 if any(risky(f) for f in files) else 1
     data = json.dumps({"patches": patches}, ensure_ascii=False)
     answers, missing = ask(env, want, REVIEW_PROMPT + rules, data, REVIEW_SCHEMA)
     if not answers:
@@ -661,6 +682,10 @@ def propose(env: Any) -> None:
     pr = eligible_pr(env, fix=True)
     head, number = pr["head"]["sha"], pr["number"]
     commits = gh_all(f"repos/{repo}/pulls/{number}/commits")
+    if len(commits) != pr["commits"]:  # GitHub lists at most 250
+        raise Skip(
+            "GitHub did not list all commits, so earlier fixes cannot be counted."
+        )
     if (
         sum(c["commit"]["message"].startswith(FIX_TITLE) for c in commits)
         >= MAX_FIX_COMMITS
