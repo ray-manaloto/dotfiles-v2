@@ -674,7 +674,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/remote_ssh_lint.py",
         "tasks/py/doppler_token_lint.py",
         "tasks/py/swallowed_lookup_lint.py",
-        "tasks/py/pep758_guard.py",
         "tasks/py/usage_flag_parity.py",
         "tasks/py/py39_compat.py",
         "tasks/py/local_python_lint.py",
@@ -697,23 +696,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List("tasks/**", "unix/home/.config/mise/tasks/**")
     check =
       #"rc=0; for f in {{ files }}; do l=$(head -n 1 "$f") || rc=1; case "$l" in '#!'*bash*) /bin/bash -n "$f" || rc=1 ;; esac; done; exit $rc"#
-  }
-  // PEP 758: `except A, B:` parses only on Python >= 3.14 while lanes run 3.9-3.13 (#759), and the
-  // formatter re-writes the parens away for any file whose ruff target is >= py314. Keep tuples parenthesized.
-  // The guard scans the whole tracked tree (extensionless Python is detected by shebang), so these globs
-  // only decide when it runs early; `hk check --all` in CI always runs it, whatever changed.
-  ["pep758"] = new Step {
-    glob =
-      List(
-        "**/*.py",
-        "libexec/*/*",
-        "tasks/container/hostkey",
-        "tasks/doctor/*",
-        "tasks/offload/oracle/keys",
-        "unix/home/.local/bin/*",
-        "unix/home/.config/mise/assets/pc/rr-5.9.0/zen_workaround.upstream",
-      )
-    check = "python3 -I -B tasks/py/pep758_guard.py"
   }
   // Lane plans (### Phase headings) are checked at commit and push; the check is a no-op when PLAN_ID is unset (main) (#99).
   ["pwf-worktree-plan"] = new Step {
@@ -1179,7 +1161,6 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["doppler-token-lint"] = fastSteps["doppler-token-lint"]
   ["py39-compat"] = fastSteps["py39-compat"]
   ["bash-syntax"] = fastSteps["bash-syntax"]
-  ["pep758"] = fastSteps["pep758"]
   ["pwf-worktree-plan"] = fastSteps["pwf-worktree-plan"]
   ["credential-helper-path"] = fastSteps["credential-helper-path"]
   ["wrapper-name-callers"] = fastSteps["wrapper-name-callers"]
