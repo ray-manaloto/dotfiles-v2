@@ -203,13 +203,20 @@ bootstrap_phase2() {
 		fi
 		mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4" self-update
 		# files: the declared system files and folders of the selected commit, which an older image lacks (#1606).
-		# mise lists what it changes and leaves the rest alone.
+		# A commit without the link script also declares home folders without an owner, which mise would create as root.
+		bootstrap_parts=dotfiles,tools,task
+		if [ -f /workspace/tasks/lib/link-mise-fallback.sh ]; then
+			bootstrap_parts="files,${bootstrap_parts}"
+			# The apply prints only a count, so name each change first.
+			mise -E container,linux bootstrap --from "$1" --from-dir /workspace --config-dir unix/home/.config/mise \
+				--only files --dry-run --yes </dev/null 2>&1 | grep "would " || true
+		fi
 		bootstrap_rc=0
 		MISE_LOCKED=1 /bin/bash -c "$3" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
 			--from "$1" \
 			--from-dir /workspace \
 			--config-dir unix/home/.config/mise \
-			--only files,dotfiles,tools,task \
+			--only "${bootstrap_parts}" \
 			--force-dotfiles --yes || bootstrap_rc=$?
 		# host:trust writes Claude folder trust only under a trust root. New images list /project in
 		# the ENV and profile.d; the ENV of an older image still lacks it: append /project here
@@ -686,7 +693,18 @@ finish_project_sync() {
 			# this run's and neither the pid nor any process of the group is left. A missing or foreign record (an
 			# earlier run, or a docker exec that never started the shell), a live process, or any docker or ssh
 			# error keeps the lock.
-			probe_out="$("${pc_docker[@]}" exec "${guest_id}" /bin/bash -c 'command -v pgrep >/dev/null || exit 4; read -r o p g </tmp/.dotfiles-v2-sync-bootstrap.pid && [[ ${o} == "$1" && ${p} =~ ^[0-9]+$ && ${g} =~ ^[0-9]+$ ]] || exit 3; if [[ -d /proc/${p} ]] || pgrep -g "${g}" >/dev/null; then echo running; else echo idle; fi' bash "${project_lock_owner:-none}" 2>/dev/null)" || probe_out=""
+			probe_out="$("${pc_docker[@]}" exec "${guest_id}" /bin/bash -c '
+				command -v pgrep >/dev/null || exit 4
+				read -r o p g </tmp/.dotfiles-v2-sync-bootstrap.pid &&
+					[[ ${o} == "$1" && ${p} =~ ^[1-9][0-9]*$ && ${g} =~ ^[1-9][0-9]*$ ]] || exit 3
+				if [[ -d /proc/${p} ]] || pgrep -g "${g}" >/dev/null; then
+					echo running
+				elif [[ $? == 1 ]]; then
+					echo idle
+				else
+					exit 4
+				fi
+			' bash "${project_lock_owner:-none}" 2>/dev/null)" || probe_out=""
 			if [[ ${probe_out} == idle ]]; then
 				echo "container:sync: bootstrap failed inside ${guest_id} and its setup shell has exited; releasing the project lock" >&2
 			else

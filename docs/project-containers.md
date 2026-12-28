@@ -437,7 +437,7 @@ both, and `theme` is not needed (first runs captured in a scratch copy of a gues
 - `hasCompletedOnboarding: true`, rendered from `assets/claude/onboarding.json` on every target;
 - `projects["/project"].hasTrustDialogAccepted: true`, written by `host:trust`, because `/project` is a trust
   root (`MISE_TRUSTED_CONFIG_PATHS` in docker/ubuntu/Dockerfile and the profile.d file). `container:up` and
-  `container:sync` also append `/project` before `host:trust`, because `/etc/profile.d` is rendered only at image
+  `container:sync` also append `/project` before `host:trust`, because the image `ENV` is set only at image
   build, so a guest on an older image gets the trust at its next sync. The cost: a trust root also lets mise load
   `/project`'s own `mise.toml` (its `[env]`, hooks and tasks) without asking, so whoever can change that checkout,
   including a branch an agent checks out, runs code in the guest. `/project` is only ever a clone of the guest's own

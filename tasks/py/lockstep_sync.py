@@ -494,7 +494,7 @@ def target_plan(
                         "apply",
                     ],
                 ),
-                # A config that only loses a tool installs nothing, so the tool's shims stay until a reshim (#1634).
+                # A new name in shims.exclude installs nothing, so its shim stays until a reshim (#1634).
                 # A failure only warns, as below.
                 (
                     "reshim",
@@ -1038,6 +1038,9 @@ def image_inputs(recipe: str, dockerfile: str) -> list[str] | None:
         dockerfile + ".dockerignore",
         ".dockerignore",
         "tasks/container/up",
+        # up also reconciles launch-time ports, even if the image ID is unchanged.
+        "docker/ubuntu/guest-ports.json",
+        "docker/ubuntu/guest-ports.jq",
         *sources,
     ]
 
