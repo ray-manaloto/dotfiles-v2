@@ -12,6 +12,7 @@ import types
 from pathlib import Path
 
 import pytest
+from test_opencode_paid import assert_gone
 
 LAND = Path(__file__).resolve().parents[1] / "tasks/pr/land"
 REPO_ROOT = LAND.parents[2]
@@ -1610,11 +1611,12 @@ exit 0
         assert "'mise deps bun' failed (rc 124): did not complete:" in proc.stderr
         assert child_pid_file.is_file()
         orphan_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
-        with pytest.raises(ProcessLookupError):
-            os.kill(orphan_pid, 0)
-    finally:
+        # The new parent may not have reaped the killed child yet.
+        assert_gone(orphan_pid)
+    except BaseException:
         if child_pid_file.is_file():
             raw = child_pid_file.read_text(encoding="utf-8").strip()
             if raw.isdigit():
                 with contextlib.suppress(OSError):
                     os.kill(int(raw), 9)
+        raise
