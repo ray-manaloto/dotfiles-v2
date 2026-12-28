@@ -260,6 +260,13 @@ def test_apm_catalog_moves_each_file_that_names_the_catalog():
         prov.apm_catalog_plan({prov.APM_CATALOG_FILE: "dependencies: {}\n"}, latest)
 
 
+@pytest.mark.parametrize("pin", ["#main", "#v1.2", ""])
+def test_apm_catalog_refuses_a_live_pin_it_cannot_read(pin):
+    texts = {prov.APM_LIVE_FILE: f"    - ray-manaloto/skills/catalog-live{pin}\n"}
+    with pytest.raises(RuntimeError, match="expected one pinned tag"):
+        prov.apm_catalog_plan(texts, ("1.2.0", "2026-12-27T00:00:00Z"))
+
+
 def test_macos_images_plan_and_apply_cover_tart_tag_digest_and_runner_label():
     old_d, new_d = "a" * 64, "b" * 64
     texts = {

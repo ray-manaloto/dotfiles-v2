@@ -1,0 +1,91 @@
+"""bootstrap:apm --check: how it calls `apm audit` and what it makes of the answer. The apm here is a stand-in."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+MISE = ROOT / "unix/home/.config/mise"
+SERVER = {"mcpServers": {"probe": {"command": "true"}}}
+# Like the real one, it refuses a plugin's server only when it gets a policy that denies servers.
+FAKE_APM = """#!/usr/bin/env bash
+if [[ " $* " == *" --policy "* ]] && grep -qx '  self_defined: deny' "${@: -1}" && [[ -e ~/.agents/plugins/mise/.mcp.json ]]; then
+	echo '{"schema_version": 1, "passed": false, "checks": [{"name": "mcp-self-defined", "passed": false, "message": "denied"}]}'
+	exit 1
+fi
+echo "${FAKE_REPORT}"
+"""
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> Path:
+    plugins = tmp_path / ".agents/plugins"
+    (plugins / "mise").mkdir(parents=True)
+    (plugins / ".claude-plugin").mkdir()
+    (plugins / ".claude-plugin/marketplace.json").write_text(
+        '{"name": "m", "plugins": [{"name": "mise"}]}'
+    )
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude/settings.json").write_text(
+        '{"enabledPlugins": {"mise@m": true}}'
+    )
+    (tmp_path / ".apm").mkdir()
+    (tmp_path / ".apm/apm.yml").write_bytes(
+        (MISE / "assets/apm/live/apm.yml").read_bytes()
+    )
+    (tmp_path / ".apm/apm.lock.yaml").write_text("  native_plugin:\n")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/apm").write_text(FAKE_APM)
+    (tmp_path / "bin/apm").chmod(0o755)
+    return tmp_path
+
+
+def _check(
+    home: Path, report: str = '{"schema_version": 1, "passed": true, "checks": []}'
+) -> subprocess.CompletedProcess[str]:
+    env = {
+        "HOME": str(home),
+        "PATH": f"{home}/bin:{os.environ['PATH']}",
+        "usage_check": "true",
+        "FAKE_REPORT": report,
+    }
+    return subprocess.run(
+        ["bash", str(MISE / "tasks/bootstrap/apm")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_check_passes_for_a_plugin_without_a_server(home: Path) -> None:
+    res = _check(home)
+    assert res.returncode == 0, res.stderr
+
+
+def test_check_refuses_a_linked_server_file(home: Path) -> None:
+    (home / "real.json").write_text(json.dumps(SERVER))
+    (home / ".agents/plugins/mise/.mcp.json").symlink_to(home / "real.json")
+    res = _check(home)
+    assert res.returncode == 1
+    assert "mcp-self-defined: denied" in res.stderr
+
+
+def test_check_refuses_a_server_in_the_marketplace_entry(home: Path) -> None:
+    entry = {"name": "m", "plugins": [{"name": "mise"} | SERVER]}
+    (home / ".agents/plugins/.claude-plugin/marketplace.json").write_text(
+        json.dumps(entry)
+    )
+    res = _check(home)
+    assert res.returncode == 1
+    assert "declares an MCP server" in res.stderr
+
+
+@pytest.mark.parametrize("report", ["", "all good", '{"passed": true}'])
+def test_check_refuses_a_report_it_cannot_read(home: Path, report: str) -> None:
+    assert _check(home, report).returncode == 1

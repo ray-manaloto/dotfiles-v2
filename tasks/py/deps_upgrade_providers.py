@@ -499,9 +499,16 @@ def apm_catalog_plan(texts, latest):
     changes = []
     for path, text in texts.items():
         pins = {m.group(2) for m in re.finditer(APM_CATALOG_PATTERN, text)}
-        if len(pins) != 1 and (pins or path != APM_LIVE_FILE):
+        # A line that names the catalog without a readable tag is an error, not a plugin that was switched off.
+        unread = [
+            line
+            for line in text.splitlines()
+            if APM_CATALOG_REPO in line.partition("# ")[0]
+            and not re.search(APM_CATALOG_PATTERN, line)
+        ]
+        if unread or (len(pins) != 1 and (pins or path != APM_LIVE_FILE)):
             raise RuntimeError(
-                f"{path}: expected one pinned tag of {APM_CATALOG_REPO}, found {sorted(pins)}"
+                f"{path}: expected one pinned tag of {APM_CATALOG_REPO}, found {unread or sorted(pins)}"
             )
         changes += [
             _change(path, APM_CATALOG_REPO, pin, version, published)

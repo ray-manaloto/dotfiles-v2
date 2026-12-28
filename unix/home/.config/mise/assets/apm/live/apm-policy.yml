@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://microsoft.github.io/apm/specs/schemas/policy-v0.1.92.schema.json
+# What bootstrap:apm --check enforces with `apm audit --ci --policy`: no plugin may bring an MCP server, because the
+# mcp-policy check does not see apm's plugins (#1135). To allow one, record it in mcp-policy.json and list it here.
+name: dotfiles-v2-live
+version: 1.0.0
+enforcement: block
+mcp:
+  allow: []
+  self_defined: deny
+  trust_transitive: false

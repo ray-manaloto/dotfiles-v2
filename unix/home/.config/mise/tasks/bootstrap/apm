@@ -14,8 +14,12 @@ if [[ ${usage_check:-false} == true ]]; then
 		exit 1
 	}
 	cmp -s "${manifest}" "${installed}" || fail "${installed} is missing or is not the manifest of this checkout"
-	# Compares the lock with the manifest and the deployed files with the lock.
-	audit="$(cd "${apm_home}" && timeout 60 apm audit --ci </dev/null 2>&1)" || fail "apm audit --ci failed: ${audit}"
+	# Compares the lock with the manifest and the deployed files with the lock. The mcp-policy check does not see apm's
+	# plugins, so apm-policy.yml refuses one that brings an MCP server.
+	if ! audit="$(cd "${apm_home}" && timeout 60 apm audit --ci --no-fail-fast -f json --policy "${manifest%/*}/apm-policy.yml" </dev/null)" ||
+		! jq -e '.schema_version == 1 and .passed' <<<"${audit}" >/dev/null; then
+		fail "apm audit --ci failed: $(jq -r '[(.checks[]? | select(.passed | not) | .name + ": " + .message), .errors[]?.message] | join("; ")' <<<"${audit}" 2>/dev/null || echo "${audit}")"
+	fi
 	# The audit passes for a plugin that Claude's settings do not list, and `claude plugin list` never shows apm's
 	# plugins (microsoft/apm#7125), so read the settings. Only an empty manifest may leave no plugin.
 	off=""
@@ -23,10 +27,10 @@ if [[ ${usage_check:-false} == true ]]; then
 	if ((${count:-0} == 0)); then
 		! grep -q '^ *- ' "${manifest}" || fail "the manifest lists packages, but ${apm_home}/apm.lock.yaml names no plugin"
 	else
-		# The mcp-policy check does not see apm's plugins, so none may bring an MCP server.
 		plugins="${HOME}/.agents/plugins"
-		mcp="$(find "${plugins}" -type f -name .mcp.json && find "${plugins}" -type f -name plugin.json -exec grep -l '"mcpServers"' {} \;)"
-		[[ -z ${mcp} ]] || fail "a plugin brings an MCP server, which the mcp-policy check does not see: ${mcp}"
+		# The audit does not read the marketplace file that apm writes for Claude.
+		jq -e 'all(.plugins[]; has("mcpServers") | not)' "${plugins}/.claude-plugin/marketplace.json" >/dev/null ||
+			fail "${plugins}/.claude-plugin/marketplace.json is unreadable or declares an MCP server"
 		# false is the switch for one machine: `claude plugin disable` writes it, and an install keeps it.
 		off="$(jq -enr --argjson count "${count}" --slurpfile market "${plugins}/.claude-plugin/marketplace.json" \
 			--slurpfile settings "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json" \
@@ -51,5 +55,8 @@ fi
 # A regular file, not a link: gemini_legacy_skills.py refuses a linked manifest. If the install below fails, the lock
 # no longer matches this file and --check reports it.
 mkdir -p "${apm_home}"
-cmp -s "${manifest}" "${installed}" || install -m 0644 "${manifest}" "${installed}"
+if ! cmp -s "${manifest}" "${installed}"; then
+	install -m 0644 "${manifest}" "${installed}.new"
+	mv -f "${installed}.new" "${installed}"
+fi
 timeout 300 apm install -g </dev/null
