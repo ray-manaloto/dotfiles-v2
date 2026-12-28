@@ -278,6 +278,13 @@ owner = "dev"
 group = "dev"
 mode = "0755"
 
+# Without this skills directory, Codex watches the nearest existing parent (/etc)
+# and wakes on unrelated file opens, including the loader cache (#1563).
+[bootstrap.directories."/etc/codex/skills"]
+owner = "root"
+group = "root"
+mode = "0755"
+
 # mise's fallback data dir (~/.local/share/mise) is a symlink to /opt/mise, made by docker/ubuntu/Dockerfile (bootstrap
 # cannot declare a symlink). A process started with a stripped env (shipkit's land hooks, Codex plugin MCP servers)
 # drops MISE_DATA_DIR and MISE_ENV; with the link and the system miserc below it resolves the same toolset and the same
