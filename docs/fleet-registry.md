@@ -172,8 +172,8 @@ forge (it may be a copy of our own checkout), or `trusted_config_paths` covers t
 the config, which returns when mise runs there again.
 `host:prune` also drops mise's records of configs in scratch folders (`~/dev/tmp`, `/tmp`, `/dev/shm`, `$TMPDIR` and
 `~/.cache/gate-remote.*`), here and after every land (`--staging-only`), because `mise doctor` and `mise prune` read each
-one. A copy is recorded again when mise runs there. A daily prune may remove a tool version that only a scratch copy
-uses; `mise install` there brings it back. The row `tracked-configs` fails above 4,000 records and names the biggest
+one. A copy is recorded again when mise runs there, and one that declares a tool or wrapper which the global config lacks
+keeps its record. A daily prune may remove a version that only a scratch copy pins; `mise install` there brings it back. The row `tracked-configs` fails above 4,000 records and names the biggest
 folders (#1563).
 `host:prune` collects every failed step (`mise prune --configs`, cache prune, reshim) and exits
 non-zero at the end instead of aborting the later sections. It fails closed when the native prune

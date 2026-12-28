@@ -28,17 +28,16 @@ fi
 # 0. Untrack what must not count as in use before `mise prune` reads the list: configs under miserc.toml
 #    ignored_config_paths, so retired/offline repos stop pinning legacy tools, and copies in scratch folders. One mise
 #    command in a copy of this repo records about 27 configs, and `mise doctor` and `mise prune` read each one (#1563).
-#    Only the record goes: a copy keeps its mise.toml and is recorded again when mise runs there. Every land runs this too.
-python3 -I -B - "${apply}" "${home_dir}" "${lib_dir}" <<'PY'
+#    Only the record goes: a copy keeps its mise.toml and is recorded again when mise runs there. A copy that declares a
+#    tool or wrapper of its own keeps its record: the steps below and host-hygiene judge plugins and wrappers by it.
+#    Every land runs this too (--staging-only).
+python3 -I -B - "${apply}" "${home_dir}" <<'PY'
 import os
 import sys
 import tempfile
 import tomllib
 from collections import Counter
 from pathlib import Path
-
-sys.path.insert(0, sys.argv[3])
-from project_wrappers import UNKNOWN, config_origin, config_wrappers, is_foreign_remote
 
 apply = sys.argv[1] == "true"
 home = Path(sys.argv[2]).resolve()
@@ -63,7 +62,6 @@ scratch = tuple(
     if not home.is_relative_to(root)
 )
 gate_copies = f"{home}/.cache/gate-remote."
-origins: dict[Path, tuple[str, str | None]] = {}
 
 
 def scratch_folder(config: Path) -> Path | None:
@@ -74,16 +72,21 @@ def scratch_folder(config: Path) -> Path | None:
     return root / config.relative_to(root).parts[0] if root else None
 
 
-def left_to_wrapper_step(config: Path) -> bool:
-    """Step 2 makes mise ignore someone else's clone that declares wrappers, and finds it through its record (#1606)."""
-    if not config_wrappers(config):
-        return False
-    if config.parent not in origins:
-        origins[config.parent] = config_origin(config)
-    state, origin = origins[config.parent]
-    return state == UNKNOWN or is_foreign_remote(origin)
+def declares(config: Path) -> set[tuple[str, str]]:
+    """The tools and wrappers *config* names (none when it cannot be read or parsed)."""
+    try:
+        data = tomllib.loads(config.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return {(table, name) for table in ("tools", "wrappers") for name in data.get(table) or ()}
 
 
+mise_dir = home / ".config/mise"
+declared = {
+    entry
+    for config in (*mise_dir.glob("config*.toml"), *(mise_dir / "conf.d").rglob("*.toml"))
+    for entry in declares(config)
+}
 copies: Counter[Path] = Counter()
 for link in sorted(tracked_dir.iterdir()):
     try:
@@ -94,7 +97,7 @@ for link in sorted(tracked_dir.iterdir()):
         continue
     if any(target == prefix or prefix in target.parents for prefix in ignored):
         print(f"{'UNTRACKED' if apply else 'WOULD UNTRACK'} ignored config: {link.name} -> {target}")
-    elif (folder := scratch_folder(config)) and not left_to_wrapper_step(config):
+    elif (folder := scratch_folder(config)) and declares(config) <= declared:
         copies[folder] += 1
     else:
         continue
