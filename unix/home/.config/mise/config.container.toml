@@ -67,7 +67,7 @@ path = ["/usr/lib/llvm-23/bin"]
 # (/usr/lib/llvm-23/bin) owns clang, clang++, clangd, clang-tidy, clang-format, lldb, lldb-dap, opt and llvm-bolt.
 # mise still installs the tool; `mise which --tool` and `mise run cpp:reflection` reach it, and its unique names
 # (include-what-you-use, flang, mlir-opt) keep their shims. This list replaces the one in config.toml (settings
-# arrays replace across layers), so it repeats agentsview, board, pinact and vb. The macOS host keeps its shims: a
+# arrays replace across layers), so it repeats agentsview, board, pinact, repowise-* and vb. The macOS host keeps its shims: a
 # shim-only shell there has no Homebrew LLVM on PATH, so excluding them would drop clang-format and friends.
 # `http:tailscale` is container-only; keep the backend allowlist scoped here.
 [settings]
@@ -97,6 +97,8 @@ shims.exclude = [
   "llvm-bolt",
   "opt",
   "pinact",
+  "repowise-augment",
+  "repowise-rewrite",
   "vb",
 ]
 # Settings arrays replace across layers, so repeat the base roots alongside the container checkouts.

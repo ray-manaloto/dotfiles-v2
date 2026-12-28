@@ -111,11 +111,11 @@ hosts, Linux containers, and macOS VMs.
 - **Non-interactive runs and watchdogs:** Pass explicit non-interactive flags
   (`MISE_YES=1`, `--yes` / `-y`) to long-running commands. Start a long build, sync or
   upgrade once with your harness's background option, give it a deadline, and act on its completion notice.
-- **Background processes are leased:** Long-lived background commands (tunnels,
-  servers, watchers) run under `mise run lease -- start --name <name> --deadline
-  <duration> --cmd "<command>"`, never a bare `&`, `ssh -N` or `ssh -f` (dcg
-  denies the ssh forms). Stop a flow with `mise run lease -- kill --id <id>`; the
-  `lease-ownership` doctor check fails on an expired live lease.
+  Every machine has `timeout`, macOS too: call it directly, never `gtimeout` or a fallback (check `timeout-command`).
+- **Background processes are leased:** Long-lived background commands (tunnels, servers, watchers) run under `mise run
+  lease -- start --name <name> --deadline <duration> --cmd "<command>"`, never a bare `&`, `ssh -N` or `ssh -f` (dcg
+  denies the ssh forms). Stop a flow with `mise run lease -- kill --id <id>`; the `lease-ownership` doctor check fails
+  on an expired live lease.
 - **OpenWiki search routing:** Use the `openwiki_search` / `openwiki_read` MCP
   tools for workspace-scoped queries (`--workspace` is not an `openwiki` CLI
   flag).

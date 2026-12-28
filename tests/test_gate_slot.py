@@ -1880,7 +1880,7 @@ def test_a_waiting_gate_is_refused_when_the_disk_fills(tmp_path: Path) -> None:
         "--",
         "sh",
         "-c",
-        f"while [ ! -e {flag} ]; do sleep 0.1; done",
+        f"while [ ! -e {flag} ] && kill -0 {os.getpid()} 2>/dev/null; do sleep 0.1; done",
         DOTFILES_GATE_LANE_COUNT="1",
     )
     try:
@@ -2127,6 +2127,21 @@ def test_status_json_fails_closed_on_an_oversized_threshold(tmp_path: Path) -> N
         ("mise run pr:ship --title py:test", False),
         ("python tool.py -m pytest", False),
         ("mise run gate:slot --label pytest -- true", False),
+        ("pytest tests", True),
+        ("pytest tests/ -q", True),
+        ("pytest .", True),
+        ("pytest -- tests", True),
+        ("pytest tests/test_a.py tests", True),
+        ("mise run py:test tests", True),
+        ("uv run --env-file x pytest", True),
+        ("uv run --extra python pytest", True),
+        ("uv run --index https://example.invalid/simple pytest -q", True),
+        ("uv run --package hk pytest", True),
+        ("mise exec --jobs 2 pytest", True),
+        ("uv run --offline --locked pytest tests/test_a.py", False),
+        ("uv run --locked python -m pytest tests/test_a.py", False),
+        ("uv run --locked ruff check", False),
+        ("mise exec --yes -- hk check --all --skip-step pytest", False),
         ("hk check --all", True),
         ("hk check -a -S pytest", True),
         ("hk check --all --step=ruff --step pytest", True),
@@ -2140,6 +2155,7 @@ def test_full_suite_uses_the_executable_and_paths(
     command: str, full: bool, monkeypatch
 ) -> None:
     monkeypatch.delenv("HK_SKIP_STEPS", raising=False)
+    monkeypatch.chdir(ROOT)
     assert load_module("gate_slot").full_suite(shlex.split(command)) is full
 
 

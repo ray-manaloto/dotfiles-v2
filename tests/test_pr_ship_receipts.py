@@ -8,9 +8,14 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
 import shutil
 import subprocess
+import sys
+from contextlib import chdir
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from proc_group import run_in_group
@@ -30,6 +35,7 @@ GIT_HOOK_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 UNCACHED_TEST_ENV = (
     "CI",
     "DOTFILES_PR_BASE",
+    "DOTFILES_PREPUSH_REVIEW",  # pr:ship exports it, and its own gates run this suite
     "SHIPKIT_BASE",
     "PYTEST_ADDOPTS",
     "PYTEST_PLUGINS",
@@ -77,10 +83,16 @@ def _env(tmp_path: Path) -> dict[str, str]:
 
 
 class Repo:
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, seed: Repo | None = None) -> None:
         self.env = _env(tmp_path)
         self.origin = tmp_path / "origin.git"
         self.work = tmp_path / "work"
+        if seed is not None:
+            # Tests push to the bare repo as well as changing the working copy.
+            shutil.copytree(seed.origin, self.origin, symlinks=True)
+            shutil.copytree(seed.work, self.work, symlinks=True)
+            self.git("remote", "set-url", "origin", str(self.origin))
+            return
         subprocess.run(
             ["git", "init", "-q", "--bare", "-b", "main", str(self.origin)],
             check=True,
@@ -171,9 +183,14 @@ class Repo:
         )  # fmt: skip
 
 
+@pytest.fixture(scope="module")
+def repo_seed(tmp_path_factory: pytest.TempPathFactory) -> Repo:
+    return Repo(tmp_path_factory.mktemp("ship-history"))
+
+
 @pytest.fixture
-def repo(tmp_path: Path) -> Repo:
-    return Repo(tmp_path)
+def repo(tmp_path: Path, repo_seed: Repo) -> Repo:
+    return Repo(tmp_path, repo_seed)
 
 
 @pytest.mark.parametrize(
@@ -573,10 +590,11 @@ def gate_tools(repo: Repo, tmp_path: Path):
         "CI": "",
     }
     env.pop("HK")
+    script = str(ROOT / "tasks/py/local_gate_receipt.py")
 
     def run(mode: str, refs: str = "") -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["python3", "-I", "-B", str(ROOT / "tasks/py/local_gate_receipt.py"), mode],
+            ["python3", "-I", "-B", script, mode],
             cwd=repo.work,
             env=env,
             text=True,
@@ -586,7 +604,22 @@ def gate_tools(repo: Repo, tmp_path: Path):
         )
 
     def call(mode: str, refs: str = "") -> int:
-        return run(mode, refs).returncode
+        # Exercise the real entry point without a fresh interpreter per status check.
+        # Keep suite (which can exec) and diagnostics in their own processes.
+        if mode not in {"run", "check", "push"}:
+            return run(mode, refs).returncode
+        with (
+            chdir(repo.work),
+            patch.dict(os.environ, env, clear=True),
+            patch.object(sys, "argv", [script, mode]),
+            patch.object(sys, "stdin", StringIO(refs)),
+            pytest.raises(SystemExit) as stopped,
+        ):
+            runpy.run_path(script, run_name="__main__")
+        code = stopped.value.code
+        if isinstance(code, int):
+            return code
+        return 0 if code is None else 1  # sys.exit("diagnostic") exits with 1.
 
     uv = tools / "uv"
     count = tmp_path / "pytest-runs"
@@ -917,7 +950,8 @@ def test_focused_gates_run_the_fitting_tests_and_never_the_full_receipt(
     passed = run("run")
     env["DOTFILES_GATE_NO_AUTO_SLOT"] = "1"
     assert passed.returncode == 0, passed.stderr
-    assert "1 modules fit the change, 5 always run here" in passed.stdout
+    fits = f"1 modules fit the change, {len(scope.GUEST)} always run here"
+    assert fits in passed.stdout
     assert f"focused pytest and repo doctor passed for {head}" in passed.stdout
     ran = count.read_text().split()
     assert {word for word in ran if word.startswith("tests/")} == {

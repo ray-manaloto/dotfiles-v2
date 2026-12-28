@@ -165,6 +165,7 @@ class TerminalSnapshot(BaseModel):
     term_argv: list[StrictStr] = []
     pid: StrictInt | None = None
     fg_pid: StrictInt | None = None
+    codex_home: StrictStr | None = None
     status_state: StrictStr | None = None
     status_app: StrictStr | None = None
     title: StrictStr = ""

@@ -1366,6 +1366,7 @@ def _segments(argv: list[str], depth: int = 0) -> list[list[str]]:
     return segs
 
 
+PYTEST_COMMANDS = frozenset({"pytest", "py.test", "py:test"})
 # Pytest selectors and option values (including paths such as -c and --ignore)
 # do not scope collection. An unrecognized option alone cannot earn a focused lane.
 PYTEST_VALUES = frozenset({
@@ -1378,11 +1379,20 @@ PYTEST_VALUES = frozenset({
 })  # fmt: skip
 
 
+def whole_suite(path: str) -> bool:
+    """True for the test folder and for a folder above it: naming it selects nothing (#1635)."""
+    folder = Path(path).resolve()
+    above = (Path.cwd(), *Path.cwd().parents)
+    return folder.name == "tests" or (folder / "tests").is_dir() or folder in above
+
+
 def pytest_without_paths(args: list[str]) -> bool:
+    paths: list[str] = []
     tokens = iter(args)
     for arg in tokens:
         if arg == "--":
-            return not any(tokens)
+            paths.extend(tokens)
+            break
         if arg in {"--help", "-h", "--version", "-V"}:
             return False
         if arg in PYTEST_VALUES:
@@ -1390,8 +1400,8 @@ def pytest_without_paths(args: list[str]) -> bool:
         elif not arg.startswith("-"):
             path = arg.partition("::")[0]
             if "/" in path or path.endswith(".py") or Path(path).exists():
-                return False
-    return True
+                paths.append(path)
+    return not paths or any(map(whole_suite, paths))
 
 
 def fitting_tests_only() -> bool:
@@ -1431,6 +1441,8 @@ def hk_full(args: list[str]) -> bool:
 def full_suite(command: list[str]) -> bool:
     """Recognize the repository's direct and wrapped test commands, never the holder label."""
     for argv in _segments(command):
+        # What follows a wrapper option we don't know: its first word can be the option's value or the command.
+        doubt: list[str] = []
         while argv:
             name, args = Path(argv[0]).name, argv[1:]
             # _segments expands compound shell strings only, so also handle sh -c pytest.
@@ -1440,9 +1452,10 @@ def full_suite(command: list[str]) -> bool:
                 if not re.search(r"\s", s)
             ):
                 return True
-            if name in {"pytest", "py.test", "py:test"}:
+            if name in PYTEST_COMMANDS:
                 if pytest_without_paths(args):
                     return True
+                doubt = []
                 break
             if name == "hk":
                 if hk_full(args):
@@ -1489,9 +1502,16 @@ def full_suite(command: list[str]) -> bool:
             else:
                 break
             while argv and (argv[0].startswith("-") or re.match(r"\w+=", argv[0])):
-                argv = argv[2 if argv[0] in values else 1 :]
+                option = argv[0]
+                argv = argv[2 if option in values else 1 :]
+                if option == "--":
+                    doubt = []
+                elif option.startswith("-") and option not in values:
+                    doubt = argv
             if name == "timeout":
                 argv = argv[1:]
+        if any(Path(word).name in PYTEST_COMMANDS for word in doubt):
+            return True
     return False
 
 

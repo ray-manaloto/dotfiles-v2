@@ -19,6 +19,43 @@ walks the governed live files and fails on any key that nothing here renders.
 | `~/.claude/CLAUDE.md`, `statusline.sh`, `subagent-statusline.sh` | `unix/home/.claude/` (symlinks) | every target |
 | Mods (`CLAUDE_CODE_PLUGIN_DIRS`) | `unix/home/.local/share/claude-mods/` (`claude-mods` group) | per `env-common.json.tera` |
 
+### Hooks skip the mise shims
+
+Every start through a mise shim reads all config files and resolves the whole tool list. On pc that is 0.2 to
+0.5 s instead of about 20 ms, and one Claude Bash call started about nine shims (#1606). So:
+
+- The managed Python hooks run `/usr/bin/python3 -I -B`, as Antigravity's do. They are written for Python 3.9, the
+  version on macOS.
+- The dcg hooks, both Claude status lines and `agy-dcg-guard.py` start `dcg` and `jq` through
+  `~/.local/share/mise/installs/<tool>/global`, and fall back to the shim when the link is missing. mise documents this
+  link as [a fixed path to the global version](https://mise.jdx.dev/ide-integration.html#global-version-link). It moves
+  in one step on every install or upgrade, so a running session uses the new version at its next hook.
+- `TE_PYTHON` and `PWF_TRUSTED_PYTHON` in `env-common.json.tera` give the tokeneconomizer and planning-with-files
+  plugins the same link for python.
+- A shim also passes mise's `[env]` on. The only value a managed Claude hook needs from it is `DOTFILES_SCRATCH_ROOT`
+  (`gh-flag-guard`), so the same file sets it.
+- The dcg hooks start dcg once and treat every exit code except 0 and 2 as a broken dcg, which blocks the command.
+
+The image keeps the shims first on `PATH`. In a project that pins another python and sets one `[env]` value (pc):
+
+| Way to start `python3` | Time | Project pin and `[env]` | After a tool update (#921) |
+| --- | --- | --- | --- |
+| shims first on `PATH` (today, kept for shells) | 235 ms | both apply | next call |
+| `/usr/bin/python3` (Python hooks) | 22 ms | not needed by a hook | system package |
+| `installs/<tool>/global` (dcg, jq) | 23 ms | not needed by a hook | next call |
+| `global` folders first on `PATH` | 27 ms | both ignored, in shells too | next call |
+| `mise bin-paths` first on `PATH` | 30 ms | both ignored, in shells too | stale until the agent restarts |
+| `mise env --json` or `mise x` per command | 251 to 335 ms | both apply | next call |
+
+mise's own [Claude Code hook](https://mise.jdx.dev/agents/shells.html#claude-code) loads a project's tools through
+`CLAUDE_ENV_FILE`. Claude Code reads that file before Bash commands only, so it does not reach hooks.
+
+The doctor check `hooks-skip-shims` runs the PreToolUse and pre-skill hooks, `agy-dcg-guard.py` and both status lines,
+and fails when any of them starts mise, whichever folder led there. The other hooks (SessionStart, Stop,
+UserPromptSubmit, PostToolUse) are checked by their text only, because running them has side effects.
+Remove the links and the check when a shim start on pc costs under 20 ms, or when a harness can load `mise env` for its
+hooks.
+
 ### Claude Code compaction
 
 Compaction runs on Claude Code's own defaults (D149): no `CLAUDE_CODE_AUTO_COMPACT_WINDOW` env pin, no
@@ -93,9 +130,17 @@ The drift check governs Claude and OpenCode; G32-4 adds the remaining files to `
 The Codex common merge sets `approval_policy = "never"` and `sandbox_mode = "danger-full-access"`
 on every target (D153). Unprofiled commands can write without a prompt or filesystem sandbox.
 Only `prepush`, `review` and `egm-deep` override these defaults with read-only access and no approvals.
+Use `codex --profile astra-persistent` to opt into persistent effort with the managed Astra model.
+Check that `$CODEX_HOME/astra-persistent.config.toml` exists first (the default home is `~/.codex`).
+Codex silently ignores a missing profile.
+Interactive `codex:egm-deep` keeps `-c model_reasoning_effort=medium` so that accepting
+project trust during startup cannot change the review effort. Only `codex exec`
+accepts `--effort medium`, which the task uses in batch mode.
 `codex-managed-config` checks the profiles. After applying the merge, the `codex-doctor` row of `native-health` compares
 the effective approval and filesystem settings in `sandbox.helpers` with these two values.
 `codex-unmanaged-keys` reports undeclared top-level scalar and array names, excluding tables.
+It also checks that the common merge and the installed file disable the ten remote plugins
+selected in [#971](https://github.com/ray-manaloto/dotfiles-v2/issues/971).
 It audits the file mise manages even when a command uses a temporary `CODEX_HOME`.
 Run it after applying the merge, since a missing file fails the check. Remove each temporary
 exception when its disposition is settled in [#970](https://github.com/ray-manaloto/dotfiles-v2/issues/970).
@@ -293,6 +338,50 @@ like `NVIDIA_API_KEY`: a `[proxy]` rule injects the authorization header for
 `env`/`apiKey` reference is OpenCode's provider contract, not an fnox injection promise: fnox
 keeps the secret at `env = false`, and the proxy rule supplies the header at request time.
 
+## Restoring Herdr agent tabs
+
+Use `hc` 0.1.23 or newer and a kept terminal. After sync, run `mise run bootstrap:herdr-core` on each target
+and check `hc --version`. Native update keeps live processes. A terminal opened on an older core needs a
+planned handoff before the hooks can register a command. Leave working tabs alone. Check Codex hook trust
+after applying the managed files.
+
+For a new project Codex tab on pc, keep the usual name, space label and start options. Launch with
+`hc run --on pc --keep --no-parent --outlive-parent --bg -- herdr-resume docker proj-example /build/research codex --no-daemon`.
+The helper runs the client in a kept guest terminal as `dev` and attaches through `docker exec -it`.
+The pc record names the original container ID and guest tab. The conversation stays in the guest.
+Recovery only attaches to that guest tab. Guest Herdr reuses its live process or resumes its saved conversation
+after a stop. If the guest starts later, the pc tab waits. A replacement container needs a new launch.
+
+Closing just the pc tab can leave the guest agent and a viewer running. Exit the agent inside the guest
+to end the session. Before handing off an older raw Docker launch, check for a surviving agent in the guest.
+Never start a second copy of a running conversation.
+
+Run `mise run doctor:explain herdr-agent-resume` on each target. It names local tab addresses and tools
+without a usable stored command, including an unprotected guest behind an attachment. Check both ends
+of a project tab. The first successful `bootstrap:herdr-core` version check marks rollout on that target.
+An uncovered tab started earlier gets a `NOTE` until its handoff. Later starts and unknown start times
+fail the check. An attachment always requires a protected guest. Never paste the terminal registry
+into a report. It holds private signing data.
+A saved conversation is required. Herdr suppresses repeated recovery if a restored terminal is lost
+again within ten seconds.
+
+The [MIT source](https://github.com/mikhailsal/herdr-agent-resume/tree/24e4f61164304ac7c3f08c4e80615a64810a2269)
+and the adapted files are identified in `unix/home/.gemini/config/hooks/LICENSE.herdr-resume`.
+The hook keeps the launch directory and supported options and omits the opening prompt. If any option
+or config override cannot be replayed safely, it skips registration. Keep such tabs for manual handoff.
+Codex restores the thread's own model and effort, so the hook leaves both out, along with a profile that
+sets nothing else. It skips a missing profile and one that mixes them with other settings.
+For the supervised OpenCode server, recovery uses the global `opencode:paid --session <id>` task.
+It fails if that server is unavailable. The hook never saves arbitrary server URLs or credentials.
+Remove each integration when the client reports an equivalent OSC 7577 command on both start and resume.
+
+| Client | Native behavior needed to retire the hook |
+| --- | --- |
+| Claude Code | Resume the saved transcript with the same project, name, permission mode and Remote Control choice. |
+| Codex | Resume the same thread with `--no-daemon`, the selected model and reasoning effort even under full access. |
+| Antigravity | Restore the conversation ID, model and mode, including a resumed conversation before its next prompt. |
+| OpenCode | Update the selected root session when switching tabs and keep `--standalone` when used. |
+
 ## What the check accepts
 
 `assets/harness-config.json` (schema `schemas/harness_config.schema.json`) lists:
@@ -323,3 +412,27 @@ A `merge = true` entry owns only the keys in its source and never removes a key 
 it (<https://github.com/jdx/mise/blob/main/docs/dotfiles/edits.md#merge>). Deleting a key from a
 fragment therefore leaves it live and the drift check turns red. Set the key to its off value in
 the fragment instead, or remove it from the live file through a managed step.
+
+### Repowise server and hooks are off
+
+No project has a Repowise index. Without one the hooks do nothing, and of the MCP tools only `get_change_risk` gives an
+answer, from git. On pc 71 server copies held 8.9 GB of memory (#1634). So the server is off on every host, and the CLI,
+the plugins and their skills stay. To review a change, run `repowise health check <base>..<head>`; it needs no index.
+
+| Harness | Server | Hooks |
+| --- | --- | --- |
+| Claude | `deniedMcpServers` in `settings-common.json` | `shims.exclude` hides `repowise-augment` and `repowise-rewrite`; the plugin's hooks run only when they are on `PATH` |
+| Codex | `[plugins."codex@repowise".mcp_servers.repowise]` in `config-common.toml` | `[hooks.state."codex@repowise:..."]` rows with `enabled = false` in the same file |
+| OpenCode | `disabled` in `common.json` | none |
+
+Limits:
+
+- `shims.exclude` removes only the shim. A Claude session started from a shell with `mise activate`, or by `mise x` or
+  `mise run`, has the tool's own folder on `PATH`, so its hooks still run.
+- The Codex rows name a hook by its position in the plugin's `hooks.json`. When the plugin's pin changes, compare them:
+  a new hook has no row, so it runs, or fails where only the shims are on `PATH`.
+- Claude's deny list has no exception per project.
+
+`mcp-policy.json` records the decision. The `mcp-policy` check fails when a live Codex or OpenCode config declares the
+server again, and `mcp-server-memory` fails when all copies of one MCP server together hold more than 4 GB. After you
+index a repo with `mise run repowise:init`, change the places in the table together.

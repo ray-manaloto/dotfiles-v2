@@ -296,7 +296,16 @@ disable_update_warning = true
 # ~/.local/bin wrappers (see [wrappers]) own these names; a mise shim would be shadowed and trip `mise doctor`.
 # Containers also exclude the clang-p2996 names: see shims.exclude in config.container.toml, which replaces this
 # list there (settings arrays replace across config layers, so keep both lists in step).
-shims.exclude = ["agentsview", "board", "vb"]
+# The Claude repowise plugin's hooks run only when `repowise-augment` or `repowise-rewrite` is on PATH, and Claude has
+# no switch for one plugin's hooks. Without an index each call cost 0.3 s and did nothing (#1634). A session started
+# from a shell with `mise activate`, or by `mise x` or `mise run`, still finds them in the tool's own folder.
+shims.exclude = [
+  "agentsview",
+  "board",
+  "repowise-augment",
+  "repowise-rewrite",
+  "vb",
+]
 auto_install_disable_tools = [
   "agy",
   "antigravity-cli",

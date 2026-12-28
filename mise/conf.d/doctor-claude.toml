@@ -23,3 +23,51 @@ description = "The live ~/.claude/settings.json carries every managed Claude per
 timeout = "30s"
 run = "python3 -I -B tasks/py/doctor_checks.py claude-permission-drift"
 hint = "Apply the managed settings on this host with `mise dotfiles apply`."
+
+# Why hooks bypass the shims (#1606): a shim loads every config file and resolves every tool on each call, 0.2 to 0.5 s on
+# pc, and one Claude Bash call started about nine. Our Python hooks run /usr/bin/python3, as agy's do. For dcg and jq,
+# `installs/<tool>/global` is mise's documented fixed path to the version
+# global config selects (https://mise.jdx.dev/ide-integration.html#global-version-link, mise 2026.10.8), and it follows an
+# update without a new session. The image keeps the shims first on PATH on purpose: with real tool folders first, a
+# project's own pin and `[env]` no longer apply (measured in docs/harness-config.md).
+# Remove the links and this check when a shim start on pc costs under 20 ms (jdx/mise#12291 was closed unmerged) or a
+# harness can load `mise env` for its hooks (today CLAUDE_ENV_FILE reaches Bash commands only).
+# The probe does not look for known shim folders: any mise start creates MISE_LOG_FILE, whichever PATH folder led to it.
+[doctor.checks.hooks-skip-shims]
+description = "Managed Claude and Codex hooks and the Claude status lines start python3, jq and dcg without going through a mise shim (probed by running them on the shell's PATH; full scope also probes the live hooks)"
+timeout = "90s"
+run = '''
+a=unix/home/.config/mise/assets; l="$HOME/.local/share/mise/installs"; rc=0
+fail() { echo "hooks-skip-shims: $1" >&2; rc=1; }
+jq="$l/jq/global/jq"; [ -x "$jq" ] || jq=jq
+bad=$("$jq" -r '.. | .command? | strings | select((test("python3") and (test("/usr/bin/python3 -I -B ") | not)) or (test("/dcg") and (test("mise/installs/[a-z-]+/global/dcg") | not)) or test("command -v python3")) | .[0:120]' $a/claude/*hooks*.json $a/codex/*hooks.json unix/home/.local/share/claude-mods/*/hooks/hooks.json) || fail "cannot read the managed hook files"
+[ -z "$bad" ] || fail "a managed hook starts python3 other than as /usr/bin/python3 -I -B, or dcg without its installs/.../global link: $bad"
+for v in TE_PYTHON PWF_TRUSTED_PYTHON; do
+  grep -Eq "\"$v\": \"[^\"]*/mise/installs/python/global/bin/python3\"" $a/claude/env-common.json.tera || fail "env-common.json.tera does not point $v at the global python link"
+done
+grep -q "PATH=/home/dev/.config/agent-secrets/bin:/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:" docker/ubuntu/Dockerfile || fail "the image PATH no longer starts with the gh wrapper and the shims; shells need them for project pins"
+if [ -n "${CI:-}" ]; then echo "hooks-skip-shims: probes skipped (CI has no installed hooks)"; exit $rc; fi
+for t in python/global/bin/python3 jq/global/jq github-dicklesworthstone-destructive-command-guard/global/dcg; do
+  [ -x "$l/$t" ] || fail "$l/$t is missing; hooks fall back to the slow shim"
+done
+t=$(mktemp -d) || exit 1; trap 'rm -rf "$t"' EXIT
+# The PATH a fresh shell declares, not this task's: `mise run` and `mise doctor` put the real tool folders first, which would hide a shim.
+p=$(env -i HOME="$HOME" ${MISE_DATA_DIR:+MISE_DATA_DIR="$MISE_DATA_DIR"} PATH=/usr/bin:/bin zsh -c 'print -r -- $PATH') && [ -n "$p" ] || { fail "cannot read the shell PATH"; exit 1; }
+start() { rm -f "$t/log"; printf '%s' '{"session_id":"doctor","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo hi"},"tasks":[]}' |
+  env -i HOME="$HOME" PATH="$p" ${MISE_DATA_DIR:+MISE_DATA_DIR="$MISE_DATA_DIR"} MISE_LOG_FILE="$t/log" MISE_LOG_FILE_LEVEL=trace sh -c "$1" >/dev/null 2>&1; }
+probe() { start "$2"; e=$?; [ "$e" -eq 0 ] || fail "$1 could not be probed (exit $e): $(printf '%s' "$2" | cut -c1-120)"
+  [ ! -e "$t/log" ] || fail "$1 started mise: $(printf '%s' "$2" | cut -c1-120)"; }
+# Positive control: a real shim must leave the log, or a green probe proves nothing.
+start "'${l%/installs}/shims/jq' --version"; [ -e "$t/log" ] || fail "the probe no longer notices a shim start (MISE_LOG_FILE)"
+hooks() { "$jq" -r '.hooks | (.PreToolUse, .PreSkillShellCommand)[]?.hooks[]?.command | @base64' "$1" >"$t/hooks" || { fail "cannot read $1"; return; }
+  [ -s "$t/hooks" ] || fail "$1 declares no hook to probe"
+  while IFS= read -r h; do probe "$1" "$(printf '%s' "$h" | base64 -d)"; done <"$t/hooks"; }
+hooks $a/claude/dcg-hooks.json; hooks $a/claude/hooks-preskill.json; hooks $a/codex/dcg-hooks.json
+probe agy-dcg-guard.py "/usr/bin/python3 -I -B unix/home/.gemini/config/hooks/agy-dcg-guard.py"
+probe statusline.sh "$PWD/unix/home/.claude/statusline.sh"; probe subagent-statusline.sh "$PWD/unix/home/.claude/subagent-statusline.sh"
+if [ "${DOTFILES_DOCTOR_SCOPE:-}" != repo ]; then
+  for f in "$HOME/.claude/settings.json" "$HOME/.codex/hooks.json"; do [ ! -f "$f" ] || hooks "$f"; done
+fi
+exit $rc
+'''
+hint = "Start Python hooks with `/usr/bin/python3 -I -B`, and dcg or jq through ~/.local/share/mise/installs/<tool>/global with the shim only as the fallback; then `mise dot apply`, and `mise run codex:hook-trust --repair` after a Codex hook changed. A missing link: `mise -C ~ install`. Reason and removal condition: docs/harness-config.md (Hooks skip the mise shims). Details: `mise run doctor:explain hooks-skip-shims`."

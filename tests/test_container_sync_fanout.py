@@ -178,6 +178,7 @@ class Rig:
             (
                 "tasks/lib/container-mise-rollback.sh",
                 "tasks/lib/project-workspace.sh",
+                "tasks/lib/shared-checkout.sh",
                 "tasks/lib/guest-state.sh",
                 "docker/ubuntu/guest-state.jq",
                 "docker/ubuntu/guest-state.json",
@@ -308,6 +309,33 @@ def _combined(r: subprocess.CompletedProcess[str]) -> str:
     return r.stdout + r.stderr
 
 
+@pytest.mark.parametrize("target", ["mac", "pc"])
+@pytest.mark.parametrize("case", ["current", "destination", "shadow", "shadow-pin"])
+def test_sync_private_refs(rig: Rig, target: str, case: str) -> None:
+    home = Path(rig.env["HOME"]) if target == "mac" else rig.dir / "pc-home"
+    repo = home / "dev/containers/dotfiles-v2"
+    (rig.dir / ("started-pc" if target == "mac" else "started-mac")).touch()
+
+    def resolve(ref: str) -> bytes:
+        return subprocess.check_output(["git", "-C", repo, "rev-parse", ref]).strip()
+
+    before = resolve("HEAD")
+    if case != "destination":
+        _git("checkout", "--detach", cwd=repo)
+    author = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    _git(*author, "commit", "--allow-empty", "-qm", "private", cwd=repo)
+    private = resolve("HEAD")
+    if case.startswith("shadow"):
+        _git("tag", "origin/main", cwd=repo)
+    if case != "current":
+        _git("checkout", "--detach", before.decode(), cwd=repo)
+    args = ["--sha", private.decode()] if case == "shadow-pin" else []
+    result = rig.run(*args, target=target)
+    assert (result.returncode == 0) == (case == "shadow"), _combined(result)
+    assert resolve("HEAD") == (private if case == "current" else before)
+    assert resolve("refs/heads/main") == (private if case == "destination" else before)
+
+
 @pytest.mark.parametrize("inspect_ok,expected_rc", [(True, 5), (False, 1)])
 def test_policy_drift_requests_recreation_only_after_inspect_succeeds(
     rig: Rig, inspect_ok: bool, expected_rc: int
@@ -395,8 +423,9 @@ def test_sync_validates_selected_revision_before_checkout(
 
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
-def test_a_failed_floor_preflight_leaves_the_checkout_unmoved(
-    rig: Rig, target: str
+@pytest.mark.parametrize("rc", [5, 1], ids=["floor", "packages"])
+def test_a_failed_preflight_leaves_the_checkout_unmoved(
+    rig: Rig, target: str, rc: int
 ) -> None:
     # #1051: moving /workspace before the guest mise floor check left a newer floor under an older guest.
     dest_home = Path(rig.env["HOME"]) if target == "mac" else rig.dir / "pc-home"
@@ -418,11 +447,9 @@ def test_a_failed_floor_preflight_leaves_the_checkout_unmoved(
     )
     _git("push", "-q", str(rig.seed.parent / "origin.git"), "main", cwd=rig.seed)
     (rig.dir / ("started-mac" if target == "pc" else "started-pc")).touch()
-    (rig.dir / f"rc-{target}").write_text(
-        "5"
-    )  # the guest floor guard: mise below the floor
+    (rig.dir / f"rc-{target}").write_text(str(rc))
     r = rig.run(target=target)
-    assert r.returncode == 5, _combined(r)
+    assert r.returncode == rc, _combined(r)
     assert "/workspace was not moved" in r.stderr
     execs = (rig.dir / f"exec-{target}").read_text().splitlines()
     assert len(execs) == 1 and " exec -i " in f" {execs[0]}"
