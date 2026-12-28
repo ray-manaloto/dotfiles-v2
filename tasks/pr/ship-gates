@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Local shipping gates invoked by shipkit pr ship: hk and repo doctor run in the Linux container (private-paths on this machine); --local runs everything here in a gate lane"
 #USAGE flag "--local" help="Run every leg on this machine (all-local path, needs a gate lane) instead of the remote Linux container"
+#USAGE flag "--full" help="Run the full pytest suite here instead of the tests that fit the change (also DOTFILES_GATE_FULL=1)"
 set -euo pipefail
 
 # Resolve mise before the PATH restore below: the restored PATH is the very hazard this pin
@@ -37,4 +38,7 @@ export DOTFILES_GATE_REMOTE_GUEST=${DOTFILES_GATE_REMOTE_GUEST:-dev@dotfiles-v2-
 # shipkit-launched pr:ship can carry).
 mode=remote
 [[ ${usage_local:-false} == "true" || ${DOTFILES_GATE_LOCAL:-} == "1" ]] && mode=run
+if [[ ${usage_full:-false} == "true" ]]; then
+	export DOTFILES_GATE_FULL=1
+fi
 exec "$("${mise_bin:-mise}" -C "${root}" which python)" -I -B "${root}/tasks/py/local_gate_receipt.py" "${mode}" </dev/null

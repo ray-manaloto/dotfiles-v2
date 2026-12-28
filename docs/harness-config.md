@@ -84,7 +84,7 @@ The drift check governs Claude and OpenCode; G32-4 adds the remaining files to `
 
 | Harness | Live file | Rendered from |
 | --- | --- | --- |
-| Codex | `~/.codex/config.toml`, `hooks.json`, profiles, agents, rules | `assets/codex/**` (merge and copy entries in `conf.d/dotfiles.toml`) |
+| Codex | `~/.codex/config.toml`, `hooks.json`, profiles, agents, rules | `assets/codex/**` (merge and copy entries in `conf.d/dotfiles.toml` and `config.container.toml`) |
 | agy | `~/.gemini/antigravity-cli/settings.json`, `~/.gemini/config/{mcp_config.json,hooks.json,AGENTS.md}` | `assets/gemini/**` (its `permissions` rendered from the Claude rules by `mise run agy:permissions`, checked by `agy-permissions-parity`), `unix/home/.gemini/config/` |
 | OpenCode | `~/.config/opencode/{opencode.json,AGENTS.md}` | `unix/home/.config/mise/assets/opencode/common.json` (merge), `unix/home/.config/opencode/AGENTS.md` |
 | Hermes | `~/.hermes/config.yaml`, `~/.hermes/SOUL.md` | `assets/hermes/mcp-browse.yaml`, the `SOUL.md` block in `conf.d/dotfiles.toml` |
@@ -99,6 +99,9 @@ the effective approval and filesystem settings in `sandbox.helpers` with these t
 It audits the file mise manages even when a command uses a temporary `CODEX_HOME`.
 Run it after applying the merge, since a missing file fails the check. Remove each temporary
 exception when its disposition is settled in [#970](https://github.com/ray-manaloto/dotfiles-v2/issues/970).
+
+In containers, `assets/codex/config-container.toml` sets `tui.animations = false` so waiting sessions
+spend less CPU time redrawing the working indicator. The common merge leaves this setting alone.
 
 Compaction (owner rulings 2026-12-19; D149 for Claude; research in
 `docs/research/2026-12-19-auto-compaction.md`):

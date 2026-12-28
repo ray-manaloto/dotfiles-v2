@@ -21,6 +21,14 @@ check that jobs are idle, stop the active runner slots, apply the reviewed
 file changes, and restore the slots it stopped. Leave services running for
 the task to inventory unless you intend to retire them. Recheck the fence after applying.
 
+Job slots share the bridge `br-gha`. The `DOCKER-USER` rules keep them apart only while the kernel module
+`br_netfilter` is loaded and `net.bridge.bridge-nf-call-iptables` is 1; otherwise iptables never sees traffic
+between two containers on one bridge (#1625). `/etc/modules-load.d/br_netfilter.conf` loads the module at boot, and
+`/etc/sysctl.d/90-dotfiles-dev.conf` sets the value after it, both before Docker and the slots start. The doctor row
+`kernel-watch` is red when the value isn't 1 or is missing (module not loaded), the `bootstrap` rows are red when a
+file is missing, and `gha-slot` starts no job or warm container unless the value is 1. The IPv6 twin
+`bridge-nf-call-ip6tables` isn't declared: the job network has no IPv6, and `gha-slot` refuses one that has.
+
 A slot stop signals only its `gha-slot run` loop (`KillMode=mixed`). The round deregisters
 its JIT runner first, waits up to `GHA_SLOT_DRAIN_SECONDS` (digits only, capped at 330; default 300) for a
 running job, then removes its container. When the drain expires it stops the container first and only then
@@ -558,9 +566,8 @@ Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
 `linux-systemd-units`), so a merged change to pc's system files does not reach the host by itself;
 `mise run pc:doctor` reports it as `pc resources differ` with the command to run.
 
-After syncing the merged D46 change, the owner can install and load the pc development
-sysctls with `mise run pc:apply-system --apply --allow-runner-change && ssh -t pc sudo sysctl -p /etc/sysctl.d/90-dotfiles-dev.conf`.
-The pc doctor checks both the mise-managed fragment and the four effective kernel values.
+`mise run pc:apply-system --apply --allow-runner-change` installs `/etc/sysctl.d/90-dotfiles-dev.conf` (the D46
+development values and the job fence's bridge value) and loads it at once. The pc doctor checks the file and the live values.
 
 `mise run pc:apply-system` is the guarded path (`--host` selects another alias):
 
@@ -586,10 +593,14 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
    `--only services,firewall`. When a user unit differs, the task then runs `--only linux-systemd-units`.
    This part acts on every declared user unit, so the runner guard checks all their names. Files do not notify services, so the task itself runs
    `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
-   (`smartd`, `scrutiny`, the `hw-watch`, `hw-heartbeat` and `pc-silent` timers), even when a later stage failed (exit 9). Restarts are queued in
+   (`smartd`, `scrutiny`, the `hw-watch`, `hw-heartbeat` and `pc-silent` timers, and `systemd-modules-load` for
+   `br_netfilter.conf`), even when a later stage failed (exit 9). Restarts are queued in
    `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
    queued, the next `--apply` retries them (even on a clean plan) and drops each entry only when its restart
-   succeeds. It never restarts `gha-fence` or the cooling units.
+   succeeds. A changed `90-dotfiles-dev.conf` is queued as `systemd-sysctl.service`, but the task only runs
+   `sysctl -p` on that file: a full run re-applies every sysctl file (systemd's sets `rp_filter` on all interfaces).
+   Both systemd units are queued even when they failed at boot.
+   It never restarts `gha-fence` or the cooling units.
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
 

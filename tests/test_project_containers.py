@@ -31,6 +31,74 @@ CONTAINER_DOWN = REPO_ROOT / "tasks/container/down"
 FAKE_TOKEN = "ghs" + "_" + "not-a-real-one"
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux guest doctor")
+@pytest.mark.parametrize("mode", ["port", "state", "binds", "ignored"])
+def test_guest_check_distinguishes_missing_from_empty_lists(tmp_path: Path, mode: str):
+    assets = tmp_path / "docker/ubuntu"
+    assets.mkdir(parents=True)
+    for name in ("guest-state.jq", "guest-ports.jq"):
+        (assets / name).symlink_to(REPO_ROOT / "docker/ubuntu" / name)
+    _write_executable(tmp_path / "findmnt", '#!/bin/bash\necho "${@: -1}"\n')
+    _write_executable(tmp_path / "mise", "#!/bin/bash\necho '[]'\n")
+    script = (REPO_ROOT / "unix/home/.config/mise/lib/guest-state-check.sh").read_text()
+    check = script.replace("/etc/dotfiles-v2-guest/env.sh", "./env.sh")
+    cmd = ["bash", "-c", check, "_", mode]
+    env = {"DOTFILES_V2_ROOT": ".", "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    ports = {"guest": "proj-x", "udp": 2345, "proxy": 3456}
+    state = {"guest": "proj-x"}
+    jq = "jq --arg guest proj-x --arg home /host -f guest-state.jq guest-state.json"
+    (assets / "guest-state.json").write_text(json.dumps([state]))
+    deployed = json.loads(subprocess.check_output(jq.split(), cwd=assets))["env"]
+    directory = deployed["DOTFILES_GUEST_STATE_DIR"]
+    (tmp_path / "env.sh").write_text(
+        f"export DOTFILES_GUEST_NAME=proj-x DOTFILES_GUEST_STATE_DIR={directory}\n"
+    )
+
+    def probe():
+        (assets / "guest-ports.json").write_text(json.dumps([ports]))
+        (assets / "guest-state.json").write_text(json.dumps([state]))
+        return subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True)
+
+    assert probe().returncode == 0
+    if mode == "port":
+        ports["tcp"] = {"PORT": 1234}
+    elif mode == "state":
+        state["state_dirs"] = {"DATA": "db"}
+    else:
+        state["home_binds"] = ["store"]
+    stale = probe()
+    assert stale.returncode == 1 and b"container:project-up" in stale.stderr
+
+
+@pytest.mark.parametrize("stall", ["where", "list", "add", "start", "none"])
+def test_guest_daemons_bounds_startup(tmp_path: Path, stall: str) -> None:
+    for tool in ("mise", "pitchfork"):
+        _write_executable(
+            tmp_path / tool,
+            '#!/bin/sh\necho "$*" >>calls\n'
+            'if [ "$1" = start ]; then trap "" TERM; fi\n'
+            'case " $* " in *" $STALL "*) sleep 3; echo overdue;; esac\n',
+        )
+    (tmp_path / "config").touch()
+    proc = subprocess.run(
+        [REPO_ROOT / "docker/ubuntu/guest-daemons", "1"],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "DOTFILES_GUEST_DAEMONS": "config|.|demo",
+            "DOTFILES_GUEST_TOOLS": "demo",
+            "STALL": stall,
+        },
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert ("start" if stall == "none" else stall) in (tmp_path / "calls").read_text()
+    assert proc.returncode in ((0,) if stall == "none" else (124, 137)), proc.stderr
+    assert "overdue" not in proc.stdout
+
+
 @pytest.mark.parametrize("field", ["guest", "udp", "proxy"])
 def test_guest_port_doctor_rejects_collisions(field: str) -> None:
     assets = REPO_ROOT / "docker/ubuntu"
@@ -888,6 +956,7 @@ def test_lease_writer_delivers_patterns_and_records_requested_permissions(
     _write_executable(
         tmp_path / "fnox",
         """#!/bin/sh
+case " $* " in *" get "*) if [ -n "${PARTIAL:-}" ]; then echo "$PARTIAL"; exit 1; fi ;; esac
 case " $* " in
   *" lease create gh-fixture "*) printf "export GH_TOKEN='%s'\\n" "$FIXTURE_VALUE" ;;
   *" get CLAUDE_CODE_OAUTH_TOKEN "* | *" get AGY_OAUTH_TOKEN_JSON "*) echo fixture ;;
@@ -938,6 +1007,16 @@ esac
         assert "proj-fixture: PRIVATE_PATTERNS_TXT unavailable" in result.stderr
         assert not patterns.exists()
         return
+    # A nonempty prefix on stdout is not proof that the lookup completed.
+    files = [patterns, guest / "claude-oauth-token", guest / "agy-oauth-token"]
+    before = [p.read_bytes() for p in files]
+    partial = "not" + "-complete"
+    failed = subprocess.run(
+        [writer], env={**env, "PARTIAL": partial}, text=True, capture_output=True
+    )
+    assert failed.returncode == 1
+    assert partial not in failed.stdout + failed.stderr
+    assert all(p.read_bytes() == old for p, old in zip(files, before, strict=True))
     # The --github-only rotation records its mint too.
     (guest / "gh-token.permissions.json").unlink()
     subprocess.run(

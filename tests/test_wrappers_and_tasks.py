@@ -246,6 +246,20 @@ def _make_stub(directory: Path, name: str, script_body: str) -> Path:
     return path
 
 
+@pytest.mark.parametrize("required", [None, [], ["write"], ["read"]])
+def test_stored_login_needs_a_scope_policy(tmp_path: Path, required) -> None:
+    _make_stub(tmp_path, "gh", "echo read")
+    policy = tmp_path / "scopes.json"
+    data = {"$schema": "schema", "required": required, "any_of": []}
+    policy.write_text("" if required is None else json.dumps(data))
+    task = (MISE_TASKS_DIR / "gh/login-check").read_text()
+    cmd = ["bash", "-c", task.replace("/run/agent-secrets", "./no-mount")]
+    env = {"HOME": str(tmp_path), "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    env.update(GH_SCOPES_FILE=str(policy), usage_check="scopes")
+    result = subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True)
+    assert result.returncode == (0 if required == ["read"] else 1), result.stderr
+
+
 @pytest.mark.parametrize(
     "fragment",
     ["conf.d/40-sync-gemini.toml", "conf.d/sync-gemini/mise.toml"],
@@ -1220,7 +1234,7 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
     (fake_home / ".gemini" / "config" / "skills" / "pwf-status").mkdir(parents=True)
     (
         (fake_home / ".gemini" / "config" / "skills" / "pwf-status") / "SKILL.md"
-    ).symlink_to("../../.agents/skills/pwf-status/SKILL.md")
+    ).symlink_to("../../../../.agents/skills/pwf-status/SKILL.md")
     zcode_skills = fake_home / ".zcode" / "skills"
     zcode_skills.mkdir(parents=True)
     (zcode_skills / "pwf-status").symlink_to("../../.agents/skills/pwf-status")

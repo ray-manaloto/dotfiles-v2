@@ -1,7 +1,8 @@
 """Run a heavy gate while holding one of the shared host slots (kernel flock, no daemon, no reaping).
 
-Lanes `s1` .. `s12` are stable lock files `<dir>/s1.lock` .. `s12.lock`. Concurrency (the holder count: one lane per two
-cores, at most five on macOS and twelve on Linux) is the primary limit: any free lane admits a gate. The facade takes `flock(LOCK_EX | LOCK_NB)` on a lane file, makes that descriptor
+Lanes `s1` .. `s12` are stable lock files `<dir>/s1.lock` .. `s12.lock`. Linux full suites additionally require a
+host-shared full lock. A lead can give named labels priority for a bounded window. The facade takes
+`flock(LOCK_EX | LOCK_NB)` on the required files, makes the descriptors
 inheritable and then `exec`s the gate command. No wrapper stays alive: the gate process itself holds the open file description,
 every child that inherits it keeps the lane busy, and the kernel frees the lane when the last holder exits or dies (SIGKILL included).
 
@@ -61,9 +62,12 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import time
+from collections.abc import Generator
 from datetime import datetime
 from functools import cache
 from pathlib import Path
@@ -76,6 +80,9 @@ GRANT_TTL = 900
 MIN_REASON = 20
 DEFAULT_MAX_WAIT = 1800.0
 HELD_ENV = "DOTFILES_GATE_HELD"
+FULL_HELD_ENV = "DOTFILES_GATE_FULL_HELD"
+PRIORITY_FILE = "full-priority.json"
+Lock = tuple[str, int]
 SHIP_HELD_ENV = "DOTFILES_GATE_SHIP_HELD"
 DEFAULT_DIR = "~/dev/tmp/gate-slots"
 EX_USAGE = 64
@@ -97,6 +104,7 @@ CONSUMED_ENV = (
     "usage_label",
     "usage_cmd",
     "usage_grant",
+    "usage_priority",
     "usage_max_uses",
     "usage_ttl",
     "usage_revoke",
@@ -652,6 +660,100 @@ def lock_dir(create: bool = True) -> Path:
     return path
 
 
+def full_slots() -> tuple[str, ...]:
+    """Additional Linux tokens for full pytest runs, independent of general admission."""
+    path = Path(disk_hook("DOTFILES_GATE_REGISTRY") or REGISTRY)
+    try:
+        count = json.loads(path.read_text(encoding="utf-8"))["admission"][
+            "linux_full_suite_limit"
+        ]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        die(EX_FAIL_CLOSED, f"cannot read linux_full_suite_limit from {path}: {exc}")
+    if type(count) is not int or not 1 <= count <= len(LANES):
+        die(
+            EX_FAIL_CLOSED,
+            f"{path}: linux_full_suite_limit must be an integer from 1 to {len(LANES)}",
+        )
+    return tuple(f"full{n}" for n in range(1, count + 1))
+
+
+def full_dir(*, create: bool) -> Path:
+    """Project guests have separate homes and share the host IPC namespace (D46)."""
+    override = disk_hook("DOTFILES_GATE_FULL_DIR") or disk_hook(
+        "DOTFILES_GATE_SLOTS_DIR"
+    )
+    path = Path(override or f"/dev/shm/dotfiles-full-runs-{os.getuid()}")
+    try:
+        if create:
+            path.mkdir(mode=0o700, exist_ok=True)
+        info = path.lstat()
+    except FileNotFoundError as exc:
+        if not create:
+            return path
+        die(EX_FAIL_CLOSED, f"cannot create full lock dir {path}: {exc}")
+    except OSError as exc:
+        die(EX_FAIL_CLOSED, f"cannot access full lock dir {path}: {exc}")
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & (0o022 if override else 0o077)
+    ):
+        die(
+            EX_FAIL_CLOSED,
+            f"expected a private full lock dir owned by this user at {path}",
+        )
+    return path
+
+
+def set_priority(text: str, ttl: int | None) -> int:
+    """Publish an expiring window for the lead's named labels. Never replace a lock inode."""
+    labels = [s.strip() for s in text.split(",")]
+    if any(not s or s != clean(s, 80) for s in labels):
+        die(
+            EX_USAGE,
+            "--priority requires comma-separated labels of 1 to 80 printable characters",
+        )
+    seconds = GRANT_TTL if ttl is None else ttl
+    if not 0 <= seconds <= 86400:
+        die(EX_USAGE, "--priority --ttl must be between 0 and 86400 seconds")
+    directory = full_dir(create=True)
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as tmp:
+            json.dump({"labels": labels, "expires": time.time() + seconds}, tmp)
+        os.replace(tmp.name, directory / PRIORITY_FILE)
+    except OSError as exc:
+        die(EX_FAIL_CLOSED, f"cannot write full suite priority: {exc}")
+    out(
+        f"full suite priority: {', '.join(labels)} for {seconds}s"
+        if seconds
+        else "full suite priority cleared"
+    )
+    return 0
+
+
+def priority(directory: Path) -> list[str]:
+    try:
+        record = json.loads((directory / PRIORITY_FILE).read_text(encoding="utf-8"))
+        expires, labels = record["expires"], record["labels"]
+        if (
+            type(expires) not in (float, int)
+            or not math.isfinite(expires)
+            or not isinstance(labels, list)
+            or not labels
+            or not all(isinstance(s, str) and s and clean(s, 80) == s for s in labels)
+        ):
+            raise ValueError("invalid labels or expiry")
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+        die(EX_FAIL_CLOSED, f"cannot read full suite priority: {exc}")
+    return labels if expires > time.time() else []
+
+
+def full_summary(directory: Path, names: tuple[str, ...]) -> str:
+    return f"{holders_summary(directory, names)}; priority: {', '.join(priority(directory)) or 'none'}"
+
+
 def lane_path(base: Path, lane: str) -> Path:
     return base / f"{lane}.lock"
 
@@ -670,7 +772,13 @@ def try_lock(path: Path) -> int | None:
     except OSError as exc:
         os.close(fd)
         die(EX_FAIL_CLOSED, f"flock on {path} failed: {exc}")
-    return fd
+    # Keep inherited descriptors out of reach of scripts that redirect fd 3-9.
+    try:
+        high = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, HIGH_FD)
+    except OSError:
+        return fd
+    os.close(fd)
+    return high
 
 
 def clean(text: str, limit: int = 200) -> str:
@@ -718,10 +826,10 @@ def lanes() -> tuple[str, ...]:
     return LANES[: max(1, min(host_limit, int(count or 1)))]
 
 
-def holders_summary(base: Path) -> str:
+def holders_summary(base: Path, names: tuple[str, ...] = ()) -> str:
     """One line per lane: what holds it and for how long (the advisory label; the kernel decides busy)."""
     parts = []
-    for lane in lanes():
+    for lane in names or lanes():
         busy, label = lane_state(lane_path(base, lane))
         if not busy:
             parts.append(f"{lane} free")
@@ -737,7 +845,7 @@ def holders_summary(base: Path) -> str:
                 begun = 0.0
             if begun and begun <= time.time() + 86400:
                 age = f" for {max(0, time.time() - begun) / 60:.0f}m"
-        who = re.search(r"who=(\S+)", label)
+        who = re.search(r"who=(.+?)(?= started=|$)", clean(label))
         parts.append(f"{lane} held by {who.group(1) if who else 'unknown owner'}{age}")
     return "; ".join(parts)
 
@@ -757,6 +865,17 @@ def admission(
     return reason, None
 
 
+def lock_one(
+    base: Path, names: tuple[str, ...], taken: contextlib.ExitStack
+) -> Lock | None:
+    for name in names:
+        fd = try_lock(lane_path(base, name))
+        if fd is not None:
+            taken.callback(os.close, fd)
+            return name, fd
+    return None
+
+
 def acquire(
     base: Path,
     deadline: float,
@@ -764,43 +883,51 @@ def acquire(
     *,
     label: str = "",
     allow_zero_timeout_attempt: bool = False,
-) -> tuple[str, int, dict | None]:
+    inherited: Lock | None = None,
+    suites: tuple[str, ...] = (),
+) -> tuple[Lock, Lock | None, dict | None]:
+    directory = full_dir(create=True) if suites else None
+
+    def holders() -> str:
+        summary = holders_summary(base)
+        return f"{summary}; {full_summary(directory, suites)}" if directory else summary
+
     waited_at = time.monotonic()
     announced: float | None = None
     every = env_float("DOTFILES_GATE_STATUS_EVERY", 60.0) or 60.0
     while True:
-        # A job running in another lane can fill the disk while this gate waits: refuse now (exit 73), not at timeout.
+        # A job running in another lane can fill the disk while this gate waits.
         full = disk_full_reason()
         if full is not None:
             die(EX_DISK_FULL, full)
         sig = signals()
         reason, used_grant = admission(base, sig, label)
-        if reason is None:
-            for lane in lanes():
-                fd = try_lock(lane_path(base, lane))
-                if fd is None:
-                    continue
-                sig = signals()
-                reason, used_grant = admission(base, sig, label)
-                if reason is None:
-                    now = time.monotonic()
-                    if not allow_zero_timeout_attempt and now >= deadline:
-                        os.close(fd)
-                        full = disk_full_reason()
-                        if full is not None:
-                            die(EX_DISK_FULL, full)
-                        die(
-                            EX_TIMEOUT,
-                            f"no slot after {now - waited_at:.0f}s; the command was not run. "
-                            f"{describe(sig)}. Admission sampling exhausted the timeout. "
-                            f"{holders_summary(base)}. Remediation: increase `--timeout`, wait for a holder "
-                            "(`mise run gate:slot --status`), or ask the lead for a logged `--grant`.",
-                        )
-                    return lane, fd, used_grant
-                os.close(
-                    fd
-                )  # signals tripped meanwhile: never hold a lane while waiting
-                break
+        # Take both or give back everything acquired here before waiting. An
+        # outer command still owns its original lane when a nested suite queues.
+        with contextlib.ExitStack() as taken:
+            suite = None
+            if reason is None and directory:
+                first = priority(directory)
+                if first and label not in first:
+                    reason = "waiting for priority full runs"
+                else:
+                    suite = lock_one(directory, suites, taken)
+                    if suite is None:
+                        reason = "all full suite locks busy"
+            if reason is None:
+                slot = inherited or lock_one(base, lanes(), taken)
+                if slot is not None:
+                    sig = signals()
+                    reason, used_grant = admission(base, sig, label)
+                    if (
+                        reason is None
+                        and not allow_zero_timeout_attempt
+                        and time.monotonic() >= deadline
+                    ):
+                        reason = "Admission sampling exhausted the timeout"
+                    if reason is None:
+                        taken.pop_all()
+                        return slot, suite, used_grant
         now = time.monotonic()
         waited = now - waited_at
         if now >= deadline:
@@ -811,7 +938,7 @@ def acquire(
             die(
                 EX_TIMEOUT,
                 f"no slot after {waited:.0f}s; the command was not run. {describe(sig)}. "
-                f"{reason or 'all lanes busy'}. {holders_summary(base)}. "
+                f"{reason or 'all lanes busy'}. {holders()}. "
                 "Remediation: wait for a holder (`mise run gate:slot --status`), run heavy background "
                 "work through `mise run bg:heavy -- <cmd>`, or ask the lead for a logged `--grant`.",
             )
@@ -819,7 +946,7 @@ def acquire(
             sys.stderr.write(
                 f"gate:slot: waiting {waited:.0f}s"
                 + f" of {waited + deadline - now:.0f}s max"
-                + f": {reason or 'all lanes busy'}; {describe(sig)}; {holders_summary(base)}\n"
+                + f": {reason or 'all lanes busy'}; {describe(sig)}; {holders()}\n"
             )
             announced = now
         pause = min(
@@ -829,14 +956,20 @@ def acquire(
         time.sleep(pause)
 
 
-def nested_fd(base: Path) -> tuple[str, int] | None:
+def nested_fd(
+    base: Path, marker_name: str = HELD_ENV, names: tuple[str, ...] = LANES
+) -> Lock | None:
     """Return the (lane, fd) of a valid inherited slot, or None; a bare environment marker never admits."""
-    marker = os.environ.get(HELD_ENV, "")
+    marker = os.environ.get(marker_name, "")
     if not marker:
         return None
     lane, _, raw_fd = marker.partition(":")
-    names = list(LANES)
-    if lane not in names or not raw_fd.isdigit():
+    if (
+        lane not in names
+        or not raw_fd.isascii()
+        or not raw_fd.isdigit()
+        or len(raw_fd) > 9
+    ):
         return None
     fd = int(raw_fd)
     try:
@@ -966,6 +1099,11 @@ def status(base: Path, as_json: bool = False) -> int:
             else ""
         )
         + ")"
+        + (
+            f" [{full_summary(full_dir(create=False), full_slots())}]"
+            if sys.platform == "linux"
+            else ""
+        )
     )
     for lane in lanes():
         path = lane_path(base, lane)
@@ -998,6 +1136,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--status", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--grant", default=None, metavar="REASON")
+    parser.add_argument("--priority", metavar="LABELS")
     parser.add_argument("--max-uses", type=int)
     parser.add_argument("--ttl", type=int)
     parser.add_argument("--revoke", action="store_true")
@@ -1006,7 +1145,18 @@ def parse(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--cmd-string", default="")
     parser.add_argument("cmd", nargs="*")
     args = parser.parse_args(argv)
-    if args.grant is None and (args.max_uses is not None or args.ttl is not None):
+    if args.priority is not None and (
+        sys.platform != "linux"
+        or args.grant is not None
+        or args.status
+        or args.revoke
+        or args.cmd
+        or args.cmd_string
+    ):
+        parser.error("--priority is a standalone Linux action")
+    if args.grant is None and (
+        args.max_uses is not None or (args.ttl is not None and args.priority is None)
+    ):
         parser.error("--max-uses and --ttl require --grant")
     if args.timeout is not None and not (
         math.isfinite(args.timeout) and args.timeout >= 0
@@ -1020,30 +1170,42 @@ def parse(argv: list[str]) -> argparse.Namespace:
     return args
 
 
-def exec_gate(
-    cmd: list[str], lane: str, fd: int, *, base: Path, ship_held: bool = False
-) -> None:
+def worker_environment(
+    base: Path, lane: str, *, nested: bool, full_count: int
+) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in CONSUMED_ENV}
-    # This capability is minted only by a fresh acquisition for the direct ship task.
-    # Never trust an inherited value, including through a valid nested holder.
+    # Only a fresh acquisition for the direct ship task can mint this capability.
     env.pop(SHIP_HELD_ENV, None)
     budget = cpu_budget()
-    siblings = sum(
-        lane_state(lane_path(base, other))[0] for other in LANES if other != lane
-    )
-    # Six, four or two workers for zero, one or two busy siblings, then the budget shared among the busy lanes
-    # (never below one); pressure signals bound the remaining oversubscription.
-    workers = max(1, min(max(2, 6 - 2 * siblings), budget // (siblings + 1)))
+    if full_count:
+        # xdist fixes its pool at startup. Short-lived focused jobs must not
+        # reduce either full suite's share for the rest of its run.
+        workers = max(1, min(6, budget // full_count))
+    else:
+        siblings = sum(
+            lane_state(lane_path(base, other))[0] for other in LANES if other != lane
+        )
+        minimum = 2 if sys.platform == "linux" and budget >= 2 else 1
+        target = max(2, 6 - 2 * siblings)
+        workers = max(minimum, min(target, budget // (siblings + 1)))
     requested = env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "")
+    # A lane can be upgraded by the actual pytest command inside hk. Retain
+    # the caller's cap across that upgrade, not the lane's computed value.
+    applied, _, original = env.pop("DOTFILES_GATE_WORKERS", "").partition(":")
+    if not (nested and applied and requested == applied):
+        original = requested
+    if full_count:
+        requested = original
     if requested.isdecimal():
         # An oversized digit string exceeds the interpreter's int limit and keeps the computed cap.
         with contextlib.suppress(ValueError):
             workers = min(workers, int(requested))
+    env["DOTFILES_GATE_WORKERS"] = f"{workers}:{original}"
     env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = str(workers)
-    env[HELD_ENV] = f"{lane}:{fd}"
-    if ship_held:
-        env[SHIP_HELD_ENV] = "1"
-    os.set_inheritable(fd, True)
+    return env
+
+
+def exec_gate(cmd: list[str], env: dict[str, str]) -> None:
     # Python ignores these at startup and an ignored signal survives exec; the gate must see the defaults.
     for name in ("SIGPIPE", "SIGXFSZ"):
         if hasattr(signal, name):
@@ -1202,6 +1364,135 @@ def _segments(argv: list[str], depth: int = 0) -> list[list[str]]:
             if cur:
                 segs.extend(_segments(cur, depth + 1))
     return segs
+
+
+# Pytest selectors and option values (including paths such as -c and --ignore)
+# do not scope collection. An unrecognized option alone cannot earn a focused lane.
+PYTEST_VALUES = frozenset({
+    "-c", "-k", "-m", "-n", "-o", "-p", "-W", "-r", "--numprocesses", "--dist",
+    "--maxfail", "--maxprocesses", "--max-worker-restart", "--durations", "--durations-min",
+    "--rootdir", "--basetemp", "--ignore", "--ignore-glob", "--deselect", "--confcutdir",
+    "--override-ini", "--junitxml", "--junit-xml", "--junit-prefix", "--log-file",
+    "--log-level", "--log-format", "--cov", "--cov-config", "--cov-report", "--tb",
+    "--capture", "--color", "--import-mode", "--verbosity", "--timeout",
+})  # fmt: skip
+
+
+def pytest_without_paths(args: list[str]) -> bool:
+    tokens = iter(args)
+    for arg in tokens:
+        if arg == "--":
+            return not any(tokens)
+        if arg in {"--help", "-h", "--version", "-V"}:
+            return False
+        if arg in PYTEST_VALUES:
+            next(tokens, None)
+        elif not arg.startswith("-"):
+            path = arg.partition("::")[0]
+            if "/" in path or path.endswith(".py") or Path(path).exists():
+                return False
+    return True
+
+
+def fitting_tests_only() -> bool:
+    """True when hk's pytest step will pick test modules (#1179). Its own code decides, and any doubt is a full run."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import local_gate_receipt as receipt
+
+        root = Path(receipt.git("rev-parse", "--show-toplevel"))
+        return bool(receipt.suite_focus([], root)[1])
+    except (ImportError, OSError, ValueError, subprocess.SubprocessError, SystemExit):
+        return False
+
+
+def hk_full(args: list[str]) -> bool:
+    """Respect explicit step selection. A plan never runs a step."""
+    if "check" not in args or not {"-a", "--all"}.intersection(args):
+        return False
+    only: set[str] = set()
+    skip = set(os.environ.get("HK_SKIP_STEPS", "").split(","))
+    tokens = iter(args)
+    for arg in tokens:
+        flag, eq, value = arg.partition("=")
+        if flag in {"--help", "-h", "--plan", "-P", "--why", "-W"}:
+            return False
+        if flag in {"--step", "-S", "--skip-step"}:
+            (skip if flag == "--skip-step" else only).update(
+                (value if eq else next(tokens, "")).split(",")
+            )
+        elif arg.startswith("-S"):
+            only.update(arg[2:].split(","))
+    if "pytest" in skip or (only and "pytest" not in only):
+        return False
+    return not fitting_tests_only()
+
+
+def full_suite(command: list[str]) -> bool:
+    """Recognize the repository's direct and wrapped test commands, never the holder label."""
+    for argv in _segments(command):
+        while argv:
+            name, args = Path(argv[0]).name, argv[1:]
+            # _segments expands compound shell strings only, so also handle sh -c pytest.
+            if name in SHELLS and any(
+                Path(s).name in {"pytest", "py.test"}
+                for s in _shell_strings(argv, 0)
+                if not re.search(r"\s", s)
+            ):
+                return True
+            if name in {"pytest", "py.test", "py:test"}:
+                if pytest_without_paths(args):
+                    return True
+                break
+            if name == "hk":
+                if hk_full(args):
+                    return True
+                break
+            if re.fullmatch(r"python[0-9.]*", name):
+                # Only -m selects a module. A script's own -m is unrelated.
+                while (
+                    args
+                    and args[0].startswith("-")
+                    and args[0] not in {"-m", "-c", "--"}
+                ):
+                    args = args[2 if args[0] in {"-X", "-W"} else 1 :]
+                if args[:1] != ["-m"]:
+                    break
+                argv = args[1:]
+                continue
+            if name in {"uv", "mise"}:
+                start = next(
+                    (
+                        i
+                        for i, token in enumerate(args)
+                        if token in {"run", "exec", "x"}
+                    ),
+                    None,
+                )
+                if start is None:
+                    break
+                argv = args[start + 1 :]
+                values = {
+                    "--project",
+                    "--directory",
+                    "-C",
+                    "--group",
+                    "--with",
+                    "--python",
+                    "-p",
+                }
+            elif name in WRAPPER_VALUE_OPTS or name in {"env", "command", "exec"}:
+                argv = args
+                values = WRAPPER_VALUE_OPTS.get(
+                    name, {"-u", "--unset", "-C", "--chdir"}
+                )
+            else:
+                break
+            while argv and (argv[0].startswith("-") or re.match(r"\w+=", argv[0])):
+                argv = argv[2 if argv[0] in values else 1 :]
+            if name == "timeout":
+                argv = argv[1:]
+    return False
 
 
 def _git_reason(rest: list[str]) -> str | None:
@@ -1365,6 +1656,96 @@ def publish_reason(cmd: list[str]) -> str | None:
     return None
 
 
+@contextlib.contextmanager
+def gate_environment(
+    cmd: list[str], *, label: str = "", timeout: float | None = None
+) -> Generator[dict[str, str]]:
+    """Hold the needed descriptors until exec or until the caller's subprocess exits."""
+    # Before directory creation and nested admission: the outer job can fill the disk.
+    full = disk_full_reason()
+    if full is not None:
+        die(EX_DISK_FULL, full)
+    base = lock_dir()
+    inherited = nested_fd(base)
+    if inherited is None and os.environ.get(HELD_ENV):
+        sys.stderr.write(
+            "gate:slot: ignoring a stale DOTFILES_GATE_HELD marker (no matching open lock); acquiring\n"
+        )
+    suites = full_slots() if sys.platform == "linux" and full_suite(cmd) else ()
+    suite = nested_fd(full_dir(create=False), FULL_HELD_ENV, suites) if suites else None
+    label = (
+        label
+        or (inherited and os.environ.get("DOTFILES_GATE_LABEL"))
+        or os.environ.get("PLAN_ID")
+        or f"{os.environ.get('USER', 'agent')}@{Path.cwd().name}"
+    )
+    slot = inherited
+    with contextlib.ExitStack() as owned:
+        if slot is None or (suites and suite is None):
+            max_wait = (
+                timeout
+                if timeout is not None
+                else (env_float("DOTFILES_GATE_MAX_WAIT", DEFAULT_MAX_WAIT) or 0.0)
+            )
+            deadline = time.monotonic() + max_wait
+            poll = env_float("DOTFILES_GATE_POLL", 10.0)
+            if not poll:
+                die(EX_USAGE, "DOTFILES_GATE_POLL must be a finite number > 0")
+            slot, new_suite, gnt = acquire(
+                base,
+                deadline,
+                poll,
+                label=label,
+                allow_zero_timeout_attempt=max_wait == 0,
+                inherited=inherited,
+                suites=() if suite else suites,
+            )
+            if not inherited:
+                owned.callback(os.close, slot[1])
+            if new_suite:
+                owned.callback(os.close, new_suite[1])
+                suite = new_suite
+            if gnt is not None:
+                append_line(
+                    base / GRANT_FILE,
+                    {
+                        "pid": os.getpid(),
+                        "lane": slot[0],
+                        "label": label,
+                        "cmd": clean(os.path.basename(cmd[0])),
+                        "grant_expires": gnt["expires_at"],
+                        "reason": gnt["reason"],
+                    },
+                    deadline=deadline,
+                    expected_grant=gnt,
+                    enforce_deadline=max_wait > 0,
+                )
+                sys.stderr.write(
+                    f"gate:slot: holding {slot[0]} under a lead CPU pressure grant until {clean(gnt['expires_at'], 40)} ({clean(gnt['reason'], 120)})\n"
+                )
+            else:
+                full = disk_full_reason()
+                if full is not None:
+                    die(EX_DISK_FULL, full)
+            if not inherited:
+                write_label(slot[1], label, cmd)
+            if new_suite:
+                write_label(new_suite[1], label, cmd)
+
+        env = worker_environment(
+            base, slot[0], nested=inherited is not None, full_count=len(suites)
+        )
+        env[HELD_ENV] = f"{slot[0]}:{slot[1]}"
+        env["DOTFILES_GATE_LABEL"] = label
+        os.set_inheritable(slot[1], True)
+        if suite:
+            env[FULL_HELD_ENV] = f"{suite[0]}:{suite[1]}"
+            os.set_inheritable(suite[1], True)
+        if not inherited and direct_ship_invocation(cmd):
+            env[SHIP_HELD_ENV] = "1"
+        yield env
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse(sys.argv[1:] if argv is None else argv)
     if args.json and not args.status:
@@ -1373,6 +1754,8 @@ def main(argv: list[str] | None = None) -> int:
         die(
             EX_USAGE, "--status cannot be combined with --grant, --revoke, or a command"
         )
+    if args.priority is not None:
+        return set_priority(args.priority, args.ttl)
     if not args.status and args.grant is None and not args.revoke and args.cmd:
         why = publish_reason(args.cmd)
         if why is not None:
@@ -1383,11 +1766,14 @@ def main(argv: list[str] | None = None) -> int:
             )
         if shutil.which(args.cmd[0]) is None:
             die(127, f"command not found: {args.cmd[0]}")
-        # The disk guard comes first: before the lock dir is created (that write fails on a full disk) and before
-        # nested admission (an outer job may be what filled the disk).
-        full = disk_full_reason()
-        if full is not None:
-            die(EX_DISK_FULL, full)
+        try:
+            with gate_environment(
+                args.cmd, label=args.label, timeout=args.timeout
+            ) as env:
+                exec_gate(args.cmd, env)
+        except KeyboardInterrupt:
+            return 130
+        return 0  # unreachable: exec replaced the process
     base = lock_dir(create=not args.status)
     if args.status:
         return status(base, args.json)
@@ -1399,79 +1785,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.grant is not None
             else revoke(base)
         )
-    if not args.cmd:
-        die(
-            EX_USAGE,
-            "no command given; use: mise run gate:slot [--status] [--timeout N] [--label X] -- <cmd> [args...]",
-        )
-    held = nested_fd(base)
-    if held is not None:
-        exec_gate(args.cmd, *held, base=base)
-    if os.environ.get(HELD_ENV):
-        sys.stderr.write(
-            "gate:slot: ignoring a stale DOTFILES_GATE_HELD marker (no matching open lock); acquiring\n"
-        )
-    max_wait = (
-        args.timeout
-        if args.timeout is not None
-        else (env_float("DOTFILES_GATE_MAX_WAIT", DEFAULT_MAX_WAIT) or 0.0)
+    die(
+        EX_USAGE,
+        "no command given; use: mise run gate:slot [--status] [--timeout N] [--label X] -- <cmd> [args...]",
     )
-    deadline = time.monotonic() + max_wait
-    try:
-        poll = float(os.environ.get("DOTFILES_GATE_POLL", "10") or "10")
-    except ValueError:
-        poll = -1.0
-    if not (math.isfinite(poll) and poll > 0):
-        die(EX_USAGE, "DOTFILES_GATE_POLL must be a finite number > 0")
-    label = (
-        args.label
-        or os.environ.get("PLAN_ID")
-        or f"{os.environ.get('USER', 'agent')}@{Path.cwd().name}"
-    )
-    try:
-        lane, fd, gnt = acquire(
-            base, deadline, poll, label=label, allow_zero_timeout_attempt=max_wait == 0
-        )
-    except KeyboardInterrupt:
-        return 130
-    if gnt is not None:
-        try:
-            append_line(
-                base / GRANT_FILE,
-                {
-                    "pid": os.getpid(),
-                    "lane": lane,
-                    "label": label,
-                    "cmd": clean(os.path.basename(args.cmd[0])),
-                    "grant_expires": gnt["expires_at"],
-                    "reason": gnt["reason"],
-                },
-                deadline=deadline,
-                expected_grant=gnt,
-                enforce_deadline=max_wait > 0,
-            )
-        except BaseException:
-            os.close(fd)
-            raise
-        sys.stderr.write(
-            f"gate:slot: holding {lane} under a lead CPU pressure grant until {clean(gnt['expires_at'], 40)} ({clean(gnt['reason'], 120)})\n"
-        )
-    else:
-        full = disk_full_reason()
-        if full is not None:
-            os.close(fd)
-            die(EX_DISK_FULL, full)
-    write_label(fd, label, args.cmd)
-    try:
-        high = fcntl.fcntl(
-            fd, fcntl.F_DUPFD, HIGH_FD
-        )  # out of reach of scripts that redirect fd 3-9
-        os.close(fd)
-        fd = high
-    except OSError:
-        pass
-    exec_gate(args.cmd, lane, fd, base=base, ship_held=direct_ship_invocation(args.cmd))
-    return 0  # unreachable: exec replaced the process
 
 
 if __name__ == "__main__":

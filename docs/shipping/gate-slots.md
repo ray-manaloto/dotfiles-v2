@@ -14,22 +14,40 @@ gate still runs after their launcher dies).
   `nproc`, leaving room for the hub, embedding and runners. macOS allows one lane per two physical cores
   (efficiency cores included), at least one and at most five: five on the 8P+4E Mac, two on the 4-vCPU Tart VM.
   Linux allows one lane per two `nproc` threads (one per budgeted CPU), at most twelve. Pressure
-  signals, not the lane count, hold a gate back when the host is busy (owner ruling 2026-12-20, D159 in the
-  decisions log). On both platforms a new suite starts with six, four or two workers when zero, one or two sibling
-  lanes are occupied, and at most two beyond that, never more than the budget divided by the busy lanes and never
-  below one; pressure signals bound the remaining oversubscription. Running suites retain
-  their startup budget. An explicit smaller `PYTEST_XDIST_AUTO_NUM_WORKERS` caps the calculation.
-  Outside a gate the project defaults to six workers.
-  On the 24-thread remote host it gives twelve lanes; a lone suite gets six workers and twelve busy lanes get one or
-  two each, about 24 in all, so with many busy lanes the half-`nproc` reserve is held by CPU and memory PSI
-  admission rather than by the worker sizing. The runner containers in the organization's
+  signals still govern ordinary lanes (D159). Focused runs and Mac suites target six workers alone,
+  four with one busy sibling and two with more siblings.
+  Each suite gets up to its share of the budget divided among the occupied lanes, with a minimum of one worker
+  on macOS and two on Linux when the budget is at least two. A budget of one gives one worker.
+  An explicit smaller `PYTEST_XDIST_AUTO_NUM_WORKERS` still wins. Outside a gate the project defaults to six.
+  On the 24-thread remote host a focused run entering the twelfth lane gets two workers. Earlier suites keep their
+  startup counts, so the total can exceed the budget. CPU and memory pressure still gate new starts.
+  The runner containers in the organization's
   shared group have separate CPU and memory quotas and no host lane mount. The current lint job runs on hosted Ubuntu. Host-side wrappers <!-- env-policy: ok gate lanes are a host resource, a mechanism -->
   coordinate local gates. Runner provisioning and routing follow the separate runner decision in issue #395.
-- **Admission:** the holder count is the primary limit. A free lane admits under the pressure limits (`flock(LOCK_EX | LOCK_NB)`).
+- **Full pytest runs on Linux** also take one of `admission.linux_full_suite_limit` locks (#1563).
+  The registry allows two at once. Project guests share the host IPC namespace (D46), so the stable
+  `full1.lock`, `full2.lock` files live in `/dev/shm/dotfiles-full-runs-<uid>/` (0700) across projects.
+  Each full run gets the CPU budget divided by this limit, rounded down and bounded to one through six
+  workers. On pc that gives each run six even with two busy focused lanes. Smaller explicit limits still win.
+  This leaves agent admission unchanged (D152).
+  The gate recognizes pytest without test paths, including `python -m pytest`, `uv run pytest`, `mise run py:test`
+  and `hk check --all` with the pytest step. Options like `-k` or `-c` alone still scan the suite.
+  For `hk check --all` it asks the code that picks the tests: a focused shipping gate (#1179) needs no full lock.
+  If that code can't tell, the run counts as full. If the answer changes later, the suite takes the lock itself.
+  The shipping receipt helper requests the locks after selecting the actual test modules and before locking
+  the receipt. A fresh waiter releases any partial acquisition on each attempt. A nested gate keeps its
+  outer lane and validates `DOTFILES_GATE_FULL_HELD` like `DOTFILES_GATE_HELD` before reusing a full lock.
+- **Full-run priority** gives selected labels the next starts during a bounded window.
+  The lead runs `mise run gate:slot --priority sync-helper,bundle-1 --ttl 900`. Use the same `--label`
+  on the outer gate, or use the default plan ID. While the window is open, other full runs wait even if a
+  slot is free. Repeat the command with `--ttl 0` to clear it early. The window expires automatically.
+  A priority label changes only the order. Even a CPU grant still requires a free full lock.
+  The status header and waiting messages show the full lock holders and active priority labels.
+- **Admission** requires a free lane under the pressure limits (`flock(LOCK_EX | LOCK_NB)`).
   The 1-minute load average is no longer a gate: it counts runnable threads whatever their nice level or QoS, so a
   deprioritised multi-hour compiler build kept it near 130 on the 12-core Mac and starved every gate behind absolute
-  thresholds (60/30/20) that were never normalised per core (the #320 merge waited over 20 minutes). Admission is refused
-  only while a pressure signal is over its limit: Linux PSI `some avg10` for CPU (`DOTFILES_GATE_PSI_CPU_MAX`) and
+  thresholds (60/30/20) that were never normalised per core (the #320 merge waited over 20 minutes). The pressure
+  check uses Linux PSI `some avg10` for CPU (`DOTFILES_GATE_PSI_CPU_MAX`) and
   memory (`DOTFILES_GATE_PSI_MEM_MAX`) from `/proc/pressure`, Linux available memory below `mem_available_min`
   percent of the total (`DOTFILES_GATE_MEM_AVAILABLE_MIN`; `/proc/meminfo` MemAvailable, or less under any finite cgroup
   v2 `memory.max` from the gate's own cgroup up, because PSI reports only once reclaim stalls and twelve suites beside swapless runners can

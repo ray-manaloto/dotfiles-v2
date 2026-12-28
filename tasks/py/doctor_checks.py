@@ -2250,10 +2250,10 @@ _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PA
 # workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
 # of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
 _APT_MIRROR_WORKFLOW_SHA256 = (
-    "af8415e4fd8ec47ae3fe80a6b1f322726136d30a60aa3d77b75256296478650d"
+    "ed02051a4704df9e9054d6219285d25c9ae1734f4c60baa80f2aaa4e4bd6669e"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
-    "a4beef33201145d58f79795434f3d749cbb762d162003e27e1dc4ea9d98a2b83"
+    "36e2ec3a135910a63f4a16210a249c9392e2805210b22801af2f870f52b065da"
 )
 
 
@@ -3017,12 +3017,21 @@ def check_ci_image_warnings(repo_root: Path) -> list[str]:
     ]
     if not action_steps:
         errors.append(f"{label}: ci.yml has no docker/build-push-action step")
+    expected = (
+        "outputs: ${{ env.IMAGE_CACHE_EXPORT == 'true' && "
+        "'type=image,push=false' || 'type=cacheonly' }}"
+    )
     for step in action_steps:
-        if "outputs: type=image,push=false" not in step:
+        outputs = [
+            line.strip()
+            for line in step.splitlines()
+            if line.lstrip().startswith("outputs:")
+        ]
+        if outputs != [expected]:
             first = step.strip().splitlines()[0].strip()
             errors.append(
-                f"{label}: the build-push-action step `{first}` needs `outputs: type=image,push=false` "
-                "(buildx warns `No output specified with docker-container driver` otherwise)"
+                f"{label}: the build-push-action step `{first}` needs `{expected}` "
+                "to build cache-only on readers and keep the writer's image output"
             )
     for needle in ("actions/cache", "buildkit-cache-dance"):
         if needle in code:

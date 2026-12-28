@@ -152,6 +152,7 @@ def test_environment_drops_caller_controlled_redirections(
         "GH_TOKEN": "keep-me",
         "LC_ALL": "C",
         "MISE_YES": "1",
+        "DOTFILES_GATE_FULL": "1",
     }
     for key, value in poison.items():
         monkeypatch.setenv(key, value)
@@ -174,6 +175,7 @@ def test_environment_drops_caller_controlled_redirections(
     assert env["MISE_YES"] == "1"
     assert env["GH_TOKEN"] == "keep-me"
     assert env["LC_ALL"] == "C"
+    assert env["DOTFILES_GATE_FULL"] == "1"
 
 
 @pytest.mark.parametrize(

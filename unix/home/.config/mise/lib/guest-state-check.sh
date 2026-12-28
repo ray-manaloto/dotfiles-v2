@@ -34,6 +34,27 @@ bad() {
 }
 is_mountpoint() { [ "$(findmnt -n -o TARGET --target "$1" 2>/dev/null)" = "$1" ]; }
 IFS=: read -r -a binds <<<"${want[DOTFILES_GUEST_BINDS]:-}"
+# The deployed lists cannot tell us what was omitted. Re-render the launcher's ledgers.
+root="${DOTFILES_V2_ROOT:-/workspace}/docker/ubuntu"
+guest="${want[DOTFILES_GUEST_NAME]:-}"
+stale() {
+	echo "guest-state: missing or stale $1; run ~/.local/bin/dotfiles-sanctioned container:project-up <repo>" >&2
+	exit 1
+}
+[[ -n ${guest} ]] || stale DOTFILES_GUEST_NAME
+ports="$(jq -ce --arg guest "${guest}" -f "${root}/guest-ports.jq" "${root}/guest-ports.json")" || stale guest-ports.json
+# Only the host's home prefix is unknown here. Every bind must share it.
+home=/host
+if [[ -n ${binds[0]:-} ]]; then
+	first="$(jq -r --arg g "${guest}" '.[] | select(.guest == $g) | .home_binds[0] // empty' "${root}/guest-state.json")" || stale guest-state.json
+	home="${binds[0]%/"${first}"}"
+fi
+expected="$(jq -ce --arg guest "${guest}" --arg home "${home}" --argjson ports "${ports}" \
+	-f "${root}/guest-state.jq" "${root}/guest-state.json")" || stale guest-state.json
+for key in DOTFILES_GUEST_{NAME,STATE_DIR,TCP_VARS,STATE_VARS,BINDS}; do
+	value="$(jq -er --arg k "${key}" '.env[$k] | strings' <<<"${expected}")" || stale "${key}"
+	[[ ${want[${key}]:-} == "${value}" && ${!key-${value}} == "${value}" ]] || stale "${key}"
+done
 case "${1:-}" in
 binds)
 	for b in "${binds[@]}"; do
@@ -77,13 +98,8 @@ ignored)
 	[ "${rc}" -ne 0 ] || echo "ignored: mise ignores config under ${binds[*]:-none}"
 	;;
 port)
-	ledger="${DOTFILES_V2_ROOT:-/workspace}/docker/ubuntu/guest-ports.json"
-	guest="${want[DOTFILES_GUEST_NAME]:-}"
 	for v in ${want[DOTFILES_GUEST_TCP_VARS]:-}; do
-		reserved="$(jq -r --arg g "${guest}" --arg v "${v}" '.[] | select(.guest == $g) | (.tcp // {})[$v] // empty' "${ledger}" 2>/dev/null)"
-		[ -n "${reserved}" ] || {
-			bad "port: ${ledger} reserves no ${v} for ${guest}"; continue
-		}
+		reserved="$(jq -er --arg v "${v}" '.env[$v] | strings' <<<"${expected}")" || stale "${v}"
 		[ "${!v:-}" = "${reserved}" ] || bad "port: ${v} is '${!v:-}' here but the ledger reserves ${reserved}"
 		[ "${want[${v}]:-}" = "${reserved}" ] || bad "port: ${env_file} has ${v}=${want[${v}]:-} but the ledger reserves ${reserved}"
 		# Guests have no ss: read the kernel's socket tables (shared with pc under --network host). Listening sockets

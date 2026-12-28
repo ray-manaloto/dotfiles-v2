@@ -295,7 +295,9 @@ def test_through_marks_only_the_named_version(
 
 
 def test_through_refuses_a_truncated_tool(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     from deps_release_delta import cli
 
@@ -317,6 +319,40 @@ def test_through_refuses_a_truncated_tool(
     before = asset.read_text(encoding="utf-8")
     base = ["--repo", str(repo), "--tool", "mise", "--mark-reviewed"]
     assert cli.main([*base, "--through", "2026.12.0"]) == 2
+    assert (
+        "mise truncated; refusing --through, nothing marked" in capsys.readouterr().err
+    )
+    assert asset.read_text(encoding="utf-8") == before
+
+
+def test_mark_reviewed_skips_truncated_tool_without_through(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from deps_release_delta import cli
+
+    repo = _repo(tmp_path)
+    real = cli.collect_release_delta
+
+    def truncated_collect(root: Path, **kw: object) -> ReleaseDeltaResponse:
+        resp = real(
+            root,
+            tool_ids=["mise"],
+            fixture_dir=FIXTURES,
+            grep=_fake_grep,
+        )
+        items = [i.model_copy(update={"truncated": True}) for i in resp.items]
+        return resp.model_copy(update={"items": items})
+
+    monkeypatch.setattr(cli, "collect_release_delta", truncated_collect)
+    asset = repo / "unix/home/.config/mise/assets/release-review-tools.json"
+    before = asset.read_text(encoding="utf-8")
+    assert cli.main(["--repo", str(repo), "--tool", "mise", "--mark-reviewed"]) == 0
+    assert (
+        "mise truncated, not marked; review the gap, then edit last_reviewed by hand"
+        in capsys.readouterr().err
+    )
     assert asset.read_text(encoding="utf-8") == before
 
 
@@ -399,3 +435,155 @@ def test_baseline_with_leading_text_is_rejected(tmp_path: Path) -> None:
         _repo(tmp_path), from_version="oops1.0", fetch=lambda *_: [], grep=_fake_grep
     )
     assert resp.items[0].status is ReleaseDeltaStatus.ERROR
+
+
+def test_collect_preserves_full_notes_across_length_unicode_and_blank_cases(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path, last_reviewed="2.1.353")
+    asset = repo / ASSET
+    before_asset = asset.read_text(encoding="utf-8")
+    final_sentence = "Distinct final sentence: /loop support landed."
+    cases = [
+        ("v2.1.354", ("a" * 6001) + "\n" + final_sentence),
+        ("v2.1.355", "b" * 6000),
+        ("v2.1.356", ("é🚀" * 3100) + "\n" + final_sentence),
+        ("v2.1.357", ""),
+        ("v2.1.358", None),
+    ]
+    fix = tmp_path / "fixtures"
+    fix.mkdir()
+    (fix / "mise.json").write_text(
+        json.dumps(
+            [
+                {
+                    "tag_name": tag,
+                    "body": body,
+                    "draft": False,
+                    "prerelease": False,
+                    "published_at": "2026-12-20T00:00:00Z",
+                }
+                for tag, body in reversed(cases)
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    first = collect_release_delta(repo, fixture_dir=fix, grep=_fake_grep)
+    second = collect_release_delta(repo, fixture_dir=fix, grep=_fake_grep)
+
+    assert first.rc == 0
+    assert not hasattr(collector, "NOTES_LIMIT")
+    (item,) = first.items
+    assert item.truncated is False
+    assert [(r.tag, r.notes, r.notes_truncated) for r in item.releases] == [
+        (tag, body or "", False) for tag, body in cases
+    ]
+    assert final_sentence in item.releases[0].notes
+    assert len(item.releases[1].notes) == 6000
+    assert item.releases[3].notes == ""
+    assert item.releases[4].notes == ""
+    assert [
+        (r.tag, r.version, r.notes, r.notes_truncated) for r in second.items[0].releases
+    ] == [(r.tag, r.version, r.notes, r.notes_truncated) for r in item.releases]
+    assert asset.read_text(encoding="utf-8") == before_asset
+
+
+def test_collect_21_newer_stable_releases_sets_truncated_with_rc_0(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path, last_reviewed="2.1.333")
+    releases = [
+        {
+            "tag_name": f"v2.1.{334 + i}",
+            "body": f"Release {i}",
+            "draft": False,
+            "prerelease": False,
+        }
+        for i in range(21)
+    ]
+    fix = tmp_path / "fixtures"
+    fix.mkdir()
+    (fix / "mise.json").write_text(
+        json.dumps(list(reversed(releases))), encoding="utf-8"
+    )
+
+    resp = collect_release_delta(repo, fixture_dir=fix, grep=_fake_grep)
+
+    assert resp.rc == 0
+    (item,) = resp.items
+    assert item.truncated is True
+    assert len(item.releases) == collector.MAX_RELEASES
+    assert item.releases[0].tag == "v2.1.335"
+    assert item.releases[-1].tag == "v2.1.354"
+    assert all(not r.notes_truncated for r in item.releases)
+
+
+def test_collect_page_fetch_error_fails_item_with_rc_2(tmp_path: Path) -> None:
+    def rel(tag: str) -> dict[str, object]:
+        return {"tag_name": tag, "body": "ok", "draft": False, "prerelease": False}
+
+    page1 = [rel(f"v2026.12.{i}") for i in range(collector.PER_PAGE)]
+
+    def fetch(_repo: str, page: int) -> list[dict[str, object]]:
+        if page == 1:
+            return page1
+        raise collector.DeltaError("page 2 upstream failure")
+
+    resp = collect_release_delta(_repo(tmp_path), fetch=fetch, grep=_fake_grep)
+
+    assert resp.rc == 2
+    (item,) = resp.items
+    assert item.status is ReleaseDeltaStatus.ERROR
+    assert item.releases == []
+    assert "page 2 upstream failure" in (item.error or "")
+    assert resp.errors[0].code.value == "ERR_UPSTREAM_FETCH"
+
+
+def test_collect_filters_tag_prefix_across_pages(tmp_path: Path) -> None:
+    repo = tmp_path
+    asset = repo / ASSET
+    asset.parent.mkdir(parents=True)
+    asset.write_text(
+        json.dumps(
+            {
+                "$schema": "x",
+                "tools": [
+                    {
+                        "id": "codex",
+                        "repo": "openai/codex",
+                        "tag_prefix": "rust-v",
+                        "last_reviewed": "0.172.0",
+                        "keywords": ["config.toml"],
+                        "grep_paths": ["."],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def rel(tag: str, *, prerelease: bool = False) -> dict[str, object]:
+        return {
+            "tag_name": tag,
+            "body": f"notes for {tag}",
+            "draft": False,
+            "prerelease": prerelease,
+        }
+
+    filler = [rel(f"v0.999.{i}") for i in range(collector.PER_PAGE - 2)]
+    pages = [
+        [rel("rust-v0.173.0"), rel("rust-v0.174.0-alpha.1", prerelease=True), *filler],
+        [rel("cli-v0.175.0"), rel("rust-v0.172.5"), rel("rust-v0.172.0")],
+    ]
+
+    def fetch(_repo: str, page: int) -> list[dict[str, object]]:
+        return pages[page - 1] if page <= len(pages) else []
+
+    resp = collect_release_delta(repo, fetch=fetch, grep=_fake_grep)
+
+    assert resp.rc == 0
+    (item,) = resp.items
+    assert item.truncated is False
+    assert [r.tag for r in item.releases] == ["rust-v0.172.5", "rust-v0.173.0"]
+    assert [r.version for r in item.releases] == ["0.172.5", "0.173.0"]

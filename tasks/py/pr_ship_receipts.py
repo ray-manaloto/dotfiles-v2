@@ -931,6 +931,23 @@ def main() -> int:
         if args.draft_receipt or args.merge_receipt or args.record_no_ai is not None:
             return 4
         return 0
+    if (root / ".mode").exists() and not (args.draft_receipt or args.merge_receipt):
+        assets = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/assets"
+        try:
+            check = runpy.run_path(str(assets / "hooks/portable-learn-hook.py"))
+            pid = worktree_plan_id(root)
+            if not check["_valid_slug"](pid):
+                raise ValueError("missing plan")
+            problem = check["plan_gaps"](root, root / ".planning" / pid, timeout=20)
+        except subprocess.TimeoutExpired:
+            problem = "Plan check timed out. Retry pr:ship when local load subsides."
+        except (FileNotFoundError, KeyError, subprocess.CalledProcessError):
+            problem = "Plan check failed. Restore the injector with mise run bootstrap:agy-pwf."
+        except Exception as exc:
+            problem = f"Plan check failed ({type(exc).__name__}). Check PLAN_ID, plan files, ledger JSON and the local decision list in requests.md."
+        if problem:
+            sys.stderr.write(f"pr:ship: REFUSED before push: {problem}\n")
+            return 1
     if args.record_no_ai is not None:
         reason = " ".join(args.record_no_ai.split())
         if not reason:

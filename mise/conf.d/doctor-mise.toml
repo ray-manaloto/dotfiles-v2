@@ -70,6 +70,44 @@ PY
 '''
 hint = "Run `MISE_CONFIG_DIR=$PWD/unix/home/.config/mise mise lock` and ensure 0644 lockfile permissions. Details: `mise run doctor:explain mise-lock-integrity`."
 
+[doctor.checks.mise-lock-cacheable]
+description = "Locked image builds can reuse downloads without a mise-versions checksum marker (#1212)"
+timeout = "30s"
+run = '''
+python3 -I -B - <<'PY'
+from pathlib import Path
+import tomllib
+
+def marked(value):
+    if isinstance(value, dict):
+        return (value.get("checksum_source") == "mise-versions") + sum(map(marked, value.values()))
+    if isinstance(value, list):
+        return sum(map(marked, value))
+    return 0
+
+root = Path("unix/home/.config/mise")
+locks = {root / "mise.lock", root / "mise.container.lock", root / "mise.pc.lock", *root.glob("mise.*.lock")}
+locks.update(Path("docker/ubuntu") / name / "mise.lock" for name in ("cuda", "llvm"))
+errors = []
+for path in sorted(locks):
+    try:
+        with path.open("rb") as lock:
+            tools = tomllib.load(lock).get("tools")
+        if not isinstance(tools, dict) or not tools:
+            raise ValueError("missing or empty tools table")
+    except (OSError, ValueError) as exc:
+        errors.append(f"{path}: {exc}")
+        continue
+    count = marked(tools)
+    if count:
+        errors.append(f"{path}: {count} checksum(s) from mise-versions bypass the download cache")
+if errors:
+    raise SystemExit("FAIL mise-lock-cacheable: " + "\n".join(errors))
+print(f"OK mise-lock-cacheable: no mise-versions checksums in {len(locks)} locks")
+PY
+'''
+hint = "In an isolated copy (see mise-lock-fresh or image-mise-locks), remove each marked checksum and its checksum_source together. Run MISE_USE_VERSIONS_HOST=0 mise lock with the same scope and environment, then verify the regenerated checksums and URLs against the originals. Details: `mise run doctor:explain mise-lock-cacheable`."
+
 [doctor.checks.mise-lock-fresh]
 description = "An isolated `mise lock --global`, base and once per MISE_ENV, leaves mise.lock and every mise.<env>.lock byte-identical (entry order included)"
 run = '''
@@ -249,7 +287,7 @@ for d in docker/ubuntu/llvm docker/ubuntu/cuda; do
 done
 rmdir "$empty"; exit $rc
 '''
-hint = "Relock the directory with mise 2026.12.18 in a container (`mise lock` there; LLVM downloads about 1 GB per platform to verify its attestations), commit mise.lock, and never hand-edit it. The `llvm` upgrade group relocks docker/ubuntu/llvm by itself. Details: docs/deps/upgrade-prs.md."
+hint = "Relock the directory with mise 2026.12.19 in a container (`mise lock` there; LLVM downloads about 1 GB per platform to verify its attestations), commit mise.lock, and never hand-edit it. The `llvm` upgrade group relocks docker/ubuntu/llvm by itself. Details: docs/deps/upgrade-prs.md."
 
 [doctor.checks.mise-install-locked]
 description = "Every `mise install` in .github/, docker/ and any Dockerfile passes `--locked` or `MISE_LOCKED=1` in the same command segment (continued lines joined, split at `&&`, `||`, `;` and `|`; `mise i`, flags before the subcommand and an absolute mise path count): the global config sets no persistent locked mode, so CI and images stay read-only against mise.lock only through their install sites"

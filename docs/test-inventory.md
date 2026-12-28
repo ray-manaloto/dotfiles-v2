@@ -162,28 +162,29 @@ come from a separate serial rerun of the single test, not from the run above.
    three slowest are `test_wrappers_and_tasks::test_agy_rc_guard_check_and_never_runs_serve_help`
    (4.4 s), `test_agy_code_review_guard::test_full_code_review_and_post_review_verification_gate`
    (4.0 s) and `test_worktree_issue_pwf::...::test_worktree_new_and_pwf_status_end_to_end`
-   (3.3 s). Together they take 22 % of the serial time. CI now distributes
-   this work across runners using per-test measurements (finding 2).
+   (3.3 s). Together they take 22 % of the serial time. CI distributes test
+   files across runners (finding 2).
 
-2. **One pytest suite per gate.** Local `pr:ship-gates` still runs pytest
-   through hk. In `.github/workflows/ci.yml`, `Lint and gates` runs the other
-   hk checks and project doctor once and collects the full suite without
-   executing it. Four GitHub-hosted jobs run pytest in parallel, each using
-   xdist with work stealing. The required `Lint, Gates, and Tests` job checks
-   each result and compares the combined node IDs with the full collection.
-   A missing test fails even if a duplicate keeps the count unchanged.
+2. **One pytest suite per gate.** Local `pr:ship-gates` runs pytest through
+   hk. On GitHub, `Lint and gates` runs the other hk checks and project
+   doctor. It lists all pytest node IDs without executing tests. The lint
+   job, all test runners and the final gate check out the PR head and compare
+   `git rev-parse HEAD` with the event head. A merge group uses its own
+   combined commit. Dispatch still checks `expected_sha` when supplied.
 
-   The `pytest-durations` artifact (`pytest-durations-pr` for PRs and manual
-   runs) contains `durations.json`, a map from pytest node ID to seconds
-   including setup and teardown. Subtests count toward their parent.
-   `Changes` selects one artifact from a successful main or merge-queue CI
-   run for all four jobs. If the three most recent candidates are unusable,
-   the jobs use 32 slow tests timed on Linux in `.github/pytest-seed.json`.
-   The CI-only `pytest-split` plugin assigns the longest tests first to
-   the lightest group and estimates
-   unknown tests from the average of known durations. Measure the whole
-   path from the first lint or shard job starting until the required job
-   finishes. The required job alone measures only the final checks.
+   Each of the four matrix jobs runs `mise run --shard i/4 ci:pytest`.
+   mise deals the sorted test files across the jobs. Within each job xdist
+   uses work stealing. A blank file list is an error. The required
+   `Lint, Gates, and Tests` job requires successful dependencies and checks
+   the per-job JUnit reports against the independent collection. Missing or
+   duplicate tests, unexpected skips and mixed commits or attempts fail.
+   Rerun **all jobs** after a partial retry if the proof is incomplete.
+
+   Download `pytest-<commit>-<run>-<attempt>-<index>` from that CI run for
+   `pytest.xml`. Each testcase has a time in seconds including setup and
+   teardown. Skipped cases include their reason. The `-collection` artifact
+   lists expected tests. Measure wall time from the first job starting until
+   the required job finishes. No historical timing input is needed.
 
 3. **Suggested new checks.** Each one owns several assertions. Each must run
    over the whole tree at push time (see the done definition): either as a
