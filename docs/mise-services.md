@@ -124,6 +124,11 @@ The guard needs a running supervisor. The `dev.mise.pitchfork-supervisor` Launch
 | pc | `/usr/local/bin/mise` (root-owned) | From the Mac host: `mise run pc:up` (pipes `host:mise-install` to pc with the floor). pc declares no pitchfork job (only the supervisor `supervisor.auto_start` starts); its systemd units call `/usr/local/bin/mise` directly and fail visibly in `systemctl --user --failed`. |
 | Container | `/usr/local/bin/mise` (image layer) | Rebuild: `mise run container:up`. |
 
+Before running or installing mise, `host:mise-install` secures `/usr/local/bin`, including on a rerun
+at the current floor. It repairs a user-owned or writable directory to root ownership and mode `0755`.
+It refuses an unsafe ancestor, link or binary. `vm:sync` checks the path read-only. Run `vm:up` with the
+same `--name` and `--ref` to repair the directory.
+
 After the restore, `pitchfork logs <daemon>` shows the next tick running normally.
 
 ## Not managed by mise

@@ -314,6 +314,103 @@ def test_vm_sync_allows_forward_move(tmp_path: Path, checkout: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("case", ["admin", "group", "secure", "check", "ineffective"])
+def test_installer_protects_directory_before_running_mise(tmp_path: Path, case: str):
+    # Model BSD stat and an already-current mise in a disposable tree. A uid 501
+    # directory can be replaced by its owner even when its mode looks read-only.
+    directory = tmp_path / "local/bin"
+    directory.mkdir(parents=True)
+    binary = directory / "mise"
+    binary.write_text('#!/bin/sh\necho ran >> "$HOME/events"\necho 2026.11.14\n')
+    for path in (binary, directory, directory.parent):
+        path.chmod(0o555)
+    installer = (MISE / "tasks/host/mise-install").read_text()
+    stubs = """
+stat() {
+    [ "$1" = -f ] || return 1
+    if [ "$3" = "$HOME/local/bin" ] && [ ! -e "$HOME/events" ]; then
+        case "$CASE" in
+            group) echo 0:775; return ;;
+            secure) ;;
+            *) echo 501:555; return ;;
+        esac
+    fi
+    echo 0:755
+}
+sudo() {
+    [ "$*" = "-H install -d -o 0 -g 0 -m 0755 $HOME/local/bin" ] || exit 2
+    if [ "$CASE" != ineffective ]; then echo repaired >> "$HOME/events"; fi
+}
+curl() { exit 2; }
+"""
+    try:
+        result = subprocess.run(
+            ["bash", "-s", "--", "--check-path" if case == "check" else "2026.11.14"],
+            input=stubs + installer.replace("/usr/local", str(directory.parent)),
+            env={"HOME": str(tmp_path), "PATH": os.defpath, "CASE": case},
+            text=True,
+            capture_output=True,
+        )
+    finally:
+        directory.parent.chmod(0o755)
+        directory.chmod(0o755)
+    events = tmp_path / "events"
+    if case in {"check", "ineffective"}:
+        assert result.returncode == 1 and not events.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert events.read_text().splitlines() == (
+            ["ran"] if case == "secure" else ["repaired", "ran"]
+        )
+
+
+@pytest.mark.parametrize("name", ["", "dotfiles-v2-macos-27"])
+def test_hub_clients_reach_only_the_selected_vm(tmp_path: Path, name: str) -> None:
+    # Execute the real guest writes in a scratch home. No other VM may receive the input.
+    bindir = stubs(
+        tmp_path,
+        uname="echo Darwin",
+        ssh="""
+case "$*" in
+    *"tailscale status"*) echo hub.invalid ;;
+    *"server-token"*) echo fixture"-av" ;;
+    *"agent-token"*) echo fixture"-board" ;;
+    *) exit 2 ;;
+esac""",
+        tart="""
+test "$1" = exec || exit 2
+shift
+if [ "$1" = -i ]; then shift; fi
+test "$1" = "$EXPECTED_VM" || exit 3
+shift
+exec "$@"
+""",
+    )
+    result = subprocess.run(
+        ["bash", ROOT / "tasks/hub/sync-clients"],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": f"{bindir}:{os.defpath}",
+            "usage_target": "vm",
+            "usage_vm_name": name,
+            "EXPECTED_VM": name or "dotfiles-v2-macos",
+        },
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    config = tmp_path / ".config"
+    assert "export AGENTSVIEW_NO_DAEMON=1" in (config / "agentsview/env.sh").read_text()
+    assert (config / "board/env.sh").is_file()
+    for path, value in [
+        ("agentsview/server-token", "fixture" + "-av"),
+        ("board/agent-token", "fixture" + "-board"),
+    ]:
+        assert (config / path).read_text().strip() == value
+        assert (config / path).stat().st_mode & 0o077 == 0
+        assert value not in result.stdout + result.stderr
+
+
 # --- scoped bootstrap contract ----------------------------------------------------------------
 
 

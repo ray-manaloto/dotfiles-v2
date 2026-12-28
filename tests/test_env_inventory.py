@@ -30,7 +30,6 @@ from dotfiles_py.generated.env_inventory_schema import (
 from env_inventory import (
     build_privacy_context,
     collect_inventory,
-    collect_target_inventory,
     sanitize_model,
     sanitize_text,
     validate_no_privacy_leaks,
@@ -922,7 +921,7 @@ def test_vm_home_probe_failure_is_visible_and_guesses_no_account_home(
     ctx = build_privacy_context(
         ssh_host="pc", runner=runner, extra_homes=[], extra_users=[]
     )
-    inv = collect_target_inventory(
+    inv, _, _ = collector_mod._collect_target_inventory_with_discovered(
         InventoryTargetKind.VM,
         state_dir=tmp_path / "state",
         repo_root=tmp_path / "repo",

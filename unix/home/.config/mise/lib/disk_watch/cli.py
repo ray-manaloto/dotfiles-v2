@@ -38,7 +38,9 @@ def alert_cmd() -> int:
 def probe_slow_cmd() -> int:
     """Warn (at most once per 3.5 hours) that a monit probe was killed: the host is overloaded, not the disk."""
     record, failed = watch.probe_slow(dict(os.environ), watch.state_dir())
-    sys.stdout.write(record.model_dump_json() + "\n")
+    # The raw description can contain a complete disk sample. Keep it in probe-slow.json only.
+    summary = record.model_copy(update={"description": "Disk check cut off."})
+    sys.stdout.write(summary.model_dump_json() + "\n")
     if failed:
         sys.stderr.write("monit:probe-slow: " + "; ".join(failed) + "\n")
         return 1

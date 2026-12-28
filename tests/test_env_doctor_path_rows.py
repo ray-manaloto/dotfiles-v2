@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import re
-import shutil
+import select
+import signal
 import subprocess
 from pathlib import Path
+
+import pytest
 
 DOCTOR = Path(__file__).resolve().parents[1] / "tasks/env/doctor"
 
@@ -66,55 +70,116 @@ def test_degraded_probe_is_a_named_warn_not_a_pass() -> None:
     assert _rows("zsh -i\x1ftimeout\x1f\x1f") == [
         "WARN  mac     path-dups: zsh -i timed out after 20s before printing PATH"
     ]
-    assert _rows("timeout\x1fnotimeout\x1f\x1f") == [
-        "WARN  mac     path-dups: guest has no timeout command; shells not probed"
-    ]
 
 
-def test_probe_without_timeout_never_runs_a_shell(tmp_path: Path) -> None:
-    # A guest without `timeout` whose login rc stalls must not hang env:doctor.
-    text = DOCTOR.read_text(encoding="utf-8")
-    probe = text[text.index("cat <<'PROBE'\n") + 14 : text.index("PROBE\n)")]
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    for tool in ("env", "id", "awk", "sed", "tr", "grep", "paste", "tail", "bash"):
-        real = shutil.which(tool)
-        if real:
-            (bindir / tool).symlink_to(real)
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / ".bash_profile").write_text("sleep 30\n", encoding="utf-8")
-    out = subprocess.run(
-        [shutil.which("bash") or "bash", "-c", probe],
-        capture_output=True,
+def test_target_timeout_preserves_other_rows_and_mac_host_skip_policy(tmp_path):
+    for tool, body in {
+        "uname": "echo Linux",
+        "bash": "exit 0",  # host harness versions
+        "docker": "echo false",
+        "ssh": "exit 1",
+        "timeout": 'case "$*" in 30*) echo abc;; *" vm") exit 124;; -k*) shift 3; exec "$@";; *) exit 2;; esac',
+    }.items():
+        stub = tmp_path / tool
+        stub.write_text("#!/bin/sh\n" + body + "\n")
+        stub.chmod(0o755)
+
+    def run(target):
+        result = subprocess.run(
+            ["/bin/bash", str(DOCTOR)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env={
+                "PATH": f"{tmp_path}:/usr/bin:/bin",
+                "HOME": str(tmp_path),
+                "usage_target": target,
+            },
+        )
+        assert result.returncode == 1, result.stderr
+        return result.stdout
+
+    out = run("all")
+    assert "[mac-host] (rc=0)" in out and "SKIPPED mac-host" in out
+    assert "[pc-ctr] (rc=1)" in out and "container" in out
+    assert "[vm] (rc=124)" in out and "target timeout" in out
+    assert "target timeout" in run("vm")
+    assert "FAIL  mac-host" in run("mac-host")
+
+
+@pytest.mark.parametrize("cancel", [True, False], ids=["cancel", "deadline"])
+def test_doctor_stops_the_transport_and_its_child(tmp_path, cancel):
+    # The open pipe outlives the parent if either the transport or its child survives.
+    for tool, body in {
+        "git": "echo abc",
+        "bash": "exit 0",
+        "ssh": 'sleep 5 &\nprintf x >&"$ready"\nwait',
+        "timeout": (
+            'if [[ $1 == -k ]]; then shift 3; set -- -k 1 "$limit" "$@"; fi\n'
+            'exec /usr/bin/timeout "$@"'
+        ),
+    }.items():
+        stub = tmp_path / tool
+        stub.write_text("#!/bin/bash\n" + body + "\n")
+        stub.chmod(0o755)
+
+    reader, writer = os.pipe()
+    with (
+        os.fdopen(reader, "rb") as done,
+        subprocess.Popen(
+            ["/bin/bash", str(DOCTOR)],
+            env={
+                "PATH": f"{tmp_path}:/usr/bin:/bin",
+                "HOME": str(tmp_path),
+                "usage_target": "pc-host",
+                "usage_host": "fixture.invalid",
+                "ready": str(writer),
+                "limit": "10" if cancel else "1",
+            },
+            start_new_session=True,
+            pass_fds=(writer,),
+        ) as doctor,
+    ):
+        os.close(writer)
+        assert select.select([done], [], [], 5)[0] and done.read(1) == b"x"
+        if cancel:
+            os.killpg(doctor.pid, signal.SIGTERM)
+        assert doctor.wait(timeout=3) != 0
+        assert select.select([done], [], [], 1)[0] and done.read(1) == b""
+
+
+def test_guest_drift_does_not_count_failed_status_as_clean(tmp_path):
+    text = DOCTOR.read_text()
+    git = tmp_path / "git"
+    git.write_text(
+        '#!/bin/sh\ncase "$*" in *abbrev*) echo main;; *rev-parse*) echo abc;; *) exit 2;; esac\n'
+    )
+    git.chmod(0o755)
+    script = (
+        text[: text.index("# Advisory")]
+        + text[text.index("guest_checkout=") : text.index("version_ge()")]
+    )
+    result = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            script
+            + """
+want_main_sha=abc
+have=$(sh -c "$guest_checkout" sh /workspace) || have=""
+check_drift pc sync "$have"
+check_drift vm sync "main abc"
+check_drift vm sync "main abc 0"
+""",
+        ],
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path)},
         text=True,
-        env={"HOME": str(home), "PATH": str(bindir)},
+        capture_output=True,
+        check=True,
         timeout=10,
     )
-    assert out.stdout == "timeout\x1fnotimeout\x1f\x1f\n"
-
-
-def _mac_host(arg: str) -> subprocess.CompletedProcess:
-    text = DOCTOR.read_text(encoding="utf-8")
-    fn = re.search(r"^check_mac_host\(\) \{\n.*?^\}\n", text, re.MULTILINE | re.DOTALL)
-    pr = re.search(r"^fail_row\(\) \{\n.*?^\}\n", text, re.MULTILINE | re.DOTALL)
-    assert fn and pr
-    script = (
-        "uname() { echo Linux; }\nfail_count=0\n"
-        + pr.group(0)
-        + fn.group(0)
-        + f"check_mac_host {arg}\necho fail_count=$fail_count\n"
-    )
-    return subprocess.run(
-        ["bash", "-c", script], capture_output=True, text=True, timeout=20
-    )
-
-
-def test_mac_host_is_skipped_visibly_in_the_all_fan_out_off_darwin() -> None:
-    out = _mac_host("skip-ok").stdout
-    assert "SKIPPED mac-host" in out and "fail_count=0" in out, out
-
-
-def test_explicit_mac_host_target_still_fails_off_darwin() -> None:
-    out = _mac_host("").stdout
-    assert "FAIL  mac-host" in out and "fail_count=1" in out, out
+    assert [row.split()[0] for row in result.stdout.splitlines()] == [
+        "FAIL",
+        "FAIL",
+        "PASS",
+    ]

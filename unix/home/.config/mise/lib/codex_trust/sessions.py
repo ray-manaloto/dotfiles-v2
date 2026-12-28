@@ -80,6 +80,14 @@ _VALUE_FLAGS = frozenset(
 _NODE_LAUNCHERS = frozenset({"node", "nodejs", "bun", "deno"})
 
 
+def overrides_thread_model(flag: str, value: str) -> bool:
+    """Resume restores both saved choices unless we replay stale launch overrides."""
+    return flag in {"-m", "--model"} or (
+        flag in {"-c", "--config"}
+        and value.partition("=")[0].strip() in {"model", "model_reasoning_effort"}
+    )
+
+
 def state_dir() -> Path:
     """Return the codex-trust state directory (`$XDG_STATE_HOME/codex-trust`)."""
     xdg = os.environ.get("XDG_STATE_HOME", "").strip()
