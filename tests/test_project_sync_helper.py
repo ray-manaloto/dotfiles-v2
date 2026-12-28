@@ -240,6 +240,15 @@ run_workspace_cmd() {
 
 log_call "$@"
 maybe_ssh_down
+if [[ -n ${FAKE_READ:-} && "$*" == *"${FAKE_READ}"* ]]; then
+	printf 'read\n' >>"${FAKE_STATE}/attempts"
+	if [[ ! -e "${FAKE_STATE}/read_failed" || ${FAKE_REPEAT:-0} == 1 ]]; then
+		: >"${FAKE_STATE}/read_failed"
+		echo "${FAKE_RESPONSE:-discard this partial output}"
+		echo "${FAKE_ERROR:-kex_exchange_identification: read: Connection reset by peer}" >&2
+		exit "${FAKE_RC:-255}"
+	fi
+fi
 if [[ ${FAKE_SLOW_DOCKER:-0} == 1 ]]; then
 	[[ ${FAKE_IGNORE_TERM:-0} != 1 ]] || trap '' TERM
 	exec sleep 10
@@ -504,13 +513,33 @@ exec)
 		fi
 		# bootstrap_phase2 (preflight reads stdin; main phase succeeds; idle probe prints idle)
 		case "$*" in
+		mktemp*)
+			permit="$(mktemp "${FAKE_STATE}/${2##*/}")"
+			printf '/tmp/%s\n' "${permit##*/}"
+			exit 0
+			;;
+		unlink*)
+			permit="${!#}"
+			if [[ ${FAKE_DISPATCH:-} == reclaim-failed ]]; then trip_ssh_drop; fi
+			unlink "${FAKE_STATE}/${permit##*/}"
+			exit 0
+			;;
 		*"/tmp/.dotfiles-v2-sync-bootstrap.pid"*"echo idle"*)
+			[[ ${FAKE_DISPATCH:-} != after && ${FAKE_DISPATCH:-} != reclaim-failed ]] || exit 3
 			printf 'idle\n'
 			exit 0
 			;;
 		*"mise_floor_guard"*)
 			if [[ ${exec_stdin} == true ]]; then
 				cat >/dev/null || true
+				printf 'exec\n' >>"${FAKE_STATE}/dispatches"
+				if [[ ${FAKE_DISPATCH:-} == always || ${FAKE_DISPATCH:-} == reclaim-failed || ( ${FAKE_DISPATCH:-} == before && ! -e ${FAKE_STATE}/dropped ) ]]; then
+					: >"${FAKE_STATE}/dropped"
+					trip_ssh_drop
+				fi
+				permit="${!#}"
+				[[ ${permit} != /tmp/* ]] || unlink "${FAKE_STATE}/${permit##*/}"
+				[[ ${FAKE_DISPATCH:-} != after ]] || trip_ssh_drop
 			fi
 			if [[ ${FAKE_FLOOR_FAIL:-0} == 1 ]]; then
 				echo "guest mise 2026.1.0 < 2099.1.0" >&2
@@ -614,6 +643,11 @@ set -euo pipefail
 printf '%s\n' "$*" >>"${SSH_LOG}"
 case "$*" in
 *project-locks*)
+	if [[ ${FAKE_LOCK_DROP:-} == always || ( ${FAKE_LOCK_DROP:-} == once && ! -e ${FAKE_STATE}/lock_drop ) ]]; then
+		: >"${FAKE_STATE}/lock_drop"
+		echo "kex_exchange_identification: Connection reset by peer" >&2
+		exit 255
+	fi
 	echo LOCKED
 	while IFS= read -r cmd; do
 		if [[ ${cmd} == retain ]]; then
@@ -909,6 +943,154 @@ def test_sync_starts_one_helper_and_removes_it_before_unpause(tmp_path: Path) ->
         ), res.stderr
 
 
+@pytest.mark.parametrize("drop", ["once", "always"])
+def test_dropped_lock_connection_before_reply(tmp_path: Path, drop: str) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    result = rig.run_sync(FAKE_LOCK_DROP=drop)
+    assert (result.returncode == 0) == (drop == "once"), result.stderr
+    assert "Connection reset by peer" in result.stderr
+    calls = [
+        line for line in rig.ssh_log.read_text().splitlines() if "project-locks" in line
+    ]
+    assert len(calls) == 2
+    assert all("-o ControlPath=none" in line for line in calls)
+    assert not rig.lock_retained()
+    assert len(rig.containers_started()) == (1 if drop == "once" else 0)
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        "info --format",
+        "image inspect",
+        "volume inspect",
+        ":docker/ubuntu/persistent-mounts.jq",
+        "maintenance.auto=false show",
+    ],
+)
+def test_dropped_read_retries_without_reusing_partial_output(
+    tmp_path: Path, read: str
+) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    # Only the first volume probe drops, the rest are distinct volumes.
+    result = rig.run_sync(FAKE_READ=read)
+    assert result.returncode == 0, result.stderr
+    assert "Connection reset by peer" in result.stderr
+    assert "retry" in result.stderr
+    assert rig.workspace_head() == rig.commit_b and not rig.lock_retained()
+    assert (rig.state / "dispatches").read_text().splitlines() == ["exec"]
+
+
+@pytest.mark.parametrize(
+    ("read", "rc", "error", "attempts"),
+    [
+        (":docker/ubuntu/persistent-mounts.jq", "255", "Connection reset by peer", 2),
+        (
+            ":docker/ubuntu/host-equivalent.jq",
+            "1",
+            "error during connect: command [ssh -T -- pc docker system dial-stdio] has exited with exit status 255",
+            2,
+        ),
+        (":docker/ubuntu/persistent-mounts.jq", "128", "fatal: invalid object name", 1),
+        (":docker/ubuntu/host-equivalent.jq", "0", "malformed object id", 1),
+        ("maintenance.auto=false show", "5", "failed to read config", 1),
+        ("maintenance.auto=false show", "255", "Connection reset by peer", 2),
+    ],
+)
+def test_failed_read_never_starts_setup_or_suggests_a_rebuild(
+    tmp_path: Path, read: str, rc: str, error: str, attempts: int
+) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    result = rig.run_sync(FAKE_READ=read, FAKE_RC=rc, FAKE_ERROR=error, FAKE_REPEAT="1")
+    assert result.returncode not in {0, 5}
+    assert (rig.state / "attempts").read_text().splitlines() == ["read"] * attempts
+    assert error in result.stderr and "could not read" in result.stderr
+    assert "different" not in result.stderr and "rebuild" not in result.stderr
+    assert "failed mise preflight" not in result.stderr
+    assert not (rig.state / "dispatches").exists()
+    assert not rig.lock_retained() and not rig.surviving_containers()
+    assert rig.workspace_head() == rig.commit_a and not rig.guest_paused()
+
+
+def test_drop_inspecting_image_does_not_report_missing_images(tmp_path: Path) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    result = rig.run_sync(
+        FAKE_READ="image inspect",
+        FAKE_RC="1",
+        FAKE_ERROR="error during connect: ssh exited with status 255",
+        FAKE_REPEAT="1",
+    )
+    assert result.returncode == 1
+    assert (rig.state / "attempts").read_text().splitlines() == ["read", "read"]
+    assert "ssh exited with status 255" in result.stderr
+    assert "missing" not in result.stderr and "rebuild" not in result.stderr
+    assert not rig.lock_retained() and not rig.containers_started()
+
+
+@pytest.mark.parametrize("early", [True, False])
+def test_permit_retried_only_on_failed_handshake(tmp_path: Path, early: bool) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    result = rig.run_sync(
+        FAKE_READ="mktemp /tmp/.dotfiles-v2-preflight-",
+        FAKE_ERROR="kex_exchange_identification: Connection reset"
+        if early
+        else "Broken pipe",
+    )
+    assert (result.returncode == 0) == early, result.stderr
+    assert not rig.lock_retained() and not rig.surviving_containers()
+    assert (rig.state / "dispatches").exists() == early
+    assert (rig.state / "attempts").read_text().splitlines() == ["read"] * (
+        2 if early else 1
+    )
+
+
+def test_unexpected_permit_path_never_reaches_guest_setup(tmp_path: Path) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    result = rig.run_sync(
+        FAKE_READ="mktemp /tmp/.dotfiles-v2-preflight-",
+        FAKE_RC="0",
+        FAKE_RESPONSE="/tmp/unrelated",
+        FAKE_ERROR=" ",
+    )
+    assert result.returncode == 1 and "invalid preflight file" in result.stderr
+    assert not (rig.state / "dispatches").exists() and not rig.lock_retained()
+    assert not any("/tmp/unrelated" in command for command in rig.docker_calls())
+
+
+def test_readable_policy_mismatch_reports_drift(tmp_path: Path) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    result = rig.run_sync(
+        FAKE_READ=":docker/ubuntu/persistent-mounts.jq",
+        FAKE_RC="0",
+        FAKE_RESPONSE="f" * 40,
+        FAKE_ERROR=" ",
+    )
+    assert result.returncode == 1
+    assert "different persistent-mounts.jq" in result.stderr
+    assert "could not read" not in result.stderr
+    assert not rig.lock_retained() and rig.workspace_head() == rig.commit_a
+
+
+@pytest.mark.parametrize("drop", ["before", "always", "after", "reclaim-failed"])
+def test_preflight_retries_only_with_proof_it_never_started(
+    tmp_path: Path, drop: str
+) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    result = rig.run_sync(FAKE_DISPATCH=drop)
+    assert (result.returncode == 0) == (drop == "before"), result.stderr
+    uncertain = drop in {"after", "reclaim-failed"}
+    assert (rig.state / "dispatches").read_text().splitlines() == ["exec"] * (
+        1 if uncertain else 2
+    )
+    assert rig.lock_retained() == uncertain, result.stderr
+    assert (
+        "Connection reset by peer" in result.stderr
+        and "failed mise preflight" not in result.stderr
+    )
+    assert rig.workspace_head() == (rig.commit_b if drop == "before" else rig.commit_a)
+    assert not rig.guest_paused() and not rig.surviving_containers()
+
+
 def test_missing_workspace_volume_fails_closed(tmp_path: Path) -> None:
     rig = ProjectSyncRig(tmp_path)
     res = rig.run_sync(FAKE_MISSING_VOLUME="1")
@@ -1140,7 +1322,7 @@ def test_helper_timeout_cannot_be_undone_by_exit_cleanup(
         rig.bin_dir / "timeout",
         r"""#!/usr/bin/env bash
 if [[ "$*" == *"$FAKE_TIMEOUT_AT"* && ! -e $FAKE_STATE/timeout ]]; then
-    : >"$FAKE_STATE/timeout"
+    printf '%s\n' "$*" >"$FAKE_STATE/timeout"
     while [[ $1 != env ]]; do shift || exit 98; done
     export FAKE_SLOW_DOCKER=1
     exec "$REAL_TIMEOUT" --foreground -k 1 0.2 "$@"
@@ -1157,6 +1339,11 @@ exec "$REAL_TIMEOUT" "$@"
         FAKE_IGNORE_TERM="1" if command.endswith("checkout") else "0",
     )
     assert (rig.state / "timeout").exists(), command
+    limit = (rig.state / "timeout").read_text().split(" env ", 1)[0]
+    if "merge-base" in command or "host-equivalent" in command or "show" in command:
+        assert limit.endswith(" 30")
+    elif "fetch" in command or "checkout" in command:
+        assert limit.endswith(" 600")
     assert res.returncode != 0, res.stderr
     assert rig.guest_paused() == (phase in {"paused", "rollback"}), res.stderr
     assert rig.lock_retained(), res.stderr

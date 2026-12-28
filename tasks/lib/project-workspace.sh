@@ -47,11 +47,15 @@ project_helper_image() {
 	local preferred="$1" candidate
 	shift
 	for candidate in "${preferred}" "dotfiles-v2:proj-${name#proj-}" "dotfiles-v2:dev"; do
-		if [[ -n ${candidate} ]] && "$@" image inspect --format '{{.Id}}' "${candidate}" >/dev/null 2>&1; then
+		[[ -n ${candidate} ]] || continue
+		if "$@" image inspect --format '{{.Id}}' "${candidate}" >/dev/null; then
 			[[ ${candidate} == "${preferred}" ]] ||
 				echo "container:sync: guest image ${preferred:-unknown} is gone from the daemon; using ${candidate} for the git helper" >&2
 			printf '%s' "${candidate}"
 			return 0
+		else
+			# A failed transport says nothing about any of the image tags.
+			case $? in 124 | 137 | 255) return 1 ;; esac
 		fi
 	done
 	echo "container:sync: no helper image: guest image ${preferred:-unknown}, dotfiles-v2:proj-${name#proj-} and dotfiles-v2:dev are all missing on the daemon; run mise run container:up --project ${project_repo:-<owner>/<repo>} to rebuild (volumes are kept)" >&2
@@ -67,6 +71,59 @@ project_workspace_helper_was_dead=false
 # Allow a slow Git fetch, but bound the much shorter lifecycle requests separately.
 project_workspace_control=(timeout --foreground -k 5 30)
 project_workspace_git_limit=(timeout --foreground -k 5 600)
+
+# Docker can wrap ssh's status in its own nonzero exit. Keep the original
+# diagnostic and never pass a partial first response to the caller.
+ssh_dropped() {
+	case $1 in
+	255) return 0 ;;
+	1 | 125) grep -Eq 'ssh .*exit(ed with)? (exit )?status 255([^0-9]|$)' "$2" ;;
+	*) return 1 ;;
+	esac
+}
+
+# A read can be repeated after loss of the reply. A fetch or permit creation
+# can only be repeated on an SSH handshake failure, before command dispatch.
+sync_retry() {
+	local kind="$1" attempt rc out="${policy_copy_dir:?}/read.out" err="${policy_copy_dir}/read.err"
+	shift
+	for attempt in 1 2; do
+		rc=0
+		"$@" >"${out}" 2>"${err}" || rc=$?
+		[[ ! -s ${err} ]] || cat "${err}" >&2
+		if ((rc == 0)); then
+			cat "${out}"
+			return
+		fi
+		if ! ssh_dropped "${rc}" "${err}"; then
+			case ${rc} in
+			124 | 137) echo "container:sync: ${kind} timed out on ${target}" >&2 ;;
+			5) return 1 ;; # Only a confirmed guest mismatch may request a rebuild.
+			esac
+			return "${rc}"
+		fi
+		if [[ ${kind} != read ]] && ! grep -Eq '(kex|ssh)_exchange_identification:' "${err}"; then
+			echo "container:sync: SSH connection to ${host:?} lost during ${kind}; not retrying" >&2
+			return 255
+		fi
+		if ((attempt == 2)); then
+			echo "container:sync: SSH connection to ${host} failed twice during ${kind}" >&2
+			return 255
+		fi
+		echo "container:sync: SSH connection to ${host} failed; retrying ${kind} once" >&2
+		sleep "1.$((RANDOM % 1000))"
+	done
+}
+
+# Only the short Git queries use this prefix. Fetch, checkout, rollback and
+# helper teardown must never inherit retries.
+project_read() {
+	local -a project_workspace_git_limit=(sync_retry read "${project_workspace_control[@]}")
+	case $1 in
+	rev-parse | merge-base | show) project_workspace_git "$@" ;;
+	*) return 64 ;;
+	esac
+}
 
 start_project_workspace_helper() {
 	local image="$1" helper_name="${2:-}" ttl="${DOTFILES_WORKSPACE_HELPER_TTL:-1800}" id

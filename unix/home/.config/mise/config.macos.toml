@@ -33,6 +33,19 @@ mode = "symlink-each"
 exclude = ["*"]
 
 [dotfile_groups.macos-host.entries]
+# Docker's ssh://pc helper uses the user's ssh_config. The first value wins,
+# so put only an Include before the existing aliases, keys and Host * defaults.
+"~/.ssh" = { permissions = "0700" }
+"~/.ssh/config/dotfiles-v2" = { line = "Include ~/.ssh/dotfiles-pc.conf", position = "prepend" }
+"~/.ssh/dotfiles-pc.conf" = { permissions = "0600", content = '''
+Host pc
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%C
+    ControlPersist 90s
+    ConnectTimeout 15
+    ServerAliveInterval 15
+    ServerAliveCountMax 4
+''' }
 "~/.config/herdr-app/programs.json" = { source = ".config/herdr-app/programs.json", mode = "symlink", main_checkout = true }
 # Mac-host-only Claude settings (PreSkillShellCommand pops a blocking startup dialog on <= 2.1.331;
 # keep gated to macos-host until containers/VM reach >= 2.1.332, then promote PreSkillShellCommand to config.toml).
