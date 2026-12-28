@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -139,6 +140,7 @@ def scan(tmp_path, monkeypatch):
     )
     return SimpleNamespace(
         run=watch_run.run,
+        state=tmp_path / ".local/state/dotfiles-v2/fleet-watch/pc.json",
         queue=queue,
         rows=rows,
         screens=screens,
@@ -164,6 +166,78 @@ def test_scheduled_queue(scan, capsys):
     scan.rows["t2"][0] = "worker"
     assert scan.run(check=False) == 0
     assert "REVIEW-RESULT-UNREAD" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+def test_rollout_pause_is_one_bounded_wait(scan, monkeypatch, capsys, stuck):
+    guests = {str(i) * 64: f"proj-demo-{i}" for i in range(8)}
+    reads = dict.fromkeys(guests, 0)
+    waits = []
+
+    def docker(argv, timeout):
+        if "ps" in argv:
+            assert not waits, "retry the original IDs without a second inventory"
+            return 0, json.dumps([{"Names": n, "ID": c} for c, n in guests.items()]), ""
+        if "inspect" in argv:
+            return 0, "ray-manaloto/" + guests[argv[-1]][5:], ""
+        cid = argv[argv.index("exec") + 3]
+        reads[cid] += 1
+        if stuck or sum(waits) < 9:
+            message = (
+                f"Error response from daemon: Container {cid} is paused, "
+                "unpause the container before exec"
+            )
+            return 1, "", message
+        return 0, "pending-11111111.json\t1\t1\t\0", ""
+
+    monkeypatch.setattr(core, "default_runner", docker)
+    monkeypatch.setattr(time, "sleep", waits.append)
+    assert scan.run(check=False) == (2 if stuck else 0)
+    assert scan.run(check=True) == (1 if stuck else 0)
+    assert len(waits) == 1 and 9 <= waits[0] <= 15
+    output = capsys.readouterr().out
+    for cid, name in guests.items():
+        assert reads[cid] == (2 if stuck else 3)
+        assert cid not in output
+        if stuck:
+            assert f"pc/{name}: container paused" in output
+        else:
+            assert output.count(f"REVIEW-UNCLAIMED pc/{name} ") == 1
+
+
+@pytest.mark.parametrize(("rc", "reason"), [(1, "failed (exit 1)"), (124, "timed out")])
+def test_unreadable_guest_fails_the_scan(scan, monkeypatch, capsys, rc, reason):
+    run = core.default_runner
+
+    def docker(argv, timeout):
+        if "exec" in argv:
+            return rc, "", "private daemon diagnostic"
+        return run(argv, timeout)
+
+    monkeypatch.setattr(core, "default_runner", docker)
+    monkeypatch.setattr(
+        time, "sleep", lambda _: pytest.fail("unrelated failure retried")
+    )
+    assert scan.run(check=False) == 2
+    assert scan.run(check=True) == 1
+    output = capsys.readouterr().out
+    assert f"pc/proj-demo: docker exec {reason}" in output
+    assert "private" not in output
+
+
+def test_scheduled_errors_omit_untrusted_text(scan, monkeypatch, capsys):
+    scan.rows["private\ntab"] = scan.rows["t2"]
+    scan.screens["private\ntab"] = ""
+
+    def unavailable():
+        raise OSError("private queue path")
+
+    monkeypatch.setattr(watch, "review_queue", unavailable)
+    assert scan.run(check=False) == 2
+    output = capsys.readouterr().out
+    assert "Screen unavailable for unknown tab" in output
+    assert "Local review queue unavailable" in output
+    assert "private" not in output
 
 
 @pytest.mark.parametrize(
@@ -224,6 +298,47 @@ def test_first_check_window_cannot_slide(scan, tmp_path, capsys):
     assert not scan.reads
     assert scan.run(check=False) == 0
     assert scan.run(check=True) == 0
+
+
+def test_competing_first_checks_publish_one_timestamp(scan, monkeypatch):
+    from fleet import watch_run
+
+    now = watch_run.time_ns
+
+    def competing_check():
+        # Another check completes while this one is preparing its timestamp.
+        monkeypatch.setattr(watch_run, "time_ns", now)
+        assert scan.run(check=True) == 0
+        scan.time.now += 1
+        return now()
+
+    monkeypatch.setattr(watch_run, "time_ns", competing_check)
+    assert scan.run(check=True) == 0
+    scan.time.now += 599
+    assert scan.run(check=True) == 1
+
+
+@pytest.mark.parametrize(("missed", "stalled"), [({1, 2, 3}, False), ({3}, True)])
+def test_inventory_gap_uses_last_observation(
+    scan, monkeypatch, capsys, missed, stalled
+):
+    inventory = herdr.run_json
+    last_seen = scan.time.now
+    for tick in range(5):
+        if tick in missed:
+            bad = {"terminals": [{}]} if tick == 2 else {}
+            monkeypatch.setattr(herdr, "run_json", lambda _, bad=bad: bad)
+            assert scan.run(check=False) == 2
+            assert scan.run(check=True) == 1
+        else:
+            monkeypatch.setattr(herdr, "run_json", inventory)
+            assert scan.run(check=False) == 0
+            last_seen = scan.time.now
+        assert (
+            json.loads(scan.state.read_text())["timestamp_unix_ns"] == last_seen * 10**9
+        )
+        scan.time.now += 300
+    assert ("STALL t2" in capsys.readouterr().out) == stalled
 
 
 def test_persistent_progress_and_freshness(scan, tmp_path, capsys):

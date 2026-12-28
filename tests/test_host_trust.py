@@ -186,9 +186,13 @@ def _function_body(text: str, name: str) -> str:
 
 def test_container_up_phase2_runs_host_trust_after_bootstrap(tmp_path: Path) -> None:
     """A fresh container:up guest used to skip host:trust (only container:sync ran it)."""
-    func = _function_body(
-        CONTAINER_UP.read_text(encoding="utf-8"), "run_phase2_bootstrap"
-    ).replace("/workspace/unix/", f"{CONTAINER_UP.parents[2]}/unix/")
+    source = CONTAINER_UP.read_text(encoding="utf-8").replace(
+        "/workspace/tasks/", f"{tmp_path}/tasks/"
+    )
+    bootstrap = _function_body(source, "run_phase2_bootstrap").replace(
+        "/workspace/unix/", f"{REPO_ROOT}/unix/"
+    )
+    finish = _function_body(source, "finish_guest_setup")
     tools = tmp_path / "bin"
     tools.mkdir()
     calls = tmp_path / "calls.log"
@@ -203,11 +207,13 @@ def test_container_up_phase2_runs_host_trust_after_bootstrap(tmp_path: Path) -> 
     mise.chmod(0o755)
     driver = tmp_path / "driver.sh"
     driver.write_text(
-        f"#!/bin/bash\nset -euo pipefail\nguest_id=checked-guest-id\nrepo_url=https://example.invalid/r.git\n{func}\nrun_phase2_bootstrap {fake_docker}\n",
+        "#!/bin/bash\nset -euo pipefail\nguest_id=checked-guest-id\n"
+        f"repo_url=https://example.invalid/r.git\n{bootstrap}\n{finish}\n"
+        'run_phase2_bootstrap "$1"\nfinish_guest_setup "$1"\n',
         encoding="utf-8",
     )
     proc = subprocess.run(
-        ["/bin/bash", str(driver)],
+        ["/bin/bash", str(driver), str(fake_docker)],
         env={
             **os.environ,
             "PATH": f"{tools}:{os.environ['PATH']}",
