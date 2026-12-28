@@ -172,13 +172,19 @@ def _current_mise_os() -> str:
 
 
 def _tool_os_list(spec: Any) -> list[str] | None:
-    if isinstance(spec, dict):
-        os_val = spec.get("os")
-        if isinstance(os_val, list):
-            return [str(x).lower() for x in os_val]
-        if isinstance(os_val, str):
-            return [os_val.lower()]
-    return None
+    allowed = spec.get("os") if isinstance(spec, dict) else None
+    if isinstance(allowed, str):
+        return [allowed.lower()]
+    return (
+        [str(item).lower() for item in allowed] if isinstance(allowed, list) else None
+    )
+
+
+def _tool_applies(spec: Any, system: str, arch: str) -> bool:
+    """mise accepts either a bare OS or an OS/architecture pair."""
+    allowed = _tool_os_list(spec)
+    arch = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64"}.get(arch, arch)
+    return not allowed or system in allowed or f"{system}/{arch}" in allowed
 
 
 def _tool_version(spec: Any) -> str | None:
@@ -349,14 +355,9 @@ def check_mise_lock_integrity(repo_root: Path) -> list[str]:
             and any(entry.get("backend") == tool_name for entry in matching)
         ):
             # mise writes only a version for commit-pinned PyPI Git subdirectory sources.
-            allowed_os = _tool_os_list(spec)
             for plat in platforms:
                 plat_os, _, plat_arch = plat.partition("-")
-                plat_os = "macos" if plat_os == "macos" else "linux"
-                # An os entry is a bare OS or an "os/arch" pair such as macos/arm64.
-                if allowed_os and not {plat_os, f"{plat_os}/{plat_arch}"} & set(
-                    allowed_os
-                ):
+                if not _tool_applies(spec, plat_os, plat_arch):
                     continue
                 plat_key = f"platforms.{plat}"
                 if not any(plat_key in entry for entry in matching):
@@ -630,7 +631,10 @@ def check_mise_lock_fresh(repo_root: Path, mise_bin: str = "mise") -> list[str]:
             return ["mise-lock-fresh: cannot read the relocked scratch config"]
     if "mise.lock" not in fresh:
         return ["mise-lock-fresh: mise lock wrote no mise.lock"]
-    errors: list[str] = []
+    errors = [
+        f"mise-lock-fresh: relocking removed {name}"
+        for name in sorted(committed.keys() - fresh.keys())
+    ]
     for name in sorted(fresh):
         env_hint = "" if name == "mise.lock" else name[len("mise.") : -len(".lock")]
         env_prefix = f"MISE_ENV={env_hint} " if env_hint else ""
@@ -823,15 +827,17 @@ def check_host_option_a(
             ]["disable_tools"]
         except (OSError, ValueError, KeyError, TypeError) as exc:
             errors.append(f"host-mise-parity: cannot read pc disabled tools: {exc}")
-    if isinstance(ls_data, dict):
+    if not isinstance(ls_data, dict):
+        errors.append("host-mise-parity: expected an object from mise ls --json")
+    else:
+        cur_arch = platform.machine().lower()
         for tool_name, spec in cfg.get("tools", {}).items():
             if tool_name in disabled:
                 sys.stdout.write(
                     f"host-option-a: {tool_name} not applicable (disabled by config.pc.toml)\n"
                 )
                 continue
-            allowed_os = _tool_os_list(spec)
-            if allowed_os and cur_os not in allowed_os:
+            if not _tool_applies(spec, cur_os, cur_arch):
                 continue
             want_ver = _tool_version(spec)
             entries = ls_data.get(tool_name)
@@ -934,42 +940,11 @@ def check_host_option_a(
         errors.append(
             f"host-dotfiles-status: failed to run `mise -C ~ dot status --json`: {exc}"
         )
-        dot_data = {}
-
-    healthy_states = {
-        "applied",
-        "tracked",
-        "absent",
-        "not_on_this_machine",
-        "ok",
-        "synced",
-        "match",
-    }
-    if isinstance(dot_data, dict):
-        entries = (dot_data.get("files") or []) + (dot_data.get("edits") or [])
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            state = str(entry.get("state") or entry.get("status") or "")
-            if state and state not in healthy_states:
-                target_lbl = (
-                    entry.get("target") or entry.get("path") or entry.get("edit")
-                )
-                errors.append(f"host-dotfiles-status: {target_lbl} state={state}")
-        for orphan in dot_data.get("orphaned") or []:
-            if isinstance(orphan, dict):
-                errors.append(
-                    f"host-dotfiles-status: orphaned {orphan.get('target')} state={orphan.get('state', 'orphaned')}"
-                )
-    elif isinstance(dot_data, list):
-        for entry in dot_data:
-            if not isinstance(entry, dict):
-                continue
-            state = str(entry.get("state") or entry.get("status") or "")
-            if state and state not in healthy_states:
-                errors.append(
-                    f"host-dotfiles-status: {entry.get('target')} state={state}"
-                )
+    else:
+        errors.extend(
+            f"host-dotfiles-status: {problem}"
+            for problem in _mise_lib("dot_status").problems(dot_data)
+        )
 
     return (
         errors,
@@ -2009,7 +1984,7 @@ def check_pitchfork_config(repo_root: Path) -> list[str]:
 
 
 def check_dockerignore_secret_guard(repo_root: Path) -> list[str]:
-    """Verify `.dockerignore` excludes local secrets and Python/macOS build artifacts after `!unix/home/.config/mise/**`."""
+    """Keep local secrets and build artifacts excluded after the last Docker inclusion."""
     errors: list[str] = []
     dockerignore = repo_root / ".dockerignore"
     if not dockerignore.is_file():
@@ -2019,10 +1994,9 @@ def check_dockerignore_secret_guard(repo_root: Path) -> list[str]:
         for line in dockerignore.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
-    include_idx = -1
-    for idx, line in enumerate(lines):
-        if line == "!unix/home/.config/mise/**":
-            include_idx = idx
+    last_include = max(
+        (i for i, line in enumerate(lines) if line.startswith("!")), default=-1
+    )
     required_after = (
         "**/*.local.*",
         "**/__pycache__",
@@ -2035,9 +2009,9 @@ def check_dockerignore_secret_guard(repo_root: Path) -> list[str]:
             errors.append(
                 f"dockerignore-secret-guard: missing `{pat}` in .dockerignore"
             )
-        elif include_idx >= 0 and lines.index(pat) < include_idx:
+        elif pat not in lines[last_include + 1 :]:
             errors.append(
-                f"dockerignore-secret-guard: `{pat}` must appear after `!unix/home/.config/mise/**` in .dockerignore"
+                f"dockerignore-secret-guard: `{pat}` must appear after the last inclusion in .dockerignore"
             )
     dockerfile = repo_root / "docker" / "ubuntu" / "Dockerfile"
     if dockerfile.is_file():
@@ -4608,8 +4582,6 @@ def _check_dotfiles_parity(
     groups: list[tuple[str, str, list[str], dict[str, Any]]] = []
     shared_group_defs: dict[str, tuple[dict[str, Any], str]] = {}
     role_group_defs: list[tuple[str, tuple[dict[str, Any], str]]] = []
-    has_real_dotfiles_tree = (home_root / ".zshenv").is_file()
-
     try:
         reader = _mise_config_files()
         config_paths = reader.global_config_paths(mise_dir, environments=True)
@@ -4646,7 +4618,7 @@ def _check_dotfiles_parity(
                 if isinstance(src, str) and src:
                     if src.startswith("~/"):
                         referenced_tilde_sources.append((rel_cfg, src))
-                    elif has_real_dotfiles_tree and ".." not in Path(src).parts:
+                    elif ".." not in Path(src).parts:
                         label = f"config-hygiene: {rel_cfg} [dotfiles].{target_key!r}"
                         try:
                             path = reader.dotfile_source(mise_dir, cfg_file, src)
@@ -4656,15 +4628,13 @@ def _check_dotfiles_parity(
                         if not path.exists():
                             errors.append(f"{label} missing source {src!r}")
                 elif dspec.get("merge") is True:
-                    if has_real_dotfiles_tree:
-                        base_rel = _strip_merge_target(target_key)
-                        if not (home_root / base_rel).exists():
-                            errors.append(
-                                f"config-hygiene: {rel_cfg} [dotfiles].{target_key!r} missing base file unix/home/{base_rel}"
-                            )
+                    base_rel = _strip_merge_target(target_key)
+                    if not (home_root / base_rel).exists():
+                        errors.append(
+                            f"config-hygiene: {rel_cfg} [dotfiles].{target_key!r} missing base file unix/home/{base_rel}"
+                        )
                 elif (
-                    has_real_dotfiles_tree
-                    and target_key.startswith("~/")
+                    target_key.startswith("~/")
                     and not (home_root / target_key[2:]).exists()
                 ):
                     errors.append(
@@ -4704,7 +4674,7 @@ def _check_dotfiles_parity(
         g_entries = gdata.get("entries")
         entries_dict = g_entries if isinstance(g_entries, dict) else {}
         base_dir = home_root if g_root == "." else home_root / g_root
-        if has_real_dotfiles_tree and not base_dir.exists():
+        if not base_dir.exists():
             errors.append(
                 f"config-hygiene: {rel_cfg} [dotfile_groups.{gname}] missing root {g_root!r}"
             )
@@ -4715,14 +4685,11 @@ def _check_dotfiles_parity(
             ):
                 if e_src.startswith("~/"):
                     referenced_tilde_sources.append((rel_cfg, e_src))
-                elif has_real_dotfiles_tree and not (base_dir / e_src).exists():
+                elif not (base_dir / e_src).exists():
                     errors.append(
                         f"config-hygiene: {rel_cfg} [dotfile_groups.{gname}.entries].{e_key!r} missing source {e_src!r}"
                     )
         groups.append((g_root, g_target, g_excl, entries_dict))
-
-    if not has_real_dotfiles_tree:
-        return errors
 
     for rel_cfg, tsrc in referenced_tilde_sources:
         if tsrc not in declared_targets and not _is_covered_by_groups(tsrc, groups):
@@ -5364,7 +5331,7 @@ def _codex_marketplace_policy_errors(
     for name, src in allowed.items():
         if "claude" in name.lower() or "claude" in str(src).lower():
             errors.append(
-                f"codex-marketplaces: allowlist names a Claude marketplace: {name} ({src})"
+                f"codex-marketplaces: allowlist names a Claude marketplace: {name}"
             )
     desktop = defaults.get("desktop") or {}
     if desktop.get("external-agent-import-sync-enabled") is not False:
@@ -5392,14 +5359,13 @@ def _codex_marketplace_policy_errors(
         if not pin:
             errors.append(
                 f"codex-marketplaces: hook-bearing marketplace {name} must be pinned as "
-                f"owner/repo@<40-hex commit> in reviewer-plugins.json (got {src or 'nothing'})"
+                "owner/repo@<40-hex commit> in reviewer-plugins.json"
             )
         elif f"https://github.com/{pin[1]}".lower() != (
             str(allowed.get(name, "")).lower().removesuffix(".git").rstrip("/")
         ):
             errors.append(
-                f"codex-marketplaces: pinned marketplace {name} repo {pin[1]} != allowlisted "
-                f"{allowed.get(name) or 'nothing'}"
+                f"codex-marketplaces: pinned marketplace {name} repo {pin[1]} != allowlisted source"
             )
     for pid in codex.get("plugins") or []:
         if str(pid).split("@", 1)[-1] not in names:
@@ -5445,19 +5411,21 @@ def _codex_live_marketplace_errors(
         errors.append(
             f"codex-marketplaces: desktop import item types not off: {', '.join(on)} (run `mise dot apply`)"
         )
-    for name, spec in sorted(table(live.get("marketplaces")).items()):
-        src = str(table(spec).get("source", ""))
+    # Sources can contain URL credentials. Identify the entry without echoing its value.
+    live_mps = table(live.get("marketplaces"))
+    for name, spec in sorted(live_mps.items()):
         if name not in names:
             errors.append(
-                f"codex-marketplaces: marketplace {name} ({src}) is not allowlisted; "
+                f"codex-marketplaces: marketplace {name} is not allowlisted; "
                 f"remove it with `codex plugin marketplace remove {name}`"
             )
-        elif name in allowed and norm(src) != norm(allowed[name]):
+        elif name in allowed and norm(str(table(spec).get("source", ""))) != norm(
+            allowed[name]
+        ):
             errors.append(
-                f"codex-marketplaces: marketplace {name} source {src} != allowlisted {allowed[name]}"
+                f"codex-marketplaces: marketplace {name} source differs from the allowlist"
             )
     sources = table(table(reviewer).get("codex")).get("marketplaces") or {}
-    live_mps = table(live.get("marketplaces"))
     for name in (policy.get("pinned") or {}).get("names") or []:
         want = str(sources.get(name, "")).rpartition("@")[2]
         if not re.fullmatch(r"[0-9a-f]{40}", want):
@@ -5474,7 +5442,7 @@ def _codex_live_marketplace_errors(
             )
         elif name in live_mps and have != want:
             errors.append(
-                f"codex-marketplaces: marketplace {name} at ref {have or 'unpinned'}, pinned {want}; "
+                f"codex-marketplaces: marketplace {name} at ref {'mismatch' if have else 'unpinned'}, pinned {want}; "
                 "run `mise run bootstrap:reviewer-plugins`"
             )
     plugins = table(live.get("plugins"))
@@ -5990,52 +5958,83 @@ def _board_env_errors(home: Path) -> list[str]:
 
 def check_board_pc_only() -> tuple[list[str], str]:
     """Boards are hosted only on pc: no board daemon, listener, serve route or local BOARD_URL on a Mac."""
-    if platform.system() != "Darwin":
-        env_errors = _board_env_errors(Path.home())
-        return env_errors, "not a Mac; pc hosts the board and BOARD_URL points at it"
-    errors: list[str] = []
+    if _live_host_skipped():
+        return [], _skip_reason("board inventory skipped")
     home = Path.home()
+    errors = _board_env_errors(home)
+    if platform.system() != "Darwin":
+        return errors, "not a Mac; pc hosts the board and BOARD_URL points at it"
 
     def run(cmd: list[str]) -> str:
         try:
-            return subprocess.run(
-                cmd, capture_output=True, text=True, timeout=20, check=False
-            ).stdout
-        except (OSError, subprocess.SubprocessError) as exc:
-            errors.append(f"board-pc-only: `{' '.join(cmd)}` failed: {exc}")
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                stdin=subprocess.DEVNULL,
+            )
+            if (
+                cmd[0] == "lsof"
+                and result.returncode == 1
+                and not (result.stdout or result.stderr)
+            ):
+                return ""  # No matching listener.
+            result.check_returncode()
+            if not result.stdout.strip():
+                raise ValueError
+            return result.stdout
+        except (OSError, ValueError, subprocess.SubprocessError):
+            errors.append(f"board-pc-only: {cmd[0]} probe failed")
             return ""
 
-    if shutil.which("pitchfork"):
+    if raw := run(["pitchfork", "list", "--json"]):
         try:
-            rows = json.loads(run(["pitchfork", "list", "--json"]) or "[]")
-        except json.JSONDecodeError:
-            rows = []
-        for row in rows if isinstance(rows, list) else []:
-            daemon_id = str(row.get("id") or "") if isinstance(row, dict) else ""
-            if daemon_id.endswith("/vercel-board") and row.get("status") == "running":
-                errors.append(
-                    f"board-pc-only: pitchfork daemon {daemon_id} is running on this Mac; "
-                    "run `pitchfork stop vercel-board`"
+            rows = json.loads(raw)
+            if not isinstance(rows, list) or not all(
+                isinstance(row, dict)
+                and all(
+                    isinstance(row.get(k), str) and row[k].strip()
+                    for k in ("id", "status")
                 )
-    if shutil.which("lsof"):
-        pids = [
-            pid
-            for pid in run(["lsof", "-nP", "-iTCP:4100", "-sTCP:LISTEN", "-t"]).split()
-            if "board" in run(["ps", "-o", "command=", "-p", pid])
-        ]
-        if pids:
+                for row in rows
+            ):
+                raise ValueError
+            for row in rows:
+                if row["id"].endswith("/vercel-board") and row["status"] == "running":
+                    errors.append(
+                        "board-pc-only: pitchfork vercel-board daemon is running on this Mac; "
+                        "run `pitchfork stop vercel-board`"
+                    )
+        except ValueError:
+            errors.append("board-pc-only: invalid pitchfork inventory")
+    pids = run(["lsof", "-nP", "-iTCP:4100", "-sTCP:LISTEN", "-t"]).split()
+    for pid in pids:
+        if not re.fullmatch(r"[1-9][0-9]*", pid):
+            errors.append("board-pc-only: invalid lsof inventory")
+            break
+        if "board" in run(["ps", "-o", "command=", "-p", pid]):
             errors.append(
-                f"board-pc-only: a board process listens on TCP 4100 on this Mac (pids {' '.join(pids)}); "
+                f"board-pc-only: a board process listens on TCP 4100 on this Mac (pid {pid}); "
                 "boards run only on pc"
             )
-    if shutil.which("tailscale") and "127.0.0.1:4100" in run(
-        ["tailscale", "serve", "status", "--json"]
-    ):
-        errors.append(
-            "board-pc-only: tailscale serve still proxies to the Mac board (127.0.0.1:4100); "
-            "run `tailscale serve --https=443 off`"
-        )
-    errors.extend(_board_env_errors(home))
+    # The VM uses a per-user socket. Python cannot see the vm-env.sh shell function.
+    tailscale = ["tailscale"]
+    if "vm" in os.environ.get("MISE_ENV", "").split(","):
+        state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state")
+        tailscale.append(f"--socket={state}/tailscale/tailscaled.sock")
+    if raw := run([*tailscale, "serve", "status", "--json"]):
+        try:
+            routes = json.loads(raw)
+            if not isinstance(routes, dict):
+                raise ValueError
+            if "127.0.0.1:4100" in json.dumps(routes):
+                errors.append(
+                    "board-pc-only: tailscale serve still proxies to the Mac board (127.0.0.1:4100); "
+                    "run `tailscale serve --https=443 off`"
+                )
+        except ValueError:
+            errors.append("board-pc-only: invalid tailscale serve status")
     return errors, "no board runs on this Mac and BOARD_URL points at pc"
 
 
@@ -9475,7 +9474,7 @@ def check_python_ca_bundle() -> tuple[list[str], str]:
         if k not in ("SSL_CERT_DIR", "SSL_CERT_FILE")
     }
 
-    def probe(exe: Path) -> str | None:
+    def probe(exe: Path) -> str:
         try:
             out = subprocess.run(
                 [str(exe), "-I", "-B", "-c", _CA_PROBE],
@@ -9483,16 +9482,24 @@ def check_python_ca_bundle() -> tuple[list[str], str]:
                 text=True,
                 timeout=10,
                 env=env,
-                check=False,
-            ).stdout.split()
-        except (OSError, subprocess.SubprocessError):  # fmt: skip
-            return None
-        if len(out) == 2 and out[0] == "0" and out[1] == "0":
-            return str(exe)
-        return None
+                check=True,
+            ).stdout.strip()
+        except (OSError, UnicodeError, subprocess.SubprocessError):
+            return "failed"
+        if not re.fullmatch(r"[0-9]+ [01]", out):
+            return "failed"
+        return "empty" if re.fullmatch(r"0+ 0", out) else "ok"
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        bad = [b for b in pool.map(probe, exes) if b]
+        results = dict(zip(exes, pool.map(probe, exes), strict=True))
+    failed = [
+        f"python-ca-bundle: {exe} SSL probe failed"
+        for exe, state in results.items()
+        if state == "failed"
+    ]
+    if failed:
+        return failed, ""
+    bad = [str(exe) for exe, state in results.items() if state == "empty"]
     if bad and cert_file:
         return [], (
             f"{len(bad)} python3 interpreter(s) rely on SSL_CERT_FILE={cert_file} "
@@ -9560,20 +9567,15 @@ def check_mise_outdated_coverage(
     or unparsable JSON fails.
     """
     errors = [
-        f"mise-outdated-coverage: {rel}: {t} has no version_list_url, so `mise outdated` cannot "
+        f"mise-outdated-coverage: {path.relative_to(repo_root)}: {t} has no version_list_url, so `mise outdated` cannot "
         "check it (add version_list_url + version_json_path/version_regex)"
-        for rel in (
-            "mise.toml",
-            *sorted(
-                str(p.relative_to(repo_root))
-                for p in (repo_root / "unix/home/.config/mise").glob("config*.toml")
-            ),
-        )
-        if (repo_root / rel).is_file()
+        for path in _mise_config_files().declaration_paths(repo_root)
         for t in find_http_tools_without_version_source(
-            tomllib.loads((repo_root / rel).read_text(encoding="utf-8"))
+            tomllib.loads(path.read_text(encoding="utf-8"))
         )
     ]
+    if _live_host_skipped():
+        return errors, _skip_reason("live outdated probe skipped")
     live_errors, msg = _check_mise_outdated_live(repo_root, run=run)
     return errors + live_errors, msg
 
@@ -10181,13 +10183,22 @@ PC_UPDATE_UNITS = {
     "pc-update-resume": "pc:update --resume",
 }
 PC_UPDATE_STATE = "cat ~/.local/state/dotfiles-v2/pc-update/detect.json"
-# {} when there is no report, and while a run works (run.json): its verification runs this check before it reports.
-# `running` only while that verification lives: a dead run leaves run.json behind.
-PC_UPDATE_LAST = (
-    "cd ~/.local/state/dotfiles-v2/pc-update; "
-    "if kill -0 $(cat verifying.json 2>/dev/null) 2>/dev/null; then echo '{\"running\": true}'; "
-    "elif [ -e run.json ] || [ ! -e last-report.json ]; then echo {}; else cat last-report.json; fi"
-)
+# Only a lock held by verification excuses an overdue reboot. A crashed run
+# can leave both run.json and a PID which now belongs to a different process.
+PC_UPDATE_LAST = """cd ~/.local/state/dotfiles-v2/pc-update || exit 1
+python3 -I -B -c '
+import fcntl, os, sys
+from pathlib import Path
+if os.path.lexists("verifying.lock"):
+    with open("verifying.lock") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("verifying")
+            sys.exit(0)
+report = Path("last-report.json")
+print("report", "{}" if Path("run.json").exists() or not os.path.lexists(report) else report.read_text())
+'"""
 
 
 def _load_pc_update_module(repo_root: Path) -> ModuleType:
@@ -10236,32 +10247,16 @@ def _pc_update_declared(repo_root: Path) -> list[str]:
     return errors
 
 
-def _pc_update_state_text(command: str) -> tuple[str | None, str]:
-    """Output of a read command: run locally on pc, over ssh elsewhere. (None, why) when pc cannot be reached."""
-    if "pc" in os.environ.get("MISE_ENV", "").split(","):
-        local = subprocess.run(
-            ["sh", "-c", command], capture_output=True, text=True, check=False
-        )
-        return local.stdout, ""
-    proc = subprocess.run(
-        [
-            "ssh",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=5",
-            "pc",
-            command,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
-        stdin=subprocess.DEVNULL,
+def _pc_update_state_text(command: str) -> str:
+    """Read locally on pc or over SSH, never trusting output from a failed read."""
+    argv = (
+        ["sh", "-c", command]
+        if "pc" in os.environ.get("MISE_ENV", "").split(",")
+        else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "pc", command]
     )
-    if proc.returncode == 255:
-        return None, "pc is unreachable over ssh"
-    return proc.stdout, ""
+    return subprocess.check_output(
+        argv, text=True, timeout=20, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE
+    )
 
 
 def check_pc_updates_current(repo_root: Path) -> list[str]:
@@ -10270,25 +10265,33 @@ def check_pc_updates_current(repo_root: Path) -> list[str]:
     if errors or _live_host_skipped():
         return errors
     try:
-        text, why = _pc_update_state_text(PC_UPDATE_STATE)
-        last_text, _ = _pc_update_state_text(PC_UPDATE_LAST)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        sys.stdout.write(f"pc-updates-current: skipped, cannot read pc state ({exc})\n")
-        return []
-    if text is None:
-        sys.stdout.write(f"pc-updates-current: skipped, {why}\n")
-        return []
+        text = _pc_update_state_text(PC_UPDATE_STATE)
+    except subprocess.CalledProcessError as exc:
+        # A disconnected host has no live check. Once the detector answered,
+        # a failed second read is unknown evidence, never an absent report.
+        if exc.cmd[0] == "ssh" and exc.returncode == 255:
+            sys.stdout.write(
+                "pc-updates-current: skipped, pc is unreachable over ssh\n"
+            )
+            return []
+        return ["pc-updates-current: cannot read detector state"]
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return ["pc-updates-current: cannot read detector state"]
     try:
-        state = json.loads(text) if text.strip() else None
+        state = json.loads(text)
     except ValueError:
         state = None
     try:
-        last = {} if last_text is None else json.loads(last_text)
+        report = _pc_update_state_text(PC_UPDATE_LAST)
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return ["pc-updates-current: cannot read the latest update report"]
+    logic = _load_pc_update_module(repo_root)
+    running = report.strip() == "verifying"
+    problems = logic.evaluate_state(state, int(time.time()), running)
+    try:
+        last = {} if running else json.loads(report.removeprefix("report "))
     except ValueError:
         last = None
-    logic = _load_pc_update_module(repo_root)
-    running = isinstance(last, dict) and last.get("running") is True
-    problems = logic.evaluate_state(state, int(time.time()), running)
     if note := logic.pause_note(last):
         problems = [note, *problems]
     return [f"pc-updates-current: {p}" for p in problems]
@@ -10638,7 +10641,8 @@ def _report(label: str, errors: list[str], ok_msg: str) -> int:
     if errors:
         sys.stderr.write("\n".join(errors) + "\n")
         return 1
-    sys.stdout.write(f"{label}: {ok_msg}\n")
+    prefix = "" if ok_msg.startswith(("WARN ", "WARNING ")) else f"{label}: "
+    sys.stdout.write(f"{prefix}{ok_msg}\n")
     return 0
 
 

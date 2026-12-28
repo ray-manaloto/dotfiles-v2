@@ -215,7 +215,7 @@ hint = "Below the floor: run `bash ~/.config/mise/tasks/host/mise-install <floor
 [doctor.checks.mise-sanctioned-path]
 description = "Bare `mise` resolves to /usr/local/bin/mise, which (with every link it goes through and the final file) is root-owned and not writable by this account, as is every folder above them up to / (sudo runs this mise as root), and no user-scope ~/.local/bin/mise is left to shadow it (~/.local/bin is first on PATH); live host only, skipped in repo scope and in CI, whose mise comes from jdx/mise-action"
 timeout = "30s"
-run = '''sh tasks/py/host_check.sh sh -c 'want=/usr/local/bin/mise; w=$want; h=$HOME; if test "${DOTFILES_DOCTOR_CANARY:-}" = 1; then PATH="$PWD/bin:$PATH"; h=$PWD/home; w=$PWD/bin; elif test -n "${CI:-}"; then echo "SKIP mise-sanctioned-path: CI runs the mise jdx/mise-action installs"; exit 0; fi; got=$(command -v mise || true); bad=0; if test "$got" != "$want"; then echo "mise-sanctioned-path: mise resolves to ${got:-nothing}, not $want. Install it with bash ~/.config/mise/tasks/host/mise-install (pc:up and vm:up send the same task; images copy the same mise)." >&2; bad=1; fi; if test -e "$w"; then while :; do for p in "$w" "$(readlink -f "${w%/*}")"; do while :; do d=${p:-/}; if test -w "$d"; then echo "mise-sanctioned-path: writable by this account: $d; it could replace the mise that sudo runs as root. Take the write permission away." >&2; bad=1; fi; u=$(stat -c %u "$d" 2>/dev/null || stat -f %u "$d" 2>/dev/null); if test "$u" != 0; then echo "mise-sanctioned-path: $d is owned by uid ${u:-unknown}, not root; a non-root user could replace the mise every task runs. Give it back to root, or for mise itself reinstall as root with bash ~/.config/mise/tasks/host/mise-install after moving it aside." >&2; bad=1; fi; test -n "$p" || break; p=${p%/*}; done; done; test -L "$w" || break; l=$(readlink "$w"); case $l in /*) w=$l ;; *) w=${w%/*}/$l ;; esac; done; fi; if test -e "$h/.local/bin/mise" || test -L "$h/.local/bin/mise"; then echo "mise-sanctioned-path: a user-scope ~/.local/bin/mise is left over and shadows $want; remove it and its packslip user state." >&2; bad=1; fi; exit $bad' '''
+run = "sh tasks/py/host_check.sh python3 -I -B tasks/py/sanctioned_path.py"
 hint = "Run `bash ~/.config/mise/tasks/host/mise-install` (sudo) so /usr/local/bin/mise exists, then remove the user-scope ~/.local/bin/mise (and any packslip user state that installed it). For a folder it names, a human restores root ownership and removes the write permission. Details: `mise run doctor:explain mise-sanctioned-path`."
 
 [doctor.checks.config-hygiene]
@@ -269,12 +269,9 @@ timeout = "60s"
 hint = "Set SSL_CERT_FILE=/etc/ssl/cert.pem or run the Python framework's 'Install Certificates.command'. Details: `mise run doctor:explain python-ca-bundle`."
 
 [doctor.checks.doctor-check-names-unique]
-description = "Every [doctor.checks.<name>] header is defined once across mise.toml, mise/conf.d/*.toml and the global unix/home/.config/mise/config.toml plus its conf.d/*.toml (mise silently overrides a repeated name)"
+description = "Doctor names are unique across project, global, role and fragment declarations"
 timeout = "30s"
-run = '''
-d=$(grep -ho '^\[doctor\.checks\.[^]]*\]' mise.toml mise/conf.d/*.toml unix/home/.config/mise/config.toml unix/home/.config/mise/conf.d/*.toml | sort | uniq -d)
-test -z "$d" || { echo "doctor-check-names-unique: defined more than once: $d" >&2; exit 1; }
-'''
+run = "python3 -I -B unix/home/.config/mise/lib/mise_config_files.py"
 
 [doctor.checks.image-mise-locks]
 description = "The image's own mise roots (docker/ubuntu/llvm: LLVM release and source; docker/ubuntu/cuda: CUDA tools) have a mise.lock that a locked install on each of their lockfile_platforms accepts: url and sha256 for every tool (offline, isolated from the repo and global configs)"

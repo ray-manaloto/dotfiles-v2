@@ -185,11 +185,14 @@ def test_doctor_host_snapshot_before_parallel_targets(tmp_path, smoke):
         '#!/bin/bash\necho "$*" >> "$CALLS"\nif [[ "$2" == env:quota ]]; then echo "$DATA"; fi\n'
     )
     mise.chmod(0o755)
-    # Replace target infrastructure checks, retaining the real gate, fan-out and host smoke.
+    # The first worker must hear from the last before it exits. Keep the FIFO
+    # open in the parent so either worker can start first without blocking open.
+    os.mkfifo(f"{calls}.started")
     probes = """
+exec 9<>"$CALLS.started"
 check_container() { echo "$1:$skip_claude:$skip_opencode:$skip_zcode" >> "$CALLS"; }
-check_vm() { check_container vm; }
-check_mac_host() { check_container mac-host; }
+check_vm() { echo started >&9; check_container vm; }
+check_mac_host() { read -r -t 5 <&9; check_container mac-host; }
 check_pc_host() { check_container pc-host; }
 """
     script = (
@@ -197,10 +200,17 @@ check_pc_host() { check_container pc-host; }
         + probes
         + DOCTOR[DOCTOR.index("run_doctor_target()") :]
     )
+    # Re-enter the same file for each worker. Keep git and host harnesses offline.
+    task = tmp_path / "doctor"
+    task.write_text(script.replace('bash -c "${harness_probe}"', "true"))
+    git = tmp_path / "git"
+    git.write_text("#!/bin/sh\necho abc\n")
+    git.chmod(0o755)
     result = subprocess.run(
-        ["bash", "-c", script],
+        ["bash", str(task)],
         capture_output=True,
         text=True,
+        timeout=20,
         env=dict(
             os.environ,
             PATH=f"{tmp_path}:{os.environ['PATH']}",
@@ -211,6 +221,8 @@ check_pc_host() { check_container pc-host; }
         ),
     )
     assert result.returncode == 0, result.stderr
+    for label in ("mac-host", "pc-host", "mac-ctr", "pc-ctr", "vm"):
+        assert f"=== env:doctor [{label}] (rc=0) ===" in result.stdout
     lines = calls.read_text().splitlines()
     if smoke:
         assert lines[0] == "run env:quota --json"
