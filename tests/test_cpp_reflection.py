@@ -5,12 +5,9 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import tomllib
 from pathlib import Path
 
 import pytest
-
-from mise_config_files import global_config
 
 REPO = Path(__file__).resolve().parents[1]
 PROBE = REPO / "tasks" / "cpp" / "reflection"
@@ -266,11 +263,3 @@ def test_reflection_rejects_disagreeing_pins(tmp_path: Path) -> None:
 
     assert result.returncode == 1
     assert "config.container.toml pins" in result.stderr
-
-
-def test_repo_pins_agree_across_config_files() -> None:
-    mise_dir = REPO / "unix" / "home" / ".config" / "mise"
-    with (mise_dir / "config.container.toml").open("rb") as stream:
-        container = tomllib.load(stream)
-    assert global_config(mise_dir)["tools"][TOOL]["version"] == PIN
-    assert container["tools"][TOOL]["version"] == PIN

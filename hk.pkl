@@ -872,6 +872,40 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py mcp-policy"
   }
+  // The managed OpenCode config: web search fails over between providers (`random`; a provider pinned by id never does), and the
+  // Meta and Experiential providers use the native v2 fields (the v1 ones are dropped without a message) with keys from env only.
+  ["opencode-config"] = new Step {
+    glob = List("unix/home/.config/mise/assets/opencode/common.json", "hk.pkl")
+    check =
+      #"""
+      jq -rs '
+        def lacks($keys): . as $o | all($keys[]; in($o) | not);
+        def caps($in; $reasoning): .capabilities | .input == $in and .output == ["text"] and .reasoning == $reasoning;
+        def native($env; $url): .package == "@opencode/ai/providers/openai-compatible/responses" and .env == [$env]
+          and .settings.baseURL == $url and .settings.apiKey == "{env:\($env)}" and lacks(["npm", "options"])
+          and all(.models[]; lacks(["reasoning", "modalities", "options"]));
+        if length == 1 then .[0] else "opencode-config: expected one JSON document\n" | halt_error(1) end
+        | try (. as $c | .providers.meta as $meta | .providers.experiential as $exp | $exp.models["gpt-6.3-astra:free"] as $astra
+        | {
+            "websearch is only the failover mode": ($c.websearch == {provider: "random"}),
+            "no value of a search key in the file": ([env.EXA_API_KEY, env.FIRECRAWL_API_KEY, env.PARALLEL_API_KEY, env.TAVILY_API_KEY, env.TINYFISH_API_KEY]
+              | map(select(. // "" | . != "")) | all(.[]; . as $key | $c | tojson | contains($key) | not)),
+            "meta is native v2": ($meta | native("MUSE_API_KEY"; "https://api.meta.ai/v1")),
+            "meta models": ($meta.models | keys == ["muse-spark-1.3", "muse-wonder-1.0"] and all(.[];
+              caps(["text", "image", "pdf", "video"]; {supported: true, effort: ["high"]}) and .settings.reasoningEffort == "high"
+              and .limit == {context: 1048576, output: 131072})),
+            "experiential is native v2": ($exp | native("EXPERIENTIAL_API_KEY"; "https://api.experientiallabs.ai/v1")),
+            "experiential model": ($astra | caps(["text", "image", "pdf"]; {supported: true}) and .capabilities.tools == true
+              and (.settings // {} | has("reasoningEffort") | not) and lacks(["id", "contextWindow", "maxTokens"])
+              and .limit == {context: 1050000, input: 922000, output: 128000})
+          })
+          # The text of a jq error can hold a value of the file, also a key.
+          catch ("opencode-config: a provider or model has another JSON type\n" | halt_error(1))
+        | to_entries | map(select(.value | not).key)
+        | if . == [] then empty else "opencode-config: does not hold: \(join(", "))\n" | halt_error(1) end
+      ' unix/home/.config/mise/assets/opencode/common.json
+      """#
+  }
   // Project-level harness files (.claude/settings*.json, .mcp.json, .codex/config.toml, opencode.json)
   // must agree with the global baseline; the same script runs as the global doctor check in every project.
   ["project-harness-overrides"] = new Step {
@@ -1146,6 +1180,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["bun-lint"] = fastSteps["bun-lint"]
   ["betterleaks-config"] = fastSteps["betterleaks-config"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
+  ["opencode-config"] = fastSteps["opencode-config"]
   ["project-harness-overrides"] = fastSteps["project-harness-overrides"]
   // Pre-push parity requires a fresh check even when the local cache is warm.
   ["codegen-check"] = (fastSteps["codegen-check"] as Step) {
