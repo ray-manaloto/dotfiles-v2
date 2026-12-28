@@ -117,7 +117,6 @@ def test_transport_names_follow_the_lockstep_targets():
 def guest_fx(tmp_path: Path):
     f = make_fx(tmp_path)
     guest_main = f.main
-    git(guest_main, "remote", "add", "origin", "https://github.com/o/r.git")
     git(guest_main, "update-ref", "refs/remotes/origin/main", "HEAD")
     (f.wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "PID"\n')
     mac = tmp_path / "mac"
@@ -522,14 +521,18 @@ def test_no_required_checks_fallback_is_for_project_guests_only(monkeypatch):
         calls.append(argv)
         if "--required" in argv:
             raise pf.Fail("`gh pr checks 1` exited 1: no required checks reported")
-        return [{"name": "hk", "bucket": "pass", "state": "SUCCESS"}]
+        return [{"name": "hk", "bucket": bucket, "state": state}]
 
     monkeypatch.setattr(pf, "gh_json", fake_gh_json)
     monkeypatch.setattr(pf, "run", lambda argv: '[ship]\nrequired_checks = ["hk"]\n')
     view = {"headRefOid": "a" * 40, "state": "OPEN", "mergeable": "MERGEABLE"}
     base = dict(pr=1, sha="a" * 40, base="main", dry_run=True)
+    bucket, state = "pass", "SUCCESS"
     merged, _ = pf.check_pr(SimpleNamespace(**base, guest="proj-skills"), view, "o/r")
     assert merged is False and "--required" not in calls[-1]
+    bucket, state = "skipping", "SKIPPED"
+    with pytest.raises(pf.Fail, match="required checks not passing"):
+        pf.check_pr(SimpleNamespace(**base, guest="proj-skills"), view, "o/r")
     monkeypatch.setattr(pf, "run", lambda argv: '[ship]\nrequired_checks = ["other"]\n')
     with pytest.raises(pf.Fail, match="missing required checks: other"):
         pf.check_pr(SimpleNamespace(**base, guest="proj-skills"), view, "o/r")

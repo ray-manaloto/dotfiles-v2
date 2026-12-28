@@ -152,6 +152,17 @@
           "type": "boolean",
           "description": "Whether the quota meter itself answered with a parseable payload."
         },
+        "fresh": {
+          "type": "boolean",
+          "description": "A current, usable measurement, independent of the minimum for review. A fresh reading can be empty.",
+          "default": false
+        },
+        "group_models": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Model names the provider lists for this group, for matching an interactive session's configured model.",
+          "default": []
+        },
         "group": {
           "type": ["string", "null"],
           "description": "Model group this reading covers, when the harness meters groups separately.",

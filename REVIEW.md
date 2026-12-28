@@ -39,6 +39,7 @@ If one of the three is missing, it is not a blocker. Neither is a failure that i
 - Style, formatting, or anything `hk check` (ruff, shellcheck, tombi, typos, betterleaks) or the test suite would catch.
 - Speculative defects with no input or state that reaches them.
 - Behaviour the diff does not introduce, expose or worsen.
+- A missing `timeout` command on macOS: every machine has it, and the doctor check `timeout-command` proves it.
 
 ## Always check
 
@@ -50,4 +51,5 @@ If one of the three is missing, it is not a blocker. Neither is a failure that i
 - **State before a fallible step:** don't truncate, move, delete or mark something done before a step that can fail. Write to a temporary file, then rename it.
 - **Identity by heuristic:** deciding ownership or the target from `pgrep -f`, a name match, the first word of argv, or a guessed path. A different process, tab, branch or file can match.
 - **Environment differences:** the same code behaves differently on macOS, the `pc` host, Linux containers and the macOS VM. Look for BSD vs GNU flags, PATH narrowed before the program is resolved, `$HOME` or XDG paths, and a missing tool.
+- **One-off code:** a new or grown script, wrapper, shim or hook that a doctor check, hk step, hk builtin, existing tool or library function already covers, or a use of mise or a jdx tool that its documentation doesn't describe and the change doesn't explain. Name the replacement; it is a nit, not Important.
 - **Leaks:** error or log text that interpolates tokens, URLs with credentials, or environment values. Committed text that names a `/Users/` home path or a private hostname.

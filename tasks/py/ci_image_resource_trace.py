@@ -549,31 +549,6 @@ def _read_trace(
     return records, integrity
 
 
-def _parse_metadata(raw: str) -> Any:
-    if not raw:
-        return {}
-    try:
-        metadata = json.loads(raw)
-    except json.JSONDecodeError:
-        return {}
-    if not isinstance(metadata, dict):
-        return {}
-    allowed = {"containerimage.digest", "containerimage.config.digest"}
-    safe = {
-        key: value
-        for key, value in metadata.items()
-        if key in allowed
-        and isinstance(value, str)
-        and re.fullmatch(r"sha256:[0-9a-f]{64}", value)
-    }
-    build_ref = metadata.get("buildx.build.ref")
-    if isinstance(build_ref, str) and re.fullmatch(
-        r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_-]{8,128}", build_ref
-    ):
-        safe["buildx.build.ref"] = build_ref
-    return safe
-
-
 def _valid_digest(value: str) -> bool:
     return bool(re.fullmatch(r"sha256:[0-9a-f]{64}", value))
 

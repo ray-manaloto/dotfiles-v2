@@ -125,11 +125,18 @@ check_scopes() {
 		echo "gh-scopes: no readable scopes for the active github.com login" >&2
 		return 1
 	fi
-	missing="$(jq -r --arg have "${have}" '($have | split(", ")) as $h
+	missing="$(jq -sr --arg have "${have}" '
+		def scopes: type == "array" and length > 0 and unique == sort
+			and all(.[]; type == "string" and test("^[a-z_]+(:[a-z_]+)?$"));
+		if length == 1 and (.[0] | type == "object" and keys == ["$schema", "any_of", "required"]
+			and (.["$schema"] | type == "string" and length > 0)
+			and (.required | scopes) and (.any_of | type == "array" and all(.[]; scopes)))
+		then .[0] else error("invalid scope policy") end
+		| ($have | split(", ")) as $h
 		| [(.required[] | select(. as $r | $h | index($r) | not))]
 		+ [(.any_of[] | select(. as $g | [$g[] | select(. as $s | $h | index($s))] | length == 0) | "one of " + join("|"))]
 		| join(", ")' "${list}")" || {
-		echo "gh-scopes: cannot read ${list}" >&2
+		echo "gh-scopes: repair gh-scopes.json to match schemas/gh-scopes.schema.json (at least one required scope)" >&2
 		return 1
 	}
 	if [[ -n ${missing} ]]; then

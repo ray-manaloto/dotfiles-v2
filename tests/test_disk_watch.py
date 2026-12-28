@@ -11,6 +11,7 @@ import sys
 import time
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -130,25 +131,96 @@ def test_alert_notifies_with_argv_and_records(tmp_path: Path) -> None:
     assert saved.description == env["MONIT_DESCRIPTION"] and saved.service == "data"
 
 
+def test_swap_alert_shows_current_swap_and_free_disk(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        watch.psutil, "swap_memory", lambda: SimpleNamespace(used=40 * GIB)
+    )
+    monkeypatch.setattr(watch, "disk_usage", lambda path: (515 * GIB, 75))
+    env = {
+        "MONIT_SERVICE": "system",
+        "MONIT_EVENT": "Swap usage matched limit",
+        "MONIT_DESCRIPTION": "swap usage of 40 GB matches resource limit",
+    }
+    record, failed = watch.alert(env, tmp_path, str(fake_osascript(tmp_path)))
+    assert not failed and record.description == env["MONIT_DESCRIPTION"]
+    title, body = (tmp_path / "osa.log").read_text().splitlines()[-2:]
+    assert title == "Mac swap usage"
+    assert "40.0 GB of swap in use" in body and "515 GB free on disk" in body
+
+
+def test_swap_alert_survives_unavailable_metrics(tmp_path, monkeypatch) -> None:
+    def unavailable(*args):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(watch.psutil, "swap_memory", unavailable)
+    monkeypatch.setattr(watch, "disk_usage", unavailable)
+    env = {
+        "MONIT_EVENT": "Swap usage matched limit",
+        "MONIT_DESCRIPTION": "swap above limit",
+    }
+    record, failed = watch.alert(env, tmp_path, str(fake_osascript(tmp_path)))
+    assert not failed and record.notified
+    assert "swap above limit" in (tmp_path / "osa.log").read_text()
+
+
 def test_probe_slow_warns_once_per_quiet_window_and_is_not_a_disk_alert(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
     exe = fake_osascript(tmp_path)
-    env = {"MONIT_SERVICE": "disk-log", "MONIT_DESCRIPTION": "status failed (9)"}
+    env = {
+        "MONIT_SERVICE": "disk-log",
+        "MONIT_DESCRIPTION": 'status failed (9) -- {"free_bytes":0}',
+    }
     state = tmp_path / "state"
+    watch.sample(
+        state,
+        "/data",
+        usage=lambda _: (515 * GIB, 75),
+        counters=lambda: ({}, 0),
+        snap=lambda: None,
+        clock=lambda: 1,
+    )
+    (state / "samples.jsonl").replace(state / "samples.jsonl.1")
+    (state / "samples.jsonl").write_text('{"torn')
     first, failed = watch.probe_slow(env, state, str(exe), load=120.0, cores=12)
     assert failed == [] and first.notified and first.occurrences == 1
+    now = first.timestamp_unix_ns + 12_600 * 1_000_000_000 - 1
+    monkeypatch.setattr(watch, "now_ns_pair", lambda: (first.timestamp, now))
     second, _ = watch.probe_slow(env, state, str(exe), load=118.0, cores=12)
     third, _ = watch.probe_slow(env, state, str(exe), load=118.0, cores=12)
     assert not second.notified and second.occurrences == 2 and third.occurrences == 3
     shown = (tmp_path / "osa.log").read_text().splitlines()
-    assert len([line for line in shown if line.startswith("probe slow")]) == 1
-    assert (
-        "disk status is unknown" in shown[-1]
-        and "load average 120 on 12 cores" in shown[-1]
-    )
-    assert (state / "probe-slow.json").exists()
+    assert shown.count("Mac overloaded") == 1
+    assert shown[-1].startswith("Load average 120 on 12 cores. Disk check cut off.")
+    assert "515 GB free at the last sample" in shown[-1]
+    assert "{" not in shown[-1] and "status failed" not in shown[-1]
+    saved = json.loads((state / "probe-slow.json").read_text())
+    assert saved["description"] == env["MONIT_DESCRIPTION"]
     assert not (state / "monit-alert.json").exists()
+    now += 1
+    fourth, _ = watch.probe_slow(env, state, str(exe), load=118.0, cores=12)
+    assert fourth.notified and fourth.occurrences == 1
+
+
+def test_probe_slow_no_sample_keeps_raw_description_off_stdout_and_screen(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv(
+        "MONIT_DESCRIPTION", 'status failed (9) -- {"raw":"private sample"}'
+    )
+    shown = []
+    monkeypatch.setattr(watch, "notify", lambda title, body, script: shown.append(body))
+    assert cli.probe_slow_cmd() == 0
+    assert "disk status is unknown" in shown[0]
+    assert "{" not in shown[0]
+    captured = capsys.readouterr()
+    assert "private sample" not in captured.out + captured.err
+    assert watch.ProbeSlow.model_validate_json(captured.out).notified
+    assert "private sample" in (watch.state_dir() / "probe-slow.json").read_text()
 
 
 def test_alert_reports_a_failed_notification_but_still_records(tmp_path: Path) -> None:

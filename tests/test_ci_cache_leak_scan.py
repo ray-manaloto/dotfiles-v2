@@ -11,7 +11,9 @@ import json
 import shutil
 import subprocess
 import tarfile
+import urllib.error
 import urllib.request
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -190,16 +192,52 @@ def test_scan_fails_closed_on_a_secret_and_never_prints_it(
     assert not list((tmp_path / "work").glob("layer-*"))
 
 
-def test_scan_passes_clean_layers_and_refuses_without_private_patterns(
+def test_scan_passes_clean_layers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _fake_registry(monkeypatch, [layer({"etc/clean.txt": b"hello\n"})])
     monkeypatch.setenv("IMAGE_CACHE_PRIVATE_PATTERNS", PRIVATE)
     assert scan_mod.scan(_args(tmp_path)) == 0
     assert "PASS" in capsys.readouterr().out
-    monkeypatch.setenv("IMAGE_CACHE_PRIVATE_PATTERNS", "")
-    assert scan_mod.scan(_args(tmp_path)) == 1
-    assert "IMAGE_CACHE_PRIVATE_PATTERNS is unset" in capsys.readouterr().err
+
+
+def test_missing_dispatch_export_never_falls_back_to_a_shared_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = _args(tmp_path)
+    args.ref += "-123-2"
+    monkeypatch.setenv("IMAGE_CACHE_PRIVATE_PATTERNS", PRIVATE)
+    _fake_registry(monkeypatch, [layer({"etc/clean.txt": b"hello\n"})])
+    shared = scan_mod._open
+
+    def open_manifest(url, headers):
+        if url.endswith("/manifests/image-amd64-123-2"):
+            raise urllib.error.HTTPError(url, 404, "missing", Message(), None)
+        return shared(url, headers)
+
+    monkeypatch.setattr(scan_mod, "_open", open_manifest)
+    assert scan_mod.main(vars_to_argv(args)) == 1
+    output = capsys.readouterr()
+    assert "image-amd64-123-2 (HTTP 404)" in output.err
+    assert "PASS" not in output.out and not Path(args.summary).exists()
+
+
+@pytest.mark.parametrize("value", ["", "short\n"])
+def test_missing_patterns_fail_both_reports_before_registry_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    value: str,
+) -> None:
+    monkeypatch.setenv("IMAGE_CACHE_PRIVATE_PATTERNS", value)
+    monkeypatch.setattr(scan_mod, "_open", lambda *_: pytest.fail("registry access"))
+    args = _args(tmp_path)
+    assert scan_mod.scan(args) == 1
+    output = capsys.readouterr()
+    assert "IMAGE_CACHE_PRIVATE_PATTERNS is unset" in output.err
+    for report in (output.out, Path(args.summary).read_text()):
+        assert "FAIL" in report and "PASS" not in report
+        assert "IMAGE_CACHE_PRIVATE_PATTERNS" in report
 
 
 def test_scan_fails_on_a_tampered_blob_or_private_cache_config(
