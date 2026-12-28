@@ -13,7 +13,6 @@ from typing import Any, ClassVar, Protocol
 from urllib.parse import quote
 
 import orjson
-import psutil
 
 from codex_trust.sessions import overrides_thread_model
 from herdr_roll.herdr import (
@@ -534,30 +533,8 @@ class CodexAdapter(BaseAdapter):
         return next(iter(resolved)) if len(resolved) == 1 else None
 
     @staticmethod
-    def _session_home(pid: int | None) -> Path | None:
-        """Read the foreground process's home before the clean relaunch drops it."""
-        if not pid:
-            return None
-        try:
-            env = psutil.Process(pid).environ()
-        except (psutil.Error, OSError):
-            return None
-        if raw := env.get("CODEX_HOME"):
-            home = Path(raw)
-        elif raw := env.get("HOME"):
-            home = Path(raw) / ".codex"
-        else:
-            return None
-        return home if home.is_absolute() else None
-
-    @staticmethod
-    def _keep_profile(name: str, home: Path | None) -> bool:
+    def _keep_profile(name: str, home: Path) -> bool:
         """Keep non-model settings without overriding the saved thread on resume."""
-        if home is None:
-            raise AdapterSkipError(
-                "skipped-unsupported",
-                "Cannot verify the foreground session's CODEX_HOME. Resume manually.",
-            )
         try:
             if not name or Path(name).name != name:
                 raise ValueError
@@ -583,7 +560,7 @@ class CodexAdapter(BaseAdapter):
         return False
 
     def codex_flags(
-        self, raw_argv: Sequence[str], screen_text: str, *, home: Path | None = None
+        self, raw_argv: Sequence[str], screen_text: str, *, home: Path
     ) -> list[str]:
         """Keep launch options, letting Codex restore the thread's model and effort."""
         del screen_text
@@ -656,12 +633,18 @@ class CodexAdapter(BaseAdapter):
         screen_text: str,
     ) -> list[str]:
         del is_coordinator
-        home = self._session_home(term.fg_pid)
+        # A saved graph can outlive the foreground process and its PID.
+        home = Path(term.codex_home or "")
+        if not home.is_absolute():
+            raise AdapterSkipError(
+                "skipped-unsupported",
+                "Cannot verify the session's CODEX_HOME. Resume manually.",
+            )
         flags = self.codex_flags(term.fg_argv or term.term_argv, screen_text, home=home)
         cmd = ["codex", "--no-daemon", "resume", session_id, *flags]
         if prompt:
             cmd.append(prompt)
-        return ["/usr/bin/env", f"CODEX_HOME={home}", *cmd] if home else cmd
+        return ["/usr/bin/env", f"CODEX_HOME={home}", *cmd]
 
     def verify_resumed(
         self,

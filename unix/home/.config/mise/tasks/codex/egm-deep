@@ -19,26 +19,6 @@ require_synced() {
 astra_model="$(jq -r '.codex.astra.model' "${assets}/../../data/models.json")"
 require_synced <(sed "s/{{ vars.codex_astra_model }}/${astra_model}/" "${assets}/profiles/egm-deep.config.toml.tera") "${codex_dir}/egm-deep.config.toml"
 
-# A trusted project outranks the profile. Only exec accepts --effort.
-if [[ ${usage_batch:-false} != true ]]; then
-	lib_dir="${assets}/../../lib"
-	repo_root="$(cd "${lib_dir}/../../../../.." && pwd -P)"
-	python=("${repo_root}/.venv/bin/python")
-	if [[ ! -x ${python[0]} ]]; then
-		python=(uv run --project "${repo_root}" --locked --offline --no-dev --quiet python)
-	fi
-	"${python[@]}" -I -B - "${lib_dir}" <<'PY'
-import sys
-from pathlib import Path
-
-sys.path.insert(0, sys.argv[1])
-from codex_trust import CodexAppServerClient
-
-if CodexAppServerClient(codex_bin="codex").project_effort(Path.cwd()) not in (None, "medium"):
-    sys.exit("Project effort overrides egm-deep. Use --batch to enforce medium effort.")
-PY
-fi
-
 args=(--no-daemon --profile egm-deep -s read-only -c approval_policy=never -m gpt-6.2-sol
 	-c features.multi_agent_v2.enabled=true
 	-c features.multi_agent_v2.max_concurrent_threads_per_session=9
@@ -58,6 +38,9 @@ for suffix in codebase-details comprehension design implementation-readiness inv
 done
 if [[ ${usage_batch:-false} == true ]]; then
 	args+=(exec --effort medium)
+else
+	# Session flags take precedence over a trusted project's .codex/config.toml.
+	args+=(-c model_reasoning_effort=medium)
 fi
 if [[ -n ${usage_prompt:-} ]]; then
 	args+=(-- "${usage_prompt}")

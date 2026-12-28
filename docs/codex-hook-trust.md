@@ -113,10 +113,12 @@ terminal to verify the continuation prompt and check for a plugin-hook failure.
 `--wait 45s` sets the turn/exit wait budget and the replacement verification budget
 (default 30 seconds each). Run the task again to retry pending sessions.
 
-Herdr checks profiles in the foreground process's Codex home and passes that home
-to the replacement. It drops a profile that only selects a model or effort and
-keeps one that only sets other options, such as a read-only sandbox. Resume
-manually if the profile mixes both, is missing or invalid, or its home is unknown.
+Herdr saves the foreground session's Codex home in the terminal snapshot and
+uses that home for profile checks and recovery. Resume manually if the snapshot
+lacks an absolute home, including snapshots from older versions. This also
+applies to sessions without a profile. Herdr drops a profile that only selects
+a model or effort and keeps one that only sets other options, such as a read-only
+sandbox. Resume manually if the profile mixes both, is missing or is invalid.
 
 ## Wiring
 

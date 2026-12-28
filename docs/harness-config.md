@@ -96,9 +96,9 @@ Only `prepush`, `review` and `egm-deep` override these defaults with read-only a
 Use `codex --profile astra-persistent` to opt into persistent effort with the managed Astra model.
 Check that `$CODEX_HOME/astra-persistent.config.toml` exists first (the default home is `~/.codex`).
 Codex silently ignores a missing profile.
-The interactive `codex:egm-deep` task checks for a trusted project setting that
-would override its medium effort. If it conflicts, use `mise run codex:egm-deep --batch`
-to set medium effort with `codex exec --effort medium`.
+Interactive `codex:egm-deep` keeps `-c model_reasoning_effort=medium` so that accepting
+project trust during startup cannot change the review effort. Only `codex exec`
+accepts `--effort medium`, which the task uses in batch mode.
 `codex-managed-config` checks the profiles. After applying the merge, the `codex-doctor` row of `native-health` compares
 the effective approval and filesystem settings in `sandbox.helpers` with these two values.
 `codex-unmanaged-keys` reports undeclared top-level scalar and array names, excluding tables.
