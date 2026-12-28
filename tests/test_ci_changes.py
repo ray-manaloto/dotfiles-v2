@@ -98,10 +98,12 @@ def _dockerfile_sources():
 
 MISE = "unix/home/.config/mise"
 # Lock-step's own extras on top of the COPY sources (see lockstep_sync.image_inputs): the recipe, its
-# per-recipe ignore file, the shared ignore file and the up task whose flags shape the build.
+# ignore files and the up task with the port policy it reconciles on launch.
 LOCKSTEP_EXTRAS = {
     "docker/ubuntu/Dockerfile",
     "docker/ubuntu/Dockerfile.dockerignore",
+    "docker/ubuntu/guest-ports.json",
+    "docker/ubuntu/guest-ports.jq",
     ".dockerignore",
     "tasks/container/up",
 }
