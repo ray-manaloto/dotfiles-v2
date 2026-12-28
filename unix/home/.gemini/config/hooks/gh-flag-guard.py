@@ -175,9 +175,16 @@ def _squash(text: str) -> str:
     return QUOTING.sub("", text)
 
 
+CASE_WORD = re.compile(r"case\s[^\n]{1,500}?\sin(?=\s)|esac(?![\w-])")
+BEFORE_COMMAND = re.compile(
+    r"(?:^|[;&|({!\n]|(?<![\w-])(?:do|elif|else|if|in|then|time|until|while))[ \t\n]*\Z"
+)
+
+
 def _balanced(s: str, i: int, open_ch: str, close_ch: str) -> int:
     """Index just past the matching close_ch for the opener just before i (quotes are honoured)."""
-    depth = 1
+    depth, first = 1, i
+    cases: list[int] = []  # the depth of each open `case`: a `)` there ends a pattern
     while i < len(s):
         c = s[i]
         if c == "\\":
@@ -199,8 +206,21 @@ def _balanced(s: str, i: int, open_ch: str, close_ch: str) -> int:
                 j += 1
             i = j + 1
             continue
+        if AGY and open_ch == "(" and c in "ce":  # Claude's verdicts stay as they are
+            word = CASE_WORD.match(s, i)
+            if word and BEFORE_COMMAND.search(s[max(first, i - 40) : i]):
+                if c == "c":
+                    cases.append(depth)
+                    i += 4
+                    continue
+                if cases:
+                    cases.pop()
+                    i += 4
+                    continue
         if c == open_ch:
             depth += 1
+        elif c == close_ch and cases[-1:] == [depth]:
+            pass
         elif c == close_ch:
             depth -= 1
             if depth == 0:

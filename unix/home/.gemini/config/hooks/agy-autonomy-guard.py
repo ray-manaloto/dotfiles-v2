@@ -953,6 +953,7 @@ def _load_lexer() -> Any:
         raise ImportError(path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    setattr(module, "AGY", True)  # noqa: B010
     return module
 
 
@@ -1391,6 +1392,17 @@ def _lands(source: str, target: str, depth: int = 0) -> str | None:
 # --- shell commands --------------------------------------------------------------------------------------
 
 
+def _script_words(argv: list[Any]) -> list[str]:
+    """The words of the script of a `trap`; a `.` only where it is a command."""
+    return [
+        w
+        for a in argv[1:]
+        for part in re.split(r"[;&|\n(){}]+", a.text)
+        for k, w in enumerate(part.split())
+        if w != "." or not k
+    ]
+
+
 class CommandCheck:
     def __init__(self, lexer: Any, cwd: str) -> None:
         self.lx = lexer
@@ -1404,7 +1416,9 @@ class CommandCheck:
         self.pending: list[tuple[str, str]] = []
         self.stack: tuple[str, ...] = ()  # what `pushd` surely kept
         self.visited: dict[str, None] = {}
-        self.functions: set[str] = set()
+        # The commands of each function: their words, and the word that names the command.
+        self.functions: dict[str, list[tuple[list[str], list[Any]]]] = {}
+        self.sizes = 0
         self.command = ""  # the complete command
         self.looks_back = True
         # dirs and here to restore after a command with its own folder (`git -C x`).
@@ -1501,7 +1515,7 @@ class CommandCheck:
         shells: list[tuple[Any, ...]] = []  # an empty one stands for an open `case`
         checked: set[int] = set()
         listed = printed = ""
-        control = cut = False
+        control = trapped = False
         commands = list(self.lx._simple_commands(items))
         fed: list[Any] = []  # what `done < <(find x)` gives to the `read` of the loop
         for argv, targets, _ in commands:
@@ -1536,13 +1550,13 @@ class CommandCheck:
             control = control or bool(CONTROL & {*self._leading(argv)})
             if "case" in self._leading(argv):
                 shells.append(())
-            elif argv and argv[0].text == "esac":
-                if shells and not shells[-1]:
-                    shells.pop()
-                else:  # the `)` of a pattern cut `$(case ...)` short: its `cd`s counted here
-                    cut = cut or self._moved_in_cut(commands, between, n)
-            if argv and argv[0].text in ("trap", "alias"):
-                cut = cut or any(MOVES & {*re.split(r"[^\w.]+", w.text)} for w in argv)
+            elif argv and argv[0].text == "esac" and shells and not shells[-1]:
+                shells.pop()
+            if self._names_trap(argv):  # it can run after each command
+                trapped = trapped or self._moves(_script_words(argv))
+                for w in argv:
+                    if re.search(r"\s", w.text):
+                        self.check(w.text, depth + 1)
             if fronts[n] not in ("&&", "|", "|&"):
                 self._may_be(self.pending)
                 self.pending = []
@@ -1550,11 +1564,8 @@ class CommandCheck:
             self._everywhere(argv, targets, sep in ("|", "|&"), command, depth, sure)
             if n in apart:
                 self._may_be(self.pending)
-            if cut:
-                self._may_be([(folder, "") for folder in self.visited])
-            called = [w for w in self._leading(argv) if w not in OPENERS]
-            words = [w.text for w in argv if not re.match(r"\w+\+?=", w.text)]
-            if n not in defined and self.functions & {*called[-1:], *words[:1]}:
+            called = [v for w in self._command_word(argv) for v in self._values(w)]
+            if trapped or (n not in defined and self._moves(called, False)):
                 self._may_be([(folder, "") for folder in self.visited])
         for item in items:
             if not isinstance(item, str) and id(item) not in checked:
@@ -1562,54 +1573,68 @@ class CommandCheck:
                     self.check(sub, depth + 1)
 
     def _functions(self, commands: list[Any], between: list[str]) -> set[int]:
-        """Remember the functions that can change the folder. Returns where functions are defined."""
-        uses: dict[str, set[str]] = {}
+        """Remember the words of each function. Returns where functions are defined."""
         defined: set[int] = set()
         for n, (argv, _, _) in enumerate(commands):
             words = [w.text for w in argv]
+            if words[:1] == ["alias"]:
+                for name, _, value in (w.partition("=") for w in words[1:]):
+                    self.functions.setdefault(name, []).append((value.split(), []))
+                continue
             brackets = "".join(between[n + 1 : n + 2]).startswith("()")
             if not words or not (brackets or words[0] == "function"):
                 continue
             defined.add(n)
             inline = "{" in words and not brackets
-            name = words[-1] if brackets else "".join(words[1:2])
-            body = uses.setdefault(name, set())
-            depth = 1 if inline else 0
-            if inline:
-                body.update(words[2:])
-            for argv, _, _ in [] if len(uses) > 200 else commands[n + 1 :]:
-                texts = [w.text for w in argv]
-                body.update(texts)
-                depth += sum(w in GROUPS for w in self._leading(argv))
+            body = self.functions.setdefault(
+                words[-1] if brackets else "".join(words[1:2]), []
+            )
+            depth = 0
+            for part, _, _ in [([*argv[2:]], 0, 0)] * inline + commands[n + 1 :]:
+                texts = (
+                    _script_words(part)
+                    if self._names_trap(part)
+                    else [w.text for w in part]
+                )
+                body.append((texts, self._command_word(part)))
+                self.sizes += 1
+                if self.sizes > 20000:
+                    raise Refuse("the functions of the command are too long to check")
+                depth += sum(w in GROUPS for w in self._leading(part))
                 depth -= texts[:1] != [] and texts[0] in CLOSERS
                 if depth < 1:
                     break
-        if len(uses) > 200:
-            self.functions.update(uses)
-        moving = MOVES | self.functions
-        while True:
-            more = {name for name, body in uses.items() if body & moving} - moving
-            if not more:
-                break
-            moving |= more
-        self.functions |= moving & {*uses}
         return defined
 
-    @staticmethod
-    def _moved_in_cut(commands: list[Any], between: list[str], n: int) -> bool:
-        """Did a `$(case ...)` that the `)` of a pattern cut short change the folder? Its `esac` is n."""
-        start = n
-        while start and not any(
-            re.search(r"\bcase\b", body) for w in commands[start][0] for body in w.subs
-        ):
-            start -= 1
-        end, depth = n + 1, 0
-        while end < len(commands):
-            depth += between[end].count(")") - between[end].count("(")
-            if depth > 0:
-                break
-            end += 1
-        return any(w.text in MOVES for argv, _, _ in commands[start:end] for w in argv)
+    def _moves(self, names: list[str], itself: bool = True) -> bool:
+        """Can one of these commands change the folder? Not itself: only the functions among them."""
+        seen: set[str] = set()
+        todo = list(names)
+        if itself and MOVES & {*names}:
+            return True
+        while todo:
+            name = todo.pop()
+            if name in seen or name not in self.functions:
+                continue
+            seen.add(name)
+            for texts, command in self.functions[name]:
+                words = [*texts[:1], *(t for t in texts[1:] if t != ".")]
+                words += [v for w in command for v in self._values(w)]
+                if MOVES & {*words}:
+                    return True
+                todo += words
+        return False
+
+    def _names_trap(self, argv: list[Any]) -> bool:
+        return [w.text for w in self._command_word(argv)] == ["trap"]
+
+    def _command_word(self, argv: list[Any]) -> list[Any]:
+        """The word that names the command, behind keywords, assignments, `builtin` and `command`."""
+        skip = OPENERS | {"time", "coproc", "-p", "--", "builtin", "command"}
+        for w in argv:
+            if w.text not in skip and not re.match(r"\w+(\[[^]]*\])?\+?=", w.text):
+                return [w]
+        return []
 
     @staticmethod
     def _leading(argv: list[Any]) -> list[str]:
