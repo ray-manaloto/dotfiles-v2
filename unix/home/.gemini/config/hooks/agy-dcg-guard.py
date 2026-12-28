@@ -75,6 +75,11 @@ def _resolve_dcg_bin() -> str | None:
     )
     candidates = [
         os.environ.get("DCG_BIN", ""),
+        # mise's stable link to the globally selected version: 5 ms where the shim takes 0.2 to 0.5 s (#1606).
+        os.path.join(
+            mise_data,
+            "installs/github-dicklesworthstone-destructive-command-guard/global/dcg",
+        ),
         shutil.which("dcg") or "",
         os.path.join(mise_data, "shims", "dcg"),
         "/opt/mise/shims/dcg",

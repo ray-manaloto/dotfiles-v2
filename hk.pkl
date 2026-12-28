@@ -663,6 +663,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/doctor/guest-harness-trust",
         "tasks/doctor/guest-mcp-auth",
         "unix/home/.gemini/config/hooks/*.py",
+        "unix/home/.config/mise/assets/hooks/*.py",
+        "unix/home/.local/share/claude-mods/compact-rulings/hooks/*.py",
         "unix/home/.agents/skills/*/scripts/*.py",
         "unix/home/.config/mise/lib/project_harness_overrides.py",
         "unix/home/.config/mise/lib/codex_catalog_warm.py",

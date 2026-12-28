@@ -19,6 +19,43 @@ walks the governed live files and fails on any key that nothing here renders.
 | `~/.claude/CLAUDE.md`, `statusline.sh`, `subagent-statusline.sh` | `unix/home/.claude/` (symlinks) | every target |
 | Mods (`CLAUDE_CODE_PLUGIN_DIRS`) | `unix/home/.local/share/claude-mods/` (`claude-mods` group) | per `env-common.json.tera` |
 
+### Hooks skip the mise shims
+
+Every start through a mise shim reads all config files and resolves the whole tool list. On pc that is 0.2 to
+0.5 s instead of about 20 ms, and one Claude Bash call started about nine shims (#1606). So:
+
+- The managed Python hooks run `/usr/bin/python3 -I -B`, as Antigravity's do. They are written for Python 3.9, the
+  version on macOS.
+- The dcg hooks, both Claude status lines and `agy-dcg-guard.py` start `dcg` and `jq` through
+  `~/.local/share/mise/installs/<tool>/global`, and fall back to the shim when the link is missing. mise documents this
+  link as [a fixed path to the global version](https://mise.jdx.dev/ide-integration.html#global-version-link). It moves
+  in one step on every install or upgrade, so a running session uses the new version at its next hook.
+- `TE_PYTHON` and `PWF_TRUSTED_PYTHON` in `env-common.json.tera` give the tokeneconomizer and planning-with-files
+  plugins the same link for python.
+- A shim also passes mise's `[env]` on. The only value a managed Claude hook needs from it is `DOTFILES_SCRATCH_ROOT`
+  (`gh-flag-guard`), so the same file sets it.
+- The dcg hooks start dcg once and treat every exit code except 0 and 2 as a broken dcg, which blocks the command.
+
+The image keeps the shims first on `PATH`. In a project that pins another python and sets one `[env]` value (pc):
+
+| Way to start `python3` | Time | Project pin and `[env]` | After a tool update (#921) |
+| --- | --- | --- | --- |
+| shims first on `PATH` (today, kept for shells) | 235 ms | both apply | next call |
+| `/usr/bin/python3` (Python hooks) | 22 ms | not needed by a hook | system package |
+| `installs/<tool>/global` (dcg, jq) | 23 ms | not needed by a hook | next call |
+| `global` folders first on `PATH` | 27 ms | both ignored, in shells too | next call |
+| `mise bin-paths` first on `PATH` | 30 ms | both ignored, in shells too | stale until the agent restarts |
+| `mise env --json` or `mise x` per command | 251 to 335 ms | both apply | next call |
+
+mise's own [Claude Code hook](https://mise.jdx.dev/agents/shells.html#claude-code) loads a project's tools through
+`CLAUDE_ENV_FILE`. Claude Code reads that file before Bash commands only, so it does not reach hooks.
+
+The doctor check `hooks-skip-shims` runs the PreToolUse and pre-skill hooks, `agy-dcg-guard.py` and both status lines,
+and fails when any of them starts mise, whichever folder led there. The other hooks (SessionStart, Stop,
+UserPromptSubmit, PostToolUse) are checked by their text only, because running them has side effects.
+Remove the links and the check when a shim start on pc costs under 20 ms, or when a harness can load `mise env` for its
+hooks.
+
 ### Claude Code compaction
 
 Compaction runs on Claude Code's own defaults (D149): no `CLAUDE_CODE_AUTO_COMPACT_WINDOW` env pin, no

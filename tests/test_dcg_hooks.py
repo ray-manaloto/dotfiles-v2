@@ -38,8 +38,11 @@ def _run(command: str, home: Path, bash_cmd: str) -> subprocess.CompletedProcess
     )
 
 
-def _fake_dcg(home: Path, script: str) -> None:
-    shim = home / ".local/share/mise/shims/dcg"
+GLOBAL_DCG = "installs/github-dicklesworthstone-destructive-command-guard/global/dcg"
+
+
+def _fake_dcg(home: Path, script: str, where: str = "shims/dcg") -> None:
+    shim = home / ".local/share/mise" / where
     shim.parent.mkdir(parents=True)
     shim.write_text("#!/bin/sh\n" + script)
     shim.chmod(0o755)
@@ -96,10 +99,43 @@ def test_missing_dcg_rejects_escaped_or_smuggled(
 
 
 @pytest.mark.parametrize(("path", "event"), HOOKS, ids=lambda v: str(v)[-30:])
-def test_broken_dcg_shim_fails_closed(tmp_path: Path, path: Path, event: str) -> None:
-    _fake_dcg(tmp_path, "echo 'mise ERROR dcg is not installed' >&2\nexit 1\n")
-    proc = _run(_hook_command(path, event), tmp_path, "ls")
-    assert proc.returncode == 2
+@pytest.mark.parametrize("where", ["shims/dcg", GLOBAL_DCG], ids=["shim", "link"])
+@pytest.mark.parametrize(
+    "script",
+    [
+        "echo 'mise ERROR dcg is not installed' >&2\nexit 1\n",
+        # Answers --version but dies on the real call: exit 1 alone would let Claude run the command.
+        'case "$1" in --version) exit 0;; esac\nexit 1\n',
+        'case "$1" in --version) exit 0;; esac\nkill -9 $$\n',
+    ],
+    ids=["not-installed", "crashes-on-use", "killed-on-use"],
+)
+def test_broken_dcg_fails_closed(
+    tmp_path: Path, path: Path, event: str, where: str, script: str
+) -> None:
+    _fake_dcg(tmp_path, script, where)
+    assert _run(_hook_command(path, event), tmp_path, "ls").returncode == 2
+    assert _run(_hook_command(path, event), tmp_path, "mise install").returncode == 0
+
+
+@pytest.mark.parametrize(("path", "event"), HOOKS, ids=lambda v: str(v)[-30:])
+def test_empty_dcg_file_fails_closed(tmp_path: Path, path: Path, event: str) -> None:
+    """sh runs a zero-byte executable (full disk, cut-off write) as an empty script: exit 0, no output."""
+    _fake_dcg(tmp_path, "", GLOBAL_DCG)
+    (tmp_path / ".local/share/mise" / GLOBAL_DCG).write_text("")
+    assert _run(_hook_command(path, event), tmp_path, "ls").returncode == 2
+
+
+@pytest.mark.parametrize(("path", "event"), HOOKS, ids=lambda v: str(v)[-30:])
+def test_dangling_dcg_link_uses_the_shim(
+    tmp_path: Path, path: Path, event: str
+) -> None:
+    link = tmp_path / ".local/share/mise" / GLOBAL_DCG
+    link.parent.parent.mkdir(parents=True)
+    link.parent.symlink_to("./0.0.0")
+    assert _run(_hook_command(path, event), tmp_path, "ls").returncode == 2
+    _fake_dcg(tmp_path, "echo from-shim\n")
+    assert _run(_hook_command(path, event), tmp_path, "ls").stdout == "from-shim\n"
 
 
 @pytest.mark.parametrize(("path", "event"), HOOKS, ids=lambda v: str(v)[-30:])
