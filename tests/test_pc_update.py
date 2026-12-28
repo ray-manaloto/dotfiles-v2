@@ -2131,6 +2131,10 @@ def test_failed_firmware_detect_does_not_act_on_carried_forward_devices(
     assert _stops(pc) == []
     assert fw_calls == []
     assert not (pc.dir / "firmware-attempts.json").exists()
+    report = pc.last()
+    assert report["outcome"] == "failed"
+    assert [e["code"] for e in report["errors"]] == ["firmware-detect-failed"]
+    assert pu.pause_note(report) == ""
 
     # Package run while firmware detect failed: updates packages, fails firmware-detect-failed without burning attempt.
     pc.found["relevant"] = [{"name": "runc", "class": "container-runtime"}]
@@ -2140,6 +2144,35 @@ def test_failed_firmware_detect_does_not_act_on_carried_forward_devices(
     assert pc.last()["outcome"] == "failed"
     assert pc.last()["errors"][-1]["code"] == "firmware-detect-failed"
     assert pu.pause_note(pc.last()) == ""
+
+
+@pytest.mark.parametrize(
+    "releases",
+    [[], [{}], [{"Version": 123}], [None], [{"Version": ""}], [{}, {"Version": "2"}]],
+)
+def test_firmware_malformed_release_is_not_an_empty_upgrade_list(releases):
+    device = {**SAVED_UPGRADES_JSON["Devices"][0], "Releases": releases}
+    with pytest.raises(ValueError, match="release"):
+        pu.parse_firmware_upgrades({"Devices": [device]})
+
+
+def test_scheduled_refresh_failure_does_not_use_cached_upgrades(pc):
+    pc.found["relevant"] = []
+    pc.found["firmware"] = {
+        "status": "ok",
+        "detail": "cached",
+        "devices": pu.parse_firmware_upgrades(SAVED_UPGRADES_JSON),
+    }
+    pc.found["errors"] = [{"code": "firmware-refresh-failed", "detail": "offline"}]
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_FAILED
+    assert _stops(pc) == []
+    assert not (pc.dir / "firmware-attempts.json").exists()
+    assert pc.last()["errors"] == pc.found["errors"]
+    assert pu.pause_note(pc.last()) == ""
+    pc.found["relevant"] = [{"name": "runc", "class": "container-runtime"}]
+    assert pc.night() == 1
+    assert not (pc.dir / "firmware-attempts.json").exists()
+    assert pc.last()["errors"] == pc.found["errors"]
 
 
 def test_unstaged_needs_reboot_and_stale_history_are_rejected(pc, monkeypatch):

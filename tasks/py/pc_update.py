@@ -277,19 +277,16 @@ def parse_firmware_upgrades(document, attempts: dict | None = None) -> list[dict
         if not isinstance(raw, dict):
             raise ValueError("fwupdmgr get-upgrades JSON has non-object device")
         releases = raw.get("Releases")
-        if releases is None:
-            continue
-        if not isinstance(releases, list):
-            raise ValueError("fwupdmgr get-upgrades JSON has non-list Releases")
-        valid_releases = [
-            r
-            for r in releases
-            if isinstance(r, dict)
-            and isinstance(r.get("Version"), str)
-            and r["Version"].strip()
-        ]
-        if not valid_releases:
-            continue
+        # fwupdmgr update selects the first release. Skipping a malformed entry
+        # would charge the attempt to a different version, or hide the update.
+        if (
+            not isinstance(releases, list)
+            or not releases
+            or not isinstance(releases[0], dict)
+            or not isinstance(releases[0].get("Version"), str)
+            or not releases[0]["Version"].strip()
+        ):
+            raise ValueError("fwupdmgr get-upgrades JSON missing a valid first release")
         device_id = raw.get("DeviceId")
         if not isinstance(device_id, str) or not device_id.strip():
             raise ValueError("fwupdmgr get-upgrades JSON device missing DeviceId")
@@ -320,7 +317,7 @@ def parse_firmware_upgrades(document, attempts: dict | None = None) -> list[dict
             else device_id
         )
         old = str(raw.get("Version") or "")
-        new = valid_releases[0]["Version"].strip()
+        new = releases[0]["Version"].strip()
         devices.append(
             {
                 "device_id": device_id,
@@ -1577,12 +1574,26 @@ def checkout_dir() -> str:
     return os.path.expanduser("~/dev/dotfiles-v2")
 
 
+def firmware_read_failure(state: dict) -> dict | None:
+    """A cached list is useful to the doctor, but cannot authorize an install."""
+    for error in state.get("errors", []):
+        if error.get("code") in ("firmware-refresh-failed", "firmware-detect-failed"):
+            return error
+    fw = state.get("firmware") or {}
+    if fw.get("status") == "failed":
+        return {
+            "code": "firmware-detect-failed",
+            "detail": fw.get("detail") or "fwupdmgr get-upgrades failed",
+        }
+    return None
+
+
 def firmware_plan_detail(state: dict, attempts: dict | None) -> str:
     """Human summary of pending firmware for --plan and --dry-run."""
     fw = state.get("firmware") or {}
     devices = fw.get("devices") or []
-    if fw.get("status") == "failed":
-        return f"fwupd read failed: {fw.get('detail') or 'unknown'}"
+    if failure := firmware_read_failure(state):
+        return f"fwupd read failed: {failure['detail']}"
     if not devices:
         return "none pending"
     auto, manual, skipped = [], [], []
@@ -1619,14 +1630,8 @@ def run_firmware_updates(report: dict, state: dict) -> None:
     """
     fw_report = report.setdefault("firmware", new_firmware_report())
     fw = state.get("firmware") or {}
-    if fw.get("status") == "failed":
-        fail(
-            report,
-            "firmware-detect-failed",
-            f"skipping firmware install: {fw.get('detail') or 'fwupdmgr get-upgrades failed'}"[
-                :300
-            ],
-        )
+    if failure := firmware_read_failure(state):
+        fail(report, failure["code"], failure["detail"])
         return
     devices = fw.get("devices") or []
     if not devices:
@@ -2161,7 +2166,8 @@ def cmd_run(args) -> int:
     attempts = load_firmware_attempts()
     pkg_relevant = [r for r in state["relevant"] if r.get("class") != "firmware"]
     fw = state.get("firmware") or {}
-    fw_devices = (fw.get("devices") or []) if fw.get("status") == "ok" else []
+    fw_failure = firmware_read_failure(state)
+    fw_devices = (fw.get("devices") or []) if not fw_failure else []
     fw_auto = [
         d for d in fw_devices if d.get("policy") == "auto" and d.get("updatable")
     ]
@@ -2177,7 +2183,8 @@ def cmd_run(args) -> int:
     # A held restart is not owed yet: otherwise every scheduled run of the night would stop the containers for it.
     held = held_text(state["reboot"])
     reboot_owed = state["reboot"]["required"] and not held
-    if args.scheduled and not pkg_relevant and not fw_actionable and not reboot_owed:
+    firmware_only = args.scheduled and not pkg_relevant and not reboot_owed
+    if firmware_only and not fw_actionable and not fw_failure:
         parts = ["nothing relevant is pending"]
         manual_fw = [d["name"] for d in fw_devices if d.get("policy") != "auto"]
         if manual_fw:
@@ -2195,25 +2202,14 @@ def cmd_run(args) -> int:
         ret(report, "deferred", "backoff")
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
         return EXIT_OK
-    if (
-        args.scheduled
-        and not args.dry_run
-        and attempts is None
-        and fw_auto
-        and not pkg_relevant
-        and not reboot_owed
-    ):
-        fail(
-            report,
-            "firmware-attempts-unreadable",
-            "firmware-attempts.json cannot be read; refusing to retry firmware installs",
-        )
+    if firmware_only and not args.dry_run and (fw_failure or attempts is None):
+        failure = fw_failure or {
+            "code": "firmware-attempts-unreadable",
+            "detail": "firmware-attempts.json cannot be read",
+        }
+        fail(report, failure["code"], failure["detail"])
         return finish(
-            report,
-            "failed",
-            "pc update FAILED: firmware-attempts.json cannot be read",
-            "",
-            True,
+            report, "failed", f"pc update FAILED: {failure['code']}", "", True
         )
     if args.scheduled:
         containers = runner_containers() or []
