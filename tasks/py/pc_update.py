@@ -536,10 +536,10 @@ def record_deferral(state: dict, detail: str) -> None:
     """Keep why a scheduled run deferred where the doctor row reads it; the hourly detector carries it over. "" when a
     run got past the busy guests."""
     now_s = int(time.time())
-    timeouts = (state.get("deferral") or {}).get("agent_timeouts")
+    timeouts = (state.get("deferral") or {}).get("nightly_holds")
     deferral = {"epoch_s": now_s, "detail": detail}
     if timeouts:
-        deferral["agent_timeouts"] = timeouts
+        deferral["nightly_holds"] = timeouts
     state["deferral"] = deferral if detail else None
     # The hourly detector can finish during the wait. Keep its newer package list.
     path = os.path.join(STATE_DIR, "detect.json")
@@ -664,6 +664,11 @@ def guest_names() -> list[str] | None:
     ]
 
 
+def second_night(slot, missed):
+    yesterday = (slot.date() - datetime.timedelta(days=1)).isoformat()
+    return slot.hour == 5 and slot.minute >= 30 and yesterday in missed
+
+
 def agent_action(status, covered, missed, slot, timed_out=False) -> str:
     """D256. Only the same warned turn may overrun a second consecutive night."""
     if status in ("idle", "done"):
@@ -672,12 +677,10 @@ def agent_action(status, covered, missed, slot, timed_out=False) -> str:
         return status if status in ("blocked", "error") else "unreadable"
     if not covered:
         return "cannot come back"
-    today = slot.date()
-    yesterday = (today - datetime.timedelta(days=1)).isoformat()
-    last_try = slot.hour == 5 and slot.minute >= 30 and yesterday in missed
+    last_try = second_night(slot, missed)
     if timed_out:
         return "force" if last_try else "working"
-    return "warn" if last_try or today.isoformat() not in missed else "working"
+    return "warn" if last_try or slot.date().isoformat() not in missed else "working"
 
 
 def herdr_cmd(scope: str, program: str, *args) -> list[str]:
@@ -745,14 +748,25 @@ def herdr_agents(scope="") -> dict:
         if item["state"] == "finished":
             continue
         tool = AGENT_NAMES.get(item["agent"], item["agent"])
-        if tool not in ("codex", "claude", "agy", "opencode", "zcode", "herdr-resume"):
-            continue
         info = hc(scope, "get", tab)
         if item["state"] != "live" or info["address"] != tab or info["state"] != "live":
             raise ValueError("terminal changed")
         status = info.get("status") or {}
         fg = info.get("foreground") or info
         key = f"{scope}/{tab}" if scope else tab
+        command = (
+            [] if scope else docker_command(fg["argv"]) or docker_command(info["argv"])
+        )
+        if tool not in ("codex", "claude", "agy", "opencode", "zcode", "herdr-resume"):
+            # A shell tab can own an exec. Never message it or waive its hold.
+            if command or scope:
+                tabs[key] = {
+                    "tool": None,
+                    "command": command,
+                    "pid": fg["pid"],
+                    "covered": False,
+                }
+            continue
         ids = (info["created_ms"], info["turn"], fg["pid"])
         if not all(type(i) is int and i >= 0 for i in ids) or not fg["pid"]:
             raise ValueError("invalid terminal identity")
@@ -764,7 +778,7 @@ def herdr_agents(scope="") -> dict:
             if status.get("app") == item["agent"]
             else None,
             "pid": fg["pid"],
-            "command": [],
+            "command": command,
             "covered": False,
         }
         if scope:
@@ -775,7 +789,6 @@ def herdr_agents(scope="") -> dict:
                 raise OSError("cannot check guest resume command")
             agent["covered"] = rc == 0
             continue
-        agent["command"] = docker_command(fg["argv"]) or docker_command(info["argv"])
         # Reuse the doctor's private-registry check. A viewer's agent lives in
         # the guest; do not send through both ends of the same attachment.
         if registry is None:
@@ -820,6 +833,42 @@ def guest_pid(pid: int) -> int:
     raise ValueError("missing namespace PID")
 
 
+def exec_info(exec_id: str) -> dict | None:
+    """None means no process. Unknown replies stay busy, including on the second read."""
+    for attempt in range(2):
+        if attempt:
+            time.sleep(2)  # Docker lists an exec between create and start.
+        rc, out = sh(
+            [
+                "curl",
+                "-sS",
+                "--unix-socket",
+                "/var/run/docker.sock",
+                f"http://localhost/exec/{exec_id}/json",
+            ],
+            timeout=20,
+        )
+        try:
+            seen = json.loads(out) if rc == 0 else {}
+        except ValueError:
+            return {}
+        if not isinstance(seen, dict) or seen.get("ID", exec_id) != exec_id:
+            return {}
+        if str(seen.get("message", "")).startswith("No such exec instance"):
+            return None
+        if seen.get("Running") is not False:
+            return seen if seen.get("Running") is True else {}
+        if type(seen.get("ExitCode")) is int:
+            return None  # it ended after the list was read
+        if (
+            type(seen.get("Pid")) is not int
+            or seen["Pid"] != 0
+            or seen.get("ExitCode", ...) is not None
+        ):
+            return {}
+    return None  # the same exec still has no PID or exit code
+
+
 def exec_sessions(name: str) -> tuple | None:
     """Exec sessions in a guest without Docker's own health check, which is one while it runs (#1480). None when the
     guest cannot be read; an exec that cannot be read counts as a session."""
@@ -829,7 +878,7 @@ def exec_sessions(name: str) -> tuple | None:
             "container",
             "inspect",
             "--format",
-            "[{{json .ExecIDs}},{{json .Config.Healthcheck}},{{json .Config.Shell}},{{json .Id}}]",
+            "[{{json .ExecIDs}},{{json .Config.Healthcheck}},{{json .Config.Shell}},{{json .ID}}]",
             name,
         ],
         timeout=20,
@@ -850,66 +899,107 @@ def exec_sessions(name: str) -> tuple | None:
         check = [*(shell or ["/bin/sh", "-c"]), *check]
     sessions = []
     for exec_id in execs or []:
-        rc, out = sh(
-            [
-                "curl",
-                "-sS",
-                "--unix-socket",
-                "/var/run/docker.sock",
-                f"http://localhost/exec/{exec_id}/json",
-            ],
-            timeout=20,
-        )
+        if not isinstance(exec_id, str) or not re.fullmatch("[0-9a-f]{64}", exec_id):
+            return None
+        seen = exec_info(exec_id)
+        if seen is None:
+            continue
         try:
-            seen = json.loads(out) if rc == 0 else {}
-            if (
-                seen.get("Running") is False and seen.get("ExitCode") is not None
-            ) or str(seen.get("message", "")).startswith("No such exec instance"):
-                continue  # it ended after the list was read
-            command = [
-                seen["ProcessConfig"]["entrypoint"],
-                *(seen["ProcessConfig"]["arguments"] or []),
-            ]
-        except (ValueError, TypeError, KeyError, AttributeError):
+            config = seen["ProcessConfig"]
+            args = config["arguments"]
+            if args is not None and not isinstance(args, list):
+                return None
+            command = [config["entrypoint"], *(args or [])]
+            if not command[0] or not all(isinstance(word, str) for word in command):
+                return None
+        except (TypeError, KeyError):
             command = None
-        if command is None or command != check:
+        if command != check:
             sessions.append(
                 (
-                    seen.get("Pid")
-                    if command and seen.get("Running") is True
-                    else None,
+                    seen.get("Pid") if command else None,
                     command,
+                    exec_id,
+                    config.get("tty") if command else None,
                 )
             )
     return cid, sessions
 
 
+def docker_clients():
+    """Return attached Docker exec commands. An unattributed client protects every unmatched exec."""
+    rc, out = sh(["ss", "-Hxanp"], timeout=10)
+    if rc:
+        return None
+    sockets = {"/run/docker.sock", "/var/run/docker.sock"}
+    rows = [
+        line.split(None, 8) for line in out.splitlines() if line.startswith("u_str")
+    ]
+    if not any(len(r) >= 8 and r[1] == "LISTEN" and r[4] in sockets for r in rows):
+        return None
+    ends = {(r[5], r[7]): r for r in rows if len(r) >= 8 and r[1] == "ESTAB"}
+    clients = []
+    for (local, peer), row in ends.items():
+        if row[6] in sockets and (peer, local) not in ends:
+            return None
+        if row[4] not in sockets:
+            continue
+        other = ends.get((peer, local), [])
+        users = re.findall(
+            r'\("([^"]+)",pid=(\d+),fd=\d+\)', other[8] if len(other) > 8 else ""
+        )
+        if len(users) != 1 or users[0][0] != "docker":
+            return None
+        try:
+            with open(f"/proc/{users[0][1]}/cmdline", "rb") as stream:
+                argv = os.fsdecode(stream.read()).rstrip("\0").split("\0")
+        except OSError:
+            return None
+        command = docker_command(argv)
+        if len(command) < 2:
+            return None
+        clients.append(command)
+    return clients
+
+
 def live_agent_containers(
-    names: list[str] | None, tabs: dict | None = None
+    names: list[str] | None, tabs: dict | None = None, *, allow_unowned=None
 ) -> list[dict]:
     """The busy guests and why: an exec session, a Tailscale SSH login or an agent process. A guest that cannot be
     read is busy too, and so is everything when docker cannot list the guests (None). Docker's own
     health check is not a session (exec_sessions)."""
     if names is None:
         return [{"container": "every guest", "agents": ["unreadable"]}]
+    clients = docker_clients() if names and allow_unowned else None
     found = []
     for name in names:
         inspected = exec_sessions(name)
         # docker top rejects a column list without pid ("Couldn't find PID field in ps output").
-        top_rc, top = sh(["docker", "top", name, "-eo", "pid,etimes,args"], timeout=20)
+        top_rc, top = sh(
+            ["docker", "top", name, "-eo", "pid,etimes,sid,tpgid,args"], timeout=20
+        )
         if inspected is None or top_rc != 0:
             found.append({"container": name, "agents": ["unreadable"]})
             continue
         cid, execs = inspected
-        processes = [line.split(None, 2) for line in top.splitlines()[1:]]
+        processes = [line.split(None, 4) for line in top.splitlines()[1:]]
         if not processes or any(
-            len(p) != 3 or not p[0].isdigit() or not p[1].isdigit() for p in processes
+            len(p) != 5
+            or not all(x.isdigit() for x in p[:3])
+            or (p[3] != "-1" and not p[3].isdigit())
+            for p in processes
         ):
             found.append({"container": name, "agents": ["unreadable"]})
             continue
-        owned, local = {}, {}
+        owned, local, protected = {}, {}, set()
+        pids = {int(p[0]) for p in processes}
+        roots = {
+            pid: (cmd, eid, tty)
+            for pid, cmd, eid, tty in execs
+            if type(pid) is int and pid in pids
+        }
         if tabs is not None:
-            if any(HC_SERVER.match(p[2]) for p in processes):
+            if any(HC_SERVER.match(p[4]) for p in processes):
                 try:
                     guest = herdr_agents(cid)
                 except HERDR_ERRORS:
@@ -917,29 +1007,59 @@ def live_agent_containers(
                     continue
                 tabs.update(guest)
                 local = {t["pid"]: t["tool"] for t in guest.values()}
-            pids = {int(p[0]) for p in processes}
             for tab in tabs.values():
                 cmd = tab["command"]
                 if cmd and cmd[0] in (name, cid):
-                    matches = [pid for pid, argv in execs if argv == cmd[1:]]
+                    matches = [pid for pid, argv, _, _ in execs if argv == cmd[1:]]
                     if len(matches) == 1 and matches[0] in pids:
-                        if matches[0] in owned:
+                        if matches[0] in protected:
                             raise ValueError("ambiguous exec owner")
-                        owned[matches[0]] = tab["tool"]
-        ages: dict[str, int] = {}  # the oldest process of each kind, in seconds
-        for process, age, args in processes:
+                        if tab["tool"]:
+                            owned[matches[0]] = tab["tool"]
+                    protected.update(matches)
+        ages: dict[str, int] = {}
+        for process, age, sid, foreground, args in processes:
+            pid = int(process)
             agent = AGENT_PROCESS.search(args)
             kind = "ssh session" if SSH_LOGIN in args else agent and agent.group(2)
-            if kind:
-                pid = int(process)
-                if kind == owned.get(pid) or (
-                    local and kind == local.get(guest_pid(pid))
+            if tabs is not None and pid in roots and pid not in owned:
+                cmd, eid, tty = roots[pid]
+                kind = kind or "exec session"
+                if (
+                    allow_unowned is not None
+                    and clients is not None
+                    and pid not in protected
+                    and kind != "ssh session"
+                    # No other session or foreground group may own this terminal.
+                    and sid == process
+                    and (
+                        (tty is False and foreground == "-1")
+                        or (tty is True and foreground == process)
+                    )
+                    and not (local and guest_pid(pid) in local)
+                    and not any(
+                        (c[0] == name or cid.startswith(c[0])) and c[1:] == cmd
+                        for c in clients
+                    )
+                    and allow_unowned(
+                        f"exec@{cid}@{eid}@{pid}",
+                        name,
+                        f"{kind} pid {pid} {age_text(int(age))}",
+                    )
                 ):
                     continue
-                ages[kind] = max(ages.get(kind, 0), int(age))
+            elif (
+                not kind
+                or kind == owned.get(pid)
+                or (local and kind == local.get(guest_pid(pid)))
+            ):
+                continue
+            if tabs is not None:
+                kind = f"{kind} pid {pid}"
+            ages[kind] = max(ages.get(kind, 0), int(age))
         why = [f"{kind} {age_text(age)}" for kind, age in ages.items()]
-        if len(execs) > len(owned):
-            why.append("exec session")  # docker gives no age for it
+        if len(execs) > (len(roots) if tabs is not None else 0):
+            why.append("exec session")  # unreadable or missing from top
         if why:
             found.append({"container": name, "agents": sorted(why)})
     return found
@@ -960,28 +1080,43 @@ def busy_text(guests: list[dict]) -> str:
 
 def nightly_guests(report, state, names, deadline=None, *, initial=False):
     """Inspect both ends before warning and again immediately before the first stop."""
-    try:
-        tabs = herdr_agents()
-        busy = live_agent_containers(names, tabs)
-    except HERDR_ERRORS:
-        # Never log an exception that can contain a command or a private registry row.
-        return [{"container": "Herdr", "agents": ["unreadable"]}], {}
     slot = datetime.datetime.strptime(report["run_id"], "%Y%m%dT%H%M%S")
-    history = (state.get("deferral") or {}).get("agent_timeouts", {})
+    history = (state.get("deferral") or {}).get("nightly_holds", {})
     timeouts = {}
     if isinstance(history, dict):
         for date, entries in history.items():
             if isinstance(entries, list) and all(isinstance(s, str) for s in entries):
                 timeouts[date] = entries
     warn, held, late = {}, [], []
+
+    def missed_nights(identity):
+        return [d for d, entries in timeouts.items() if identity in entries]
+
+    def allow_unowned(identity, name, detail):
+        late.append(identity)
+        proceed = second_night(slot, missed_nights(identity))
+        if not initial:
+            step(
+                report, "unowned", "ok" if proceed else "skipped", f"{name} ({detail})"
+            )
+        return proceed
+
+    try:
+        tabs = herdr_agents()
+        busy = live_agent_containers(names, tabs, allow_unowned=allow_unowned)
+    except HERDR_ERRORS:
+        # Never log an exception that can contain a command or a private registry row.
+        return [{"container": "Herdr", "agents": ["unreadable"]}], {}
     for key, tab in tabs.items():
+        if tab["tool"] is None:
+            continue
         if tab.get("viewer"):
             if tabs.get(tab["viewer"], {}).get("tool") != tab["tool"]:
                 held.append(f"unreadable: {key}")
             continue
         identity = {k: tab[k] for k in ("tool", "created_ms", "turn")}
         session = f"{key}@{tab['tool']}@{tab['created_ms']}@{tab['pid']}"
-        missed = [d for d, entries in timeouts.items() if session in entries]
+        missed = missed_nights(session)
         expired = (
             deadline is not None
             and time.monotonic() >= deadline
@@ -1007,13 +1142,13 @@ def nightly_guests(report, state, names, deadline=None, *, initial=False):
         previous = (today - datetime.timedelta(days=1)).isoformat()
         now = today.isoformat()
         state["deferral"] = state.get("deferral") or {}
-        state["deferral"]["agent_timeouts"] = {
+        state["deferral"]["nightly_holds"] = {
             previous: timeouts.get(previous, []),
             now: sorted(set(timeouts.get(now, []) + late)),
         }
     if held:
         busy.append({"container": "Herdr", "agents": held})
-    if tabs:
+    if any(tab["tool"] for tab in tabs.values()):
         report["herdr_guests"] = sorted(
             {key.partition("/")[0] for key in tabs if "/" in key}
         )

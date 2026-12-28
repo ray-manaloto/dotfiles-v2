@@ -116,7 +116,7 @@ class Deferral(BaseModel):
     )
     epoch_s: Annotated[StrictInt, Field(ge=0)]
     detail: StrictStr
-    agent_timeouts: (
+    nightly_holds: (
         dict[
             Annotated[
                 str,
@@ -127,7 +127,7 @@ class Deferral(BaseModel):
         | None
     ) = None
     """
-    Terminals missing the deadline by local night. Only the current and previous nights are relevant.
+    Terminal deadlines missed and unowned Docker execs observed by local night. Only this night and the preceding night are relevant.
     """
 
 
@@ -388,7 +388,7 @@ class RunReport(BaseModel):
     """
     live_agent_containers: list[LiveAgentContainer]
     """
-    Busy guests and why: an agent or ssh session with the age of its oldest process (`claude 3h`), exec session, or unreadable. A scheduled run defers for them; a run by hand stops them.
+    Reasons for holding each guest. Nightly checks include the PID and age of each unmatched process when available. A manual run reports the oldest process of each kind.
     """
     reboot: Reboot
     verification: Verification

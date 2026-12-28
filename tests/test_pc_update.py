@@ -254,7 +254,7 @@ class _Host:
         if argv[-2:] == ["ls", "--json"]:
             return 0, '{"terminals":[]}'
         if argv[:2] == ["docker", "top"]:
-            return 0, "PID ELAPSED COMMAND\n 12 60 init\n"
+            return 0, "PID ELAPSED SID TPGID COMMAND\n 12 60 12 -1 init\n"
         if argv[:2] == ["docker", "ps"]:
             return 0, "alpha\nbeta\npc-x86-slot-20261206000000\n"
         if argv[:2] == ["docker", "stop"] and argv[-1] == self.stop_fails_on:
@@ -1143,7 +1143,7 @@ def test_a_dry_run_does_not_replace_the_last_deferral(pc, monkeypatch):
     monkeypatch.setattr(
         pu,
         "live_agent_containers",
-        lambda names, tabs: [{"container": "beta", "agents": ["claude"]}],
+        lambda names, tabs, **kw: [{"container": "beta", "agents": ["claude"]}],
     )
     monkeypatch.setattr(pu, "record_deferral", lambda *a: pytest.fail("recorded"))
     pu.cmd_run(_run_args(scheduled=True, dry_run=True))
@@ -1264,25 +1264,31 @@ class _Guests:
     def __init__(self, inner):
         self.inner, self.execs, self.procs, self.broken = inner, {}, {}, set()
         self.health = HEALTHCHECK
+        self.foreground = {}
 
     def sh(self, argv, timeout=60, **kw):
         name = argv[-1]
         if argv[:3] == ["docker", "container", "inspect"]:
             if (name, "inspect") in self.broken:
                 return 1, "Cannot connect to the Docker daemon"
-            ids = [f"{name}-{n}" for n in range(len(self.execs.get(name, [])))]
+            # On pc, .Id falls back to the raw map, which omits the default Shell.
+            if "{{json .Id}}" in argv[4] and "{{json .Config.Shell}}" in argv[4]:
+                return 1, 'map has no entry for key "Shell"'
+            ids = [f"{name[0]}{n:063x}" for n in range(len(self.execs.get(name, [])))]
             return 0, json.dumps([ids or None, self.health, None, name[0] * 64]) + "\n"
         if argv[0] == "curl":
-            name, n = argv[-1].split("/")[-2].rsplit("-", 1)
-            answer = self.execs[name][int(n)]
+            eid = argv[-1].split("/")[-2]
+            name = {"a": "alpha", "b": "beta"}[eid[0]]
+            answer = self.execs[name][int(eid[1:], 16)]
             return (0, json.dumps(answer)) if answer else (7, "curl: (7) refused")
         if argv[:2] == ["docker", "top"]:
             name = argv[2]
             if "pid" not in argv[-1].split(",") or (name, "top") in self.broken:
                 return 1, "Couldn't find PID field in ps output"
             rows = ["tailscaled --tun=userspace-networking", *self.procs.get(name, [])]
-            return 0, "PID ELAPSED COMMAND\n" + "".join(
-                f" {12 + n} {60 * 60 * n} {r}\n" for n, r in enumerate(rows)
+            return 0, "PID ELAPSED SID TPGID COMMAND\n" + "".join(
+                f" {12 + n} {60 * 60 * n} {12 + n} {self.foreground.get(12 + n, -1)} {r}\n"
+                for n, r in enumerate(rows)
             )
         return self.inner(argv, timeout=timeout, **kw)
 
@@ -1329,9 +1335,66 @@ def test_what_makes_a_guest_busy(guests, execs, procs, broken, why):
     assert pu.live_agent_containers(["alpha", "beta"]) == expected
 
 
+@pytest.mark.parametrize(
+    "next_state", ["unchanged", "started", "unreadable", "missing-exit"]
+)
+def test_created_exec_must_still_have_no_process_on_a_second_read(
+    guests, monkeypatch, next_state
+):
+    created = {**SESSION_EXEC, "Running": False, "Pid": 0}
+    guests.execs["beta"] = [created]
+    waits = []
+
+    def between_reads(seconds):
+        waits.append(seconds)
+        if next_state == "started":
+            guests.execs["beta"] = [{**SESSION_EXEC, "Pid": 12}]
+        elif next_state == "unreadable":
+            guests.execs["beta"] = [None]
+        elif next_state == "missing-exit":
+            created.pop("ExitCode")
+
+    monkeypatch.setattr(pu.time, "sleep", between_reads)
+    busy = pu.live_agent_containers(["beta"])
+    assert waits == [2]
+    assert bool(busy) == (next_state != "unchanged")
+
+
 def test_a_failed_docker_ps_is_not_an_empty_list(monkeypatch):
     monkeypatch.setattr(pu, "sh", lambda argv, **kw: (1, "Cannot connect"))
     assert pu.guest_names() is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["exec", "dial-stdio", "no-pid", "no-peer", "no-server", "no-listener", "exited"],
+)
+def test_client_probe_needs_both_socket_ends_and_a_known_command(monkeypatch, case):
+    rows = [
+        "u_str LISTEN 0 10 /run/docker.sock 4 * 0",
+        "u_str ESTAB 0 0 /run/docker.sock 5 * 6",
+        'u_str ESTAB 0 0 * 6 /run/docker.sock 5 users:(("docker",pid=91,fd=9))',
+    ]
+    if case == "no-pid":
+        rows[2] = rows[2].split(" users:")[0]
+    if case == "no-peer":
+        rows.pop()
+    if case == "no-server":
+        rows.pop(1)
+    if case == "no-listener":
+        rows.pop(0)
+
+    def arguments(path, mode):
+        assert (path, mode) == ("/proc/91/cmdline", "rb")
+        if case == "exited":
+            raise FileNotFoundError
+        if case == "dial-stdio":
+            return io.BytesIO(b"docker\0system\0dial-stdio\0")
+        return io.BytesIO(b"docker\0exec\0-it\0beta\0bash\0-s\0")
+
+    monkeypatch.setattr(pu, "open", arguments, raising=False)
+    monkeypatch.setattr(pu, "sh", lambda *a, **kw: (0, "\n".join(rows)))
+    assert pu.docker_clients() == ([["beta", "bash", "-s"]] if case == "exec" else None)
 
 
 def _tab(status="idle", **changes):
@@ -1346,11 +1409,13 @@ def test_absent_core_does_not_get_started_by_a_read(monkeypatch):
 
     monkeypatch.setattr(pu, "sh", no_listener)
     assert pu.herdr_agents("a" * 64) == {}
-    busy, targets = pu.nightly_guests({}, {}, [])
+    busy, targets = pu.nightly_guests(pu.new_report("plan", "20261228T020000"), {}, [])
     assert not targets and "unreadable" in pu.busy_text(busy)
 
 
-@pytest.mark.parametrize("case", ["covered", "old", "stale", "attached", "no-status"])
+@pytest.mark.parametrize(
+    "case", ["covered", "old", "stale", "attached", "no-status", "shell"]
+)
 def test_only_private_live_resume_records_cover_local_tabs(pc, monkeypatch, case):
     # Exercise the installed doctor's logic against a private registry and fake hc.
     monkeypatch.setenv("XDG_STATE_HOME", str(pc.dir))
@@ -1375,6 +1440,8 @@ def test_only_private_live_resume_records_cover_local_tabs(pc, monkeypatch, case
 
     def hc(scope, *args, **kw):
         name = "herdr-resume" if viewer else "claude-code"
+        if case == "shell":
+            name = None
         tab = {"address": "t1", "state": "live", "agent": name}
         if args == ("ls",):
             return {"terminals": [{"address": "other/t3"}, tab]}
@@ -1411,10 +1478,10 @@ def test_only_private_live_resume_records_cover_local_tabs(pc, monkeypatch, case
     [
         ("", []),
         ("exec", ["exec session"]),
-        ("same-command", ["codex 1h", "exec session"]),
-        ("daemon", ["codex app-server 2h"]),
-        ("ssh", ["ssh session 2h"]),
-        ("other-pid", ["codex 1h", "exec session"]),
+        ("same-command", ["codex pid 13 1h", "exec session"]),
+        ("daemon", ["codex app-server pid 14 2h"]),
+        ("ssh", ["ssh session pid 14 2h"]),
+        ("other-pid", ["codex pid 13 1h", "exec session"]),
     ],
 )
 def test_docker_tab_exempts_only_its_own_exec_and_pid(guests, extra, expected):
@@ -1455,7 +1522,7 @@ def test_guest_uses_its_own_pid_namespace_and_skips_the_attached_viewer(
     monkeypatch.setattr(pu, "herdr_agents", inventory)
     report = pu.new_report("plan", "20270101T053000")
     held, _ = pu.nightly_guests(report, {}, ["beta"])
-    assert held == [{"container": "beta", "agents": ["codex 4h"]}]
+    assert held == [{"container": "beta", "agents": ["codex pid 16 4h"]}]
     guests.procs["beta"].pop()  # The unrelated Codex process has exited.
     held, warn = pu.nightly_guests(report, {}, ["beta"])
     assert not held and list(warn) == [cid + "/t1"]
@@ -1537,6 +1604,87 @@ def test_an_old_tab_still_holds_the_second_night_and_is_named(pc, agents):
     assert pc.night() == 0
     assert "cannot come back: t1" in pc.saved()["deferral"]["detail"]
     assert not _stops(pc) and len(agents.sent) == 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "client",
+        "unknown",
+        "pid",
+        "exec",
+        "tab",
+        "shell",
+        "ssh",
+        "gap",
+        "late-client",
+        "terminal",
+        "bad-argv",
+    ],
+)
+def test_only_repeated_unowned_execs_can_pass_the_second_night(
+    pc, agents, guests, monkeypatch, change
+):
+    agents.tabs.clear()
+    cmd = ["bash", "-s"]
+    guests.execs["beta"] = [{**_exec(*cmd), "Pid": 13}, {**_exec("agy"), "Pid": 14}]
+    guests.execs["beta"][1]["ProcessConfig"]["tty"] = True
+    guests.foreground[14] = 14  # only the exec's own Docker pty
+    guests.procs["beta"] = ["bash -s", "agy private-prompt"]
+    monkeypatch.setattr(pu, "docker_clients", lambda: [])
+    plan = pu.new_report("plan", agents.slot)
+    pu.nightly_guests(plan, {}, ["beta"])
+    assert [s["status"] for s in plan["steps"] if s["name"] == "unowned"] == [
+        "skipped",
+        "skipped",
+    ]
+    assert pc.night() == 0
+    note = pc.saved()["deferral"]["detail"]
+    assert (
+        "beta (" in note
+        and "exec session pid 13 1h" in note
+        and "agy pid 14 2h" in note
+    )
+    assert "private-prompt" not in note
+    pc.found = pc.saved()
+    agents.slot = "20261228T053002"
+    assert pc.night() == 0
+    agents.slot = "20261229T050002"
+    assert pc.night() == 0
+    agents.slot = "20261229T053002"
+    if change == "client":
+        monkeypatch.setattr(pu, "docker_clients", lambda: [["beta", *cmd]])
+    elif change == "unknown":
+        monkeypatch.setattr(pu, "docker_clients", lambda: None)
+    elif change == "pid":
+        guests.execs["beta"][0]["Pid"] = 15
+        guests.procs["beta"].append("bash -s")
+    elif change == "exec":
+        guests.execs["beta"].insert(0, HEALTH_EXEC)
+    elif change == "tab":
+        agents.tabs["t8"] = _tab("working", command=["beta", *cmd], covered=False)
+    elif change == "shell":
+        agents.tabs["t8"] = _tab(None, tool=None, command=["beta", *cmd], covered=False)
+    elif change == "ssh":
+        guests.procs["beta"].append(SSH)
+    elif change == "terminal":
+        guests.foreground[14] = 22
+    elif change == "bad-argv":
+        guests.execs["beta"][0]["ProcessConfig"]["entrypoint"] = None
+    elif change == "gap":
+        agents.slot = "20261231T053002"
+    elif change == "late-client":
+        scans = iter([[], [["beta", *cmd]]])
+        monkeypatch.setattr(pu, "docker_clients", lambda: next(scans))
+    assert pc.night() == int(change == "none")
+    assert not agents.sent
+    if change == "none":
+        assert "exec session pid 13 1h" in json.dumps(pc.last()["steps"])
+    else:
+        assert not _stops(pc)
+        if change == "shell":
+            assert "beta (exec session pid 13 1h)" in pc.saved()["deferral"]["detail"]
 
 
 @pytest.mark.parametrize(
@@ -1722,8 +1870,8 @@ def test_a_session_that_starts_while_the_runners_drain_stops_nothing(
         assert "runners did not all start again" in pc.notices[-1]
         return
     assert (code, report["outcome"], report["errors"]) == (pu.EXIT_OK, "deferred", [])
-    assert "alpha (claude 1h)" in report["returns"][-1]["detail"]
-    assert "alpha (claude 1h)" in pc.saved()["deferral"]["detail"]
+    assert "alpha (claude pid 13 1h)" in report["returns"][-1]["detail"]
+    assert "alpha (claude pid 13 1h)" in pc.saved()["deferral"]["detail"]
     assert not (pc.dir / "run.json").exists()
     assert pc.last()["run_id"] == "earlier"  # a deferral replaces no report
     assert pc.notices == []
