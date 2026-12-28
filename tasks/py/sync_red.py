@@ -156,7 +156,11 @@ def _candidate(
 
 
 def _push_run_open(row: dict) -> bool:
-    """A push job can still fail during health. Only the image cache export warnings are advisory."""
+    """A push job can still fail during health, or nobody looked (a run by hand, a bypassed gate).
+
+    Only the image cache export warnings are advisory."""
+    if not sync_watch.covered_sha(row, require_ci=True):
+        return True
     warnings = str(row.get("ci_gate") or "").split("WARNING: ")[1:]
     return any(not w.rstrip().endswith("advisory)") for w in warnings)
 

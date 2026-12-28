@@ -126,6 +126,7 @@ def _during_health() -> dict:
     targets = {**BASE_OK, "vm": "held", "proj-alpha": "ok"}
     row = receipt(f"1-{sha[:12]}", "ok", 2, **targets)
     row.update(started_unix_ns=1, held=["vm"])
+    row["ci_gate"] = f"verified: merge_group ci run 1 concluded success at {sha[:12]}"
     for target in row["targets"].values():
         if target["status"] == "ok":
             target.update(rc=0, rollout={"status": "ok", "rc": 0, "failed_steps": []})
@@ -247,7 +248,8 @@ def test_a_live_rollout_waits_for_health_while_the_push_run_can_still_fail(
     blocking, warnings = ls.push_run_report(tmp_path, sha, "main")
     assert not blocking
     meta = _during_health()
-    meta["rollout"]["ci_gate"] = " ".join(["merge_group ci run 1", *warnings])
+    gate = meta["rollout"]["ci_gate"]
+    meta["rollout"]["ci_gate"] = " ".join([gate, *warnings])
     state = seed(tmp_path)
     (state / "runner.json").write_text(json.dumps(meta))
     ok, line = sr.gate("", "", state, True)
@@ -255,6 +257,31 @@ def test_a_live_rollout_waits_for_health_while_the_push_run_can_still_fail(
     assert allowed or "push CI was not proven" in line
 
     # The finished receipt keeps the owner's ruling (D155): these are warnings, not blockers.
+    (state / "last.json").write_text(json.dumps(meta["rollout"]))
+    assert sr.gate("", "", state, False)[0]
+
+
+@pytest.mark.parametrize(
+    ("gate", "allowed"),
+    [
+        ("verified: ci run 5 concluded success at " + "a" * 12, True),
+        ("verified: ci run 5 concluded success at " + "b" * 12, False),
+        ("not-checked (manual run)", False),
+        ("bypassed (DOTFILES_LOCKSTEP_REQUIRE_CI=0): main CI was NOT checked", False),
+        (None, False),
+    ],
+    ids=["push-run", "other-commit", "by-hand", "bypassed", "missing"],
+)
+def test_a_live_rollout_needs_a_ci_result_for_this_commit(tmp_path, gate, allowed):
+    meta = _during_health()
+    meta["rollout"]["ci_gate"] = gate
+    state = seed(tmp_path)
+    (state / "runner.json").write_text(json.dumps(meta))
+    ok, line = sr.gate("", "", state, True)
+    assert ok is allowed, line
+    assert allowed or "push CI was not proven" in line
+
+    # A finished run passes without it, as before.
     (state / "last.json").write_text(json.dumps(meta["rollout"]))
     assert sr.gate("", "", state, False)[0]
 
