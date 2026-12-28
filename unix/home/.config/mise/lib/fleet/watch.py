@@ -31,6 +31,7 @@ from dotfiles_py.generated.fleet_watch_snapshot_schema import (
 from dotfiles_py.time_ns import now_ns_pair
 from fleet import core
 from fleet.tab_health import HARNESSES, context
+from fleet.watch_queue_files import review_queue
 from fleet.watch_queues import guest_queues, idle_requesters
 from fleet.watch_rules import (
     LANDING,
@@ -532,7 +533,7 @@ def collect(
         idle = idle_requesters(tabs, live.info, host)
         try:
             for kind, detail in queue_signals(
-                Path.home() / "dev/tmp/agy-review-queue", reviewers, now, idle.get("")
+                review_queue(), reviewers, now, idle.get("")
             ):
                 emit(kind, "reviewers", detail)
         except FileNotFoundError:

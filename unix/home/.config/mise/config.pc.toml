@@ -534,7 +534,7 @@ unit = "host-reclaim"
 description = "Scan local agent tabs and review queues"
 type = "oneshot"
 exec_start = "/usr/local/bin/mise run fleet:watch --scheduled"
-working_directory = "~/dev/dotfiles-v2"
+working_directory = "{{ vars.dev_root }}/dotfiles-v2"
 environment = { PATH = "%h/.local/bin:/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
 start = false
 wanted_by = []

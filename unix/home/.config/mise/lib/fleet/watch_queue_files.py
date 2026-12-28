@@ -13,6 +13,10 @@ REQUEST = re.compile(r"([\w.-]+)-[a-f0-9]{8}")
 REQUESTER = re.compile(r"(?:(?:mac|pc)/)?[\w.-]{1,128}")
 
 
+def review_queue() -> Path:
+    return Path.home() / "dev/tmp/agy-review-queue"
+
+
 def requester(path: Path) -> str:
     # A D24 result has no tab. Only its matching request can identify the
     # requester. Never return a brief, a verdict, a worktree or a guessed slug.
@@ -48,7 +52,7 @@ def queue_entries(queue: Path) -> dict[str, tuple[int, int, str]]:
 
 
 if __name__ == "__main__":
-    directory = Path.home() / "dev/tmp/agy-review-queue"
+    directory = review_queue()
     try:
         directory.stat()
     except FileNotFoundError:
