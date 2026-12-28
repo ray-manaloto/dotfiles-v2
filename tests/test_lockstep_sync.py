@@ -1456,6 +1456,25 @@ def test_the_verdict_rereads_the_push_run_and_fails_on_a_shared_job(
     )
 
 
+def test_a_push_job_that_fails_during_health_fails_the_receipt(lk: Env) -> None:
+    sha = git(lk.root, "rev-parse", "origin/main")
+    (lk.fake / "ci-state").write_text("running")
+    (lk.fake / "pause-health").touch()
+    gate = "verified: merge_group ci run 9 concluded success"
+    proc = _popen_run(lk, "--sha", sha, "--ci-gate", gate)
+    try:
+        assert _wait_for_rollout(lk)["status"] == "ok"
+        (lk.fake / "jobs").write_text("Bootstrap Convergence|failure\n")
+        (lk.fake / "ci-state").write_text("red")
+    finally:
+        (lk.fake / "pause-health").unlink(missing_ok=True)
+        proc.communicate(timeout=60)
+    assert proc.returncode != 0
+    assert lk.last()["status"] == "failed"
+    assert "Bootstrap Convergence failure" in lk.last()["error"]
+    assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
+
+
 @pytest.mark.parametrize("mg", ["failure", "cancelled", "othersha", "none", "error"])
 def test_a_merge_queue_run_that_is_not_green_for_this_sha_waits_for_the_push_run(
     lk: Env, mg: str
@@ -2519,19 +2538,20 @@ def test_a_drift_only_failure_is_retried_once_at_the_re_resolved_tip(lk: Env) ->
     assert list((lk.state / "dotfiles-v2/lockstep/runs").glob("*/pc.first.log"))
 
 
-@pytest.mark.parametrize("moved_by", ["run", "land"])
-def test_a_drift_retry_from_a_moved_mac_checkout_never_proves_the_old_sha(
-    lk: Env, moved_by: str
+@pytest.mark.parametrize("target", ["mac", "pc"])
+@pytest.mark.parametrize("landed", [False, True])
+def test_a_drift_retry_at_a_new_tip_never_proves_the_old_sha(
+    lk: Env, target: str, landed: bool
 ) -> None:
     sha = git(lk.root, "rev-parse", "HEAD")
     new = git(lk.root, "commit-tree", "HEAD^{tree}", "-p", sha, "-m", "landed")
-    (lk.fake / "drift-mac-host").touch()
+    (lk.fake / f"drift-{target}-host").touch()
     (lk.fake / "pause-health").touch()
     proc = _popen_run(lk, "--sha", sha)
     try:
         assert _wait_for_rollout(lk)["status"] == "ok"
         git(lk.root, "update-ref", "refs/remotes/origin/main", new)
-        if moved_by == "land":  # pr:finish fast-forwards the checkout during health
+        if landed:  # pr:finish fast-forwards the checkout during health
             git(lk.root, "update-ref", "HEAD", new)
     finally:
         (lk.fake / "pause-health").unlink(missing_ok=True)
@@ -2539,8 +2559,9 @@ def test_a_drift_retry_from_a_moved_mac_checkout_never_proves_the_old_sha(
     assert proc.returncode == 0, out + err
     receipt = lk.last()
     LockstepReceipt.model_validate(receipt)
-    assert receipt["targets"]["mac"]["retried"].startswith("drift:"), err
-    assert git(lk.root, "rev-parse", "HEAD") == new
+    assert receipt["targets"][target]["retried"].startswith("drift:"), err
+    moved = landed or target == "mac"  # the mac retry moves the checkout itself
+    assert git(lk.root, "rev-parse", "HEAD") == (new if moved else sha)
     assert receipt["status"] == "synced-unverified"
     assert receipt["sha"] == sha and receipt["synced_sha"] == new
     assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()

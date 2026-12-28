@@ -133,7 +133,7 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   results when it classified the diff and verified that both jobs passed in that successful queue run. If the
   lookup fails or either result is missing, CI runs both checks. Main still exports the image cache when needed.
   The push run is read once at that moment and again when the sync writes its
-  rollout verdict (`push_run_report`), before health finishes. It blocks the sync when a job other than an export leg ended in anything but `success`,
+  rollout verdict (`push_run_report`). Unless that read already failed the run, it is read once more when health ends. It blocks the sync when a job other than an export leg ended in anything but `success`,
   `skipped` or `neutral` (`failure`, `timed_out`, `cancelled`, `startup_failure` and any unknown conclusion), or when the
   run ended without success and no such job can be named (unreadable jobs included). The export legs are the jobs named
   exactly `Image Build (linux/amd64)` and `Image Build (linux/arm64)`: the jobs API gives display names only, and on a
@@ -143,9 +143,9 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   export leg is bad and `Changes` and `Compose Config` concluded `success` (on a ref other than `main` nothing is advisory), and `Image Build Health` blocks like any other job. A merge_group run that failed, was
   cancelled, is for another sha, has no id, is missing or cannot be read never satisfies the wait: the gate below applies.
   Known limits of the owner's ruling (D155), each a `WARNING` and never a silent pass: a push run that is not visible or
-  that `gh` cannot read ("unreadable"), and a push run not finished at the verdict read. The warning names the jobs still
+  that `gh` cannot read ("unreadable"), and a push run not finished at the last read. The warning names the jobs still
   going; a job that both events run is not waited for, because the merge_group run already passed that job on the same
-  sha. A push run that goes red after the verdict does not change the receipt. A drift retry reads the new tip's push run once
+  sha. A push run that goes red after that read does not change the receipt. A drift retry reads the new tip's push run once
   before retrying; the next sync run, which the moved tip always queues, writes that tip's verdict.
 - **Main checkout fast-forward (#1073):** a merge that no `pr:land` follows (Renovate automerge, the hourly
   `mise upgrade --pr` auto-merge) leaves the Mac main checkout behind, and `container:up` and every rollout-verify read its
@@ -188,8 +188,8 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   `pc:sync`, `container:sync` and `vm:sync` take `--sha <40-hex>` and the runner passes the verified sha to
   each: the leaf checks out exactly that commit (it must be an ancestor of `origin/<ref>`, else the leaf fails closed; a checkout already past it, e.g. after `*:up`, stays put), even
   when `origin` has moved on; without `--sha` they track the branch tip as before. Status `synced-unverified` is the
-  defensive path: the main checkout the `mac` target syncs from is not at the verified sha (`synced_sha` names it; receipt
-  note only). A target whose rollout passed and whose only health failure is the doctor's `drift: checkout is ...` row (origin/<ref> moved while it
+  defensive path: the main checkout the `mac` target syncs from is not at the verified sha, or a drift retry ran a target at
+  a newer tip (`synced_sha` names that commit; receipt note only). A target whose rollout passed and whose only health failure is the doctor's `drift: checkout is ...` row (origin/<ref> moved while it
   synced) is re-resolved and retried once at the new tip (a sha-pinned run only follows a tip whose main CI is green;
   otherwise the dirty marker below covers it); any other failure is never retried. A moved `origin/<ref>` just re-dirties the marker so the runner CI-gates and syncs the newer tip. Read it with
   `mise run sync:all --status`.

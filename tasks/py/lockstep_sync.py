@@ -2680,6 +2680,18 @@ def _cmd_run_locked(
         head = git(root, "rev-parse", "HEAD") if args.sha else None
         return head if head and head != sha else ""
 
+    def push_ci() -> tuple[str, str]:
+        """The CI note and error for the receipt; after a merge_group pass it reads main's push run once."""
+        if not args.sha or "merge_group" not in args.ci_gate:
+            return args.ci_gate, ""
+        blocking, warnings = push_run_report(root, sha, ref)
+        error = (
+            f"main push CI failed after the merge_group run passed: {'; '.join(blocking)}"
+            if blocking
+            else ""
+        )
+        return " ".join([args.ci_gate, *warnings]), error
+
     def run_receipt() -> dict:
         receipt = make_receipt(
             run_id,
@@ -2728,12 +2740,7 @@ def _cmd_run_locked(
         # Check the Mac checkout and the queue's push jobs at the rollout verdict, before a merge
         # can use it. A later land during health cannot change what this run verified.
         synced_sha = moved_checkout()
-        ci_gate, ci_error = args.ci_gate, ""
-        if args.sha and "merge_group" in ci_gate:
-            blocking, warnings = push_run_report(root, sha, ref)
-            if blocking:
-                ci_error = f"main push CI failed after the merge_group run passed: {'; '.join(blocking)}"
-            ci_gate = " ".join([ci_gate, *warnings])
+        ci_gate, ci_error = push_ci()
         rollout = run_receipt()
         _write_runner_meta(sha, started, args.trigger, rollout=rollout, targets=wanted)
         for name, proc in procs.items():
@@ -2770,9 +2777,9 @@ def _cmd_run_locked(
                 if moved_error:
                     sys.stderr.write(f"sync:all: drift retry: {moved_error}\n")
                     failed = [n for n in failed if n != "mac"]
-                if "mac" in failed:
-                    # The retry rolls out from this checkout, whether this run or a land moved it.
-                    synced_sha = moved_checkout()
+                if args.sha and failed:
+                    # A retried target runs the new tip, so this run no longer proves the verified sha.
+                    synced_sha = tip
                 for n in (
                     failed
                 ):  # keep the first attempt's output; the leaf rewrites <name>.log
@@ -2808,6 +2815,8 @@ def _cmd_run_locked(
         origin_tip = git(root, "rev-parse", f"origin/{ref}")
         if origin_tip and origin_tip != sha:
             _mark_dirty("unverified", root, ref)
+    if not ci_error:  # a push job can fail while health runs
+        ci_gate, ci_error = push_ci()
     receipt = run_receipt()
     _write_runner_meta(sha, started, args.trigger, rollout=receipt, targets=wanted)
     publish_receipt(receipt)
