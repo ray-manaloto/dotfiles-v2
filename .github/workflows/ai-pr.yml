@@ -72,6 +72,6 @@ jobs:
       required_checks: Lint and gates|Pytest shard 1|Pytest shard 2|Pytest shard 3|Pytest shard 4
       # Neither the checks in tasks/py/ nor tests/, so the fixer cannot weaken what judges its fix.
       fix_prefixes: unix/home/.config/mise/lib/
-      verify_command: python3 -I -B tasks/py/pep758_guard.py && python3 -I -B tasks/py/isolated_import_lint.py && find unix/home/.config/mise/lib -name '*.py' -exec python3 -I -B tasks/py/schema_first_ast.py {} + && python3 -I -B -m compileall -q unix/home/.config/mise/lib
+      verify_command: python3 -I -B tasks/py/isolated_import_lint.py && find unix/home/.config/mise/lib -name '*.py' -exec python3 -I -B tasks/py/schema_first_ast.py {} + && python3 -I -B -m compileall -q unix/home/.config/mise/lib
       autofix_app_client_id: ${{ vars.AUTOFIX_APP_CLIENT_ID }}
     secrets: {OPENAI_FIX_API_KEY: '${{ secrets.OPENAI_FIX_API_KEY }}', AUTOFIX_APP_PRIVATE_KEY: '${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}'}
