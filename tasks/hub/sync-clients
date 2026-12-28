@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Sync pc Hub agentsview and board client env/token files across host, pc, mac, vm, and project guests"
 #USAGE flag "--target <target>" default="all" help="Environment to sync: host, pc, mac, vm, project, or all"
+#USAGE flag "--vm-name <name>" help="Local Tart VM for --target vm (default: dotfiles-v2-macos)"
 #USAGE flag "--project <project>" help="Also sync this project guest on pc (owner/repo)"
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux hub SSH host alias"
 #USAGE flag "--include-board" help="No-op (the pc board env is always synced)"
@@ -26,10 +27,17 @@ fi
 # for older callers and is a no-op.
 include_board=true
 dry_run="${usage_dry_run:-false}"
-vm_name="dotfiles-v2-macos"
+vm_name="${usage_vm_name:-dotfiles-v2-macos}"
+if [[ -n ${usage_vm_name:-} && ${target} != vm ]] || [[ ! ${vm_name} =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+	echo "hub:sync-clients: --vm-name requires --target vm and a valid local Tart name" >&2
+	exit 2
+fi
 
 if [[ ${dry_run} == "true" ]]; then
 	printf 'DRY-RUN hub:sync-clients target=%s host=%s include_board=%s project=%s\n' "${target}" "${host}" "${include_board}" "${project:-none}"
+	if [[ ${target} == vm ]]; then
+		printf 'VM: %s\n' "${vm_name}"
+	fi
 	exit 0
 fi
 
@@ -40,6 +48,10 @@ if [[ -z ${ts_host} ]]; then
 fi
 av_url="https://${ts_host}/agentsview"
 av_token="$(ssh -o BatchMode=yes "${host}" 'tr -d "\r\n" <"$HOME/.config/agentsview/server-token"')"
+if [[ -z ${av_token} ]]; then
+	echo "hub:sync-clients: empty AgentsView token on pc, leaving clients unchanged" >&2
+	exit 1
+fi
 
 board_url="https://${ts_host}/api/board"
 board_token="$(ssh -o BatchMode=yes "${host}" 'tr -d "\r\n" <"$HOME/.config/board/agent-token"' 2>/dev/null || true)"
@@ -136,10 +148,12 @@ EOF
 sync_vm() {
 	if [[ "$(uname -s)" != "Darwin" ]] || ! command -v tart >/dev/null 2>&1; then
 		echo "SKIP  vm (requires macOS with tart)"
+		[[ ${target} == all ]] || return 1
 		return 0
 	fi
 	if ! tart exec "${vm_name}" true >/dev/null 2>&1; then
 		echo "SKIP  vm (Tart VM ${vm_name} is not running)"
+		[[ ${target} == all ]] || return 1
 		return 0
 	fi
 	# shellcheck disable=SC2016
@@ -147,9 +161,10 @@ sync_vm() {
 		umask 077
 		mkdir -p "${HOME}/.config/agentsview"
 		chmod 0700 "${HOME}/.config/agentsview"
-		cat >"${HOME}/.config/agentsview/server-token"
-		chmod 0600 "${HOME}/.config/agentsview/server-token"
-		cat >"${HOME}/.config/agentsview/env.sh" <<EOF
+		cat >"${HOME}/.config/agentsview/server-token.tmp.$$"
+		test -s "${HOME}/.config/agentsview/server-token.tmp.$$"
+		mv "${HOME}/.config/agentsview/server-token.tmp.$$" "${HOME}/.config/agentsview/server-token"
+		cat >"${HOME}/.config/agentsview/env.sh.tmp.$$" <<EOF
 # shellcheck shell=sh
 export AGENTSVIEW_SERVER="${AV_URL}"
 export AGENTSVIEW_SERVER_TOKEN_FILE="\${HOME}/.config/agentsview/server-token"
@@ -157,7 +172,7 @@ export AGENTSVIEW_SKILLS_SERVER="${AV_URL}"
 export AGENTSVIEW_SKILLS_SERVER_TOKEN_FILE="\${HOME}/.config/agentsview/server-token"
 export AGENTSVIEW_NO_DAEMON=1
 EOF
-		chmod 0600 "${HOME}/.config/agentsview/env.sh"
+		mv "${HOME}/.config/agentsview/env.sh.tmp.$$" "${HOME}/.config/agentsview/env.sh"
 	'
 	if [[ ${include_board} == "true" ]]; then
 		# shellcheck disable=SC2016
@@ -178,7 +193,7 @@ ENV
 			mv "${HOME}/.config/board/env.sh.tmp.$$" "${HOME}/.config/board/env.sh"
 		'
 	fi
-	echo "OK    vm (${av_url})"
+	echo "OK    vm (${vm_name})"
 }
 
 case "${target}" in

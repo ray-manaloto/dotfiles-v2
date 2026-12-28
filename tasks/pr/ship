@@ -103,6 +103,31 @@ if [[ ${usage_preflight:-false} == "true" || ${usage_preflight:-} == "1" ]]; the
 	exit 0
 fi
 
+# Other projects use this launcher too. Check dotfiles-v2's pre-push prerequisites
+# even with --skip-local-gates because the remote gate prepared a separate clone.
+origin="$(git remote get-url origin | tr '[:upper:]' '[:lower:]')"
+if [[ ${origin} =~ ^(https://([^/@]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)ray-manaloto/dotfiles-v2(\.git)?/?$ ]]; then
+	# Only this probe needs the caller's mise config and Python pin.
+	env -u MISE_IGNORED_CONFIG_PATHS -u MISE_TRUSTED_CONFIG_PATHS -u UV_PYTHON \
+		timeout -k 5 60 mise -C "${PWD}" deps uv --explain </dev/null >/dev/null || {
+			echo "pr:ship: could not confirm .venv is fresh. Run 'mise deps uv' in this worktree and retry." >&2
+			exit 3
+		}
+	timeout -k 5 60 bash "${here}/verification-budget" </dev/null >/dev/null || {
+		echo "pr:ship: verification-budget failed (exit $?)." >&2
+		exit 3
+	}
+	# The push runs this step again. Here it stops a one-off script or a copy before anyone reviews it: the reason goes into
+	# a commit, and a new commit needs a new review (#1615). A branch from before the step has nothing to run.
+	if grep -qE '^[[:space:]]*\["script-reuse"\] =' hk.pkl 2>/dev/null; then
+		env -u MISE_IGNORED_CONFIG_PATHS -u MISE_TRUSTED_CONFIG_PATHS -u UV_PYTHON \
+			timeout -k 5 120 hk -q run pre-push --step script-reuse </dev/null >/dev/null || {
+				echo "pr:ship: script-reuse failed (exit $?)." >&2
+				exit 3
+			}
+	fi
+fi
+
 author_email="${usage_author_email:-}"
 unset usage_author_email
 if [[ -z ${author_email} ]]; then

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Refresh Codex's remote plugin catalog cache in the background so lock-step sync never pays the ~140 s refetch"
+#MISE description="Refresh Codex's remote plugin catalog cache in the background so interactive or fallback catalog reads avoid a multi-minute refetch"
 set -euo pipefail
 
 # Run by the dev.mise.codex-catalog-warmer LaunchAgent (config.macos.toml) every 10 minutes on the Mac host and the

@@ -40,8 +40,7 @@
     "connected_mcps": [
       "plugin:coderabbit:coderabbit",
       "plugin:graphify:graphify",
-      "plugin:greptile:greptile",
-      "plugin:repowise:repowise"
+      "plugin:greptile:greptile"
     ]
   },
   "codex": {
@@ -139,7 +138,6 @@
     }
   },
   "opencode": {
-    "plugins": ["graphify-opencode@1.1.1"],
-    "mcp_servers": ["repowise"]
+    "plugins": ["graphify-opencode@1.1.1"]
   }
 }

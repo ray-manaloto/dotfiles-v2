@@ -393,6 +393,19 @@ def test_container_upgrade_execs_in_place_as_dev(
     assert "--emit" not in flat and "--scheduled" not in flat
 
 
+@pytest.mark.parametrize("tools", [[], ["codex"], ["codex", "agy"]])
+def test_container_upgrade_preserves_selection(env, monkeypatch, tools) -> None:
+    run_, calls = _fake_run(lambda _: ("true\n", 0))
+    monkeypatch.setattr(hw.subprocess, "run", run_)
+    monkeypatch.setattr(hw, "check_tool", lambda *a, **kw: ([], False))
+    args = [arg for tool in tools for arg in ("--tool", tool)]
+    assert hw.main(["--containers", "local", *args]) == 0
+    command = "MISE_YES=1 mise run bootstrap:upgrade"
+    assert [a[-1] for a in calls if "exec" in a] == (
+        [f"{command} --tool {tool}" for tool in tools] or [command]
+    )
+
+
 def test_stopped_or_missing_container_is_skipped_not_failed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -407,7 +420,7 @@ def test_one_container_failure_does_not_block_the_other(
 ) -> None:
     seen: list[str] = []
 
-    def fake(label, _docker):
+    def fake(label, _docker, tool=None):
         seen.append(label)
         return (f"{label}: x", label == "ctr-mac")
 

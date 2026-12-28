@@ -1,9 +1,10 @@
 """Keep Codex's remote plugin catalog cache warm (stdlib only, Python 3.9 syntax).
 
-Codex caches the ~120 MB `openai-curated-remote` catalog under
-`$CODEX_HOME/cache/remote_plugin_catalog/*.json` for 3 hours. A stale cache makes
-`codex plugin list -m openai-curated-remote` refetch it synchronously (about 140 s), which is
-longer than the lock-step `bootstrap:reviewer-plugins` bound, and a killed fetch writes nothing.
+Codex caches the ~360 MB (measured 357-359 MB on 2026-12-27; grew from ~120 MB)
+`openai-curated-remote` catalog under `$CODEX_HOME/cache/remote_plugin_catalog/*.json` for 3 hours.
+A stale cache makes `codex plugin list -m openai-curated-remote` refetch it synchronously (several
+minutes on a busy or slow line), which is longer than the lock-step `bootstrap:reviewer-plugins`
+bound, and a killed fetch writes nothing.
 This job pays that fetch in the background instead, with a generous bound, so the lock-step sync
 finds a fresh cache. The TTL cannot be forced, so the job only calls Codex once the cache is nearly
 expired; it holds a lock so runs never overlap, and it touches no credentials (Codex reads its own).
@@ -67,7 +68,7 @@ def parse_stamp(text: str) -> datetime:
 def read_fetched_at(path: Path) -> str | None:
     """Top-level `fetched_at` string of a catalog cache file, or None.
 
-    The files are ~120 MB, so they are read in 1 MiB chunks (never loaded whole) and walked token by token,
+    The files are hundreds of MB (~360 MB as of 2026-12-27), so they are read in 1 MiB chunks (never loaded whole) and walked token by token,
     tracking object depth, so only the top-level key counts wherever it sits; the tokenizer state and an
     unterminated string carry across chunks. The walk stops at the first hit: in the real cache it is the
     second key, so the cost is one chunk; only a file with the key after the payload pays for a full scan.

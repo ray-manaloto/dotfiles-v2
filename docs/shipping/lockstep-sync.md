@@ -36,14 +36,19 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   retry it: re-run `mise run container:up --project <owner>/<repo>`. When the first count is zero the guest is paused
   (`docker pause`, the cgroup freezer): the daemon rejects `docker exec` on a paused container and the frozen `tailscaled`
   cannot accept or spawn an SSH login. The sessions are counted again while paused; a session that appeared leads to
-  unpause and defer, and only a still-idle guest is removed (project guests: stopped). Every error path retries the
+  unpause and defer. An idle guest stops while its replacement uses the same ports and volumes. It stays available
+  for recovery until the candidate completes setup and passes the running check. Failed setup stops the candidate,
+  restores the checkout and restarts a previously running guest. Shared volume writes persist. The pending record
+  clears only on success. Every error path before the stop retries the
   unpause (including the EXIT trap) and warns with the manual command if it cannot, a guest an earlier run left paused is
   refused with that hint, and sessions that cannot be read, or a guest that cannot be paused, refuse (fail-closed). <!-- env-policy: ok a paused guest is a sync mechanism, not a rule -->
   Best-effort remainder: an SSH handshake that has not yet spawned a login shell is dropped when the guest goes away,
   `docker attach` and processes started outside Docker and Tailscale SSH are not counted, and a `SIGKILL` of
-  `container:up` between the pause and the removal leaves the guest paused (`docker unpause <id>`). While paused the
+  `container:up` between the pause and the stop leaves the guest paused (`docker unpause <id>`). While paused the
   guest is briefly off the tailnet; `docker stop` of a paused guest is not delayed (measured: about 1s).
   Pass `--allow-active-sessions` to kill live sessions on purpose (no pause, no count).
+  The kernel frees the lock when the pc SSH session or Mac lock descriptor closes. A live candidate still using
+  the build volume blocks another launch. Both `up` and `sync` check for unpublished commits before moving /workspace.
   Exit is fail-closed: a target that left no result counts as failed.
 - **Rollout and health verdicts (owner decision 2026-12-19, "option 1"):** each target's result in `<target>.json` and
   the receipt carries two verdicts (see GLOSSARY.md).
@@ -189,7 +194,9 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   otherwise the dirty marker below covers it); any other failure is never retried. A moved `origin/<ref>` just re-dirties the marker so the runner CI-gates and syncs the newer tip. Read it with
   `mise run sync:all --status`.
 - **Pause switch:** To hold a target for a merge, run `mise run sync:hold --on`. Sanctioned commands honour only
-  the hold file (`<state>/hold`) that this command writes. `mise run sync:hold --off` clears it.
+  the hold file (`<state>/hold`) that this command writes. Run `mise run sync:hold --off` from the main
+  checkout to clear it and start catch-up. Like `mise run sync:all --trigger`, it refuses a linked
+  worktree before changing the hold or any pending sync.
   `DOTFILES_LOCKSTEP_HOLD=1` affects only a sync process that receives it directly. `dotfiles-sanctioned` drops the variable.
   By default, `--on` holds `pc` and `ctr-pc` (which drives Docker on `pc`). An empty hold file also holds both targets.
   Holding just `pc` with `--targets pc` also holds `ctr-pc` and every project guest on that host.
@@ -220,7 +227,18 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   a runner is live, because the doctors that run inside a sync would otherwise fail the sync that clears the lag). It warns when a target
   failed, when a target is held, or when a pending sync has no runner. `pr:land` prints the same lines before it triggers the next sync. It
   fails when the lock-step state directory exists but holds no successful all-target sync, and stays silent only where `sync:all` never ran (no state directory).
-- **System files:** the sync never applies them. `pc:sync` runs `--only dotfiles,tools,task`; system files, services and the
+- **Sudoers validation.** Inside the Tart guest, `vm:up` and `vm:sync` check sudoers before editing login profiles.
+  When a pinned revision predates the helper, `vm:sync` leaves system files alone. A missing tracked helper
+  stops the sync. Full `vm:up` requires a revision with the helper because it applies system files.
+  The helper requires noninteractive sudo and corrects
+  [the image's 0640 mode](https://github.com/cirruslabs/macos-image-templates/issues/402) on `admin-nopasswd` to 0440
+  without rewriting it. It checks the full policy with `visudo -c`, stages the declared HOME rule as root:wheel 0440
+  and checks that file with `visudo -c -f` before renaming it to `/etc/sudoers.d/dotfiles-v2-set-home`. If the final
+  policy check fails, the same privileged process restores the previous file or removes the new one, then checks again.
+  Inspect `sudo -n visudo -c` in the guest on failure. If `/etc/sudoers.d/dotfiles-v2-set-home.lock` remains,
+  check for an active writer and inspect the adjacent staging directory for a previous policy before recovery.
+  Routine sync leaves other system files, services and launchd alone. The Mac host still needs the one-time owner apply.
+- **System files.** `pc:sync` runs `--only dotfiles,tools,task`. System files, services and the
   firewall change only through `pc:apply-system` (`--apply`, plus `--allow-runner-change` when runner content changes and every slot is idle).
   A pending one fails the pc target's `bootstrap-status` and `bootstrap-plan` doctor rows in the sync, and `mise run pc:apply-system` previews it.
 - **Auto trigger (event source):** nothing has to land through `pr:land` any more. The `sync-watch` pitchfork cron (every

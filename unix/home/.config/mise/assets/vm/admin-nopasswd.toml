@@ -1,0 +1,5 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+# Cirrus owns the contents. Apply this alone before checking the whole policy.
+
+[bootstrap.files."/etc/sudoers.d/admin-nopasswd"]
+mode = "0440"

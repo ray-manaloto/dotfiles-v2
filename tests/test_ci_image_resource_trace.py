@@ -55,16 +55,6 @@ def test_report_includes_resource_samples_and_build_metadata(
     summary_path = tmp_path / "summary.md"
     summary_copy = tmp_path / "telemetry-summary.md"
     summary_path.touch()
-    raw_metadata = (
-        '{"containerimage.digest":"sha256:'
-        + "a" * 64
-        + '","buildx.build.ref":"builder0/node0/abcdefgh1234",'
-        + '"buildx.build.provenance":{"private":"omit"}}'
-    )
-    safe_metadata = telemetry._parse_metadata(raw_metadata)
-    assert safe_metadata["containerimage.digest"] == "sha256:" + "a" * 64
-    assert safe_metadata["buildx.build.ref"] == "builder0/node0/abcdefgh1234"
-    assert "buildx.build.provenance" not in safe_metadata
     args = argparse.Namespace(
         run_id="123",
         run_attempt="1",

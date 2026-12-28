@@ -287,9 +287,26 @@ def finding_path(item: dict[str, Any]) -> str:
     return str(item.get("File") or "")
 
 
+def report(args: argparse.Namespace, lines: list[str], failures: list[str]) -> int:
+    lines += ["", "FAIL" if failures else "PASS"]
+    lines += [f"- {failure}" for failure in failures[:500]]
+    text = "\n".join(lines) + "\n"
+    sys.stdout.write(text)
+    if args.summary:
+        with open(args.summary, "a", encoding="utf-8") as summary:
+            summary.write(text)
+    return 1 if failures else 0
+
+
 def scan(args: argparse.Namespace) -> int:
     host, repo, tag = parse_ref(args.ref)
     patterns = private_patterns(os.environ.get("IMAGE_CACHE_PRIVATE_PATTERNS", ""))
+    lines = [f"### Cache leak scan: `{args.ref}`"]
+    if not patterns:
+        # Without the patterns we cannot safely redact paths in a layer report.
+        reason = "IMAGE_CACHE_PRIVATE_PATTERNS is unset or has no usable patterns"
+        sys.stderr.write(f"cache-leak-scan: {reason}\n")
+        return report(args, lines, [reason])
     token = registry_token(
         host,
         repo,
@@ -309,8 +326,7 @@ def scan(args: argparse.Namespace) -> int:
     layers = layer_descriptors(manifest)
     workdir = Path(args.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    lines = [
-        f"### Cache leak scan: `{args.ref}`",
+    lines += [
         "",
         # Before making the package public, confirm the tag still resolves to this digest.
         f"- manifest digest scanned: `{manifest_digest}`",
@@ -387,19 +403,7 @@ def scan(args: argparse.Namespace) -> int:
             "macOS home paths (triage; third-party build paths are expected):",
         ]
         lines += [f"- {name}" for name in mac_home[:200]]
-    lines += ["", "FAIL" if failures else "PASS"]
-    lines += [f"- {failure}" for failure in failures[:500]]
-    text = "\n".join(lines) + "\n"
-    sys.stdout.write(text)
-    if args.summary:
-        with open(args.summary, "a", encoding="utf-8") as summary:
-            summary.write(text)
-    if not patterns:
-        sys.stderr.write(
-            "cache-leak-scan: IMAGE_CACHE_PRIVATE_PATTERNS is unset; refusing to pass without them\n"
-        )
-        return 1
-    return 1 if failures else 0
+    return report(args, lines, failures)
 
 
 def main(argv: list[str] | None = None) -> int:
