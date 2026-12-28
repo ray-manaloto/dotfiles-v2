@@ -408,6 +408,7 @@ require_persistent_mounts() {
 	_persistent_mounts_match() {
 		jq -r --arg name "${name}" --arg keys "${keys}" --arg workspace "${workspace}" --argjson desktop "${desktop}" \
 			--argjson project "$([[ -n ${project_repo} ]] && echo true || echo false)" --argjson extras "$1" \
+			--argjson codex_backed_up "${usage_codex_state_backed_up:-false}" \
 			-f "${policy_directory:?}/persistent-mounts.jq" <<<"${inspect}"
 	}
 	mounts="$(_persistent_mounts_match "${guest_extra_mounts:-[]}")" || exit 1

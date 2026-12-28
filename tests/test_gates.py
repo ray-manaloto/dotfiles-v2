@@ -7052,6 +7052,23 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
 
     # The pre-fix export (no ignore-error) is the regression this guard exists for.
     assert any("ignore-error=true" in e for e in errors_for(",ignore-error=true'", "'"))
+    # A dispatch must export its own attempt successfully, then scan only that tag.
+    for old, new in (
+        ("ignore-error=false", "ignore-error=true"),
+        ("{0}-{1}-{2},mode=max", "{0},mode=max"),
+        (
+            "matrix.scope, github.run_id, github.run_attempt",
+            "matrix.scope, github.run_id, 1",
+        ),
+    ):
+        assert any("cache-to" in e for e in errors_for(old, new))
+    for old, new in (
+        ("-${{ github.run_id }}-${{ github.run_attempt }}", ""),
+        ("-${{ github.run_attempt }}", "-1"),
+        ("CACHE_REF: ghcr.io", "# CACHE_REF: ghcr.io"),
+        ('--ref "${CACHE_REF}"', "--ref old"),
+    ):
+        assert any("CACHE_REF" in e for e in errors_for(old, new))
     # Back to the gha backend, whose 10 GB LRU evicted blobs main's index named.
     assert any(
         "type=gha" in e

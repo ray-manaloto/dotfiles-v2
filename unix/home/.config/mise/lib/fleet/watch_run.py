@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import re
 import sys
+from contextlib import suppress
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from time import time_ns
 
 from filelock import FileLock, Timeout
@@ -21,11 +23,13 @@ def awaiting_first_scan(path: Path) -> bool:
     if path.exists() or path.is_symlink():
         return False
     marker = path.with_suffix(".first-check")
-    try:
-        with marker.open("x", encoding="ascii") as stream:
-            stream.write(str(time_ns()))
-    except FileExistsError:
-        pass  # Later doctor invocations cannot extend the startup window.
+    if not marker.exists():
+        # Publish a complete timestamp without replacing a competing check's.
+        with NamedTemporaryFile(dir=marker.parent) as stream:
+            stream.write(str(time_ns()).encode("ascii"))
+            stream.flush()
+            with suppress(FileExistsError):
+                marker.hardlink_to(stream.name)
     try:
         started = int(marker.read_text(encoding="ascii"))
     except ValueError:
@@ -33,33 +37,37 @@ def awaiting_first_scan(path: Path) -> bool:
     return 0 <= time_ns() - started < MAX_AGE_NS
 
 
-def previous(path: Path) -> FleetWatchRun | None:
+def last_scan(path: Path) -> FleetWatchRun | None:
     try:
-        scan = FleetWatchRun.model_validate_json(path.read_bytes())
+        return FleetWatchRun.model_validate_json(path.read_bytes())
     except (FileNotFoundError, ValueError):
         return None
-    if not 0 <= time_ns() - scan.timestamp_unix_ns <= MAX_AGE_NS:
-        return None
-    return scan
+
+
+def fresh(scan: FleetWatchRun) -> bool:
+    return 0 <= time_ns() - scan.timestamp_unix_ns <= MAX_AGE_NS
 
 
 def scan_host(host: core.FleetHost, path: Path) -> int:
-    old = previous(path)
+    sources = watch.Sources.local()
+    old = last_scan(path)
     history = (
         {
             (item.identity,): (bytes.fromhex(item.digest), item.since)
             for item in old.screens
             if item.since <= old.timestamp_unix_ns // 10**9
         }
-        if old
+        if old and fresh(old)
         else {}
     )
-    snapshot = watch.collect(history, scheduled_host=host)
-    # Service logs are long lived. Do not serialize tab details, messages,
-    # queue contents or subprocess diagnostics.
+    snapshot = watch.collect(history, sources, scheduled_host=host)
+    # Scheduled errors contain only source names, checked IDs and safe reasons.
+    # Never serialize tab details, queue contents or subprocess diagnostics.
     sys.stdout.write(
         f"fleet:watch {host.value} tabs={len(snapshot.tabs)} errors={len(snapshot.errors)}\n"
     )
+    for error in snapshot.errors:
+        sys.stdout.write(f"ERROR {error.message}\n")
     for event in snapshot.events:
         if event.kind in (watch.Kind.REVIEW_QUEUE, watch.Kind.NEW_REVIEW_REQUEST):
             continue
@@ -73,7 +81,10 @@ def scan_host(host: core.FleetHost, path: Path) -> int:
             detail = f" {match[1]}"
         sys.stdout.write(f"{event.kind.value} {event.subject}{detail}\n")
     state = FleetWatchRun(
-        timestamp_unix_ns=snapshot.timestamp_unix_ns,
+        # A failed inventory observes no screens. Do not refresh old fingerprints.
+        timestamp_unix_ns=old.timestamp_unix_ns
+        if old and not sources.inventory_valid
+        else snapshot.timestamp_unix_ns,
         complete=not snapshot.errors,
         screens=[
             ScreenAge(identity=key[0], digest=digest.hex(), since=since)
@@ -100,8 +111,8 @@ def run(*, check: bool) -> int:
                     "WARN: waiting up to ten minutes for the first fleet:watch scan\n"
                 )
                 return 0
-            last = previous(path)
-            if last is None or not last.complete:
+            last = last_scan(path)
+            if last is None or not last.complete or not fresh(last):
                 sys.stdout.write(
                     "FAIL: latest fleet:watch scan missing, incomplete or stale\n"
                 )
