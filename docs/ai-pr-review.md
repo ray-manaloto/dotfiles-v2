@@ -24,7 +24,8 @@ The parts: `ai-pr.yml` starts it, `ai-pr-agent.yml` is the reusable workflow, `.
 1. Copy `.github/ai-pr/project-caller.yml` to `.github/workflows/ai-pr.yml` in that project. Keep `@main`.
 2. If the project still has its own `openai-review.yml`, remove it in the same pull request.
 
-Nothing else is needed for Claude: the sign-in rule and the four `ANTHROPIC_*` variables cover the organization.
+Nothing else is needed for Claude: the sign-in rule and the four `AI_PR_ANTHROPIC_*` variables cover the organization.
+The prefix keeps them apart from a project's own `ANTHROPIC_*` variables, which would win over the organization's.
 Without an OpenAI key the project gets one review for risky files too, and the comment says so. For the second one, add
 `OPENAI_REVIEW_API_KEY` to an environment `openai-pr-review` that is limited to `main`. The small file does not
 start the fixer, because each project first has to name its folders and its test command.
