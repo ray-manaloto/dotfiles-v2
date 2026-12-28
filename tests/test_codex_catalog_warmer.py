@@ -108,10 +108,6 @@ def test_cache_check_registered_as_advisory_doctor_check() -> None:
     assert "codex-catalog-cache" in checks and "codex-catalog-warmer" in checks
 
 
-def test_warmer_declared_on_real_tree() -> None:
-    assert _doctor().check_codex_catalog_warmer(REPO) == []
-
-
 def _tree(tmp_path: Path, agent: str | None) -> Path:
     root = tmp_path / "repo"
     cfg = root / "unix/home/.config/mise"

@@ -1203,7 +1203,7 @@ def smoke_script(root: Path) -> str:
         'd="$(mktemp -d)" && [ -n "${d}" ] && [ -d "${d}" ] || { echo "cpp:smoke: mktemp -d failed; nothing written" >&2; exit 1; }\n'
         + file_part("reflection", "CPP_SMOKE_REFLECTION_EOF")
         + file_part("smoke", "CPP_SMOKE_TASK_EOF")
-        + 'if command -v timeout >/dev/null 2>&1; then CPP_SMOKE_REFLECTION="${d}/reflection" timeout -k 5 840 bash "${d}/smoke" </dev/null; else CPP_SMOKE_REFLECTION="${d}/reflection" bash "${d}/smoke" </dev/null; fi\n'
+        + 'CPP_SMOKE_REFLECTION="${d}/reflection" timeout -k 5 840 bash "${d}/smoke" </dev/null\n'
         + 'rc=$?\nrm -rf "${d}"\nexit "${rc}"\n'
     )
 

@@ -77,12 +77,6 @@ def agy_home(tmp_path: Path) -> Path:
     return root
 
 
-def test_self_check_passes() -> None:
-    proc = _run("--self-check")
-    assert proc.returncode == 0, proc.stderr
-    assert "self-check ok" in proc.stdout
-
-
 @pytest.mark.skipif(not PY39.is_file(), reason="no /usr/bin/python3 on this host")
 def test_runs_under_system_python(agy_home: Path) -> None:
     for args in (

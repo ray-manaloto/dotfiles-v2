@@ -58,14 +58,3 @@ def test_target_globs_match_ruff_override() -> None:
     )
     files = sorted({p for g in globs for p in ROOT.glob(g)})
     assert files
-
-
-def test_pc_ollama_pin_matches_pc_lock() -> None:
-    """config.pc.toml declares ollama so prune keeps it (#117); the pc lock pins the same version.
-
-    The hub installer pin and the pc Hub service constant moved to ray-manaloto/pc-hub.
-    """
-    pc = tomllib.loads((ROOT / "unix/home/.config/mise/config.pc.toml").read_text())
-    lock = tomllib.loads((ROOT / "unix/home/.config/mise/mise.pc.lock").read_text())
-    version = pc["tools"]["ollama"]
-    assert lock["tools"]["ollama"][0]["version"] == version

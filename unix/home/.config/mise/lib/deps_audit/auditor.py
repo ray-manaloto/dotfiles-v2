@@ -32,26 +32,15 @@ from dotfiles_py.generated.deps_audit_schema import (
     DepsAuditSummary,
 )
 from dotfiles_py.logging import get_logger
+from dotfiles_py.paths import state_dir as _state_dir
 from dotfiles_py.time_ns import now_ns_pair
 from mise_config_files import global_config, global_config_paths
 
+resolve_deps_audit_state_dir = _state_dir
 logger = get_logger("deps_audit")
 
 _HTTP_TIMEOUT_S = 10
 _CMD_TIMEOUT_S = 15
-
-
-def resolve_deps_audit_state_dir(override: Path | None = None) -> Path:
-    """Resolve `$XDG_STATE_HOME/dotfiles-v2` cleanly."""
-    if override is not None:
-        return override
-    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
-    base = (
-        Path(os.path.expanduser(xdg_state))
-        if xdg_state
-        else Path.home() / ".local" / "state"
-    )
-    return base / "dotfiles-v2"
 
 
 def _clean_mise_env(repo_root: Path | None = None) -> dict[str, str]:

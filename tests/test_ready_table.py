@@ -1322,7 +1322,7 @@ def test_cmd_refresh_smoke_marks_script_dirty_when_caller_changes_during_read(
     assert stored["script_clean"] is False
 
 
-def test_smoke_script_wraps_execution_in_timeout_when_available(tmp_path):
+def test_smoke_script_wraps_execution_in_timeout(tmp_path):
     import os
 
     root = tmp_path / "root"
