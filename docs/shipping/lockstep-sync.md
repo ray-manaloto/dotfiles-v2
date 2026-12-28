@@ -81,7 +81,8 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
     is re-run once through `doctor:explain`, and its full output is appended to the leaf log as `rerun|` lines
     (#946). A pass on the re-run is logged as flaky and does not turn health green. `ctr-pc`, `ctr-mac` and `vm` get the
     same re-run for the checks that `env:doctor` names. The result and the receipt keep one `reasons` entry per check
-    (#1654): mise's message (an exit status or a time limit), the first line of the re-run and the time.
+    (#1654): mise's message (an exit status or a time limit), the line of the
+    re-run that names the failure (or that it passed, timed out or never ran) and the time.
     `sync:all --status` prints it below the target.
 
   - Drift (origin moved mid-sync) is a health row. Its one retry never replaces a rollout that passed at the verified

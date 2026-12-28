@@ -3609,6 +3609,15 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
             "echo 'shell: sh -c'; echo stuck; sleep 9",
             "second run timed out after 2s: stuck",
         ),
+        # uv's shape (uv-env-integrity), and a Python check that crashes.
+        (
+            "echo 'shell: sh -c'; echo 'Resolved 83 packages'; echo 'error: outdated'; exit 1",
+            "second run: error: outdated",
+        ),
+        (
+            "echo 'shell: sh -c'; echo start; python3 -c '{}[1]'; echo '[x] ERROR task failed'; exit 1",
+            "second run: KeyError: 1",
+        ),
         # The check itself never ran.
         (
             "echo \"doctor:explain: unknown check 'x'\"; echo other-check; exit 2",

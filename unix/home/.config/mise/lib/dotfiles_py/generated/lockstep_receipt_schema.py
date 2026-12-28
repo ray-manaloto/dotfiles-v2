@@ -90,7 +90,7 @@ class LockstepCheckReason(BaseModel):
     check: StrictStr
     message: StrictStr
     """
-    The message of mise (exit status or time limit), then the first line of one second run.
+    The message of mise (exit status or time limit), then the line of one second run that names the failure, or that it passed, timed out or never ran.
     """
     at: StrictStr
     """

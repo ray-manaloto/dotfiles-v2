@@ -54,7 +54,7 @@
         "check": { "type": "string" },
         "message": {
           "type": "string",
-          "description": "The message of mise (exit status or time limit), then the first line of one second run."
+          "description": "The message of mise (exit status or time limit), then the line of one second run that names the failure, or that it passed, timed out or never ran."
         },
         "at": {
           "type": "string",

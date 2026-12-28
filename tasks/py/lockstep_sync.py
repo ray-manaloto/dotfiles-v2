@@ -993,8 +993,14 @@ def env_doctor_messages(text: str) -> dict[str, str]:
     return messages
 
 
-# Lines of a check's output that never say why it failed: rows that are fine, and mise's `[task] $ command` header.
-_NOT_A_REASON = re.compile(r"(?:PASS|OK|SKIP|INFO|WARN)\b|----|\[[^\]]+\] \$ ")
+# Lines of a check's output that never say why it failed: rows that are fine, and mise's own lines around a task
+# (`[task] $ command`, `[task] ERROR task failed`).
+_NOT_A_REASON = re.compile(
+    r"(?:PASS|OK|SKIP|INFO|WARN)\b|----|\[[^\]]+\] (?:\$ |ERROR task failed)"
+)
+
+# A line that names the failure, also `error: ...` (uv) and `Failed ...`.
+_FAILURE = re.compile(r"(?:fail|failed|failure|error)\b", re.IGNORECASE)
 
 
 def rerun_reason(text: str) -> str:
@@ -1020,8 +1026,10 @@ def rerun_reason(text: str) -> str:
         for line in lines[head + 1 : -1]
         if line and not line.startswith("doctor:explain ")
     ]
-    failed = [line for line in own if line.startswith(("FAIL", "ERROR"))]
+    failed = [line for line in own if _FAILURE.match(line)]
     other = [line for line in own if not _NOT_A_REASON.match(line)]
+    if not failed and any(line.startswith("Traceback (") for line in own):
+        failed = other[-1:]  # a crashed Python check names its exception last
     why = next(iter(failed or other or own), "")
     if end.startswith("timed out"):
         return f"second run {end}" + (f": {why}" if why else "")
@@ -1547,7 +1555,7 @@ def cmd_target(args: argparse.Namespace) -> int:
 
             def keep_reasons(messages: dict[str, str], rerun: bool) -> None:
                 """Record why each check failed (#1654). mise discards a check's output, so its own message (an exit
-                status or a time limit) is kept with the first line of one second run."""
+                status or a time limit) is kept with what rerun_reason says about one second run."""
                 failed_at = ns_stamp()
                 deadline = time.monotonic() + RERUN_BUDGET_S
                 for i, (check, message) in enumerate(messages.items()):
