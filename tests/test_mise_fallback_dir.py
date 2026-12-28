@@ -108,6 +108,21 @@ def test_a_folder_with_content_is_left_alone_and_reported(guest: Guest) -> None:
     assert "is not the link to" in guest.check()[1]
 
 
+@pytest.mark.parametrize("target", ["elsewhere", "missing/dir"])
+def test_a_link_to_another_place_is_left_alone_and_reported(
+    guest: Guest, target: str
+) -> None:
+    other = guest.home / target
+    if target == "elsewhere":
+        other.mkdir()
+    guest.fallback.rmdir()
+    guest.fallback.symlink_to(other)
+    rc, err = guest.repair()
+    assert rc == 1 and "left alone" in err
+    assert guest.fallback.readlink() == other
+    assert "is not the link to" in guest.check()[1]
+
+
 def test_an_enabled_repowise_server_is_red(guest: Guest) -> None:
     guest.repair()
     guest.write_system_file()
