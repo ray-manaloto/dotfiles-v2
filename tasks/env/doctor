@@ -108,7 +108,6 @@ parity_harnesses=(claude opencode codex agy)
 # The version keeps any prerelease suffix (2.4.2-beta.1) so a beta never reads as the release.
 # shellcheck disable=SC2016 # expands inside the guest shell, not here.
 harness_probe='export PATH="${HOME}/.local/bin:${HOME}/.opencode/bin:${HOME}/.local/share/mise/shims:/usr/local/bin:/opt/homebrew/bin:${PATH}"; for t in claude opencode codex agy; do v=$(timeout 20 "$t" --version 2>/dev/null </dev/null | head -1 | grep -oE "[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?" | head -1); printf "%s=%s\n" "$t" "${v:-missing}"; done'
-host_harness_versions=""
 
 # Warn-only: one WARN row per harness whose guest version differs from the host's. Never changes
 # the exit code; an empty probe result, or a harness the host cannot report, is itself a WARN row
@@ -226,7 +225,15 @@ reviewer_plugins_row() {
 	fi
 }
 
-want_main_sha=""
+# shellcheck disable=SC2016 # Expand on the guest. Count only after git status succeeds.
+guest_checkout='
+d=${1:-"$HOME/dev/dotfiles-v2"}
+branch=$(git -C "$d" rev-parse --abbrev-ref HEAD) &&
+head=$(git -C "$d" rev-parse HEAD) &&
+status=$(git -C "$d" status --porcelain) &&
+count=$(printf "%s" "$status" | awk "END {print NR}") &&
+printf "%s %s %s" "$branch" "$head" "$count"'
+
 # Every environment runs the same dotfiles-v2 commit: its checkout must be on main at the host's
 # freshly read origin/main (never the guest's own, possibly stale, origin/main), with a clean tree.
 # Drift is otherwise silent (the pc container once ran a days-old commit with no failing check).
@@ -237,11 +244,11 @@ check_drift() {
 	read -r have_branch have_sha have_dirty <<<"${have}"
 	if [[ -z ${want_main_sha} ]]; then
 		fail_row "${label}" "drift: could not read origin/main (git ls-remote failed or timed out)"
-	elif [[ -z ${have_sha} ]]; then
+	elif [[ -z ${have_sha} || ! ${have_dirty} =~ ^[0-9]+$ || ${have} == *$'\n'* ]]; then
 		fail_row "${label}" "drift: could not read the guest checkout (exec or git failed); run \`${sync_cmd}\`"
 	elif [[ ${have_branch} != "main" || ${have_sha} != "${want_main_sha}" ]]; then
 		fail_row "${label}" "drift: checkout is ${have_branch:-?}@${have_sha:0:7}, origin/main is ${want_main_sha:0:7}; run \`${sync_cmd}\`"
-	elif [[ ${have_dirty:-0} != 0 ]]; then
+	elif [[ ${have_dirty} != 0 ]]; then
 		fail_row "${label}" "drift: checkout is main@${have_sha:0:7} but has ${have_dirty} uncommitted path(s); commit or stash them before \`${sync_cmd}\`"
 	else
 		pass_row "${label}" "drift: checkout is main@${have_sha:0:7} (origin/main), clean"
@@ -284,9 +291,9 @@ check_container() {
 		return
 	fi
 
-	# shellcheck disable=SC2016
-	check_drift "${label}" "mise run container:sync --target ${label} --ref main" \
-		"$("${dcmd[@]}" exec "${name}" sh -c 'd=/workspace; printf "%s %s %s" "$(git -C "$d" rev-parse --abbrev-ref HEAD)" "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" status --porcelain | wc -l)"' 2>/dev/null || true)"
+	local have
+	have="$("${dcmd[@]}" exec "${name}" sh -c "${guest_checkout}" sh /workspace 2>/dev/null)" || have=""
+	check_drift "${label}" "mise run container:sync --target ${label} --ref main" "${have}"
 
 	local policy_dir
 	policy_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../docker/ubuntu" && pwd)"
@@ -428,21 +435,7 @@ test "$(python3 -I -B "$HOME/.config/mise/lib/gemini_legacy_skills.py" --check)"
 test "$(readlink -f /home/dev/.gemini/config/AGENTS.md)" = "/workspace/unix/home/.agents/AGENTS.md"
 test ! -e /home/dev/.gemini/GEMINI.md
 test ! -L /home/dev/.gemini/GEMINI.md
-python3 - <<'PY'
-import json
-import os
-import subprocess
-
-dot_data = json.loads(subprocess.check_output(["mise", "-C", os.environ["HOME"], "dot", "status", "--json"], text=True))
-healthy = {"applied", "tracked", "absent", "not_on_this_machine", "ok", "synced", "match"}
-entries = ((dot_data.get("files") or []) + (dot_data.get("edits") or [])) if isinstance(dot_data, dict) else (dot_data or [])
-for entry in entries:
-    if isinstance(entry, dict):
-        st = str(entry.get("state") or entry.get("status") or "")
-        assert not st or st in healthy, f"unhealthy dot status: {entry}"
-if isinstance(dot_data, dict):
-    assert not (dot_data.get("orphaned") or []), f"orphaned dotfiles: {dot_data.get('orphaned')}"
-PY
+mise -C "$HOME" dot status --json | python3 -I -B "$HOME/.config/mise/lib/dot_status.py"
 python3 -I -B "$HOME/.config/mise/lib/claude_mirrors.py" check agy-session-ops aube communique fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board
 mise -C ~ doctor --json | python3 -c 'import json, sys; d = json.load(sys.stdin); issues = {k: d[k] for k in ("errors", "warnings") if d.get(k)}; sys.exit(str(issues) if issues else 0)'
 vb_status="unconfigured"
@@ -514,9 +507,9 @@ check_vm() {
 
 	printf 'N/A   %-6s  unsupported-on-target: Linux hardware perf, rr and eBPF on macOS Tart\n' vm
 
-	# shellcheck disable=SC2016
-	check_drift "vm" "mise run vm:sync --ref main" \
-		"$(tart exec "${vm_name}" /bin/bash -c 'd="${HOME}/dev/dotfiles-v2"; printf "%s %s %s" "$(git -C "$d" rev-parse --abbrev-ref HEAD)" "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" status --porcelain | wc -l)"' 2>/dev/null || true)"
+	local have
+	have="$(tart exec "${vm_name}" /bin/bash -c "${guest_checkout}" 2>/dev/null)" || have=""
+	check_drift "vm" "mise run vm:sync --ref main" "${have}"
 
 	local want_ts_host="dotfiles-v2-vm" ts_json ts_state ts_host ts_ssh ts_dest ssh_out out
 	# shellcheck disable=SC2016
@@ -620,23 +613,13 @@ zver="$(/bin/bash -lc 'zcode --version </dev/null' | awk '$1 == "zcode-app-cli" 
 test -n "${zver}"
 /bin/bash -lc 'zcode doctor --json </dev/null' | jq -e '.configuration.ok == true and .configuration.user.status == "loaded" and (.configuration.diagnostics | length == 0)' >/dev/null
 test "$(python3 -I -B "$HOME/.config/mise/lib/gemini_legacy_skills.py" --check)" = "OK: gemini-legacy-skills"
-python3 - <<'PY'
-import json
+python3 -I -B - <<'PY'
 import os
-import subprocess
 
 assert os.path.realpath(os.path.expanduser("~/.gemini/config/AGENTS.md")) == os.path.realpath(os.path.expanduser("~/dev/dotfiles-v2/unix/home/.agents/AGENTS.md")), "~/.gemini/config/AGENTS.md must resolve to unix/home/.agents/AGENTS.md"
 assert not os.path.lexists(os.path.expanduser("~/.gemini/GEMINI.md")), "legacy ~/.gemini/GEMINI.md must be absent"
-dot_data = json.loads(subprocess.check_output(["mise", "-C", os.environ["HOME"], "-E", "vm", "dot", "status", "--json"], text=True))
-healthy = {"applied", "tracked", "absent", "not_on_this_machine", "ok", "synced", "match"}
-entries = ((dot_data.get("files") or []) + (dot_data.get("edits") or [])) if isinstance(dot_data, dict) else (dot_data or [])
-for entry in entries:
-    if isinstance(entry, dict):
-        st = str(entry.get("state") or entry.get("status") or "")
-        assert not st or st in healthy, f"unhealthy dot status: {entry}"
-if isinstance(dot_data, dict):
-    assert not (dot_data.get("orphaned") or []), f"orphaned dotfiles: {dot_data.get('orphaned')}"
 PY
+mise -C "$HOME" -E vm dot status --json | python3 -I -B "$HOME/.config/mise/lib/dot_status.py"
 python3 -I -B "$HOME/.config/mise/lib/claude_mirrors.py" check agy-session-ops aube communique fnox hk-configure hk-debug mbx mise-bootstrap-ops packslip pitchfork post-task-learn pwf-status usage vercel-board
 vb_status="unconfigured"
 if [[ -r "${HOME}/.config/board/env.sh" ]]; then
@@ -721,11 +704,11 @@ main_checkout() {
 	dirname "$(git rev-parse --path-format=absolute --git-common-dir)"
 }
 
-# `check_mac_host skip-ok` (the `all` fan-out) prints a visible SKIPPED row on a non-Darwin runner and
+# The `all` fan-out prints a visible SKIPPED row on a non-Darwin runner and
 # does not fail it; an explicit `--target mac-host` still fails there, so a skip is never read as a pass.
 check_mac_host() {
 	if [[ "$(uname -s)" != Darwin ]]; then
-		if [[ ${1:-} == skip-ok ]]; then
+		if [[ ${target} == all ]]; then
 			printf 'SKIPPED %-6s  %s\n' "mac-host" "not probed: this runner is $(uname -s), run env:doctor on the Mac host"
 		else
 			fail_row "mac-host" "not probed: this runner is $(uname -s), run env:doctor on the Mac host"
@@ -809,13 +792,32 @@ check_pc_host() {
 	reviewer_plugins_row "pc-host" "${plugins_rc}" "${plugins_out}" "reviewer plugins drift; run \`mise run bootstrap:reviewer-plugins\` on ${host}"
 }
 
+# Bound the whole target, including ssh, Docker and Tart calls. The worker
+# inherits the one host snapshot and never repeats quota or origin lookups.
 run_doctor_target() {
-	local log_file="$1"
-	shift
-	local fail_count=0
-	"$@" >"${log_file}" 2>&1
-	[[ ${fail_count} -eq 0 ]]
+	local rc=0
+	timeout -k 5 900 /bin/bash "${BASH_SOURCE[0]}" --doctor-worker "$1" || rc=$?
+	if [[ ${rc} == 124 || ${rc} == 137 ]]; then
+		printf 'FAIL  %-6s  target timeout\n' "$1"
+	fi
+	return "${rc}"
 }
+
+if [[ ${1:-} == --doctor-worker ]]; then
+	case "$2" in
+	mac-host) check_mac_host ;;
+	pc-host) check_pc_host ;;
+	pc | pc-ctr) check_container "pc" "x86_64" env "DOCKER_HOST=ssh://${host}" docker ;;
+	mac | mac-ctr) check_container "mac" "aarch64" env -u DOCKER_HOST docker --context desktop-linux ;;
+	vm) check_vm ;;
+	*)
+		echo "unknown target '$2' (expected mac-host, pc-host, mac-ctr, pc-ctr, vm, or all; pc and mac alias the containers)" >&2
+		exit 1
+		;;
+	esac
+	[[ ${fail_count} -eq 0 ]]
+	exit
+fi
 
 skip_claude=""
 skip_opencode=""
@@ -847,71 +849,29 @@ want_main_sha="$(GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10' tim
 # Host harness versions, read once before targets fork (the reference for parity_rows).
 host_harness_versions="$(bash -c "${harness_probe}" 2>/dev/null </dev/null)" || host_harness_versions=""
 
-case "${target}" in
-mac-host)
-	check_mac_host
-	;;
-pc-host)
-	check_pc_host
-	;;
-pc | pc-ctr)
-	check_container "pc" "x86_64" env "DOCKER_HOST=ssh://${host}" docker
-	;;
-mac | mac-ctr)
-	check_container "mac" "aarch64" env -u DOCKER_HOST docker --context desktop-linux
-	;;
-vm)
-	check_vm
-	;;
-all)
+export skip_claude skip_opencode skip_zcode want_main_sha host_harness_versions
+if [[ ${target} == all ]]; then
 	tmp_dir="$(mktemp -d)"
 	trap 'rm -rf "${tmp_dir:-}"' EXIT
-	log_mac_host="${tmp_dir}/mac-host.log"
-	log_pc_host="${tmp_dir}/pc-host.log"
-	log_pc="${tmp_dir}/pc.log"
-	log_mac="${tmp_dir}/mac.log"
-	log_vm="${tmp_dir}/vm.log"
-
-	run_doctor_target "${log_mac_host}" check_mac_host skip-ok &
-	pid_mac_host=$!
-
-	run_doctor_target "${log_pc_host}" check_pc_host &
-	pid_pc_host=$!
-
-	run_doctor_target "${log_pc}" check_container "pc" "x86_64" env "DOCKER_HOST=ssh://${host}" docker &
-	pid_pc=$!
-
-	run_doctor_target "${log_mac}" check_container "mac" "aarch64" env -u DOCKER_HOST docker --context desktop-linux &
-	pid_mac=$!
-
-	run_doctor_target "${log_vm}" check_vm &
-	pid_vm=$!
-
-	rc_mac_host=0
-	wait "${pid_mac_host}" || rc_mac_host=$?
-	rc_pc_host=0
-	wait "${pid_pc_host}" || rc_pc_host=$?
-	rc_pc=0
-	wait "${pid_pc}" || rc_pc=$?
-	rc_mac=0
-	wait "${pid_mac}" || rc_mac=$?
-	rc_vm=0
-	wait "${pid_vm}" || rc_vm=$?
-
-	for item in "mac-host:${rc_mac_host}:${log_mac_host}" "pc-host:${rc_pc_host}:${log_pc_host}" "mac-ctr:${rc_mac}:${log_mac}" "pc-ctr:${rc_pc}:${log_pc}" "vm:${rc_vm}:${log_vm}"; do
-		IFS=':' read -r lbl rc_val log_path <<<"${item}"
-		printf '=== env:doctor [%s] (rc=%d) ===\n' "${lbl}" "${rc_val}"
-		cat "${log_path}"
-		if [[ ${rc_val} -ne 0 ]]; then
+	targets=(mac-host pc-host mac-ctr pc-ctr vm)
+	pids=()
+	for label in "${targets[@]}"; do
+		run_doctor_target "${label}" >"${tmp_dir}/${label}" 2>&1 &
+		pids+=("$!")
+	done
+	for i in "${!targets[@]}"; do
+		label="${targets[i]}"
+		rc=0
+		wait "${pids[i]}" || rc=$?
+		printf '=== env:doctor [%s] (rc=%d) ===\n' "${label}" "${rc}"
+		cat "${tmp_dir}/${label}"
+		if [[ ${rc} -ne 0 ]]; then
 			fail_count=$((fail_count + 1))
 		fi
 	done
-	;;
-*)
-	echo "unknown target '${target}' (expected mac-host, pc-host, mac-ctr, pc-ctr, vm, or all; pc and mac alias the containers)" >&2
-	exit 1
-	;;
-esac
+else
+	run_doctor_target "${target}" || fail_count=1
+fi
 
 if [[ ${smoke} == "true" && -n ${eligible} ]]; then
 	if mise run env:smoke --harness "${eligible}" </dev/null; then

@@ -1786,6 +1786,14 @@ def test_ready_check_distinguishes_a_proven_merge_from_missing_evidence(repo, tm
     assert warnings(*([dict(row, isDraft=True)] * 500))[0].startswith(
         "WARN ready-pr-receipts: 500"
     )
+    repo.record(head, None)
+    stacked = dict(row, baseRefName="wt/parent")
+    assert not warnings(row, stacked)
+    report = repo.work / f".planning/{PLAN}/reviews/stage1.md"
+    report.write_text("edited after review")
+    assert len(warnings(row, stacked)) == 2
+    report.unlink()
+    assert "#7 wt/demo" in warnings(row)[0]
     ledger = repo.work / ".git/agy-code-review-receipt.json"
     ledger.write_text(json.dumps({"receipts": {head: None}}))
     invalid = warnings(row, dict(other, number=8))

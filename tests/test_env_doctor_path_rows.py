@@ -84,31 +84,73 @@ def test_rows_run_beside_parity_before_the_gates() -> None:
         assert body.index("path_rows ") < body.index(gate)
 
 
-def _mac_host(arg: str) -> subprocess.CompletedProcess:
-    text = DOCTOR.read_text(encoding="utf-8")
-    fn = re.search(r"^check_mac_host\(\) \{\n.*?^\}\n", text, re.MULTILINE | re.DOTALL)
-    pr = re.search(r"^fail_row\(\) \{\n.*?^\}\n", text, re.MULTILINE | re.DOTALL)
-    assert fn and pr
+def test_target_timeout_preserves_other_rows_and_mac_host_skip_policy(tmp_path):
+    for tool, body in {
+        "uname": "echo Linux",
+        "bash": "exit 0",  # host harness versions
+        "docker": "echo false",
+        "ssh": "exit 1",
+        "timeout": 'case "$*" in 30*) echo abc;; *" vm") exit 124;; -k*) shift 3; exec "$@";; *) exit 2;; esac',
+    }.items():
+        stub = tmp_path / tool
+        stub.write_text("#!/bin/sh\n" + body + "\n")
+        stub.chmod(0o755)
+
+    def run(target):
+        result = subprocess.run(
+            ["/bin/bash", str(DOCTOR)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env={
+                "PATH": f"{tmp_path}:/usr/bin:/bin",
+                "HOME": str(tmp_path),
+                "usage_target": target,
+            },
+        )
+        assert result.returncode == 1, result.stderr
+        return result.stdout
+
+    out = run("all")
+    assert "[mac-host] (rc=0)" in out and "SKIPPED mac-host" in out
+    assert "[pc-ctr] (rc=1)" in out and "container" in out
+    assert "[vm] (rc=124)" in out and "target timeout" in out
+    assert "target timeout" in run("vm")
+    assert "FAIL  mac-host" in run("mac-host")
+
+
+def test_guest_drift_does_not_count_failed_status_as_clean(tmp_path):
+    text = DOCTOR.read_text()
+    git = tmp_path / "git"
+    git.write_text(
+        '#!/bin/sh\ncase "$*" in *abbrev*) echo main;; *rev-parse*) echo abc;; *) exit 2;; esac\n'
+    )
+    git.chmod(0o755)
     script = (
-        "uname() { echo Linux; }\nfail_count=0\n"
-        + pr.group(0)
-        + fn.group(0)
-        + f"check_mac_host {arg}\necho fail_count=$fail_count\n"
+        text[: text.index("# Advisory")]
+        + text[text.index("guest_checkout=") : text.index("version_ge()")]
     )
-    return subprocess.run(
-        ["bash", "-c", script], capture_output=True, text=True, timeout=20
+    result = subprocess.run(
+        [
+            "/bin/bash",
+            "-c",
+            script
+            + """
+want_main_sha=abc
+have=$(sh -c "$guest_checkout" sh /workspace) || have=""
+check_drift pc sync "$have"
+check_drift vm sync "main abc"
+check_drift vm sync "main abc 0"
+""",
+        ],
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path)},
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=10,
     )
-
-
-def test_mac_host_is_skipped_visibly_in_the_all_fan_out_off_darwin() -> None:
-    out = _mac_host("skip-ok").stdout
-    assert "SKIPPED mac-host" in out and "fail_count=0" in out, out
-
-
-def test_explicit_mac_host_target_still_fails_off_darwin() -> None:
-    out = _mac_host("").stdout
-    assert "FAIL  mac-host" in out and "fail_count=1" in out, out
-
-
-def test_all_fan_out_passes_skip_ok_to_the_mac_host_probe() -> None:
-    assert "check_mac_host skip-ok &" in DOCTOR.read_text(encoding="utf-8")
+    assert [row.split()[0] for row in result.stdout.splitlines()] == [
+        "FAIL",
+        "FAIL",
+        "PASS",
+    ]

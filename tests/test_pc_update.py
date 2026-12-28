@@ -1140,6 +1140,7 @@ def test_a_dry_run_does_not_replace_the_last_deferral(pc, monkeypatch):
             False,
         ),
         ("", False, True),
+        ("verifying", False, True),
         (None, False, False),
     ],
 )
@@ -1157,23 +1158,45 @@ def test_the_doctor_row_shows_the_pause(monkeypatch, tmp_path, last, running, re
     (state / "detect.json").write_text(json.dumps(_state(reboot=held)))
     if last is not None:
         (state / "last-report.json").write_text(
-            last if last == "" else json.dumps(last)
+            last if isinstance(last, str) else json.dumps(last)
         )
-    if running:
-        (state / "run.json").write_text("{}")
-        (state / "verifying.json").write_text(str(os.getpid()))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("MISE_ENV", "linux,pc")
     monkeypatch.setattr(dc, "_live_host_skipped", lambda: False)
+    if running:
+        (state / "run.json").write_text("{}")
+        monkeypatch.setattr(pu, "STATE_DIR", str(state))
+
+        def verify(*args, **kwargs):
+            assert not dc.check_pc_updates_current(ROOT)
+            return 0, ""
+
+        monkeypatch.setattr(pu, "sh", verify)
+        pu.verification(pu.new_report("run", "fixture"), str(tmp_path))
+        # The same PID is alive after verification. A stale marker must not hide the reboot.
+        (state / "verifying.json").write_text(str(os.getpid()))
     found = dc.check_pc_updates_current(ROOT)
     assert any(pu.pause_note(None) in line for line in found) is red
-    assert any(HELD in line for line in found) is not running
-    if running:  # the run died: run.json and its pid stay behind
-        dead = subprocess.Popen(["true"])
-        dead.wait()
-        (state / "verifying.json").write_text(str(dead.pid))
-        found = dc.check_pc_updates_current(ROOT)
-        assert any(HELD in line for line in found)
+    assert any(HELD in line for line in found)
+
+
+def test_report_transport_failure_after_a_good_detector(monkeypatch, tmp_path):
+    from tasks_py_loader import load_module
+
+    dc = load_module("doctor_checks")
+    monkeypatch.setattr(dc, "_live_host_skipped", lambda: False)
+    monkeypatch.delenv("MISE_ENV", raising=False)
+    ssh = tmp_path / "ssh"
+    ssh.write_text(
+        '#!/bin/sh\ncase "$*" in *detect.json*) echo \''
+        + json.dumps(_state(generated_epoch_s=int(dc.time.time())))
+        + "' ;; *) echo '{}'; exit 255 ;; esac\n"
+    )
+    ssh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert (
+        "cannot read the latest update report" in dc.check_pc_updates_current(ROOT)[0]
+    )
 
 
 # Read on pc with `docker inspect` and `/exec/<id>/json`: pc-hub-caddy's health check, and an agent's `docker exec`.
