@@ -210,7 +210,7 @@ INSERTS = {
     "workspace_indicator_empty": 'workspace_indicator = ""',
     "required_env": 'required = List("NEVER_SET_ENV_VAR")',
 }
-KINDS = (*INSERTS, "env", "argv", "stdin", "exclusive")
+KINDS = (*INSERTS, "env", "env_unknown", "argv", "stdin", "exclusive")
 
 
 def _mutate(kind: str, steps: tuple[str, ...]) -> str:
@@ -240,7 +240,7 @@ def _mutate_step(unthrown: str, step: str, kind: str) -> str:
     header = HEADERS[step]
     if kind in INSERTS:
         body = body.replace(header, header + f"\n    {INSERTS[kind]}", 1)
-    elif kind == "env":
+    elif kind in ("env", "env_unknown"):
         if "env {" in body:
             body = body.replace(
                 '["BETTERLEAKS_CONFIG"] = ".betterleaks.toml"',
@@ -248,9 +248,8 @@ def _mutate_step(unthrown: str, step: str, kind: str) -> str:
                 1,
             )
         else:
-            body = body.replace(
-                header, header + '\n    env { ["DOTFILES_OWNER_PUSH"] = "1" }', 1
-            )
+            name = "X" if kind == "env_unknown" else "DOTFILES_OWNER_PUSH"
+            body = body.replace(header, f'{header}\n    env {{ ["{name}"] = "1" }}', 1)
     elif kind == "argv":
         if step == "private-paths-outgoing":
             body = body.replace("--outgoing", "--noop", 1)
@@ -270,6 +269,7 @@ def _mutate_step(unthrown: str, step: str, kind: str) -> str:
 
 FIELD_FOR = {
     "argv": "check",
+    "env_unknown": "env",
     "glob_empty_str": "glob",
     "glob_empty_list": "glob",
     "exclude_empty_str": "exclude",

@@ -351,7 +351,7 @@ case "$1 $2" in
     # Ends once the watcher slept or read the state FAKE_VIEWS times. The limit stays below 5 s: then the watcher
     # reads the state on its own, which would hide a missing read after an event.
     while ((SECONDS < 4)); do
-      [[ -e "${d}/delay" || $(cat "${d}/views" 2>/dev/null || echo 0) -ge ${FAKE_VIEWS:-99} ]] && break
+      [[ -s "${d}/delay" || $(cat "${d}/views" 2>/dev/null || echo 0) -ge ${FAKE_VIEWS:-99} ]] && break
       sleep 0.05
     done
     sleep "${FAKE_GRACE:-0}"
