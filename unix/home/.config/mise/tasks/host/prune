@@ -149,7 +149,7 @@ from mise_staging_prune import (
     prune_staging,
     install_reference_reasons,
 )
-from project_wrappers import config_wrappers, ownership
+from project_wrappers import NOT_OWNED, UNKNOWN, config_origin, config_wrappers, is_foreign_remote, shown_origin
 
 mise_dir = home / ".config" / "mise"
 state_dir = Path(os.environ.get("MISE_STATE_DIR", str(home / ".local" / "state" / "mise")))
@@ -381,9 +381,10 @@ def _collect_tools_from_toml(cfg_path: Path, used_tools: set[str], declared_wrap
             used_tools.add(str(tool_name))
 
 
-def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str]]:
+def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str], list[tuple[Path, Path, set[str], str | None]]]:
     declared_wrappers: set[str] = set()
     used_tools: set[str] = set()
+    foreign: list[tuple[Path, Path, set[str], str | None]] = []  # not ours: tracked link, config, wrappers, origin
     for cfg_path in sorted(mise_dir.glob("config*.toml")):
         _collect_tools_from_toml(cfg_path, used_tools, declared_wrappers)
     conf_d = mise_dir / "conf.d"
@@ -407,18 +408,48 @@ def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str]]:
             names = config_wrappers(target)  # git runs only for a config that declares [wrappers]
             if not names:
                 continue
-            state = ownership(target)
-            if state == "unknown":
+            state, origin = config_origin(target)
+            if state == UNKNOWN:
                 # Never delete on an undecided state: keep the wrappers of a config whose origin git cannot read.
                 print(f"SKIP  wrapper ownership unknown (git could not read the origin of {target}); keeping {sorted(names)}")
-            if state != "not-owned":
+            if state != NOT_OWNED:
                 declared_wrappers.update(names)
-    return declared_wrappers, used_tools
+            else:
+                foreign.append((link, target, names, origin))
+    return declared_wrappers, used_tools, foreign
 
 
-declared_wrappers, used_tools = load_declared_wrappers_and_plugins()
+declared_wrappers, used_tools, foreign_wrappers = load_declared_wrappers_and_plugins()
 
 # 2. Orphaned command-wrappers/bin/*
+# Every reshim writes the wrappers of all tracked configs, so removing the file alone brings it back (#1606). mise's
+# own ignore list takes a clone out of that for good; `mise trust <config>` undoes it. Only the tracked link goes, until
+# mise runs there again, when the tree may be an export or copy of our own repo that must keep working (its
+# origin is missing or on no public forge), and when trusted_config_paths covers it, because that overrides the list.
+def trusted_roots() -> list[Path] | None:
+    try:
+        raw = subprocess.check_output(["mise", "-C", str(home), "settings", "get", "trusted_config_paths"], text=True)
+        return [Path(os.path.expanduser(p)).resolve() for p in json.loads(raw)]
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+        return None  # undecided: untrack only
+
+
+restoring = [
+    (link, config, orphans, origin)
+    for link, config, names, origin in foreign_wrappers
+    if (orphans := sorted(n for n in names - declared_wrappers if os.path.lexists(wrappers_dir / n)))
+]
+roots = trusted_roots() if restoring else None
+for link, config, orphans, origin in restoring:
+    ignore = is_foreign_remote(origin) and roots is not None and not any(config.is_relative_to(r) for r in roots)
+    detail = f"{config} (origin {shown_origin(origin)}; wrappers {orphans})"
+    if not apply:
+        print(f"WOULD {'IGNORE' if ignore else 'UNTRACK'} mise config: {detail}")
+    elif not ignore:
+        link.unlink(missing_ok=True)
+        print(f"UNTRACKED mise config: {detail}; it counts again once mise runs there, unless miserc.toml ignores the path")
+    elif run_step("mise trust --ignore", ["mise", "-C", str(home), "trust", "--ignore", str(config)]):
+        print(f"IGNORED mise config: {detail}; undo: mise trust {config}")
 if wrappers_dir.is_dir():
     for entry in sorted(wrappers_dir.iterdir()):
         if entry.name in declared_wrappers:

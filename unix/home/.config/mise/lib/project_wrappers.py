@@ -3,7 +3,8 @@
 A wrapper in `command-wrappers/bin` shadows the real command for every shell. It is declared state when the
 global config declares it, or when a live tracked config of an owned project declares it (a lead's project or
 worktree still in use). A tracked config in any other repository (a third-party clone someone ran mise in) never
-owns a wrapper: that wrapper is residue (#140). Ownership is the repository's `origin` remote, never its path. This
+owns a wrapper: that wrapper is residue (#140), and host:prune also makes mise forget or ignore the config,
+because every reshim would write the wrapper again (#1606). Ownership is the repository's `origin` remote, never its path. This
 is a convention for telling residue from live state, not a security boundary.
 
 `ownership` is three-valued: a probe that cannot decide (git timed out, refused the checkout, or is missing) is
@@ -23,6 +24,11 @@ PROJECT_OWNER = "ray-manaloto"
 _OWNED_ORIGIN = re.compile(
     # Matched against shown_origin(), which drops userinfo (git@, tokens), so the forms carry no user part.
     rf"^(?:https://github\.com/|github\.com:|ssh://github\.com/){PROJECT_OWNER}/[^/]+?(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+# Any other origin (a path, file://, a host of ours over ssh) may be a copy of our own checkout.
+_FORGE_ORIGIN = re.compile(
+    r"^(?:(?:https?|ssh|git)://)?(?:github\.com|gitlab\.com|codeberg\.org)[/:]",
     re.IGNORECASE,
 )
 OWNED, NOT_OWNED, UNKNOWN = "owned", "not-owned", "unknown"
@@ -88,6 +94,13 @@ def shown_origin(url: str | None) -> str:
     # Cut at the LAST '@': a password may itself hold '@' or '/'. Over-redacting a path '@' is the safe side.
     scheme, sep, _ = url.partition("://")
     return (scheme + sep if sep else "") + url.rsplit("@", 1)[-1]
+
+
+def is_foreign_remote(origin: str | None) -> bool:
+    """True when *origin* surely is someone else's repository: on a public forge, our owner name nowhere in it."""
+    return bool(_FORGE_ORIGIN.match(shown_origin(origin))) and (
+        PROJECT_OWNER not in str(origin).lower()
+    )
 
 
 def config_wrappers(config: Path) -> set[str]:

@@ -1068,6 +1068,74 @@ def test_host_hygiene_wrappers_from_live_tracked_configs_are_declared(
     )
 
 
+@pytest.mark.parametrize(
+    ("trusted_paths", "ignored_repos"),
+    [('["~/trusted"]', ["theirs"]), ("unreadable", [])],
+)
+def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
+    tmp_path: Path, trusted_paths: str, ignored_repos: list[str]
+) -> None:
+    """Only another owner's remote clone is ignored; possible copies of ours and trusted paths are untracked (#1606)."""
+    home, state, bin_dir = tmp_path / "home", tmp_path / "state", tmp_path / "bin"
+    wrappers = tmp_path / "data/command-wrappers/bin"
+    tracked = state / "tracked-configs"
+    for d in (home / ".config/mise", tracked, wrappers, bin_dir):
+        d.mkdir(parents=True)
+    for repo, name, url in (
+        ("ours", "jq", "https://github.com/ray-manaloto/cpp-core.git"),
+        ("theirs", "cargo", "https://github.com/jdx/mise.git"),
+        ("export", "pinact", None),
+        ("copy", "hk", "/workspace"),
+        ("ssh", "uv", "pc:/workspace"),
+        ("alias", "fnox", "gh-work:ray-manaloto/x.git"),
+        ("trusted", "rg", "https://github.com/BurntSushi/ripgrep.git"),
+    ):
+        config = home / repo / "mise.toml"
+        config.parent.mkdir()
+        config.write_text(f'[wrappers.{name}]\ncommand = "{name}"\n')
+        subprocess.run(["git", "init", "-q", str(config.parent)], check=True)
+        if url:
+            remote = ["git", "-C", str(config.parent), "remote", "add", "origin", url]
+            subprocess.run(remote, check=True)
+        (tracked / repo).symlink_to(config)
+        (wrappers / name).write_text("")
+    calls = tmp_path / "mise.calls"
+    _write_exec(
+        bin_dir / "mise",
+        f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{calls}'\ncase \"$*\" in\n"
+        f"*--json*) echo '{{}}' ;;\n*trusted_config_paths) echo '{trusted_paths}' ;;\nesac\n",
+    )
+
+    def prune(apply: str) -> str:
+        return subprocess.run(
+            ["bash", str(_repo_root() / "unix/home/.config/mise/tasks/host/prune")],
+            env={
+                "PATH": f"{bin_dir}:{Path(sys.executable).parent}:/usr/bin:/bin",
+                "HOME": str(home),
+                "MISE_DATA_DIR": str(tmp_path / "data"),
+                "MISE_STATE_DIR": str(state),
+                "usage_apply": apply,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
+
+    preview = prune("false")
+    assert ("WOULD IGNORE" in preview) == bool(ignored_repos), preview
+    assert "WOULD UNTRACK" in preview, preview
+    assert "trust --ignore" not in calls.read_text()
+    assert (tracked / "export").is_symlink() and (wrappers / "cargo").exists()
+
+    out = prune("true")
+    ignored = [ln for ln in calls.read_text().splitlines() if "trust --ignore" in ln]
+    assert ignored == [
+        f"-C {home} trust --ignore {home}/{r}/mise.toml" for r in ignored_repos
+    ], out
+    assert sorted(p.name for p in tracked.iterdir()) == ["ours", *ignored_repos], out
+    assert [p.name for p in wrappers.iterdir()] == ["jq"], out
+
+
 def test_host_hygiene_probe_timeout_fails_and_says_it_timed_out(
     tmp_path: Path, monkeypatch
 ) -> None:

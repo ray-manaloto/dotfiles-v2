@@ -163,6 +163,12 @@ records the action as skipped and `host:prune` prints a `WARN`, both naming the 
 macOS sudo keeps the caller's HOME, so `config.macos.toml` installs `/etc/sudoers.d/dotfiles-v2-set-home`
 (`Defaults always_set_home`, as Linux sudo already behaves) and the row `sudo-resets-home` fails while it is
 missing; the hk step `sudo-mise-home` refuses any new sudo that runs mise without `-H` or a `HOME=`.
+A command wrapper that only a clone of someone else's repository declares comes back with every `mise reshim`,
+because mise rebuilds the wrappers of all configs it has loaded. `host:prune` therefore runs `mise trust --ignore`
+on that config and then removes the wrapper. Until `mise trust <config>`, `mise run` in that clone fails, and
+`mise env` and `mise ls` leave its config out without an error (#1606). When the origin is missing or on no public
+forge (it may be a copy of our own checkout), or `trusted_config_paths` covers the clone, it only drops mise's record of
+the config, which returns when mise runs there again.
 `host:prune` collects every failed step (`mise prune --configs`, cache prune, reshim) and exits
 non-zero at the end instead of aborting the later sections. It fails closed when the native prune
 probe or its reference check is blocked, so the schedule surfaces the break instead of skipping it;
