@@ -171,14 +171,21 @@ def test_fixed_call_with_an_unknown_option_is_reported(lib: Path) -> None:
     assert hit[1] == "demo `run` has no option --pol"
 
 
-def test_ledger_cli_wrapper_without_group_is_caught(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("task_file", "pkg", "option"),
+    [
+        ("tasks/api/run", "api_ledger", "--group"),
+        ("unix/home/.config/mise/tasks/offload/run", "offload", "--rule"),
+    ],
+)
+def test_real_wrapper_that_drops_an_option_is_caught(
+    tmp_path: Path, task_file: str, pkg: str, option: str
 ) -> None:
-    run = (ROOT / "tasks/api/run").read_text()
-    assert "--group" in run
+    run = (ROOT / task_file).read_text()
+    assert option in run
     mutated = tmp_path / "run"
     mutated.write_text(
-        "\n".join(line for line in run.splitlines() if "--group" not in line) + "\n"
+        "\n".join(line for line in run.splitlines() if option not in line) + "\n"
     )
     bad = subprocess.run(
         [sys.executable, "-I", "-B", str(LINT), str(mutated)],
@@ -187,4 +194,4 @@ def test_ledger_cli_wrapper_without_group_is_caught(
         check=False,
     )
     assert bad.returncode == 1
-    assert f"{RULE}: api_ledger `run` option --group is unreachable" in bad.stderr
+    assert f"{RULE}: {pkg} `run` option {option} is unreachable" in bad.stderr

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -243,7 +244,7 @@ def test_schedules_split_the_groups_and_dispatch_reaches_held_ones():
     ("branch", "body", "verdict"),
     [
         ("mise/upgrade-tools", TOOLS_BODY, "arm"),
-        ("mise/upgrade-mise", "", "hold: a new mise release"),
+        ("mise/upgrade-mise", "", "arm"),
         ("mise/upgrade-held-hk", "", "hold: knowledge-base-v2"),
         (
             "mise/upgrade-actions--github-actions/actions-checkout",
@@ -295,6 +296,139 @@ def test_one_path_outside_the_version_files_holds(path):
     assert policy.automerge("mise/upgrade-tools", TOOLS_BODY, "", [*pins, path]) == (
         f"hold: needs a person's yes (D198): {path}"
     )
+
+
+def _ci_diff(path, old, new, header="index 1..2 100644"):
+    changed = "".join(f"-{line}\n" for line in old) + "".join(f"+{x}\n" for x in new)
+    return (
+        f"diff --git a/{path} b/{path}\n{header}\n--- a/{path}\n+++ b/{path}\n"
+        f"@@ -1,3 +1,3 @@ jobs:\n context\n{changed} context\n"
+    )
+
+
+CI = ".github/workflows/ci.yml"
+LOCK = ".github/workflows/actions.lock"
+IMAGE = "docker/ubuntu/Dockerfile"
+RUNNER = "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"
+USES = f"        uses: jdx/mise-action@{'a' * 40} # v5.7.0"
+USES_NEW = f"        uses: jdx/mise-action@{'b' * 40} # v5.7.1"
+FROM = f"FROM ghcr.io/jdx/mise:2026.12.18@sha256:{'a' * 64} AS mise"
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        (CI, [USES], [USES_NEW]),
+        # mise's first release of a year is not a major update.
+        (CI, ["          version: 2026.12.18"], ["          version: 2027.1.0"]),
+        (
+            LOCK,
+            [f"        - 'a/b@{'a' * 40}'", "        ref: 'v1.2.3'"],
+            [f"        - 'a/b@{'b' * 40}'", "        ref: 'v1.3.0'"],
+        ),
+        (IMAGE, [FROM], [FROM.replace("12.18", "12.20").replace("a" * 64, "b" * 64)]),
+        (
+            RUNNER,
+            [f"ARG MISE_VERSION=2026.12.18@sha256:{'a' * 64}"],
+            [f"ARG MISE_VERSION=2026.12.20@sha256:{'b' * 64}"],
+        ),
+    ],
+)
+def test_a_ci_file_in_which_only_pins_move_arms(path, old, new):
+    diff = _ci_diff(path, old, new)
+    assert policy.automerge("mise/upgrade-mise", "", diff, [path]) == "arm"
+    # The diff has to show every changed CI file.
+    other = ".github/workflows/health.yml"
+    assert policy.automerge("mise/upgrade-mise", "", diff, [path, other]) == (
+        f"hold: needs a person's yes (D198): {other}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        (CI, [USES], [USES_NEW.replace("jdx/", "other/")]),
+        (CI, [USES], [USES_NEW, "        run: extra"]),
+        (CI, [USES, "        if: always()"], [USES_NEW]),
+        (CI, [], [USES_NEW]),
+        (CI, [USES], [f"{USES_NEW}\r        run: extra"]),
+        (CI, [USES], [f"{USES_NEW}\x0c run: extra"]),
+        (CI, [USES], ["        uses: jdx/mise-action@main # v5.7.1"]),
+        (CI, ["  min_version: 2026.12.18"], ["  min_version: 2026.12.20"]),
+        (CI, ["  contents: read"], ["  contents: write"]),
+        (IMAGE, [FROM], [FROM.replace("ghcr.io/jdx", "ghcr.io/other")]),
+        (IMAGE, [FROM], ["FROM ghcr.io/jdx/mise:2026.12.20 AS mise"]),
+        # Other code under the same version, or an older version, is no update (D411).
+        (CI, [USES], [USES.replace("a" * 40, "b" * 40)]),
+        (CI, [USES], [USES_NEW.replace("5.7.1", "5.7.0.0")]),
+        (CI, [USES_NEW], [USES]),
+        (CI, ["  version: 2026.12.18"], ["  version: 2026.12.9"]),
+        (IMAGE, [FROM], [FROM.replace("a" * 64, "b" * 64)]),
+        (LOCK, [f"        - 'a/b@{'a' * 40}'"], [f"        - 'a/b@{'b' * 40}'"]),
+        (
+            LOCK,
+            [f"        commit: 'sha1-{'a' * 40}'"],
+            [f"        commit: 'sha1-{'b' * 40}'"],
+        ),
+        ("hk.pkl", ["  version: 1.2.3"], ["  version: 1.2.4"]),
+    ],
+)
+def test_any_other_change_in_a_ci_file_waits(
+    path, old, new, tmp_path, capsys, monkeypatch
+):
+    # Through the command, as the workflow calls it: reading the file must not hide a character.
+    (tmp_path / "pr.diff").write_bytes(_ci_diff(path, old, new).encode())
+    head = "a" * 40
+    files = [{"filename": path, "status": "modified"}]
+    (tmp_path / "pr.json").write_text(
+        json.dumps({"files": files, "commits": [{"sha": head}]}), encoding="utf-8"
+    )
+    args = [str(tmp_path / "pr.diff"), str(tmp_path / "pr.json"), head, "1"]
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert policy.main(["automerge", "mise/upgrade-mise", *args]) == 0
+    assert capsys.readouterr().out == f"hold: needs a person's yes (D198): {path}\n"
+
+
+@pytest.mark.parametrize(
+    ("group", "path", "old", "new"),
+    [
+        (
+            "docker",
+            IMAGE,
+            f"FROM ubuntu:26.10@sha256:{'a' * 64} AS development",
+            f"FROM ubuntu:26.10@sha256:{'b' * 64} AS development",
+        ),
+        (
+            "gha-runner",
+            RUNNER,
+            f"ARG RUNNER_VERSION=2.339.1@sha256:{'a' * 64}",
+            f"ARG RUNNER_VERSION=2.339.2@sha256:{'b' * 64}",
+        ),
+        ("gha-runner", RUNNER, "ARG UV_VERSION=0.14.0", "ARG UV_VERSION=0.14.1"),
+    ],
+)
+def test_other_image_pins_wait_alone_and_next_to_a_ci_pin(group, path, old, new):
+    hold = f"hold: needs a person's yes (D198): {path}"
+    diff = _ci_diff(path, [old], [new])
+    assert policy.automerge(f"mise/upgrade-{group}", "", diff, [path]) == hold
+    both = _ci_diff(CI, [USES], [USES_NEW]) + diff
+    assert policy.automerge("mise/upgrade-mise", "", both, [CI, path]) == hold
+
+
+def test_a_ci_pin_next_to_a_version_file_waits():
+    diff = _ci_diff(CI, [USES], [USES_NEW])
+    assert policy.automerge("mise/upgrade-actions", "", diff, [CI, "uv.lock"]) == (
+        f"hold: needs a person's yes (D198): {CI}"
+    )
+
+
+def test_a_ci_pin_update_waits_for_a_major_or_a_changed_file_mode():
+    major = _ci_diff(CI, [USES], [USES_NEW.replace("v5.7.1", "v6.0.0")])
+    assert policy.automerge("mise/upgrade-actions", "", major, [CI]) == (
+        f"hold: major update {CI} v5.7.0 -> v6.0.0"
+    )
+    mode = _ci_diff(CI, [USES], [USES_NEW], "old mode 100644\nnew mode 100755")
+    assert policy.automerge("mise/upgrade-mise", "", mode, [CI]).startswith("hold")
 
 
 def test_runtime_hook_changes_need_a_second_reviewer():
@@ -369,16 +503,10 @@ def test_check_names_each_drift(tmp_path, monkeypatch):
     workflow = tmp_path / "w.yml"
     workflow.write_text("run: mise upgrade --pr\n")
     monkeypatch.setattr(policy, "HELD", [*policy.HELD, "held-hk"])
-    monkeypatch.setattr(
-        policy,
-        "NO_AUTOMERGE",
-        {k: v for k, v in policy.NO_AUTOMERGE.items() if k != "mise"},
-    )
     problems = policy.check(toml, workflow)
     assert "extra: in mise.toml but in no schedule list" in problems
     assert "held-hk: listed 2 times" in problems
     assert "deps.orphan: custom provider in no upgrade group" in problems
-    assert any(p.startswith("mise: auto-merged") for p in problems)
     assert any("does not call mise_upgrade_policy.py automerge" in p for p in problems)
 
 

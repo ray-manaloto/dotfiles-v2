@@ -1211,7 +1211,7 @@ def test_worktree_rm_common_dir_and_dcg_hardening(
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
-        # 1. agy-dcg-guard handles empty stdin, Antigravity toolCall, ask/exit-2, and allow cleanly
+        # 1. agy-dcg-guard denies empty stdin and handles Antigravity toolCall, ask/exit-2, and allow cleanly
         empty_p = subprocess.run(
             ["/usr/bin/python3", "-I", "-B", str(agy_dcg)],
             input="   \n",
@@ -1220,7 +1220,7 @@ def test_worktree_rm_common_dir_and_dcg_hardening(
             text=True,
             check=True,
         )
-        assert json.loads(empty_p.stdout) == {"decision": "allow"}
+        assert json.loads(empty_p.stdout)["decision"] == "deny"
 
         stub_dcg = tmp_path / "dcg"
         stub_dcg.write_text(
@@ -2081,8 +2081,6 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
         "approval_policy=" + profile["approval_policy"],
         "-m",
         profile["model"],
-        "-c",
-        "model_reasoning_effort=" + profile["model_reasoning_effort"],
     ]
     for name, value in profile["features"]["multi_agent_v2"].items():
         expected.extend(["-c", f"features.multi_agent_v2.{name}={json.dumps(value)}"])
@@ -2097,7 +2095,11 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
             expected.extend(["-c", arg])
             assert roles[key] == (assets / value["config_file"]).read_text()
     if batch:
-        expected.append("exec")
+        expected.extend(["exec", "--effort", profile["model_reasoning_effort"]])
+    else:
+        expected.extend(
+            ["-c", "model_reasoning_effort=" + profile["model_reasoning_effort"]]
+        )
     assert args == [*expected, "--", "review"]
 
 
@@ -3302,7 +3304,7 @@ def test_reviewer_plugins_headless_checks_plugin_drift_only(
         "repowise_repos",
         lambda *_args: pytest.fail("headless doctor probed Repowise repos"),
     )
-    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), {}))
+    monkeypatch.setattr(lib, "codex_state", lambda _exe, **_kw: (set(), set(), {}))
     errs, _ = doc_mod.check_reviewer_plugins(root)
     assert "reviewer-plugins: codex marketplace missing: planning-with-files" in errs
     assert (
@@ -3510,7 +3512,7 @@ def test_reviewer_plugin_gates_match_in_sync_and_check(
     if container:
         monkeypatch.setenv("container", container)
     monkeypatch.setattr(lib, "_bin", lambda name, _h: name if name == "codex" else None)
-    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), {}))
+    monkeypatch.setattr(lib, "codex_state", lambda _exe, **_kw: (set(), set(), {}))
     calls = []
     monkeypatch.setattr(
         lib, "_run", lambda argv, timeout=180: calls.append(argv) or (0, "")

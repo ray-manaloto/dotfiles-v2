@@ -74,7 +74,12 @@ jq -c '{hasCompletedOnboarding, trusted: ((.projects//{})|with_entries(select(.v
 fixture_trusted=0
 jq -e --arg p "$PROJECT" '.projects[$p].hasTrustDialogAccepted == true' "$S/.claude/.claude.json" >/dev/null 2>&1 && fixture_trusted=1
 echo "-- launch claude (bootstrap-style: env -i, native binary) and capture first screen"
-BIN=${ZT_PROBE_CLAUDE_BIN:-$(find /home/dev/.local/share/claude/versions -mindepth 1 -maxdepth 1 | sort -V | tail -1)}
+BIN=${ZT_PROBE_CLAUDE_BIN:-$HOME/.local/bin/claude}
+[[ -f $BIN && -x $BIN ]] || {
+	echo "Native Claude launcher unavailable. Run mise run bootstrap:claude in the guest." >&2
+	echo "VERDICT=RED"
+	exit 1
+}
 strip() { sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\x1b\][^\x07]*\x07//g; s/\x1b[()][A-Z0-9]//g' | tr -d '\r' | grep -v '^\s*$'; }
 # The verdict reads the whole normalized capture (a prompt below line 24 or past column 150 still counts);
 # only the excerpt printed below is truncated.

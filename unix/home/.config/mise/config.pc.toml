@@ -290,6 +290,13 @@ group = "root"
 mode = "0644"
 
 # The message for a pc that is off or stuck at start (D286). Nothing enables the cancel unit: it is started by hand.
+[bootstrap.files."/usr/local/sbin/pc-silent"]
+os = "linux"
+source = "assets/pc/pc-silent"
+owner = "root"
+group = "root"
+mode = "0755"
+
 [bootstrap.files."/etc/systemd/system/pc-silent.service"]
 os = "linux"
 source = "assets/pc/pc-silent.service"
@@ -352,8 +359,17 @@ enabled = true
 state = "running"
 enabled = true
 
-# D46 development sysctls (perf, ptrace, kptr, io_uring); the pc doctor checks the
-# effective values.
+# Job fence (#1625): without br_netfilter the DOCKER-USER rules never see traffic between two job containers.
+# systemd-modules-load loads it at boot before systemd-sysctl, Docker and the slots.
+[bootstrap.files."/etc/modules-load.d/br_netfilter.conf"]
+os = "linux"
+source = "assets/pc/br_netfilter.conf"
+owner = "root"
+group = "root"
+mode = "0644"
+
+# D46 development sysctls (perf, ptrace, kptr, io_uring) and the job fence's bridge value; the pc doctor
+# checks the effective values.
 [bootstrap.files."/etc/sysctl.d/90-dotfiles-dev.conf"]
 os = "linux"
 source = "assets/pc/90-dotfiles-dev.conf"

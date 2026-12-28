@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -19,20 +18,8 @@ from dotfiles_py.generated.env_smoke_schema import (
     EnvSmokeStatus,
 )
 from dotfiles_py.logging import configure_logging
+from dotfiles_py.paths import state_dir as resolve_env_smoke_state_dir
 from env_smoke.runner import DEFAULT_TIMEOUT_S, parse_harnesses, run_smoke
-
-
-def resolve_env_smoke_state_dir(override: Path | None = None) -> Path:
-    """Resolve `$XDG_STATE_HOME/dotfiles-v2` cleanly."""
-    if override is not None:
-        return override
-    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
-    base = (
-        Path(os.path.expanduser(xdg_state))
-        if xdg_state
-        else Path.home() / ".local" / "state"
-    )
-    return base / "dotfiles-v2"
 
 
 def _configure_smoke_logging(

@@ -19,7 +19,6 @@ import re
 import shlex
 import shutil
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -35,14 +34,18 @@ from types import ModuleType
 from typing import Any
 
 
-def _mise_config_files() -> ModuleType:
-    """Load managed config readers only for checks that inspect mise config files."""
+def _mise_lib(name: str) -> ModuleType:
+    """Load the managed stdlib helpers only for checks that need them."""
     lib_dir = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
     sys.path.insert(0, str(lib_dir))
     try:
-        return importlib.import_module("mise_config_files")
+        return importlib.import_module(name)
     finally:
         sys.path.remove(str(lib_dir))
+
+
+def _mise_config_files() -> ModuleType:
+    return _mise_lib("mise_config_files")
 
 
 FORBIDDEN_PROJECT_RUNTIME_DEPS = frozenset(
@@ -70,22 +73,6 @@ EXPECTED_PROGRAMS: dict[str, list[str]] = {
     "codex": ["codex", "--no-daemon"],
     "opencode": ["opencode", "--standalone"],
 }
-COMPILED_BINARY_MAGICS = (
-    b"\x7fELF",
-    b"\xfe\xed\xfa\xce",
-    b"\xfe\xed\xfa\xcf",
-    b"\xce\xfa\xed\xfe",
-    b"\xcf\xfa\xed\xfe",
-    b"\xca\xfe\xba\xbe",
-    b"\xbe\xba\xfe\xca",
-)
-BINARY_HARDEN_SKIP_DIRS = frozenset(
-    {"site-packages", "node_modules", ".venv", ".git", "__pycache__"}
-)
-# vcpkg's own scratch (build trees, staged packages, source downloads) sits beside the installed
-# tool. It is skipped only directly under a vcpkg root, marked by a `.vcpkg-root` file, so a
-# `packages/` or `downloads/` folder anywhere else under installs/ is still checked.
-VCPKG_SCRATCH_DIRS = frozenset({"buildtrees", "packages", "downloads"})
 
 
 def _live_host_skipped() -> bool:
@@ -2250,10 +2237,10 @@ _VISIBILITY_RUN = 'tasks/py/ghcr_visibility.py visibility --package "${MIRROR_PA
 # workflow and of ci.yml's apt-mirror resolve and image build steps. Changing either needs a review
 # of the privacy and fork-only-fallback guarantees, then a new digest here (the error prints it).
 _APT_MIRROR_WORKFLOW_SHA256 = (
-    "af8415e4fd8ec47ae3fe80a6b1f322726136d30a60aa3d77b75256296478650d"
+    "ed02051a4704df9e9054d6219285d25c9ae1734f4c60baa80f2aaa4e4bd6669e"
 )
 _CI_APT_MIRROR_STEPS_SHA256 = (
-    "a4beef33201145d58f79795434f3d749cbb762d162003e27e1dc4ea9d98a2b83"
+    "36e2ec3a135910a63f4a16210a249c9392e2805210b22801af2f870f52b065da"
 )
 
 
@@ -2404,102 +2391,6 @@ def _step_fields(step: list[str]) -> dict[str, str]:
         if m and m.group(1) not in fields:
             fields[m.group(1)] = m.group(2).strip()
     return fields
-
-
-def check_experiential_model_available(
-    repo_root: Path,
-) -> tuple[list[str], list[str], str]:
-    """Verify the managed config declares the Experiential model; the live listing is advisory.
-
-    Repo-file facts always run (CI and repo scope included): opencode.json declares
-    ``providers.experiential.models["gpt-6.3-astra:free"]``, and shared.toml carries exactly
-    one ``[proxy]`` rule for ``api.experientiallabs.ai`` (a duplicate was shipped once and
-    removed). Outside CI/repo scope ``opencode models`` is probed; a missing listing warns
-    (the free tier may be retired or offline), never errors.
-    """
-    label = "experiential-model-available"
-    errors: list[str] = []
-    warnings: list[str] = []
-    opencode_rel = "unix/home/.config/mise/assets/opencode/common.json"
-    opencode_path = repo_root / opencode_rel
-    if not opencode_path.is_file():
-        errors.append(f"{label}: missing {opencode_rel}")
-    else:
-        try:
-            cfg = json.loads(opencode_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            errors.append(f"{label}: {opencode_rel} unreadable or invalid JSON ({exc})")
-        else:
-            model = (
-                cfg.get("providers", {})
-                .get("experiential", {})
-                .get("models", {})
-                .get("gpt-6.3-astra:free")
-            )
-            if model is None:
-                errors.append(
-                    f"{label}: {opencode_rel} has no providers.experiential.models"
-                    '["gpt-6.3-astra:free"] entry'
-                )
-    fnox_rel = "unix/home/.config/fnox/shared.toml"
-    fnox_path = repo_root / fnox_rel
-    if not fnox_path.is_file():
-        errors.append(f"{label}: missing {fnox_rel}")
-    else:
-        domain = "api.experientiallabs.ai"
-        try:
-            fnox_text = fnox_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            errors.append(f"{label}: {fnox_rel} unreadable ({exc})")
-        else:
-            count = fnox_text.count(f'domain = "{domain}"')
-            if count != 1:
-                errors.append(
-                    f"{label}: {fnox_rel} must carry exactly one proxy rule for {domain} "
-                    f"(found {count})"
-                )
-    if errors:
-        return errors, warnings, ""
-    if _live_host_skipped():
-        return (
-            errors,
-            warnings,
-            _skip_reason("repo facts verified; live model probe skipped"),
-        )
-    binary = shutil.which("opencode")
-    if binary is None:
-        warnings.append(f"{label}: opencode binary not found; live model probe skipped")
-        return (
-            errors,
-            warnings,
-            "repo facts verified; live model probe skipped (no binary)",
-        )
-    try:
-        proc = subprocess.run(
-            [binary, "--standalone", "models"],
-            capture_output=True,
-            text=True,
-            check=False,
-            stdin=subprocess.DEVNULL,
-            timeout=30,
-        )
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
-        warnings.append(f"{label}: live model probe failed ({exc})")
-        return errors, warnings, "repo facts verified; live model probe inconclusive"
-    if proc.returncode != 0:
-        warnings.append(
-            f"{label}: `opencode models` exited {proc.returncode}; "
-            "live probe inconclusive"
-        )
-        return errors, warnings, "repo facts verified; live model probe inconclusive"
-    listed = {line.strip() for line in proc.stdout.splitlines()}
-    if "experiential/gpt-6.3-astra:free" not in listed:
-        warnings.append(
-            f"{label}: experiential/gpt-6.3-astra:free not listed "
-            "(retired or unavailable? the check stays advisory)"
-        )
-        return errors, warnings, "repo facts verified; model not listed live (see WARN)"
-    return errors, warnings, "model declared and listed live"
 
 
 def check_apt_mirror_pin(repo_root: Path) -> list[str]:
@@ -3113,12 +3004,21 @@ def check_ci_image_warnings(repo_root: Path) -> list[str]:
     ]
     if not action_steps:
         errors.append(f"{label}: ci.yml has no docker/build-push-action step")
+    expected = (
+        "outputs: ${{ env.IMAGE_CACHE_EXPORT == 'true' && "
+        "'type=image,push=false' || 'type=cacheonly' }}"
+    )
     for step in action_steps:
-        if "outputs: type=image,push=false" not in step:
+        outputs = [
+            line.strip()
+            for line in step.splitlines()
+            if line.lstrip().startswith("outputs:")
+        ]
+        if outputs != [expected]:
             first = step.strip().splitlines()[0].strip()
             errors.append(
-                f"{label}: the build-push-action step `{first}` needs `outputs: type=image,push=false` "
-                "(buildx warns `No output specified with docker-container driver` otherwise)"
+                f"{label}: the build-push-action step `{first}` needs `{expected}` "
+                "to build cache-only on readers and keep the writer's image output"
             )
     for needle in ("actions/cache", "buildkit-cache-dance"):
         if needle in code:
@@ -5111,7 +5011,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             config.write_text(base, encoding="utf-8")
             run_check("merged config", startup)
             shutil.copytree(assets / "egm-deep", isolated_home / "egm-deep")
-            for name in ("astra", "egm-deep", "luna", "prepush", "review", "sol"):
+            for name in ("astra", "astra-persistent", "egm-deep", "luna", "prepush", "review", "sol"):  # fmt: skip
                 profile = next((assets / "profiles").glob(f"{name}.config.toml*"), assets / "profiles" / name)  # fmt: skip
                 config.write_text(render(profile.read_text()), encoding="utf-8")
                 run_check(profile.name, startup)
@@ -5133,7 +5033,7 @@ def check_codex_managed_config(repo_root: Path) -> tuple[list[str], str]:
             errors.append(str(exc))
     return (
         errors,
-        "native CLI accepted the merged config, six profiles and execpolicy rules",
+        "native CLI accepted the merged config, seven profiles and execpolicy rules",
     )
 
 
@@ -5760,36 +5660,12 @@ def check_mise_binary_integrity(repo_root: Path) -> tuple[list[str], str]:
         )
         installs_dir = data_dir / "installs"
         if installs_dir.is_dir():
-            writable_bins: list[str] = []
-            for cur_dir, dirnames, filenames in os.walk(
-                installs_dir, followlinks=False
-            ):
-                vcpkg_root = ".vcpkg-root" in filenames
-                dirnames[:] = [
-                    d
-                    for d in dirnames
-                    if d not in BINARY_HARDEN_SKIP_DIRS
-                    and not (vcpkg_root and d in VCPKG_SCRATCH_DIRS)
-                    and not (sys.platform == "darwin" and d.endswith(".app"))
-                    and not os.path.islink(os.path.join(cur_dir, d))
-                ]
-                for fname in filenames:
-                    fpath = os.path.join(cur_dir, fname)
-                    try:
-                        st = os.lstat(fpath)
-                    except OSError:
-                        continue
-                    if not stat.S_ISREG(st.st_mode) or (st.st_mode & 0o111) == 0:
-                        continue
-                    if (st.st_mode & 0o222) == 0:
-                        continue
-                    try:
-                        with open(fpath, "rb") as fh:
-                            hdr = fh.read(4)
-                    except OSError:
-                        continue
-                    if hdr in COMPILED_BINARY_MAGICS:
-                        writable_bins.append(fpath)
+            try:
+                writable_bins = _mise_lib("mise_binaries").writable_binaries(
+                    installs_dir
+                )
+            except OSError as exc:
+                return [*errors, f"mise-binary-integrity: scan failed: {exc}"], ""
             if writable_bins:
                 preview = ", ".join(writable_bins[:5])
                 extra = (
@@ -5803,7 +5679,7 @@ def check_mise_binary_integrity(repo_root: Path) -> tuple[list[str], str]:
 
     return (
         errors,
-        "mise-binary-integrity: harden-bins, dcg guardrails/hooks, and 0555 binary immutability verified",
+        "mise-binary-integrity: harden-bins, dcg guardrails/hooks, and binary permissions checked (full scan in maintenance:daily)",
     )
 
 
@@ -5874,16 +5750,6 @@ def check_agy_rc_health(
     return [], "agy-rc-health: Antigravity Remote Control daemon and token healthy"
 
 
-def _skill_module(name: str) -> ModuleType:
-    """Load a skill policy shared with host:sync-gemini."""
-    lib_dir = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"
-    sys.path.insert(0, str(lib_dir))
-    try:
-        return importlib.import_module(name)
-    finally:
-        sys.path.remove(str(lib_dir))
-
-
 def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
     """Verify canonical ~/.agents/skills coverage across Codex, OpenCode, AGY, Claude, ZCode, and Hermes."""
     errors: list[str] = []
@@ -5936,10 +5802,10 @@ def check_skills_6harness_parity(repo_root: Path) -> tuple[list[str], str]:
     agents_skills = home / ".agents" / "skills"
     gemini_skills = home / ".gemini" / "config" / "skills"
     try:
-        _skill_module("claude_mirrors").reconcile(home)
+        _mise_lib("claude_mirrors").reconcile(home)
     except (ValueError, OSError) as exc:
         errors.append(f"skills-6harness-parity: {exc}")
-    gemini = _skill_module("gemini_legacy_skills")
+    gemini = _mise_lib("gemini_legacy_skills")
     for legacy in gemini.legacy_entries(gemini_skills, agents_skills):
         errors.append(
             f"skills-6harness-parity: legacy {legacy} still present; agy reads {agents_skills} natively (run `mise run host:sync-gemini`)"
@@ -7255,7 +7121,7 @@ def check_codex_catalog_cache(
 ) -> tuple[list[str], str]:
     """Warn-only: the Codex remote plugin catalog cache is missing or older than its TTL plus slack.
 
-    A stale cache makes `codex plugin list -m openai-curated-remote` refetch ~120 MB synchronously (~140 s on the
+    A stale cache makes `codex plugin list -m openai-curated-remote` refetch ~360 MB synchronously (several minutes on the
     Mac and VM), longer than the lock-step `bootstrap:reviewer-plugins` bound. The `codex-catalog-warmer` LaunchAgent
     keeps it fresh in the background (docs/mise-services.md)."""
     if platform.system() != "Darwin":
@@ -7292,7 +7158,7 @@ def check_codex_catalog_cache(
     if age_h > CODEX_CATALOG_WARN_HOURS:
         return [
             f"codex-catalog-cache: catalog cache is {age_h:.1f}h old (TTL {CODEX_CATALOG_TTL_HOURS:.0f}h, warn after "
-            f"{CODEX_CATALOG_WARN_HOURS}h); the next `codex plugin list -m openai-curated-remote` refetches it for ~140 s. "
+            f"{CODEX_CATALOG_WARN_HOURS}h); the next `codex plugin list -m openai-curated-remote` refetches the ~360 MB catalog. "
             f"codex-catalog-warmer is not keeping it fresh{tail} ({fix})"
         ], ""
     return (
@@ -7321,7 +7187,7 @@ def check_codex_catalog_warmer(repo_root: Path) -> list[str]:
     if not isinstance(agent, dict):
         return [
             f"{label}: [bootstrap.macos.launchd.agents.{CODEX_CATALOG_WARMER_AGENT}] not declared in "
-            f"{path.name}; the Codex catalog cache goes stale and lock-step sync pays a ~140 s refetch"
+            f"{path.name}; the Codex catalog cache goes stale and a remote catalog read pays a multi-minute refetch"
         ]
     errors: list[str] = []
     args = agent.get("args")
@@ -7774,7 +7640,7 @@ def _mcp_plugin_declares_server(root: Path, harness: str) -> bool:
         return isinstance(servers, dict) and bool(servers)
 
     # Standalone doctor copies have no mise library. Load it only for plugin checks.
-    manifest = _skill_module("plugin_manifest").load(root, harness)
+    manifest = _mise_lib("plugin_manifest").load(root, harness)
     if declaration := manifest.get("mcpServers"):
         for entry in declaration if isinstance(declaration, list) else [declaration]:
             if isinstance(entry, dict) and entry:
@@ -10169,7 +10035,6 @@ def check_cpp26_core(repo_root: Path) -> list[str]:
             "unresolved shared libraries in the LLVM tarball:",
             "/etc/apt/sources.list.d/mise-*.sources",
             "setcap cap_perfmon,cap_sys_ptrace=ep /usr/bin/perf",
-            "PATH=/home/dev/.config/agent-secrets/bin:/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:",
             "/usr/lib/llvm-23/bin",
             "find /tmp/phase1b/locks -type f -exec chmod 0644",
             "COPY unix/home/.config/mise/assets/container/apt-snapshot.conf /tmp/phase1-cpp/assets/container/apt-snapshot.conf",
@@ -10925,7 +10790,6 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("ci-health-contract")
     sub.add_parser("ci-image-warnings")
     sub.add_parser("apt-mirror-pin")
-    sub.add_parser("experiential-model-available")
     sub.add_parser("git-index-locks")
     sub.add_parser("main-checkout-on-main")
     sub.add_parser("roadmap-drift")
@@ -11058,13 +10922,6 @@ def main(argv: list[str] | None = None) -> int:
             check_apt_mirror_pin(repo_root),
             "apt inputs come from the digest-pinned apt mirror for APT::Snapshot (D87)",
         )
-    if args.cmd == "experiential-model-available":
-        exp_errors, exp_warnings, exp_msg = check_experiential_model_available(
-            repo_root
-        )
-        for warning in exp_warnings:
-            sys.stdout.write(f"WARN  {warning}\n")
-        return _report("experiential-model-available", exp_errors, exp_msg)
     if args.cmd == "ci-image-warnings":
         return _report(
             "ci-image-warnings",

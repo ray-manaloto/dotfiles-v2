@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -3156,6 +3157,30 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
 
 
 def _run_self_check(hooks_json_path: Path | None) -> list[str]:
+    def fixture_event(event_type: Any, content: Any) -> dict[str, Any]:
+        return {"type": event_type, "content": content}
+
+    def fixture_stop_event(
+        termination_reason: Any,
+        fully_idle: Any,
+        transcript_path: Any,
+        artifact_directory_path: Any,
+        cwd: Any,
+    ) -> dict[str, Any]:
+        return {
+            "terminationReason": termination_reason,
+            "fullyIdle": fully_idle,
+            "transcriptPath": transcript_path,
+            "artifactDirectoryPath": artifact_directory_path,
+            "cwd": cwd,
+        }
+
+    def fixture_tool(name: Any, args: Any) -> dict[str, Any]:
+        return {"name": name, "args": args}
+
+    def fixture_calls(event_type: Any, tool_calls: Any) -> dict[str, Any]:
+        return {"type": event_type, "tool_calls": tool_calls}
+
     checks: list[str] = []
     saved_env = {
         k: os.environ.pop(k, None)
@@ -3180,23 +3205,16 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t1,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Task 1</USER_REQUEST>",
-                    },
-                    {
-                        "type": "SYSTEM_MESSAGE",
-                        "content": "Automated post-task /learn check",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "read_file",
-                                "args": {"Path": "post-task-learn/SKILL.md"},
-                            }
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Task 1</USER_REQUEST>"),
+                    fixture_event("SYSTEM_MESSAGE", "Automated post-task /learn check"),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool(
+                                "read_file", {"Path": "post-task-learn/SKILL.md"}
+                            )
                         ],
-                    },
+                    ),
                 ],
             )
             assert (
@@ -3215,33 +3233,21 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t1,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Task 1</USER_REQUEST>",
-                    },
-                    {
-                        "type": "SYSTEM_MESSAGE",
-                        "content": "Automated post-task /learn check",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "read_file",
-                                "args": {"Path": "post-task-learn/SKILL.md"},
-                            }
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Task 1</USER_REQUEST>"),
+                    fixture_event("SYSTEM_MESSAGE", "Automated post-task /learn check"),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool(
+                                "read_file", {"Path": "post-task-learn/SKILL.md"}
+                            )
                         ],
-                    },
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Task 2</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {"name": "edit_file", "args": {"Path": str(ws1 / "foo.py")}}
-                        ],
-                    },
+                    ),
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Task 2</USER_REQUEST>"),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [fixture_tool("edit_file", {"Path": str(ws1 / "foo.py")})],
+                    ),
                 ],
             )
             res1 = _run_hook(
@@ -3269,13 +3275,11 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t2,
                 [
-                    {"type": "USER_INPUT", "content": prose},
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {"name": "edit_file", "args": {"Path": str(ws1 / "bar.py")}}
-                        ],
-                    },
+                    fixture_event("USER_INPUT", prose),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [fixture_tool("edit_file", {"Path": str(ws1 / "bar.py")})],
+                    ),
                 ],
             )
             res2a = _run_hook(
@@ -3296,13 +3300,11 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t2b,
                 [
-                    {"type": "USER_INPUT", "content": cmd_learn},
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {"name": "edit_file", "args": {"Path": str(ws1 / "baz.py")}}
-                        ],
-                    },
+                    fixture_event("USER_INPUT", cmd_learn),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [fixture_tool("edit_file", {"Path": str(ws1 / "baz.py")})],
+                    ),
                 ],
             )
             res2b = _run_hook(
@@ -3331,33 +3333,16 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             art3.mkdir()
             _write_jsonl(
                 t3,
-                [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Done</USER_REQUEST>",
-                    }
-                ],
+                [fixture_event("USER_INPUT", "<USER_REQUEST>Done</USER_REQUEST>")],
             )
-            p3 = {
-                "terminationReason": "NO_TOOL_CALL",
-                "fullyIdle": True,
-                "transcriptPath": str(t3),
-                "artifactDirectoryPath": str(art3),
-                "cwd": str(ws3),
-            }
+            p3 = fixture_stop_event("NO_TOOL_CALL", True, str(t3), str(art3), str(ws3))
             assert _run_hook(p3).get("decision") == "continue"
             # 0-error plans are NOT pre-marked before /learn runs; turn 2 still prompts until recorded
             _write_jsonl(
                 t3,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Done</USER_REQUEST>",
-                    },
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Next</USER_REQUEST>",
-                    },
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Done</USER_REQUEST>"),
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Next</USER_REQUEST>"),
                 ],
             )
             assert _run_hook(p3).get("decision") == "continue"
@@ -3381,10 +3366,7 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t3,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Next2</USER_REQUEST>",
-                    },
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Next2</USER_REQUEST>"),
                 ],
             )
             assert _run_hook(p3) == {}
@@ -3397,60 +3379,39 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t4,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Write plan</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "write_file",
-                                "args": {"Path": str(art4 / "task.md")},
-                            }
-                        ],
-                    },
+                    fixture_event(
+                        "USER_INPUT", "<USER_REQUEST>Write plan</USER_REQUEST>"
+                    ),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [fixture_tool("write_file", {"Path": str(art4 / "task.md")})],
+                    ),
                 ],
             )
-            p4 = {
-                "terminationReason": "NO_TOOL_CALL",
-                "fullyIdle": True,
-                "transcriptPath": str(t4),
-                "artifactDirectoryPath": str(art4),
-                "cwd": str(ws1),
-            }
+            p4 = fixture_stop_event("NO_TOOL_CALL", True, str(t4), str(art4), str(ws1))
             assert _run_hook(p4) == {}, "artifact dir write should not trigger"
             _write_jsonl(
                 t4,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Write plan</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "write_file",
-                                "args": {"Path": str(art4 / "task.md")},
-                            }
-                        ],
-                    },
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Ship</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "run_command",
-                                "args": {
+                    fixture_event(
+                        "USER_INPUT", "<USER_REQUEST>Write plan</USER_REQUEST>"
+                    ),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [fixture_tool("write_file", {"Path": str(art4 / "task.md")})],
+                    ),
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Ship</USER_REQUEST>"),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool(
+                                "run_command",
+                                {
                                     "CommandLine": "python3 prototype/ship.py merge --pr 1"
                                 },
-                            }
+                            )
                         ],
-                    },
+                    ),
                 ],
             )
             res4 = _run_hook(p4)
@@ -3466,31 +3427,21 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t5,
                 [
-                    {
-                        "type": "SYSTEM_MESSAGE",
-                        "content": "Automated post-task /learn check",
-                    },
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Edit code</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {"name": "edit_file", "args": {"Path": str(ws1 / "qux.py")}}
-                        ],
-                    },
+                    fixture_event("SYSTEM_MESSAGE", "Automated post-task /learn check"),
+                    fixture_event(
+                        "USER_INPUT", "<USER_REQUEST>Edit code</USER_REQUEST>"
+                    ),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [fixture_tool("edit_file", {"Path": str(ws1 / "qux.py")})],
+                    ),
                 ],
             )
             assert (
                 _run_hook(
-                    {
-                        "terminationReason": "NO_TOOL_CALL",
-                        "fullyIdle": True,
-                        "transcriptPath": str(t5),
-                        "artifactDirectoryPath": str(art5),
-                        "cwd": str(ws1),
-                    }
+                    fixture_stop_event(
+                        "NO_TOOL_CALL", True, str(t5), str(art5), str(ws1)
+                    )
                 ).get("decision")
                 == "continue"
             )
@@ -3503,37 +3454,23 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t6,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Work</USER_REQUEST>",
-                    },
-                    {
-                        "type": "SYSTEM_MESSAGE",
-                        "content": "[Message] timestamp=2026-11-23T06:00:00Z content=Automated post-task /learn check and post-task-learn/SKILL.md",
-                    },
-                    {
-                        "type": "SYSTEM_MESSAGE",
-                        "content": "Plan mode is off: Automated post-task /learn check",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "edit_file",
-                                "args": {"Path": str(ws1 / "peer.py")},
-                            }
-                        ],
-                    },
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Work</USER_REQUEST>"),
+                    fixture_event(
+                        "SYSTEM_MESSAGE",
+                        "[Message] timestamp=2026-11-23T06:00:00Z content=Automated post-task /learn check and post-task-learn/SKILL.md",
+                    ),
+                    fixture_event(
+                        "SYSTEM_MESSAGE",
+                        "Plan mode is off: Automated post-task /learn check",
+                    ),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [fixture_tool("edit_file", {"Path": str(ws1 / "peer.py")})],
+                    ),
                 ],
             )
             res6 = _run_hook(
-                {
-                    "terminationReason": "NO_TOOL_CALL",
-                    "fullyIdle": True,
-                    "transcriptPath": str(t6),
-                    "artifactDirectoryPath": str(art6),
-                    "cwd": str(ws1),
-                }
+                fixture_stop_event("NO_TOOL_CALL", True, str(t6), str(art6), str(ws1))
             )
             assert res6.get("decision") == "continue", f"case 6 failed: {res6}"
             checks.append("peer_and_plan_system_messages_ignored")
@@ -3545,39 +3482,24 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t7,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Fix</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "read_file",
-                                "args": {"Path": "post-task-learn/SKILL.md"},
-                            },
-                            {"name": "ask_question", "args": {}},
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Fix</USER_REQUEST>"),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool(
+                                "read_file", {"Path": "post-task-learn/SKILL.md"}
+                            ),
+                            fixture_tool("ask_question", {}),
                         ],
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "edit_file",
-                                "args": {"Path": str(ws1 / "after.py")},
-                            }
-                        ],
-                    },
+                    ),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [fixture_tool("edit_file", {"Path": str(ws1 / "after.py")})],
+                    ),
                 ],
             )
             res7 = _run_hook(
-                {
-                    "terminationReason": "NO_TOOL_CALL",
-                    "fullyIdle": True,
-                    "transcriptPath": str(t7),
-                    "artifactDirectoryPath": str(art7),
-                    "cwd": str(ws1),
-                }
+                fixture_stop_event("NO_TOOL_CALL", True, str(t7), str(art7), str(ws1))
             )
             assert res7.get("decision") == "continue", f"case 7 failed: {res7}"
             checks.append("order_aware_learn_after_ask_question")
@@ -3589,31 +3511,22 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t8,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Clean</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "run_command",
-                                "args": {
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Clean</USER_REQUEST>"),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool(
+                                "run_command",
+                                {
                                     "CommandLine": "python3 scripts/ship.py cleanup --pr 1"
                                 },
-                            }
+                            )
                         ],
-                    },
+                    ),
                 ],
             )
             res8 = _run_hook(
-                {
-                    "terminationReason": "NO_TOOL_CALL",
-                    "fullyIdle": True,
-                    "transcriptPath": str(t8),
-                    "artifactDirectoryPath": str(art8),
-                    "cwd": str(ws1),
-                }
+                fixture_stop_event("NO_TOOL_CALL", True, str(t8), str(art8), str(ws1))
             )
             assert res8.get("decision") == "continue" and "ship.py cleanup" in res8.get(
                 "reason", ""
@@ -3635,20 +3548,9 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             art9.mkdir()
             _write_jsonl(
                 t9,
-                [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Done</USER_REQUEST>",
-                    }
-                ],
+                [fixture_event("USER_INPUT", "<USER_REQUEST>Done</USER_REQUEST>")],
             )
-            p9 = {
-                "terminationReason": "NO_TOOL_CALL",
-                "fullyIdle": True,
-                "transcriptPath": str(t9),
-                "artifactDirectoryPath": str(art9),
-                "cwd": str(ws9),
-            }
+            p9 = fixture_stop_event("NO_TOOL_CALL", True, str(t9), str(art9), str(ws9))
             res9a = _run_hook(p9)
             assert res9a.get(
                 "decision"
@@ -3658,14 +3560,8 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t9,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Done</USER_REQUEST>",
-                    },
-                    {
-                        "type": "SYSTEM_MESSAGE",
-                        "content": "Automated post-task /learn check",
-                    },
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Done</USER_REQUEST>"),
+                    fixture_event("SYSTEM_MESSAGE", "Automated post-task /learn check"),
                     {
                         "type": "PLANNER_RESPONSE",
                         "tool_calls": [],
@@ -3713,20 +3609,11 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             art10.mkdir()
             _write_jsonl(
                 t10,
-                [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Done</USER_REQUEST>",
-                    }
-                ],
+                [fixture_event("USER_INPUT", "<USER_REQUEST>Done</USER_REQUEST>")],
             )
-            p10 = {
-                "terminationReason": "NO_TOOL_CALL",
-                "fullyIdle": True,
-                "transcriptPath": str(t10),
-                "artifactDirectoryPath": str(art10),
-                "cwd": str(ws10),
-            }
+            p10 = fixture_stop_event(
+                "NO_TOOL_CALL", True, str(t10), str(art10), str(ws10)
+            )
             res10a = _run_hook(p10)
             assert res10a.get("decision") == "continue", f"case 10a failed: {res10a}"
             (art10 / "learning_proposal.md").write_text(
@@ -3736,12 +3623,7 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             assert res10b == {}, f"case 10b failed: {res10b}"
             _write_jsonl(
                 t10,
-                [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Next</USER_REQUEST>",
-                    }
-                ],
+                [fixture_event("USER_INPUT", "<USER_REQUEST>Next</USER_REQUEST>")],
             )
             assert _run_hook(p10) == {}, "case 10c should keep plan deduped"
             checks.append("proposal_update_clears_hard_gate")
@@ -3761,20 +3643,11 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             art11.mkdir()
             _write_jsonl(
                 t11,
-                [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Done</USER_REQUEST>",
-                    }
-                ],
+                [fixture_event("USER_INPUT", "<USER_REQUEST>Done</USER_REQUEST>")],
             )
-            p11 = {
-                "terminationReason": "NO_TOOL_CALL",
-                "fullyIdle": True,
-                "transcriptPath": str(t11),
-                "artifactDirectoryPath": str(art11),
-                "cwd": str(ws11),
-            }
+            p11 = fixture_stop_event(
+                "NO_TOOL_CALL", True, str(t11), str(art11), str(ws11)
+            )
             res11a = _run_hook(p11)
             assert res11a.get("decision") == "continue", f"case 11a failed: {res11a}"
             assert _run_hook(dict(p11, continuationActive=True)) == {}
@@ -3798,34 +3671,25 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t12a,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Done</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {"name": "edit_file", "args": {"Path": str(plan12a)}}
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Done</USER_REQUEST>"),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [fixture_tool("edit_file", {"Path": str(plan12a)})],
+                    ),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool(
+                                "write_file",
+                                {"Path": str(art12a / "learning_proposal.md")},
+                            )
                         ],
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "write_file",
-                                "args": {"Path": str(art12a / "learning_proposal.md")},
-                            }
-                        ],
-                    },
+                    ),
                 ],
             )
-            p12a = {
-                "terminationReason": "NO_TOOL_CALL",
-                "fullyIdle": True,
-                "transcriptPath": str(t12a),
-                "artifactDirectoryPath": str(art12a),
-                "cwd": str(ws12a),
-            }
+            p12a = fixture_stop_event(
+                "NO_TOOL_CALL", True, str(t12a), str(art12a), str(ws12a)
+            )
             assert _run_hook(p12a) == {}, (
                 "case 12a initial proactive learn should allow"
             )
@@ -3838,12 +3702,7 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             ), f"case 12a failed to persist digest: {state12a}"
             _write_jsonl(
                 t12a,
-                [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Next</USER_REQUEST>",
-                    }
-                ],
+                [fixture_event("USER_INPUT", "<USER_REQUEST>Next</USER_REQUEST>")],
             )
             assert _run_hook(p12a) == {}, "case 12a next turn should remain deduped"
 
@@ -3863,28 +3722,20 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t12b,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Done</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "read_file",
-                                "args": {"Path": "post-task-learn/SKILL.md"},
-                            }
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Done</USER_REQUEST>"),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool(
+                                "read_file", {"Path": "post-task-learn/SKILL.md"}
+                            )
                         ],
-                    },
+                    ),
                 ],
             )
-            p12b = {
-                "terminationReason": "NO_TOOL_CALL",
-                "fullyIdle": True,
-                "transcriptPath": str(t12b),
-                "artifactDirectoryPath": str(art12b),
-                "cwd": str(ws12b),
-            }
+            p12b = fixture_stop_event(
+                "NO_TOOL_CALL", True, str(t12b), str(art12b), str(ws12b)
+            )
             # Reading SKILL.md alone MUST trigger the hard gate immediately on turn 1
             res12b_turn1 = _run_hook(p12b)
             assert res12b_turn1.get("decision") == "continue" and (
@@ -3903,20 +3754,17 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t12c,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Done</USER_REQUEST>",
-                    },
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Done</USER_REQUEST>"),
                     {
                         "type": "PLANNER_RESPONSE",
                         "step_index": 1,
                         "tool_calls": [
-                            {
-                                "name": "run_command",
-                                "args": {
+                            fixture_tool(
+                                "run_command",
+                                {
                                     "CommandLine": "mise run learn:record-review --plan-key foo --plan-sha256 bar --outcome no_new_proposals"
                                 },
-                            }
+                            )
                         ],
                     },
                     {
@@ -3928,13 +3776,9 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
                 ],
             )
             res12c = _run_hook(
-                {
-                    "terminationReason": "NO_TOOL_CALL",
-                    "fullyIdle": True,
-                    "transcriptPath": str(t12c),
-                    "artifactDirectoryPath": str(art12c),
-                    "cwd": str(ws12b),
-                }
+                fixture_stop_event(
+                    "NO_TOOL_CALL", True, str(t12c), str(art12c), str(ws12b)
+                )
             )
             assert res12c.get("decision") == "continue", (
                 f"case 12c failed learn CLI must not satisfy already_learned: {res12c}"
@@ -3963,23 +3807,14 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             art13.mkdir()
             _write_jsonl(
                 t13,
-                [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Done</USER_REQUEST>",
-                    }
-                ],
+                [fixture_event("USER_INPUT", "<USER_REQUEST>Done</USER_REQUEST>")],
             )
             os.environ["PLAN_ID"] = "stale-env"
             try:
                 res13 = _run_hook(
-                    {
-                        "terminationReason": "NO_TOOL_CALL",
-                        "fullyIdle": True,
-                        "transcriptPath": str(t13),
-                        "artifactDirectoryPath": str(art13),
-                        "cwd": str(ws13),
-                    }
+                    fixture_stop_event(
+                        "NO_TOOL_CALL", True, str(t13), str(art13), str(ws13)
+                    )
                 )
             finally:
                 os.environ.pop("PLAN_ID", None)
@@ -4010,41 +3845,32 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t14,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Apply approved Proposal 7 from learning_proposal.md</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "read_file",
-                                "args": {"Path": str(art14 / "learning_proposal.md")},
-                            },
-                            {
-                                "name": "edit_file",
-                                "args": {"Path": str(ws14 / "skills/demo/SKILL.md")},
-                            },
-                            {
-                                "name": "edit_file",
-                                "args": {"Path": str(ws14 / "rules/demo.md")},
-                            },
-                            {
-                                "name": "edit_file",
-                                "args": {"Path": str(plan14)},
-                            },
-                            {
-                                "name": "run_command",
-                                "args": {
-                                    "CommandLine": "git commit -m 'docs: apply learn'"
-                                },
-                            },
+                    fixture_event(
+                        "USER_INPUT",
+                        "<USER_REQUEST>Apply approved Proposal 7 from learning_proposal.md</USER_REQUEST>",
+                    ),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool(
+                                "read_file",
+                                {"Path": str(art14 / "learning_proposal.md")},
+                            ),
+                            fixture_tool(
+                                "edit_file",
+                                {"Path": str(ws14 / "skills/demo/SKILL.md")},
+                            ),
+                            fixture_tool(
+                                "edit_file", {"Path": str(ws14 / "rules/demo.md")}
+                            ),
+                            fixture_tool("edit_file", {"Path": str(plan14)}),
+                            fixture_tool(
+                                "run_command",
+                                {"CommandLine": "git commit -m 'docs: apply learn'"},
+                            ),
                         ],
-                    },
-                    {
-                        "type": "GENERIC",
-                        "content": "Command exited with code 0.\n",
-                    },
+                    ),
+                    fixture_event("GENERIC", "Command exited with code 0.\n"),
                 ],
             )
             res14 = _run_hook(
@@ -4074,37 +3900,31 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t15a,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Apply approved Proposal 7 from learning_proposal.md</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "read_file",
-                                "args": {"Path": str(art15a / "learning_proposal.md")},
-                            },
-                            {
-                                "name": "edit_file",
-                                "args": {"Path": str(ws1 / "skills/demo/SKILL.md")},
-                            },
+                    fixture_event(
+                        "USER_INPUT",
+                        "<USER_REQUEST>Apply approved Proposal 7 from learning_proposal.md</USER_REQUEST>",
+                    ),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool(
+                                "read_file",
+                                {"Path": str(art15a / "learning_proposal.md")},
+                            ),
+                            fixture_tool(
+                                "edit_file", {"Path": str(ws1 / "skills/demo/SKILL.md")}
+                            ),
                         ],
-                    },
-                    {
-                        "type": "GENERIC",
-                        "content": "Command exited with code 1.\nError: agnix failed",
-                    },
+                    ),
+                    fixture_event(
+                        "GENERIC", "Command exited with code 1.\nError: agnix failed"
+                    ),
                 ],
             )
             res15a = _run_hook(
-                {
-                    "terminationReason": "NO_TOOL_CALL",
-                    "fullyIdle": True,
-                    "transcriptPath": str(t15a),
-                    "artifactDirectoryPath": str(art15a),
-                    "cwd": str(ws1),
-                }
+                fixture_stop_event(
+                    "NO_TOOL_CALL", True, str(t15a), str(art15a), str(ws1)
+                )
             )
             assert res15a.get("decision") == "continue", (
                 f"case 15a turn error should trigger: {res15a}"
@@ -4125,29 +3945,25 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t15b,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Apply approved Proposal 7 from learning_proposal.md</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "edit_file",
-                                "args": {"Path": str(ws15b / "skills/demo/SKILL.md")},
-                            }
+                    fixture_event(
+                        "USER_INPUT",
+                        "<USER_REQUEST>Apply approved Proposal 7 from learning_proposal.md</USER_REQUEST>",
+                    ),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool(
+                                "edit_file",
+                                {"Path": str(ws15b / "skills/demo/SKILL.md")},
+                            )
                         ],
-                    },
+                    ),
                 ],
             )
             res15b = _run_hook(
-                {
-                    "terminationReason": "NO_TOOL_CALL",
-                    "fullyIdle": True,
-                    "transcriptPath": str(t15b),
-                    "artifactDirectoryPath": str(art15b),
-                    "cwd": str(ws15b),
-                }
+                fixture_stop_event(
+                    "NO_TOOL_CALL", True, str(t15b), str(art15b), str(ws15b)
+                )
             )
             assert res15b.get("decision") == "continue", (
                 f"case 15b plan error should trigger: {res15b}"
@@ -4161,33 +3977,27 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t16,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Apply learning_proposal.md</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "read_file",
-                                "args": {"Path": str(art16 / "learning_proposal.md")},
-                            },
-                            {
-                                "name": "edit_file",
-                                "args": {"Path": str(ws1 / "hooks/post-task-learn.py")},
-                            },
+                    fixture_event(
+                        "USER_INPUT",
+                        "<USER_REQUEST>Apply learning_proposal.md</USER_REQUEST>",
+                    ),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool(
+                                "read_file",
+                                {"Path": str(art16 / "learning_proposal.md")},
+                            ),
+                            fixture_tool(
+                                "edit_file",
+                                {"Path": str(ws1 / "hooks/post-task-learn.py")},
+                            ),
                         ],
-                    },
+                    ),
                 ],
             )
             res16 = _run_hook(
-                {
-                    "terminationReason": "NO_TOOL_CALL",
-                    "fullyIdle": True,
-                    "transcriptPath": str(t16),
-                    "artifactDirectoryPath": str(art16),
-                    "cwd": str(ws1),
-                }
+                fixture_stop_event("NO_TOOL_CALL", True, str(t16), str(art16), str(ws1))
             )
             assert res16.get("decision") == "continue", (
                 f"case 16 non-doc edit should trigger: {res16}"
@@ -4202,10 +4012,7 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t17,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Work</USER_REQUEST>",
-                    },
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Work</USER_REQUEST>"),
                     {
                         "type": "PLANNER_RESPONSE",
                         "tool_calls": [],
@@ -4216,29 +4023,19 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t17_full,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Work</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "edit_file",
-                                "args": {"Path": f'"{ws1 / "hydrated.py"}"'},
-                            }
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Work</USER_REQUEST>"),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool(
+                                "edit_file", {"Path": f'"{ws1 / "hydrated.py"}"'}
+                            )
                         ],
-                    },
+                    ),
                 ],
             )
             res17a = _run_hook(
-                {
-                    "terminationReason": "NO_TOOL_CALL",
-                    "fullyIdle": True,
-                    "transcriptPath": str(t17),
-                    "artifactDirectoryPath": str(art17),
-                    "cwd": str(ws1),
-                }
+                fixture_stop_event("NO_TOOL_CALL", True, str(t17), str(art17), str(ws1))
             )
             assert res17a.get("decision") == "continue", (
                 f"case 17a hydrated edit_file should trigger: {res17a}"
@@ -4273,27 +4070,20 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t19,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Done</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {"name": "edit_file", "args": {"Path": str(plan19a)}},
-                            {"name": "edit_file", "args": {"Path": str(plan19b)}},
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Done</USER_REQUEST>"),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool("edit_file", {"Path": str(plan19a)}),
+                            fixture_tool("edit_file", {"Path": str(plan19b)}),
                         ],
-                    },
+                    ),
                 ],
             )
             res19 = _run_hook(
-                {
-                    "terminationReason": "NO_TOOL_CALL",
-                    "fullyIdle": True,
-                    "transcriptPath": str(t19),
-                    "artifactDirectoryPath": str(art19),
-                    "cwd": str(ws19),
-                }
+                fixture_stop_event(
+                    "NO_TOOL_CALL", True, str(t19), str(art19), str(ws19)
+                )
             )
             assert res19.get(
                 "decision"
@@ -4334,12 +4124,7 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             art20.mkdir()
             _write_jsonl(
                 t20,
-                [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Done</USER_REQUEST>",
-                    }
-                ],
+                [fixture_event("USER_INPUT", "<USER_REQUEST>Done</USER_REQUEST>")],
             )
             res20 = _run_hook(
                 {
@@ -4371,20 +4156,11 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             art21.mkdir()
             _write_jsonl(
                 t21,
-                [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Done</USER_REQUEST>",
-                    }
-                ],
+                [fixture_event("USER_INPUT", "<USER_REQUEST>Done</USER_REQUEST>")],
             )
-            p21_payload = {
-                "terminationReason": "NO_TOOL_CALL",
-                "fullyIdle": True,
-                "transcriptPath": str(t21),
-                "artifactDirectoryPath": str(art21),
-                "cwd": str(ws21),
-            }
+            p21_payload = fixture_stop_event(
+                "NO_TOOL_CALL", True, str(t21), str(art21), str(ws21)
+            )
             assert _run_hook(p21_payload).get("decision") == "continue"
             sha21 = hashlib.sha256(plan21.read_bytes()).hexdigest()
             with _shared_reviews_path().open("a", encoding="utf-8") as handle:
@@ -4429,39 +4205,25 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             art23.mkdir()
             _write_jsonl(
                 t23,
-                [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Done</USER_REQUEST>",
-                    }
-                ],
+                [fixture_event("USER_INPUT", "<USER_REQUEST>Done</USER_REQUEST>")],
             )
-            p23_payload = {
-                "terminationReason": "NO_TOOL_CALL",
-                "fullyIdle": True,
-                "transcriptPath": str(t23),
-                "artifactDirectoryPath": str(art23),
-                "cwd": str(ws23),
-            }
+            p23_payload = fixture_stop_event(
+                "NO_TOOL_CALL", True, str(t23), str(art23), str(ws23)
+            )
             assert _run_hook(p23_payload).get("decision") == "continue"
             _write_jsonl(
                 t23,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Done</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "run_command",
-                                "args": {
-                                    "CommandLine": "mise run learn:propose --tier skill"
-                                },
-                            }
+                    fixture_event("USER_INPUT", "<USER_REQUEST>Done</USER_REQUEST>"),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool(
+                                "run_command",
+                                {"CommandLine": "mise run learn:propose --tier skill"},
+                            )
                         ],
-                    },
+                    ),
                 ],
             )
             res23_cont = _run_hook(dict(p23_payload, continuationActive=True))
@@ -4501,41 +4263,29 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t24,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Finish wt</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "edit_file",
-                                "args": {"Path": str(ws1 / "src.py")},
-                            },
-                            {
-                                "name": "run_command",
-                                "args": {
+                    fixture_event(
+                        "USER_INPUT", "<USER_REQUEST>Finish wt</USER_REQUEST>"
+                    ),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool("edit_file", {"Path": str(ws1 / "src.py")}),
+                            fixture_tool(
+                                "run_command",
+                                {
                                     "CommandLine": "mise run learn:record-review --plan-key /tmp/x/task_plan.md --plan-sha256 abc --outcome no_new_proposals --survivor-count 0 --worktree-slug feat-a"
                                 },
-                            },
-                            {
-                                "name": "run_command",
-                                "args": {
-                                    "CommandLine": "mise run worktree:rm --force feat-a"
-                                },
-                            },
+                            ),
+                            fixture_tool(
+                                "run_command",
+                                {"CommandLine": "mise run worktree:rm --force feat-a"},
+                            ),
                         ],
-                    },
+                    ),
                 ],
             )
             res24 = _run_hook(
-                {
-                    "terminationReason": "NO_TOOL_CALL",
-                    "fullyIdle": True,
-                    "transcriptPath": str(t24),
-                    "artifactDirectoryPath": str(art24),
-                    "cwd": str(ws1),
-                }
+                fixture_stop_event("NO_TOOL_CALL", True, str(t24), str(art24), str(ws1))
             )
             assert res24 == {}, (
                 f"case 24 same-turn learn -> worktree:rm must not double-trigger: {res24}"
@@ -4549,31 +4299,24 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t25a,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Remove worktree</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "run_command",
-                                "args": {
-                                    "CommandLine": "mise run worktree:rm --force rev21"
-                                },
-                            }
+                    fixture_event(
+                        "USER_INPUT", "<USER_REQUEST>Remove worktree</USER_REQUEST>"
+                    ),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool(
+                                "run_command",
+                                {"CommandLine": "mise run worktree:rm --force rev21"},
+                            )
                         ],
-                    },
+                    ),
                 ],
             )
             res25a = _run_hook(
-                {
-                    "terminationReason": "NO_TOOL_CALL",
-                    "fullyIdle": True,
-                    "transcriptPath": str(t25a),
-                    "artifactDirectoryPath": str(art25a),
-                    "cwd": str(ws1),
-                }
+                fixture_stop_event(
+                    "NO_TOOL_CALL", True, str(t25a), str(art25a), str(ws1)
+                )
             )
             assert res25a == {}, (
                 f"case 25a cleared shared review must suppress worktree:rm trigger: {res25a}"
@@ -4585,31 +4328,26 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
             _write_jsonl(
                 t25b,
                 [
-                    {
-                        "type": "USER_INPUT",
-                        "content": "<USER_REQUEST>Remove unreviewed</USER_REQUEST>",
-                    },
-                    {
-                        "type": "PLANNER_RESPONSE",
-                        "tool_calls": [
-                            {
-                                "name": "run_command",
-                                "args": {
+                    fixture_event(
+                        "USER_INPUT", "<USER_REQUEST>Remove unreviewed</USER_REQUEST>"
+                    ),
+                    fixture_calls(
+                        "PLANNER_RESPONSE",
+                        [
+                            fixture_tool(
+                                "run_command",
+                                {
                                     "CommandLine": "mise run worktree:rm --force unreviewed-slug"
                                 },
-                            }
+                            )
                         ],
-                    },
+                    ),
                 ],
             )
             res25b = _run_hook(
-                {
-                    "terminationReason": "NO_TOOL_CALL",
-                    "fullyIdle": True,
-                    "transcriptPath": str(t25b),
-                    "artifactDirectoryPath": str(art25b),
-                    "cwd": str(ws1),
-                }
+                fixture_stop_event(
+                    "NO_TOOL_CALL", True, str(t25b), str(art25b), str(ws1)
+                )
             )
             assert res25b.get(
                 "decision"
@@ -4669,6 +4407,14 @@ def main() -> int:
     except (json.JSONDecodeError, OSError, ValueError):
         raw_payload = None
     try:
+        try:
+            hook = Path.home() / ".config/mise/assets/hooks/portable-learn-hook.py"
+            payload = raw_payload if isinstance(raw_payload, dict) else {}
+            event = payload.get("hookEventName")
+            note = runpy.run_path(str(hook))["plan_note"](payload, "agy", event)
+        except Exception as exc:
+            sys.stderr.write(f"Plan check skipped ({type(exc).__name__}), continuing\n")
+            note = ""
         if args.session_start:
             result = _run_session_start(
                 raw_payload if isinstance(raw_payload, dict) else {}
@@ -4676,6 +4422,12 @@ def main() -> int:
             sys.stdout.write(json.dumps(result) + "\n")
             return 0
         result = _run_hook(raw_payload) if isinstance(raw_payload, dict) else {}
+        if note and event == "PreInvocation":
+            result = {"injectSteps": [{"systemMessage": {"systemMessage": note}}]}
+        elif note:
+            result.update(
+                decision="continue", reason=note + "\n" + result.get("reason", "")
+            )
         sys.stdout.write(json.dumps(result) + "\n")
         return 0
     except Exception as exc:

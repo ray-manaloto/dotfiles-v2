@@ -331,6 +331,9 @@ if [ "$1" = bootstrap ]; then
     ln -s "$HOME/dev/dotfiles-v2/unix/home/.config/mise" "$HOME/.config/mise"
 elif [ "$*" = "-C $HOME run -q host:trust" ]; then
     touch "$HOME/host-trust-ran"
+elif [ "$*" = "-C $HOME run -q codex:hook-trust --repair --managed-plugins-only" ]; then
+    test -f "$HOME/dev/dotfiles-v2/deps-ran"
+    touch "$HOME/hooks-trusted"
 elif [ "$*" = "x hk -- hk run post-merge --from-hook --from-ref oldsha --to-ref HEAD 0" ]; then
     test -L "$HOME/.config/mise"
     touch "$HOME/post-merge-after-apply"
@@ -361,6 +364,7 @@ fi
         check=True,
     )
     assert (tmp_path / "host-trust-ran").exists()
+    assert (tmp_path / "hooks-trusted").exists(), result.stderr
     # The merge ran with HK=0 (stub), so the post-merge hk steps ran once, after the apply linked the config.
     assert (tmp_path / "post-merge-after-apply").exists()
     user = subprocess.check_output(["id", "-un"], text=True).strip()
@@ -567,8 +571,39 @@ def test_workstation_sysctls_match_doctor(pc_stack_doctor: ModuleType) -> None:
         "kernel.yama.ptrace_scope",
         "kernel.kptr_restrict",
         "kernel.io_uring_disabled",
+        "net.bridge.bridge-nf-call-iptables",
     )
     assert settings == {key: pc_stack_doctor.KERNEL[key] for key in keys}
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("1", None),
+        ("0", "bridge-nf-call-iptables is 0, expected 1"),
+        (None, "bridge-nf-call-iptables is missing (br_netfilter is not loaded)"),
+    ],
+)
+def test_kernel_watch_names_a_wrong_or_missing_bridge_value(
+    pc_stack_doctor: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    value: str | None,
+    message: str | None,
+) -> None:
+    """The stub acts like sysctl: it prints the keys it has and exits 1 when one does not exist."""
+    values = pc_stack_doctor.KERNEL | {"net.bridge.bridge-nf-call-iptables": value}
+    shown = tmp_path / "values"
+    shown.write_text("".join(f"{k} = {v}\n" for k, v in values.items() if v))
+    stub = tmp_path / "sysctl"
+    stub.write_text(f"#!/bin/sh\ncat '{shown}'\nexit {int(value is None)}\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    if message is None:
+        assert "settings match" in pc_stack_doctor.kernel_watch()
+    else:
+        with pytest.raises(ValueError, match=re.escape(message)):
+            pc_stack_doctor.kernel_watch()
 
 
 def test_rr_zen_helper_matches_upstream_release() -> None:
@@ -722,6 +757,93 @@ def test_doctor_media_errors_against_baseline(
     else:
         with pytest.raises(ValueError, match="2456 exceed the baseline 2455"):
             pc_stack_doctor.nvme_media_errors()
+
+
+def test_pc_silent_doctor_requires_a_topic_and_recent_success(
+    pc_stack_doctor: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stamp = tmp_path / "renewed"
+    topic = tmp_path / "topic"
+    now = 1_000_000
+    check = pc_stack_doctor.pc_silent_renewed
+    # Exercise the actual topic check against a fixture, without sudo.
+    run = pc_stack_doctor.run
+
+    def local(*args):
+        assert args[:2] == ("sudo", "-n") and args[-1] == "/etc/hw-watch/ntfy-topic"
+        return run(*args[2:-1], str(topic))
+
+    monkeypatch.setattr(pc_stack_doctor, "run", local)
+    monkeypatch.setattr(pc_stack_doctor, "PC_SILENT_RENEWED", stamp)
+    stamp.touch()
+    os.utime(stamp, (now, now))
+    for content in (None, "", " \n"):
+        if content is not None:
+            topic.write_text(content)
+        with pytest.raises(ValueError, match="topic"):
+            check(now=now)
+    topic.write_text("fake" + "-destination\n")
+    assert "renewed" in check(now=now + 3600)
+    assert "renewed" in check(now=now + 86400)
+    for when in (now + 86401, now - 10):
+        with pytest.raises(ValueError, match="renewal"):
+            check(now=when)
+    stamp.unlink()
+    with pytest.raises(ValueError, match="renewal"):
+        check(now=now)
+    stamp.symlink_to(topic)
+    with pytest.raises(ValueError, match="renewal"):
+        check(now=topic.stat().st_mtime)
+
+
+@pytest.mark.parametrize("action", ["renew", "cancel"])
+def test_pc_silent_only_records_a_completed_http_200(
+    tmp_path: Path, action: str
+) -> None:
+    stamp, topic, called = (tmp_path / name for name in ("renewed", "topic", "called"))
+    fake = tmp_path / "curl"
+    fake.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$@" >called\n'
+        'cat topic >&2\nprintf "%s" "$CODE"\nexit "$RC"\n'
+    )
+    fake.chmod(0o755)
+    script = (
+        (ASSETS / "pc-silent")
+        .read_text()
+        .replace("/etc/hw-watch/ntfy-topic", str(topic))
+        .replace("/var/lib/pc-silent/renewed", str(stamp))
+        .replace("/usr/bin/curl", str(fake))
+    )
+    destination = "fake" + "-destination"
+
+    def invoke(code="200", rc="0"):
+        result = subprocess.run(
+            ["/bin/sh", "-c", script, "pc-silent", action],
+            env={"PATH": f"{tmp_path}:/usr/bin:/bin", "CODE": code, "RC": rc},
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert destination not in result.stdout + result.stderr
+        return result.returncode
+
+    for content in (None, "", " \n"):
+        if content is not None:
+            topic.write_text(content)
+        assert invoke() != 0 and not called.exists() and not stamp.exists()
+    topic.write_text(destination + "\n")
+    assert invoke("307") != 0 and not stamp.exists()
+    args = called.read_text().splitlines()
+    assert destination not in called.read_text()
+    assert ("DELETE" in args) == (action == "cancel")
+    assert ("In: 30m" in args) == (action == "renew")
+    stamp.touch()
+    for code, rc in (("200", "28"), ("429", "0"), ("500", "22"), ("", "0")):
+        os.utime(stamp, (1, 1))
+        assert invoke(code, rc) != 0 and stamp.stat().st_mtime == 1
+    assert invoke() == 0
+    assert (stamp.stat().st_mtime > 1) == (action == "renew")
 
 
 def test_doctor_smartd_and_scrub_timer_must_be_active(

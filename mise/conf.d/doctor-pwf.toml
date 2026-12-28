@@ -48,7 +48,7 @@ resolved="$(sh "$pwf_dir/scripts/resolve-plan-dir.sh")"
 test -n "$resolved" && test -f "$resolved/task_plan.md"
 ! sh "$pwf_dir/scripts/plan-doctor.sh" | grep -q "^FAIL "
 '''
-hint = "Run 'mise run worktree:new <slug>' or verify .planning/$PLAN_ID. Details: `mise run doctor:explain pwf-worktree-plan`."
+hint = 'Verify .planning/$PLAN_ID. After intentional task_plan.md edits run sh ~/.local/share/agy-pwf/current/.agents/skills/planning-with-files/scripts/attest-plan.sh --target "$PLAN_ID". Details: `mise run doctor:explain pwf-worktree-plan`.'
 
 [doctor.checks.pwf-plan-close]
 description = "plan_close honors the installed planning-with-files writer: checked phases close, a carried-forward phase stays open, a rerun is idempotent and a stale attestation is repaired"

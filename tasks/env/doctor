@@ -71,7 +71,8 @@ smoke_row() {
 	else
 		status=$?
 	fi
-	if [[ ${status} -eq 0 && ${out##*$'\n'} == 'cpp:smoke: READY' ]]; then
+	# stderr is merged in and can arrive after READY (#1635), so accept it as any whole line.
+	if [[ ${status} -eq 0 && $'\n'${out}$'\n' == *$'\ncpp:smoke: READY\n'* ]]; then
 		pass_row "${label}" "cpp:smoke: READY (reflection, clang-p2996 and GCC 16 each compile and run C++26)"
 		return
 	fi
@@ -145,18 +146,14 @@ parity_rows() {
 # ~/.local/bin; the Codex one writes a quoted, never-expanded "~/.local/bin"), so both are checked.
 path_probe="$(
 	cat <<'PROBE'
-to=""
-tp="$(command -v timeout 2>/dev/null)" && to="${tp} 20"
-# Never run a shell unbounded: without `timeout` a stalling rc file would hang env:doctor.
-[ -n "${to}" ] || { printf 'timeout\037notimeout\037\037\n'; exit 0; }
 for k in "bash -l" "bash -i" "zsh -l" "zsh -i"; do
 	command -v "${k%% *}" >/dev/null 2>&1 || continue
 	raw="$(env -i HOME="${HOME}" USER="$(id -un)" LOGNAME="$(id -un)" TERM=dumb ${container:+container="${container}"} \
-		PATH=/usr/bin:/bin:/usr/sbin:/sbin ${to} ${k} -c 'printf "@@PATH=%s@@\n" "$PATH"' </dev/null 2>/dev/null)"
+		PATH=/usr/bin:/bin:/usr/sbin:/sbin timeout -k 5 20 ${k} -c 'printf "@@PATH=%s@@\n" "$PATH"' </dev/null 2>/dev/null)"
 	rc=$?
 	p="$(printf '%s\n' "${raw}" | sed -n 's/^@@PATH=\(.*\)@@$/\1/p' | tail -1)"
 	if [ -z "${p}" ]; then
-		[ "${rc}" -eq 124 ] && st=timeout || st=nopath
+		[ "${rc}" -eq 124 ] || [ "${rc}" -eq 137 ] && st=timeout || st=nopath # 137: killed after ignoring TERM
 		printf '%s\037%s\037\037\n' "${k}" "${st}"
 		continue
 	fi
@@ -168,8 +165,8 @@ PROBE
 )"
 
 # Warn-only: one WARN row per guest shell kind whose PATH repeats an entry or carries a literal,
-# unexpanded `~` entry. An empty probe result, a shell that printed no PATH or timed out, and a
-# guest without `timeout` are each a WARN that names what could not be read.
+# unexpanded `~` entry. An empty probe result and a shell that printed no PATH or timed out
+# are each a WARN that names what could not be read.
 # Count missing-tool rows in `mise ls --missing` output: non-empty lines that are not the header. A lazy tool
 # (`lazy = true`, installed on first use, e.g. a project guest's qmd) is listed as `<version> (lazy)` even though
 # nothing is wrong (mise ls has no lazy exemption, and --json carries no lazy field), so its rows do not count. The
@@ -197,10 +194,6 @@ path_rows() {
 			printf 'WARN  %-6s  path-dups: %s timed out after 20s before printing PATH\n' "${label}" "${kind}"
 			continue
 			;;
-		notimeout)
-			printf 'WARN  %-6s  path-dups: guest has no timeout command; shells not probed\n' "${label}"
-			continue
-			;;
 		*)
 			printf 'WARN  %-6s  path-dups: %s printed no PATH\n' "${label}" "${kind}"
 			continue
@@ -214,19 +207,22 @@ path_rows() {
 
 # reviewer_plugins_row <target> <rc> <output> <fail text>: a `reviewer_plugins.py check` result.
 # A DEGRADED line (a remote Codex catalog that could not be read in time) is a WARN, never a PASS,
-# and it is shown beside a FAIL for real drift too.
+# and it is shown beside a FAIL for real drift too. An INFO line (e.g. local install records used)
+# is kept on the PASS line so the output stays honest about how remote plugins were verified.
 reviewer_plugins_row() {
-	local target="$1" rc="$2" out="$3" fail_text="$4" line warned=0
+	local target="$1" rc="$2" out="$3" fail_text="$4" line warned=0 info=""
 	while IFS= read -r line; do
 		if [[ ${line} == "DEGRADED: "* ]]; then
 			printf 'WARN  %-6s  %s\n' "${target}" "reviewer plugins: ${line#DEGRADED: }"
 			warned=1
+		elif [[ ${line} == "INFO: "* ]]; then
+			info="${info:+${info}; }${line#INFO: }"
 		fi
 	done <<<"${out}"
 	if [[ ${rc} -ne 0 ]]; then
 		fail_row "${target}" "${fail_text}"
 	elif [[ ${warned} -eq 0 ]]; then
-		pass_row "${target}" "reviewer plugins: every declared plugin is installed"
+		pass_row "${target}" "reviewer plugins: every declared plugin is installed${info:+ (${info})}"
 	fi
 }
 
@@ -358,7 +354,7 @@ check_container() {
 	fi
 
 	mise_ver="$("${dcmd[@]}" exec "${name}" mise --version | awk '{print $1}')"
-	local mise_floor="2026.12.18"
+	local mise_floor="2026.12.19"
 	if ! version_ge "${mise_ver}" "${mise_floor}"; then
 		fail_row "${label}" "mise=${mise_ver} (< ${mise_floor})"
 		return
@@ -579,7 +575,7 @@ if [[ -e /opt/homebrew/bin/codex || -L /opt/homebrew/bin/codex ]]; then
   exit 1
 fi
 mv="$(/usr/local/bin/mise --version | awk '{print $1}')"
-test "$(printf '%s\n%s\n' "2026.12.18" "${mv}" | sort -V | head -n 1)" = "2026.12.18"
+test "$(printf '%s\n%s\n' "2026.12.19" "${mv}" | sort -V | head -n 1)" = "2026.12.19"
 test -L "${HOME}/.config/mise"
 link="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/.config/mise")"
 want="$(python3 -c 'import os,sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))' "${HOME}/dev/dotfiles-v2/unix/home/.config/mise")"
@@ -704,10 +700,10 @@ GUEST
 	# forced route never writes the auto-route cache, and VB_CAPTURE_TAG=canary labels any
 	# captured line so it never reads as a real user failure. Only the last line is used, so
 	# login-profile output cannot hide the status.
-	canary="$(tart exec "${vm_name}" /bin/bash -lc '[ -r "${HOME}/.config/board/env.sh" ] || { echo rc=no-board-env; exit 0; }; command -v timeout >/dev/null || { echo rc=no-timeout; exit 0; }; VB_ROUTE=proxy VB_CAPTURE_TAG=canary timeout 15 vb whoami >/dev/null 2>&1; echo "rc=$?"' 2>/dev/null </dev/null | tail -n 1 || true)"
+	canary="$(tart exec "${vm_name}" /bin/bash -lc '[ -r "${HOME}/.config/board/env.sh" ] || { echo rc=no-board-env; exit 0; }; VB_ROUTE=proxy VB_CAPTURE_TAG=canary timeout 15 vb whoami >/dev/null 2>&1; echo "rc=$?"' 2>/dev/null </dev/null | tail -n 1 || true)"
 	case "${canary}" in
 	rc=0) ;;
-	rc=no-board-env | rc=no-timeout | "")
+	rc=no-board-env | "")
 		printf 'WARN  %-6s  %s\n' "vm" "vb-proxy-canary not run (${canary:-no output from the guest})"
 		;;
 	rc=124)

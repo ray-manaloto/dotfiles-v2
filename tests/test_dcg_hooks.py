@@ -38,8 +38,11 @@ def _run(command: str, home: Path, bash_cmd: str) -> subprocess.CompletedProcess
     )
 
 
-def _fake_dcg(home: Path, script: str) -> None:
-    shim = home / ".local/share/mise/shims/dcg"
+GLOBAL_DCG = "installs/github-dicklesworthstone-destructive-command-guard/global/dcg"
+
+
+def _fake_dcg(home: Path, script: str, where: str = "shims/dcg") -> None:
+    shim = home / ".local/share/mise" / where
     shim.parent.mkdir(parents=True)
     shim.write_text("#!/bin/sh\n" + script)
     shim.chmod(0o755)
@@ -96,10 +99,43 @@ def test_missing_dcg_rejects_escaped_or_smuggled(
 
 
 @pytest.mark.parametrize(("path", "event"), HOOKS, ids=lambda v: str(v)[-30:])
-def test_broken_dcg_shim_fails_closed(tmp_path: Path, path: Path, event: str) -> None:
-    _fake_dcg(tmp_path, "echo 'mise ERROR dcg is not installed' >&2\nexit 1\n")
-    proc = _run(_hook_command(path, event), tmp_path, "ls")
-    assert proc.returncode == 2
+@pytest.mark.parametrize("where", ["shims/dcg", GLOBAL_DCG], ids=["shim", "link"])
+@pytest.mark.parametrize(
+    "script",
+    [
+        "echo 'mise ERROR dcg is not installed' >&2\nexit 1\n",
+        # Answers --version but dies on the real call: exit 1 alone would let Claude run the command.
+        'case "$1" in --version) exit 0;; esac\nexit 1\n',
+        'case "$1" in --version) exit 0;; esac\nkill -9 $$\n',
+    ],
+    ids=["not-installed", "crashes-on-use", "killed-on-use"],
+)
+def test_broken_dcg_fails_closed(
+    tmp_path: Path, path: Path, event: str, where: str, script: str
+) -> None:
+    _fake_dcg(tmp_path, script, where)
+    assert _run(_hook_command(path, event), tmp_path, "ls").returncode == 2
+    assert _run(_hook_command(path, event), tmp_path, "mise install").returncode == 0
+
+
+@pytest.mark.parametrize(("path", "event"), HOOKS, ids=lambda v: str(v)[-30:])
+def test_empty_dcg_file_fails_closed(tmp_path: Path, path: Path, event: str) -> None:
+    """sh runs a zero-byte executable (full disk, cut-off write) as an empty script: exit 0, no output."""
+    _fake_dcg(tmp_path, "", GLOBAL_DCG)
+    (tmp_path / ".local/share/mise" / GLOBAL_DCG).write_text("")
+    assert _run(_hook_command(path, event), tmp_path, "ls").returncode == 2
+
+
+@pytest.mark.parametrize(("path", "event"), HOOKS, ids=lambda v: str(v)[-30:])
+def test_dangling_dcg_link_uses_the_shim(
+    tmp_path: Path, path: Path, event: str
+) -> None:
+    link = tmp_path / ".local/share/mise" / GLOBAL_DCG
+    link.parent.parent.mkdir(parents=True)
+    link.parent.symlink_to("./0.0.0")
+    assert _run(_hook_command(path, event), tmp_path, "ls").returncode == 2
+    _fake_dcg(tmp_path, "echo from-shim\n")
+    assert _run(_hook_command(path, event), tmp_path, "ls").stdout == "from-shim\n"
 
 
 @pytest.mark.parametrize(("path", "event"), HOOKS, ids=lambda v: str(v)[-30:])
@@ -344,3 +380,75 @@ def test_agy_guard_recovery_path(
     )
     out = json.loads(proc.stdout.strip().splitlines()[-1])
     assert out["decision"] == decision, out
+
+
+@pytest.mark.parametrize(
+    ("stdin", "answer", "decision"),
+    [
+        (None, "echo not-json", "deny"),
+        (None, "echo '[]'", "deny"),
+        (None, "exit 0", "allow"),
+        ("", "exit 0", "deny"),
+        ("  \n", "exit 0", "deny"),
+    ],
+)
+def test_agy_guard_denies_what_it_cannot_read(
+    tmp_path: Path, stdin: str | None, answer: str, decision: str
+) -> None:
+    """dcg prints nothing for an allowed command; any other text without a verdict is a broken guard."""
+    _fake_dcg(tmp_path, answer + "\n")
+    call = {"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}}
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", str(AGY_GUARD)],
+        input=json.dumps(call) if stdin is None else stdin,
+        text=True,
+        capture_output=True,
+        env={
+            "HOME": str(tmp_path),
+            "PATH": "/usr/bin:/bin",
+            "DCG_BIN": str(tmp_path / ".local/share/mise/shims/dcg"),
+        },
+        timeout=20,
+        check=False,
+    )
+    assert json.loads(proc.stdout)["decision"] == decision
+
+
+def test_agy_guard_denies_a_slow_dcg_before_its_own_hook_timeout(
+    tmp_path: Path,
+) -> None:
+    """agy runs the command when the hook times out, so the adapter must answer clearly earlier (#1112)."""
+    hooks = json.loads((AGY_GUARD.parents[1] / "hooks.json").read_text())
+    limit = hooks["dcg-guard"]["PreToolUse"][0]["hooks"][0]["timeout"]
+    _fake_dcg(tmp_path, "exec sleep 30\n")
+    for command, decision in (("ls", "deny"), ("mise install", "allow")):
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", str(AGY_GUARD)],
+            input=json.dumps(
+                {"toolCall": {"name": "run_command", "args": {"CommandLine": command}}}
+            ),
+            text=True,
+            capture_output=True,
+            env={
+                "HOME": str(tmp_path),
+                "PATH": "/usr/bin:/bin",
+                "DCG_BIN": str(tmp_path / ".local/share/mise/shims/dcg"),
+            },
+            timeout=limit - 2,
+            check=False,
+        )
+        assert json.loads(proc.stdout)["decision"] == decision
+
+
+def test_agy_guard_denies_when_its_input_never_ends(tmp_path: Path) -> None:
+    hooks = json.loads((AGY_GUARD.parents[1] / "hooks.json").read_text())
+    limit = hooks["dcg-guard"]["PreToolUse"][0]["hooks"][0]["timeout"]
+    with subprocess.Popen(
+        [sys.executable, "-I", "-B", str(AGY_GUARD)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+    ) as proc:
+        assert proc.stdout is not None
+        proc.wait(timeout=limit - 1)
+        assert json.loads(proc.stdout.read())["decision"] == "deny"
