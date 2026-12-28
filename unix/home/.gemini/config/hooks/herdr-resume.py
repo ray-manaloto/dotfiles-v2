@@ -46,6 +46,22 @@ OMIT = {
 }
 
 
+def keep_profile(name):
+    # A resumed Codex thread restores its own model and effort (codex_trust.sessions).
+    # Python 3.9 has no TOML parser: refuse any profile that is not clearly one kind.
+    home = Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
+    if Path(name).name != name or not home.is_absolute():
+        raise ValueError("unknown Codex profile")
+    text = (home / f"{name}.config.toml").read_text(encoding="utf-8")
+    rows = [r for r in map(str.strip, text.splitlines()) if r and r[0] != "#"]
+    choices = [
+        bool(re.match(r"""["']?model(_reasoning_effort)?["']?\s*=""", r)) for r in rows
+    ]
+    if any(choices) and not all(choices):
+        raise ValueError("profile mixes the model with other settings")
+    return not any(choices)
+
+
 def options(tool, args):
     # Validate the entire launch before reporting. An unknown option can restrict access.
     if tool == "codex":
@@ -72,6 +88,11 @@ def options(tool, args):
                 r"""model_reasoning_effort=["']?[\w-]+["']?""", value
             ):
                 raise ValueError("unsupported config override")
+            if tool == "codex" and (
+                flag in ("-m", "--model", "-c", "--config")
+                or (flag in ("-p", "--profile") and not keep_profile(value))
+            ):
+                continue  # the thread's current choice wins over the launch
             yield from (flag, value)
         else:
             raise ValueError("unsupported launch option")
