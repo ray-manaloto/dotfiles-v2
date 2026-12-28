@@ -3060,7 +3060,8 @@ def test_rollout_during_health_is_live_only_until_completion_or_stop(
     sha = git(lk.root, "rev-parse", "origin/main")
     monkeypatch.setattr(sr.sync_watch, "remote_sha", lambda *_: sha)
     lk.env["FAKE_PROJ"] = "proj-alpha"
-    (lk.fake / "ci-state").write_text("running")
+    # An unfinished push run (the completed case) holds merges back until health ends.
+    (lk.fake / "ci-state").write_text("success" if interrupt else "running")
     (lk.fake / "pause-health").touch()
     gate = f"verified: merge_group ci run 9 concluded success at {sha[:12]}"
     proc = _popen_run(lk, "--sha", sha, "--ci-gate", gate)
@@ -3068,10 +3069,13 @@ def test_rollout_during_health_is_live_only_until_completion_or_stop(
         row = _wait_for_rollout(lk)
         assert row["sha"] == sha and row["targets"]["proj-alpha"]["status"] == "ok"
         assert "health" not in row["targets"]["pc"]
-        assert sr.gate("", "")[0]
+        allowed, why = sr.gate("", "")
+        assert (
+            allowed is interrupt and ("push CI was not proven" in why) is not interrupt
+        )
         status = lk.run("status").stdout
         assert "rollout done, health still running" in status
-        assert "WARNING" in status and "not finished" in status
+        assert interrupt or ("WARNING" in status and "not finished" in status)
         assert not (sr.lockstep_sync.state_dir() / "last-success.json").exists()
         meta = lk.last("runner")
         if interrupt:
