@@ -40,6 +40,8 @@ HARNESSES = {
 # agy and Codex come from env:quota (zero-token `agy usage --json` and the Codex
 # app-server rate limits); Claude comes from the statusline cache file.
 PROBED_HARNESSES = ("agy", "codex")
+CODEX_LIMIT = re.compile(r"■ You['\u2019]ve hit your usage limit\b")
+CODEX_MODEL_MENU = re.compile(r"Switch to (?P<model>\S+) for lower credit usage\?")
 HOOK_FAILURE = re.compile(
     r"^[ \t]*(?:[•●⚠⎿└][ \t]*)*(?:Hook failed\b|(?:PreToolUse|PostToolUse|SessionStart|Stop)"
     r"\b[^\n]{0,160}\bhook (?:error|failed|timed out)\b)",

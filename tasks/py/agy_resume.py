@@ -1,4 +1,4 @@
-"""Resume quota-stopped Antigravity streams on a confirmed allowance return (#1562)."""
+"""Resume quota-stopped Antigravity and Codex streams on a confirmed return (#1562)."""
 
 import json
 import re
@@ -9,12 +9,14 @@ sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib")
 )
 import agents_launch as launcher
+from fleet.tab_health import CODEX_LIMIT, CODEX_MODEL_MENU
 
 MIN_LEFT = 15  # At 7% the streams stopped again within minutes.
 GROUPS = {
     "agy Gemini Models": ("Gemini ",),
     "agy Claude and GPT models": ("Claude ", "GPT-"),
 }
+RESUMABLE = {*GROUPS, "codex"}  # Claude Code manages its own wait. Esc cancels it.
 UNAVAILABLE = (OSError, ValueError, LookupError, TypeError, AttributeError)
 EMPTY = r">(?: Auto mode: edits & safe commands auto-approved \(shift\+tab to cycle\))?"
 UPGRADE = r"You can upgrade to a higher Google AI Ultra plan to receive the highest rate limits\."
@@ -29,6 +31,34 @@ MESSAGE = re.compile(
     rf"(?m)^⚠ You've reached your Google AI Ultra quota limit\. Resets {WHEN}\.\n"
     rf"(?:{UPGRADE}\nUpgrade your plan:\nhttps://antigravity\.google/\S+\nError ID: [\da-f-]+\n)?{EMPTY}\Z"
 )
+CODEX_NOTICE = re.compile(
+    rf"{CODEX_LIMIT.pattern}\. Visit https://chatgpt\.com/settings/usage to purchase more credits or try again at "
+    r"(?:[A-Z][a-z]{2} \d{1,2}(?:st|and|rd|th), \d{4} )?\d{1,2}:\d\d [AP]M\."
+)
+CODEX_MENU = re.compile(
+    rf"(?m)^(?:▸ [^\n]+\n)?Approaching rate limits\n{CODEX_MODEL_MENU.pattern}\n"
+    r"› 1\. Switch to (?P=model)(?: +Fast and affordable model for easier tasks\.)?\n"
+    r"2\. Keep current model\n"
+    r"(?:3\. Keep current model \(never show again\)(?: +Hide future rate limit reminders about switching models)?\n)?"
+    r"enter select · esc back\Z"
+)
+# Codex only shows the shortcuts hint with an empty composer and no paste in progress.
+CODEX_EMPTY = re.compile(
+    r"(?m)^(?:\d+ background terminals? running · /ps to view · /stop to close\n)?"
+    r"› Ask Codex to do anything\nGPT-\S+ [^\n]*· [^\n]+\n"
+    r"(?:← for agents · )?\? for shortcuts(?:  +[^\n]+)?\Z"
+)
+
+
+def codex_stopped(tail: str) -> str:
+    """The switch menu can appear before exhaustion. Require a limit notice right above it."""
+    for ui, action in ((CODEX_MENU, "menu"), (CODEX_EMPTY, "prompt")):
+        if match := ui.search(tail):
+            # Only the notice wraps. Never join through a later turn or a draft.
+            lines = tail[: match.start()].splitlines()
+            if any(CODEX_NOTICE.fullmatch(" ".join(lines[-n:])) for n in (1, 2, 3)):
+                return action
+    return ""
 
 
 def run(*args: str) -> str:
@@ -47,25 +77,34 @@ def streams() -> list[dict]:
     rows = [
         r for tab, r in latest.items()
         if tab in live and re.fullmatch(r"(?:\w[\w.-]*/)?t[a-z0-9]+", tab)
-        and r["verified"] is True and r["harness"] == "agy"
+        and r.get("verified") is True and r.get("harness") in ("agy", "codex")
         and launcher.SLUG.fullmatch(r["slug"])
     ]  # fmt: skip
     return sorted(rows, key=lambda r: "reviewer" not in r["slug"].split("-"))
 
 
-def stopped(row: dict, groups: set[str]) -> str:
-    """Check identity and the visible tail together. Even 'working' can have the menu."""
+def stopped(row: dict, groups: set[str]) -> str | None:
+    """Return menu or prompt, an empty string to skip, or None for an unreadable frame."""
+    if row["harness"] == "codex":
+        if "codex" not in groups:
+            return ""
+        app, launched = "codex", launcher._is_launched_codex
+    else:
+        groups = groups.intersection(GROUPS)
+        if not groups:
+            return ""
+        app, launched = "antigravity", launcher._is_launched_agy
     tab = row["terminal"]
     info = json.loads(run("hc", "get", tab, "--json"))
     status, fg = info["status"] or {}, info["foreground"] or {}
     if not (
         info["address"] == tab
         and info["state"] == "live"
-        and status.get("app") == "antigravity"
+        and status.get("app") == app
         and status["state"] in ("idle", "done", "working", "error")
         and fg.get("cwd") == row["worktree"]
         and Path(fg["cwd"]).is_absolute()
-        and launcher._is_launched_agy(fg.get("argv") or [])
+        and launched(fg.get("argv") or [])
         and fg["argv"][-1].endswith(launcher.FOOTER.format(**row))
     ):
         return ""
@@ -73,6 +112,10 @@ def stopped(row: dict, groups: set[str]) -> str:
     tail = "\n".join(
         s for s in lines if s and not re.fullmatch(r"─+(?: ctx \d+% ─+)?", s)
     )
+    if not tail or "[hc] incomplete:" in tail:
+        return None
+    if app == "codex":
+        return codex_stopped(tail)
     body, _, bar = tail.rpartition("\n")
     bar = bar.removeprefix("[working] | ")
     # agy-statusline's q: is cached and may belong to another group.
@@ -101,27 +144,34 @@ def wake(groups: set[str], dry_run: bool, sleep) -> bool:
     try:
         rows = streams()
     except UNAVAILABLE as exc:
-        sys.stderr.write(f"agy-resume: launch log or hc ls: {type(exc).__name__}\n")
+        sys.stderr.write(
+            f"allowance-watch: launch log or hc ls: {type(exc).__name__}\n"
+        )
         return False
     complete, delay = True, False
     for row in rows:
+        label = f"{row['harness']}-resume: {row['slug']}"
         try:
             tab = row["terminal"]
             before = stopped(row, groups)
+            if before is None:
+                sys.stdout.write(f"{label} waiting for a complete screen\n")
+                complete = False
+                continue
             if not before:
                 continue
             if delay:
                 sleep(20)
                 delay = False
             if not admitted(tab):
-                sys.stdout.write("agy-resume: held by gate:slot or probe unavailable\n")
+                sys.stdout.write(f"{label} held by gate:slot or probe unavailable\n")
                 return False
             if stopped(row, groups) != before:
                 complete = False
                 continue
             if dry_run:
                 action = "esc then " if before == "menu" else ""
-                sys.stdout.write(f"agy-resume: {row['slug']} would {action}send continue at an empty prompt\n")  # fmt: skip
+                sys.stdout.write(f"{label} would {action}send continue at an empty prompt\n")  # fmt: skip
                 continue
             if before == "menu":
                 run("hc", "keys", tab, "esc")
@@ -131,8 +181,8 @@ def wake(groups: set[str], dry_run: bool, sleep) -> bool:
                     continue
             delay = True
             run("hc", "send", tab, "continue")
-            sys.stdout.write(f"agy-resume: {row['slug']} sent continue\n")
+            sys.stdout.write(f"{label} sent continue\n")
         except UNAVAILABLE as exc:
-            sys.stderr.write(f"agy-resume: {row['slug']} ({type(exc).__name__})\n")
+            sys.stderr.write(f"{label} ({type(exc).__name__})\n")
             complete = False
     return complete

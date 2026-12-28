@@ -11,6 +11,8 @@ from dotfiles_py.generated.fleet_watch_event_schema import WatchEventKind as Kin
 from fleet.tab_health import (
     AGY_WATCHER_CONTEXT_USED,
     CODEX_CONTEXT_LEFT,
+    CODEX_LIMIT,
+    CODEX_MODEL_MENU,
     HOOK_FAILURE,
     context,
 )
@@ -51,8 +53,6 @@ _APPROVAL = re.compile(
 _LIMIT = re.compile(r"(?:Out of AI credits|Quota limit reached) +\([^)]+\)")
 _CLOSE = re.compile(r"Keyboard: ↑/↓ Navigate +enter Select +esc Close")
 _AGY_PROMPT_KEYS = re.compile(r"↑/↓ Navigate · tab Amend\b.*")
-_CODEX_LIMIT = re.compile(r"■ You['\u2019]ve hit your usage limit\b.*")
-_CODEX_MODEL_MENU = re.compile(r"Switch to \S+ for lower credit usage\?")
 _GUARD = re.compile(r"(?:[└⎿⚠] *)?dcg unavailable: guard fails closed(?:;|$)")
 _TRUST = "└ plugin contents changed; hook approval required"
 _DEPRECATED = re.compile(
@@ -68,9 +68,7 @@ _STOP = re.compile(
 def codex_limits(tail: list[str]) -> list[Signal]:
     """Report a usage limit that is still the last thing Codex said, and its menu."""
     limits: list[Signal] = []
-    notice = max(
-        (i for i, s in enumerate(tail) if _CODEX_LIMIT.fullmatch(s)), default=-1
-    )
+    notice = max((i for i, s in enumerate(tail) if CODEX_LIMIT.match(s)), default=-1)
     after = tail[notice + 1 :]
     # Codex marks its output with a bullet, except that a failed hook can still
     # report after the turn ended. One row with a caret is the composer or a
@@ -87,7 +85,7 @@ def codex_limits(tail: list[str]) -> list[Signal]:
     if (
         tail
         and tail[-1].startswith("enter select")
-        and any(_CODEX_MODEL_MENU.fullmatch(s) for s in tail)
+        and any(CODEX_MODEL_MENU.fullmatch(s) for s in tail)
     ):
         limits.append((Kind.QUOTA_MENU, "Codex model menu open"))
     return limits
