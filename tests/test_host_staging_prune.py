@@ -1216,6 +1216,7 @@ def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
 
     preview = prune("false")
     assert ("WOULD IGNORE" in preview) == bool(ignored_repos), preview
+    assert ("cannot read trusted_config_paths" in preview) != bool(ignored_repos)
     assert "WOULD UNTRACK" in preview, preview
     assert "trust --ignore" not in calls.read_text()
     assert (tracked / "export").is_symlink() and (wrappers / "cargo").exists()

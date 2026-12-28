@@ -432,7 +432,9 @@ def trusted_roots() -> list[Path] | None:
         cmd = ["mise", "-C", str(home), "settings", "get", "trusted_config_paths"]
         raw = subprocess.check_output(cmd, text=True, timeout=120)
         return [Path(os.path.expanduser(p)).resolve() for p in json.loads(raw)]
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError) as exc:
+        failures.append(f"trusted_config_paths: {exc}")
+        print(f"ERROR cannot read trusted_config_paths, so no config is ignored: {exc}")
         return None  # undecided: untrack only
 
 
