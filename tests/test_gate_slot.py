@@ -501,18 +501,22 @@ def test_only_one_concurrent_waiter_can_consume_a_grant(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("cores", "siblings", "workers"),
     [
+        ("1", 0, 1),
+        ("2", 1, 2 if sys.platform == "linux" else 1),
         ("10", 0, 6),
         ("10", 1, 4),
         ("10", 2, 2),
         ("10", 3, 2),
         ("10", 4, 2),
-        ("12", 11, 1),
+        ("12", 5, 2),
+        ("12", 6, 2 if sys.platform == "linux" else 1),
+        ("12", 11, 2 if sys.platform == "linux" else 1),
     ],
 )
 def test_new_suite_sized_by_busy_siblings(
     tmp_path: Path, cores: str, siblings: int, workers: int
 ) -> None:
-    """Both platforms: six, four or two workers, then the budget shared among busy lanes, never below one."""
+    """Only Linux floors the per-lane share at two when the host budget permits."""
     slots = tmp_path / "slots"
     slots.mkdir()
     held = [hold_lane(slots, f"s{n}") for n in range(2, 2 + siblings)]
@@ -528,6 +532,39 @@ def test_new_suite_sized_by_busy_siblings(
             PYTEST_XDIST_AUTO_NUM_WORKERS="6",
         )
         assert result.returncode == 0 and result.stdout.strip() == str(workers)
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux CPU PSI and twelve lanes")
+@pytest.mark.parametrize(("cap", "expected"), [("6", "2"), ("1", "1")])
+def test_linux_queue_advances_at_observed_cpu_pressure(
+    tmp_path: Path, cap: str, expected: str
+) -> None:
+    """A waiter can start as soon as a lane frees at the pressure seen on pc (#1588)."""
+    slots = tmp_path / "slots"
+    held = [hold_lane(slots, f"s{n}") for n in range(1, 13)]
+    try:
+        with spawn(
+            slots,
+            95,
+            "--timeout",
+            "30",
+            "--",
+            "printenv",
+            "PYTEST_XDIST_AUTO_NUM_WORKERS",
+            DOTFILES_GATE_NCPU="12",
+            DOTFILES_GATE_LANE_COUNT="12",
+            DOTFILES_GATE_PSI_CPU="60.69",
+            PYTEST_XDIST_AUTO_NUM_WORKERS=cap,
+        ) as waiter:
+            assert waiter.stderr is not None
+            assert "all lanes busy" in waiter.stderr.readline()
+            os.close(held.pop())
+            stdout, stderr = waiter.communicate(timeout=60)
+            assert waiter.returncode == 0, stderr
+            assert stdout.strip() == expected
     finally:
         for fd in held:
             os.close(fd)
