@@ -628,7 +628,7 @@ pc's disk is encrypted, so a restart ends at a password prompt unless the boot i
 - Both are checked when a run starts and again right before the restart. While the answer is no, nothing is stopped for
   the restart, updates still run, and the report says `restart needed, held: <reason>`. A held restart does not make the run itself fail.
 - `mise run pc:update --plan` prints both answers and changes nothing.
-- If a restart is still needed after pc restarted, or pacman cannot tell, the run fails, so the next try waits 20 hours.
+- If a restart is still needed after pc restarted, or pacman or fwupdmgr cannot tell, the run fails, so the next try waits 20 hours.
 
 ### Firmware updates (D400)
 

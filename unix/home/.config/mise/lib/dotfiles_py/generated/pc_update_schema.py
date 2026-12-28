@@ -119,6 +119,7 @@ class PendingUpdate(BaseModel):
     plugin: StrictStr | None = None
     policy: FirmwarePolicy | None = None
     attempted: StrictBool | None = None
+    updatable: StrictBool | None = None
 
 
 class FirmwareDevice(BaseModel):

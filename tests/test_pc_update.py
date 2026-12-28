@@ -1769,31 +1769,15 @@ def test_firmware_nightly_install_order_flags_manual_and_one_attempt_limit(
 
 
 @pytest.mark.parametrize(
-    ("history_rc", "history_payload"),
+    ("history_rc", "history_state", "expected_error", "expected_state"),
     [
-        (
-            0,
-            {
-                "Devices": [
-                    {
-                        "DeviceId": DBX_ID,
-                        "Name": "UEFI dbx",
-                        "Plugin": "uefi_dbx",
-                        "Version": "20160809",
-                        "UpdateState": 3,
-                        "UpdateError": "failed to write efivarsfs: Permission denied",
-                        "Modified": 1_800_000_000,
-                        "Releases": [{"Version": "20260707"}],
-                    }
-                ]
-            },
-        ),
-        (2, None),  # empty history: attempted update missing
-        (1, None),  # get-history daemon error
+        (0, 3, "firmware-update-failed", "failed"),
+        (2, None, "firmware-update-failed", "missing"),
+        (1, None, "firmware-history-failed", None),
     ],
 )
 def test_failed_firmware_history_makes_report_red_without_pausing_packages(
-    pc, monkeypatch, history_rc, history_payload
+    pc, monkeypatch, history_rc, history_state, expected_error, expected_state
 ):
     devices = pu.parse_firmware_upgrades(
         {"Devices": [SAVED_UPGRADES_JSON["Devices"][0]]}
@@ -1805,8 +1789,23 @@ def test_failed_firmware_history_makes_report_red_without_pausing_packages(
         if "fwupdmgr" in argv and "update" in argv:
             return 0, ""
         if argv[:2] == ["fwupdmgr", "get-history"]:
-            return history_rc, (
-                json.dumps(history_payload) if history_payload is not None else "error"
+            if history_state is None:
+                return history_rc, "error"
+            return history_rc, json.dumps(
+                {
+                    "Devices": [
+                        {
+                            "DeviceId": DBX_ID,
+                            "Name": "UEFI dbx",
+                            "Plugin": "uefi_dbx",
+                            "Version": "20160809",
+                            "UpdateState": history_state,
+                            "UpdateError": "failed to write efivarsfs: Permission denied",
+                            "Modified": int(pu.time.time()),
+                            "Releases": [{"Version": "20260707"}],
+                        }
+                    ]
+                }
             )
         return real_sh(argv, **kw)
 
@@ -1825,8 +1824,14 @@ def test_failed_firmware_history_makes_report_red_without_pausing_packages(
     assert pc.night() == 1
     pc.boot = "boot-2"
     assert pu.cmd_resume(None) == pu.EXIT_FAILED
-    assert pc.last()["outcome"] == "failed"
-    assert pu.pause_note(pc.last()) == ""
+    report = pc.last()
+    assert report["outcome"] == "failed"
+    assert any(e["code"] == expected_error for e in report["errors"])
+    if expected_state is not None:
+        hist = report["firmware"]["history"][0]
+        assert hist["update_state"] == expected_state
+        assert (hist["version_old"], hist["version_new"]) == ("20160809", "20260707")
+    assert pu.pause_note(report) == ""
     assert "paused" not in pc.notices[-1]
     # Next night (21h later > 20h backoff): package updates still run without pause.
     pc.found["firmware"] = {"status": "ok", "detail": "0", "devices": []}
@@ -1996,6 +2001,17 @@ def test_doctor_pc_updates_current_covers_firmware_class():
             "class": "firmware",
             "policy": "auto",
             "attempted": True,
+            "updatable": True,
+            "first_seen_epoch_s": NOW - 40 * HOUR,
+        }
+    ]
+    stale_blocked = [
+        {
+            "name": "Locked DBX",
+            "class": "firmware",
+            "policy": "auto",
+            "attempted": False,
+            "updatable": False,
             "first_seen_epoch_s": NOW - 40 * HOUR,
         }
     ]
@@ -2004,9 +2020,11 @@ def test_doctor_pc_updates_current_covers_firmware_class():
         "waits for your yes" in pu.evaluate_state(_state(relevant=stale_manual), NOW)[0]
     )
     assert "UEFI dbx" in pu.evaluate_state(_state(relevant=stale_attempted), NOW)[0]
-    # During a run's own self-verification, manual and already-attempted firmware do not fail unrelated updates.
+    assert "Locked DBX" in pu.evaluate_state(_state(relevant=stale_blocked), NOW)[0]
+    # During a run's own self-verification, manual, attempted, and non-updatable firmware do not fail unrelated updates.
     assert pu.evaluate_state(_state(relevant=stale_manual), NOW, running=True) == []
     assert pu.evaluate_state(_state(relevant=stale_attempted), NOW, running=True) == []
+    assert pu.evaluate_state(_state(relevant=stale_blocked), NOW, running=True) == []
     assert pu.evaluate_state(_state(relevant=stale_auto), NOW, running=True)
     # Broken firmware sources and unknown firmware reboot state fail the doctor row.
     for code in (
@@ -2027,3 +2045,203 @@ def test_doctor_pc_updates_current_covers_firmware_class():
         }
     )
     assert "fwupdmgr cannot tell" in pu.evaluate_state(unknown_fw, NOW)[0]
+
+
+def test_failed_firmware_detect_does_not_act_on_carried_forward_devices(
+    pc, monkeypatch
+):
+    """F1: firmware.status == 'failed' never drains on scheduled runs or burns the one-attempt ledger."""
+    devices = pu.parse_firmware_upgrades(
+        {"Devices": [SAVED_UPGRADES_JSON["Devices"][0]]}
+    )
+    pc.found["firmware"] = {
+        "status": "failed",
+        "detail": "daemon down",
+        "devices": devices,
+    }
+    pc.found["relevant"] = []
+    fw_calls = []
+    real_sh = pc.sh
+    monkeypatch.setattr(
+        pu,
+        "sh",
+        lambda argv, **kw: (
+            fw_calls.append(argv)
+            if "fwupdmgr" in argv and "update" in argv
+            else real_sh(argv, **kw)
+        ),
+    )
+    # Scheduled with no packages: skips without draining or burning attempts.
+    assert pc.night() == 0
+    assert _stops(pc) == []
+    assert fw_calls == []
+    assert not (pc.dir / "firmware-attempts.json").exists()
+
+    # Package run while firmware detect failed: updates packages, fails firmware-detect-failed without burning attempt.
+    pc.found["relevant"] = [{"name": "runc", "class": "container-runtime"}]
+    assert pc.night() == 1
+    assert fw_calls == []
+    assert not (pc.dir / "firmware-attempts.json").exists()
+    assert pc.last()["outcome"] == "failed"
+    assert pc.last()["errors"][-1]["code"] == "firmware-detect-failed"
+    assert pu.pause_note(pc.last()) == ""
+
+
+def test_unstaged_needs_reboot_and_stale_history_are_rejected(pc, monkeypatch):
+    """F2 & F5: a needs-reboot attempt with no reboot pending is verified now; stale history rows do not satisfy it."""
+    devices = pu.parse_firmware_upgrades(
+        {"Devices": [SAVED_UPGRADES_JSON["Devices"][0]]}
+    )
+    pc.found["firmware"] = {"status": "ok", "detail": "1", "devices": devices}
+    real_sh = pc.sh
+
+    def sh(argv, **kw):
+        if "fwupdmgr" in argv and "update" in argv:
+            return 0, ""  # e.g. fwupd skipped due to problem and exited 0 under --json
+        if argv[:2] == ["fwupdmgr", "get-history"]:
+            # Stale history row from a week earlier must NOT count as tonight's result.
+            return 0, json.dumps(
+                {
+                    "Devices": [
+                        {
+                            "DeviceId": DBX_ID,
+                            "Name": "UEFI dbx",
+                            "Plugin": "uefi_dbx",
+                            "Version": "20160809",
+                            "UpdateState": 2,
+                            "Modified": int(pu.time.time()) - 7 * 24 * HOUR,
+                            "Releases": [{"Version": "20260707"}],
+                        }
+                    ]
+                }
+            )
+        return real_sh(argv, **kw)
+
+    monkeypatch.setattr(pu, "sh", sh)
+    # reboot_state says required=False (held="") -> no reboot will run -> verify_firmware_history must check now.
+    assert pc.night() == 1
+    report = pc.last()
+    assert report["outcome"] == "failed"
+    assert report["errors"][-1]["code"] == "firmware-update-failed"
+    assert report["firmware"]["history"][0]["update_state"] == "missing"
+    assert pu.pause_note(report) == ""
+
+
+def test_held_reboot_staged_firmware_is_verified_after_later_reboot_even_over_48h(
+    pc, monkeypatch
+):
+    """F3: previously staged entries in firmware-attempts.json verify after a later reboot (even >48h & with live updates)."""
+    staged_at = int(pu.time.time()) - 72 * HOUR
+    pu.save_firmware_attempts(
+        {
+            pu.firmware_attempt_key(DBX_ID, "20260707"): {
+                "device_id": DBX_ID,
+                "old": "20160809",
+                "version": "20260707",
+                "plugin": "uefi_dbx",
+                "name": "UEFI dbx",
+                "run_id": "20261224T020001",
+                "started_epoch_s": staged_at,
+                "attempted_at": pu.ts_ns(),
+                "outcome": "staged",
+            }
+        }
+    )
+    live = pu.parse_firmware_upgrades({"Devices": [SAVED_UPGRADES_JSON["Devices"][3]]})
+    pc.found["firmware"] = {"status": "ok", "detail": "1", "devices": live}
+    real_sh = pc.sh
+
+    def sh(argv, **kw):
+        if "fwupdmgr" in argv and "update" in argv:
+            return 0, ""
+        if argv[:2] == ["fwupdmgr", "get-history"]:
+            return 0, json.dumps(
+                {
+                    "Devices": [
+                        {
+                            "DeviceId": DBX_ID,
+                            "Name": "UEFI dbx",
+                            "Plugin": "uefi_dbx",
+                            "Version": "20260707",
+                            "UpdateState": 2,
+                            "Modified": staged_at + 10,
+                            "Releases": [{"Version": "20260707"}],
+                        },
+                        {
+                            "DeviceId": RCV_ID,
+                            "Name": "Bolt Receiver",
+                            "Plugin": "logitech_hidpp",
+                            "Version": "MPR05.00_B0009",
+                            "UpdateState": 2,
+                            "Modified": int(pu.time.time()),
+                            "Releases": [{"Version": "MPR05.01_B0010"}],
+                        },
+                        # Unrelated failed manual update in history must NOT pollute this run.
+                        {
+                            "DeviceId": BIOS_ID,
+                            "Name": "System Firmware",
+                            "Plugin": "uefi_capsule",
+                            "Version": "3402",
+                            "UpdateState": 3,
+                            "Modified": int(pu.time.time()),
+                            "Releases": [{"Version": "3607"}],
+                        },
+                    ]
+                }
+            )
+        return real_sh(argv, **kw)
+
+    monkeypatch.setattr(pu, "sh", sh)
+    monkeypatch.setattr(
+        pu,
+        "reboot_state",
+        lambda now, prev=None: {
+            "marker": False,
+            "kernel_mismatch": False,
+            "firmware_reboot": pc.boot == "boot-1",
+            "required": pc.boot == "boot-1",
+            "held": "",
+        },
+    )
+    assert pc.night() == 1
+    pc.boot = "boot-2"
+    assert pu.cmd_resume(None) == pu.EXIT_OK
+    report = pc.last()
+    assert report["outcome"] == "ok"
+    assert {
+        h["device_id"]: h["update_state"] for h in report["firmware"]["history"]
+    } == {
+        RCV_ID: "success",
+        DBX_ID: "success",
+    }
+    assert (
+        pu.load_firmware_attempts()[pu.firmware_attempt_key(DBX_ID, "20260707")][
+            "outcome"
+        ]
+        == "ok"
+    )
+
+
+def test_corrupt_attempts_on_scheduled_firmware_only_fails_before_draining(pc):
+    """F6: corrupt firmware-attempts.json fails fast without draining runners or stopping containers."""
+    devices = pu.parse_firmware_upgrades(
+        {"Devices": [SAVED_UPGRADES_JSON["Devices"][3]]}
+    )
+    pc.found["firmware"] = {"status": "ok", "detail": "1", "devices": devices}
+    pc.found["relevant"] = []
+    (pc.dir / "firmware-attempts.json").write_text("{corrupt")
+    assert pu.cmd_run(_run_args(scheduled=True)) == pu.EXIT_FAILED
+    assert _stops(pc) == []
+    assert pc.last()["errors"][-1]["code"] == "firmware-attempts-unreadable"
+    assert pu.pause_note(pc.last()) == ""
+
+
+def test_draining_recovery_backfills_missing_firmware_for_pre_pr_run_json(pc):
+    """F7: recovering a pre-PR run.json in phase=='draining' emits a schema-valid RunReport."""
+    from dotfiles_py.generated.pc_update_schema import RunReport
+
+    legacy = pu.new_report("run", "20261226T020000")
+    legacy.pop("firmware")
+    pu.write_json(str(pc.dir / "run.json"), {"phase": "draining", "report": legacy})
+    assert pu.cmd_resume(None) == pu.EXIT_FAILED
+    RunReport.model_validate(pc.last())
