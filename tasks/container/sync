@@ -202,16 +202,18 @@ bootstrap_phase2() {
 				echo "container:sync: WARN could not link ~/.config/agents/private-patterns.txt (doctor agent-private-patterns)" >&2
 		fi
 		mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4" self-update
+		# files: the declared system files and folders of the selected commit, which an older image lacks (#1606).
+		# mise lists what it changes and leaves the rest alone.
 		bootstrap_rc=0
 		MISE_LOCKED=1 /bin/bash -c "$3" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
 			--from "$1" \
 			--from-dir /workspace \
 			--config-dir unix/home/.config/mise \
-			--only dotfiles,tools,task \
+			--only files,dotfiles,tools,task \
 			--force-dotfiles --yes || bootstrap_rc=$?
 		# host:trust writes Claude folder trust only under a trust root. New images list /project in
-		# the ENV and profile.d; /etc/profile.d is rendered only at image build, so an older-image
-		# guest still lacks it: append /project here (both host:trust calls below) so sync grants it on every image.
+		# the ENV and profile.d; the ENV of an older image still lacks it: append /project here
+		# (both host:trust calls below) so sync grants it on every image.
 		case ":${MISE_TRUSTED_CONFIG_PATHS:-}:" in
 		*:/project:*) ;;
 		*) MISE_TRUSTED_CONFIG_PATHS="${MISE_TRUSTED_CONFIG_PATHS:+${MISE_TRUSTED_CONFIG_PATHS}:}/project" ;;
@@ -221,6 +223,11 @@ bootstrap_phase2() {
 			# A failed bootstrap must not also leave the guest untrusted (harness-trust); keep its rc.
 			mise -E container,linux -C "${HOME}" run -q host:trust </dev/null || echo "container:sync: WARN host:trust failed after the failed bootstrap (task may be unlinked); run it by hand" >&2
 			exit "${bootstrap_rc}"
+		fi
+		# A guest from an older image still has an empty folder where ~/.local/share/mise is now a link (#1606).
+		if [ -f /workspace/tasks/lib/link-mise-fallback.sh ]; then
+			/bin/sh /workspace/tasks/lib/link-mise-fallback.sh ||
+				echo "container:sync: WARN could not repair ~/.local/share/mise (doctor mise-fallback-dir)" >&2
 		fi
 		# Existing guests need a first complete pass even when no tool triggered the postinstall hook.
 		mise -E container,linux -C "${HOME}" run host:harden-bins --quiet </dev/null

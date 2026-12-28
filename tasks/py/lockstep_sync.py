@@ -494,6 +494,17 @@ def target_plan(
                         "apply",
                     ],
                 ),
+                # A config that only loses a tool installs nothing, so the tool's shims stay until a reshim (#1634).
+                # A failure only warns, as below.
+                (
+                    "reshim",
+                    [
+                        "bash",
+                        "-c",
+                        'mise -C "$HOME" reshim </dev/null'
+                        " || echo 'WARN mise reshim failed' >&2",
+                    ],
+                ),
                 # This target runs no `mise bootstrap`, and a config that only loses a tool installs nothing, so no
                 # postinstall runs either: without this step the removed tool's skill link, its Claude mirror and its
                 # manifest entry stay, and the doctor check mise-skill-links fails once the tool is pruned (#1283, #1447).

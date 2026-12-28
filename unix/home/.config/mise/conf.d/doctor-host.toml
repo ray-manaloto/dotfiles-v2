@@ -47,10 +47,22 @@ hint = "Run `mise run host:prune` to preview expired entries. Inspect any unfini
 timeout = "30s"
 
 [doctor.checks.mise-fallback-dir]
-description = "In containers, mise's fallback data dir resolves to /opt/mise and /etc/mise/miserc.toml selects the container env (an image from before that keeps the empty read-only dir)"
+description = "The program that TE_PYTHON and PWF_TRUSTED_PYTHON name exists; in containers, mise's fallback data dir is the link to /opt/mise and /etc/mise/miserc.toml selects the container env"
 os = "linux"
-run = '[ "${container:-}" != "docker" ] || [ "${MISE_DATA_DIR:-}" != "/opt/mise" ] || { d="$HOME/.local/share/mise"; { { [ -L "$d" ] && [ "$(readlink -f "$d")" = /opt/mise ] && grep -Eq "^env *= *\[\"container\"\]" /etc/mise/miserc.toml; } || { [ ! -L "$d" ] && [ -d "$d" ] && [ "$(stat -c %a "$d")" = 555 ] && [ -z "$(ls -A "$d")" ] && echo "mise-fallback-dir: legacy read-only fallback dir; a recreate links it to /opt/mise"; }; } && awk "/^\\[/ { s = (\$0 == \"[plugins.\\\"codex@repowise\\\".mcp_servers.repowise]\") } s && /^enabled *= *false/ { f = 1 } END { exit !f }" "$HOME/.codex/config.toml"; }'
-hint = "~/.local/share/mise must be the image's symlink to /opt/mise with /etc/mise/miserc.toml selecting env [\"container\"] (docker/ubuntu/Dockerfile, config.container.toml), so a launcher that drops MISE_DATA_DIR and MISE_ENV uses the same toolset. A real directory there means something built a second toolset: rename it aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`) and recreate the guest. The repowise plugin MCP server stays disabled (assets/codex/config-common.toml)."
+run = '''
+rc=0; bad() { echo "mise-fallback-dir: $1" >&2; rc=1; }
+# Claude hooks read both names from settings.json, Codex hooks read TE_PYTHON from ~/.codex/.env.
+for p in $(sed -nE 's/.*"(TE_PYTHON|PWF_TRUSTED_PYTHON)": *"([^"]*)".*/\2/p' "$HOME/.claude/settings.json" 2>/dev/null; sed -n 's/^TE_PYTHON=//p' "$HOME/.codex/.env" 2>/dev/null); do
+  [ -x "$p" ] || bad "a hook setting names $p, which is no program"
+done
+[ "${container:-}" = docker ] && [ "${MISE_DATA_DIR:-}" = /opt/mise ] || exit $rc
+d="$HOME/.local/share/mise"
+[ -L "$d" ] && [ "$(readlink -f "$d")" = /opt/mise ] || bad "$d is not the link to /opt/mise"
+grep -Eq '^env *= *\["container"\]' /etc/mise/miserc.toml || bad "/etc/mise/miserc.toml does not select the container env"
+awk '/^\[/ { s = ($0 == "[plugins.\"codex@repowise\".mcp_servers.repowise]") } s && /^enabled *= *false/ { f = 1 } END { exit !f }' "$HOME/.codex/config.toml" || bad "~/.codex/config.toml does not disable the repowise MCP server"
+exit $rc
+'''
+hint = "In a container run `mise run container:sync`: it writes the file and turns an empty or missing folder into the link (tasks/lib/link-mise-fallback.sh). ~/.local/share/mise must be the image's symlink to /opt/mise with /etc/mise/miserc.toml selecting env [\"container\"] (docker/ubuntu/Dockerfile, config.container.toml), so a launcher that drops MISE_DATA_DIR and MISE_ENV uses the same toolset. A real directory there means something built a second toolset: rename it aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`) and sync again. The repowise plugin MCP server stays disabled (assets/codex/config-common.toml)."
 
 # `skills.auto_sync` links a tool's skill into ~/.agents/skills after every install, for whichever data dir ran it. A
 # probe with a scratch MISE_DATA_DIR but the real HOME repoints the links into the scratch dir (2026-12-19), and

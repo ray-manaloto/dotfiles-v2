@@ -80,10 +80,12 @@ files sit beside it) in the state bind; `KB_QMD_PORT`, `QMD_HOST=127.0.0.1` and 
 Guests keep every tool in `/opt/mise` (`MISE_DATA_DIR`, image `ENV`, profile.d). A launcher that rebuilds the env
 from an allowlist (shipkit's land hooks, Codex plugin MCP servers) drops `MISE_DATA_DIR` and `MISE_ENV`. The image
 links mise's fallback data dir `~/.local/share/mise` to `/opt/mise`, and `/etc/mise/miserc.toml` selects
-`env = ["container"]`, so such a process resolves the same toolset and configuration. Images from before this keep an
-empty read-only fallback dir; there `tasks/pr/land-post` uses `/opt/mise` when `MISE_DATA_DIR` is still unset (and
-stops with the cause anywhere the default data dir is not writable).
-`mise-fallback-dir` checks both.
+`env = ["container"]`, so such a process resolves the same toolset and configuration. A guest from an image before
+this had an empty read-only fallback dir and no `/etc/mise/miserc.toml`: `container:sync` writes the file (bootstrap
+part `files`) and then makes the link (`tasks/lib/link-mise-fallback.sh`); a folder with content is left alone and
+reported. Until that sync, `tasks/pr/land-post` uses `/opt/mise` when `MISE_DATA_DIR` is unset (and stops with the
+cause anywhere the default data dir is not writable). `mise-fallback-dir` checks the link, the file, and that the
+Python named by `TE_PYTHON` and `PWF_TRUSTED_PYTHON` exists.
 
 Container builds and guest bootstrap install the locked Tailscale stable release.
 `config.container.toml` lists versions from the stable channel's JSON index, which names only a version whose
@@ -220,9 +222,9 @@ scrubbed environment, like an ssh login. A project's own `mise.toml` `[env]` sti
 selects its pinned vcpkg wherever mise resolves it, for example through a shim. A running guest gets the git
 identity (a symlink into its `/workspace`) when
 `container:sync --project ray-manaloto/<repo> --ref <ref>` moves its workspace. `container:sync` runs bootstrap with
-`--only dotfiles,tools,task`, so it does not reinstall the profile.d file: the profile.d export and the image `ENV`
-both need `container:up --project ray-manaloto/<repo>` to recreate the guest (volumes stay). Check every project
-guest with `mise run doctor:guest-identity-env`.
+`--only files,dotfiles,tools,task`, so it also updates the declared system files and folders (the profile.d files,
+`/etc/mise/miserc.toml`). Only the image `ENV` still needs `container:up --project ray-manaloto/<repo>` to recreate
+the guest (volumes stay). Check every project guest with `mise run doctor:guest-identity-env`.
 
 A mise bump alone does not need a recreate or end a session: when the guest's `mise` is older than the `min_version` floor of the
 checkout being synced (the Dockerfile `FROM ghcr.io/jdx/mise` tag, the installed version, may be newer than the floor; the sync
