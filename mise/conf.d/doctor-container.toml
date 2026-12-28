@@ -50,7 +50,7 @@ require_header() {
   sed -n "/^  $1:$/,/^    runs-on:/p" "$ci" | grep -Fq -- "    $2" || { echo "$1 needs $2" >&2; exit 1; }
 }
 require_step() {
-  sed -n "/^  $1:$/,/^  [^ ]/p" "$ci" | grep -v '^[[:space:]]*#' | grep -Fq -- "$2" || { echo "$1 needs $2" >&2; exit 1; }
+  sed -n "/^  $1:$/,/^  [^ ]/p" "$ci" | grep -v '^[[:space:]]*#' | grep -F -- "$2" >/dev/null || { echo "$1 needs $2" >&2; exit 1; }
 }
 # The job's whole needs and if must equal stdin, so a comment or an extra condition cannot satisfy it.
 require_gate() {
@@ -62,30 +62,38 @@ grep -Eq '^ +BASE_SHA: .*github\.event\.merge_group\.base_sha' "$ci"
 # Split the Actions expression opener so mise does not render it as a template.
 expr='${''{'
 skip="!(needs.changes.result == 'success' && (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true'))"
-for job in lint-and-gates pytest-1 pytest-2 pytest-3 pytest-4; do
+for job in lint-and-gates pytest; do
   require_header "$job" 'needs: [changes]'
 done
 require_header lint-and-gates "if: &needs-tests $expr !cancelled() && $skip }}"
 require_header bootstrap-convergence "if: $expr !cancelled() && $skip }}"
-for job in pytest-1 pytest-2 pytest-3 pytest-4; do
-  require_header "$job" 'if: *needs-tests'
-done
-require_header pytest-1 'runs-on: &pytest-runner '
-require_step pytest-1 'steps: &pytest-steps'
-for job in pytest-2 pytest-3 pytest-4; do
-  require_header "$job" 'runs-on: *pytest-runner'
-  require_step "$job" 'steps: *pytest-steps'
-done
+require_header pytest 'if: *needs-tests'
+require_step changes "HEAD_SHA: $expr github.event.pull_request.head.sha || github.sha }}"
+require_step changes "tested_sha: $expr steps.commit.outputs.sha }}"
+require_step lint-and-gates "ref: &tested-ref $expr needs.changes.outputs.tested_sha || github.event.pull_request.head.sha || github.sha }}"
+require_step lint-and-gates 'fetch-depth: 0'
+require_step lint-and-gates 'EXPECTED_SHA: *tested-ref'
+require_step lint-and-gates '[[ "${actual}" == "${EXPECTED_SHA}" ]]'
 require_step lint-and-gates 'hk check --all --skip-step private-paths --skip-step pytest --junit-xml'
-require_step lint-and-gates 'ci_pytest.py collect'
-require_step pytest-1 'ci_pytest.py shard'
+require_step lint-and-gates '--collect-only --disable-warnings --color=no tests'
+for job in pytest lint-and-test; do
+  require_step "$job" '- *ci-checkout'
+  require_step "$job" '- *verify-checkout'
+done
+require_step pytest 'fail-fast: false'
+require_step pytest 'shard: [1, 2, 3, 4]'
+require_step pytest "TOTAL: $expr strategy.job-total }}"
+require_step pytest 'mise run --shard "${SHARD}/${TOTAL}" ci:pytest'
+require_step pytest 'test -s "${RUNNER_TEMP}/pytest.xml"'
+require_step pytest "name: pytest-$expr steps.tested.outputs.proof }}-$expr matrix.shard }}"
 require_header lint-and-test 'name: Lint, Gates, and Tests'
-require_header lint-and-test 'needs: [changes, lint-and-gates, pytest-1, pytest-2, pytest-3, pytest-4]'
+require_header lint-and-test 'needs: [changes, lint-and-gates, pytest]'
 require_header lint-and-test "if: $expr always() && $skip }}"
 require_step lint-and-test "if: $expr always() }}"
 require_step lint-and-test "RESULTS: $expr toJSON(needs) }}"
-require_step lint-and-test "jq -e 'length == 6 and all(.[]; .result == \"success\")' <<< \"\${RESULTS}\""
-require_step lint-and-test 'ci_pytest.py verify'
+require_step lint-and-test "jq -e 'length == 3 and all(.[]; .result == \"success\")' <<< \"\${RESULTS}\""
+require_step lint-and-test "pattern: pytest-$expr steps.tested.outputs.proof }}-*"
+require_step lint-and-test 'ci_test_proof.py "${RUNNER_TEMP}/reports" "${PROOF}"'
 image="!cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false')"
 require_header compose-config "if: $expr $image }}"
 push="(github.event_name == 'push' && github.ref == 'refs/heads/main')"
@@ -120,7 +128,7 @@ hint = "Pass merge_group.base_sha to the trusted classifier. Keep every shard be
 description = "The image step shared by the merge queue and main cache exporter declares an output. CI has no actions/cache or buildkit-cache-dance mount saves or bare buildx builds. The Phase 1b install runs with UV_LINK_MODE=copy."
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py ci-image-warnings"
-hint = "Keep `outputs: type=image,push=false` on the image build step, do not reintroduce BuildKit mount-cache saves, and keep UV_LINK_MODE=copy effective at the Phase 1b install (exported by the container:phase1b task, or set in the Dockerfile RUN). Verify a real run with `mise run ci:warnings --run <id>`. Details: `mise run doctor:explain ci-image-warnings`."
+hint = "Keep the conditional `outputs` on the image build step (`type=image,push=false` for the cache writer, `type=cacheonly` for readers), do not reintroduce BuildKit mount-cache saves, and keep UV_LINK_MODE=copy effective at the Phase 1b install (exported by the container:phase1b task, or set in the Dockerfile RUN). Verify a real run with `mise run ci:warnings --run <id>`. Details: `mise run doctor:explain ci-image-warnings`."
 
 [doctor.checks.cpp26-core]
 description = "Container C++26 core packages, llvm-tarball Dockerfile stage, cache config, and container:up flags satisfy parity"

@@ -41,6 +41,14 @@ CARRIED = re.compile(r"carried[ -]forward:", re.IGNORECASE)
 OPEN_ITEM = re.compile(r"^\s*(?:[-*+]|[0-9]+[.)])\s+\[ \](?:\s|$)")
 
 
+def _version_key(path: Path) -> list[str | int]:
+    # Compare digit runs numerically, like pwf:status's sort -V.
+    return [
+        int(part) if part.isdecimal() else part
+        for part in re.split(r"(\d+)", path.name)
+    ]
+
+
 def find_scripts(home: Path) -> Path:
     """Locate the planning-with-files scripts the way `pwf:status` does."""
     override = os.environ.get("PWF_SCRIPTS_DIR")
@@ -58,7 +66,7 @@ def find_scripts(home: Path) -> Path:
         home / ".codex/plugins/cache/planning-with-files/planning-with-files",
         home / ".claude/plugins/cache/planning-with-files/planning-with-files",
     ):
-        for version in sorted(base.glob("*"), reverse=True) if base.is_dir() else []:
+        for version in sorted(base.glob("*"), key=_version_key, reverse=True):
             if (version / "scripts/phase-status.sh").is_file():
                 return version / "scripts"
     for cand in (

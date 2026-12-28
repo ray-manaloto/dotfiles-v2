@@ -102,6 +102,7 @@ def make_fx(
     (main / ".gitignore").write_text(".planning/\nmise.local.toml\n")
     git(main, "add", ".gitignore")
     git(main, "commit", "-q", "-m", "i")
+    git(main, "remote", "add", "origin", "https://github.com/o/r.git")
     git(main, "worktree", "add", "-q", "-b", "wt/fixture", str(wt))
     if branch_change:
         git(wt, "update-ref", "refs/remotes/origin/main", "main")
@@ -167,6 +168,9 @@ case "$*" in
   "pr ready"*|"pr comment"*) exit 0 ;;
   "event listen"*) exit 8 ;;
   "pr checks"*) cat "$FX/checks.json" ;;
+  "api"*"/actions/runs/7") cat "$FX/run.json" ;;
+  "api"*"/actions/runs/7/attempts/1/jobs"*) cat "$FX/jobs.json" ;;
+  "run view 7"*--job" 20 --log") cat "$FX/log" ;;
   "api"*"/contents/.shipkit.toml?ref=main") cat "$FX/main-shipkit.toml" ;;
   "api"*issues/9/comments*) cat "$FX/issues.json" ;;
   "api"*pulls/9/comments*) cat "$FX/pulls.json" ;;
@@ -467,6 +471,8 @@ def test_dry_run_open_prints_merge_without_running_it(tmp_path):
         ({"headRefOid": "b" * 40}, "head"),
         ({"mergeable": "CONFLICTING"}, "MERGEABLE"),
         ({"state": "CLOSED"}, "CLOSED"),
+        ({"isCrossRepository": True}, "same repository"),
+        ({"isCrossRepository": None}, "same repository"),
     ],
 )
 def test_fail_closed_before_merge(tmp_path, patch, needle):
@@ -484,6 +490,39 @@ def test_failing_required_check_refuses(tmp_path):
     r = finish(f, *NO_NEW)
     assert r.returncode == 1 and "required checks not passing" in r.stderr
     assert not merged(f)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["", "Image Build", "head_sha", "id", "run_attempt", "failure", "false", "log"],
+)
+def test_skips_need_matching_docs_proof(tmp_path, bad):
+    f = make_fx(tmp_path)
+    git(f.main, "remote", "set-url", "origin", f"git@github.com:{pf.SYNC_REPO}.git")
+    f.put("repo.json", {"nameWithOwner": pf.SYNC_REPO})
+    run = dict(head_sha=f.sha, run_attempt=1, status="completed")
+    ci = dict(run, id=7, path=".github/workflows/ci.yml", event="pull_request")
+    f.put("run.json", ci)
+    jobs, checks = [], []
+    for i, name in enumerate(("Lint, Gates, and Tests", "Bootstrap Convergence"), 11):
+        link = f"https://github.com/{pf.SYNC_REPO}/actions/runs/7/job/{i}"
+        checks.append(dict(name=name, link=link, bucket="skipping", state="SKIPPED"))
+        jobs.append(dict(run, id=i, run_id=7, name=name, conclusion="skipped"))
+    if bad == "Image Build":
+        checks[0]["name"] = jobs[0]["name"] = bad
+    if bad in ("head_sha", "id", "run_attempt"):
+        jobs[1][bad] = 99
+    verdict = "failure" if bad == "failure" else "success"
+    jobs.append(dict(run, id=20, run_id=7, name="Changes", conclusion=verdict))
+    f.put("jobs.json", [dict(jobs=[j], total_count=len(jobs)) for j in jobs])
+    f.put("checks.json", checks)
+    flag = "false" if bad == "false" else "true"
+    step = "UNKNOWN STEP" if bad == "log" else "Classify changed paths"
+    log = f"Changes\t{step}\t2026-12-03T00:00:00Z docs_only={flag}\n"
+    (f.fx / "log").write_text(log)
+    result = finish(f, *NO_NEW, "--dry-run")
+    assert result.returncode == int(bool(bad)), result.stderr
+    assert ("would run: gh pr merge" in result.stdout) == (not bad)
 
 
 @pytest.mark.parametrize(
@@ -616,7 +655,7 @@ def test_no_ai_record_needs_no_learn_review(tmp_path):
     r = finish(f)
     assert r.returncode == 1 and "was not reviewed" in r.stderr and not merged(f)
     said = f"**Not reviewed** (`pr:ship --no-ai`, commit {f.sha}): quota is empty"
-    f.put("issues.json", [{"id": 1, "user": {"login": "o"}, "body": said}])
+    f.put("issues.json", [dict(id=1, user=dict(login="o", type="User"), body=said)])
     r = finish(f)
     assert r.returncode == 0, r.stderr
     assert merged(f) and "not reviewed (pr:ship --no-ai): quota is empty" in r.stdout
@@ -664,6 +703,16 @@ def test_human_reply_addresses_a_bot_line_comment(tmp_path):
     f.put("pulls.json", [bot("coderabbitai[bot]", 55), human])
     r = finish(f, *NO_NEW)
     assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize(
+    "page", ["", "[]\n{}", json.dumps([bot("b", 1), {"id": 2, "in_reply_to_id": 1}])]
+)
+def test_incomplete_comment_page_refuses(tmp_path, page):
+    f = make_fx(tmp_path)
+    (f.fx / "pulls.json").write_text(page)
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "comment" in r.stderr and not merged(f)
 
 
 def test_ack_comments_rejects_non_numeric(tmp_path):
@@ -900,12 +949,21 @@ def test_closes_proposal_dry_run_prints_the_mark(tmp_path):
 
 def test_repo_is_detected_dynamically_and_repo_flag_is_passed_through(tmp_path):
     f = make_fx(tmp_path)
+    git(f.main, "remote", "set-url", "origin", "https://github.com/Acme/widgets.git")
     f.put("repo.json", {"nameWithOwner": "acme/widgets", "isPrivate": False})
     assert finish(f, *NO_NEW, "--dry-run").returncode == 0
     assert "pr view 9 -R acme/widgets" in f.log()
     assert "o/r" not in f.log()
     r = finish(f, *NO_NEW, "--repo", "x/y", "--dry-run")
     assert r.returncode == 0 and "gh repo view x/y" in f.log()
+
+
+def test_foreign_repo_cannot_use_local_review(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("repo.json", {"nameWithOwner": "other/copy"})
+    r = finish(f, *NO_NEW, "--repo", "other/copy")
+    assert r.returncode == 1 and "origin" in r.stderr
+    assert "pr view" not in f.log() and not merged(f)
 
 
 def test_unknown_mergeable_is_reread_a_bounded_number_of_times(tmp_path):
@@ -1068,6 +1126,7 @@ def seed_red_sync(f: Fx) -> None:
 
 def test_red_main_sync_refuses_the_merge_and_the_lead_flag_passes(tmp_path):
     f = make_fx(tmp_path)
+    git(f.main, "remote", "set-url", "origin", f"https://github.com/{pf.SYNC_REPO}")
     f.put("repo.json", {"nameWithOwner": pf.SYNC_REPO, "isPrivate": False})
     seed_red_sync(f)
     refused = finish(f, *NO_NEW)
@@ -1081,6 +1140,14 @@ def test_red_main_sync_refuses_the_merge_and_the_lead_flag_passes(tmp_path):
         "--red-sync-reason",
         "this merge is the fix for the red run",
     )
+    seed_ledger(f, "reviews.jsonl", [land_row()])
+    records = f.state / "dotfiles-v2/lockstep/overrides"
+    assert finish(f, *NO_NEW, *flags, "--dry-run").returncode == 0
+    assert not records.exists()
     passed = finish(f, *NO_NEW, *flags)
     assert passed.returncode == 0, passed.stderr
     assert "RED-SYNC OVERRIDE" in passed.stdout and merged(f)
+    assert "learn:record-review" not in f.log()
+    (record,) = records.glob("*.json")
+    saved = json.loads(record.read_text())
+    assert saved == dict(pr=9, head=f.sha, plan_id="PID", run="r1", reason=flags[-1])

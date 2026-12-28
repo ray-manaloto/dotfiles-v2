@@ -102,7 +102,7 @@ REQUIRED_PROPOSAL_KEYS = (
     "tier",
     "retention_class",
 )
-PASSING_BUCKETS = ("pass", "skipping")
+DOCS_CHECKS = ("Lint, Gates, and Tests", "Bootstrap Convergence")
 ACTIONS_BOT = "github-actions[bot]"
 # The agents GitHub App every guest agent replies as (unix/home/.config/fnox/agents.toml). Exactly this login, never any Bot.
 AGENT_APP_LOGIN = "ray-manaloto-agents[bot]"
@@ -180,9 +180,23 @@ def json_stream(text: str) -> list:
 
 def gh_pages(endpoint: str) -> list:
     """All items of a paginated list endpoint, flattened."""
-    items: list = []
-    for page in json_stream(run(["gh", "api", "--paginate", endpoint])):
-        items.extend(page if isinstance(page, list) else [page])
+    cmd = ["gh", "api", "--paginate", endpoint]
+    pages = json_stream(run(cmd))
+    retry = f"check the response with {' '.join(cmd)}"
+    if not pages or not all(isinstance(p, list) for p in pages):
+        raise Fail(f"missing or invalid comment page; {retry}")
+    items = [c for page in pages for c in page]
+    for c in items:
+        user = c.get("user") if isinstance(c, dict) else None
+        if not (
+            isinstance(user, dict)
+            and user.get("type") in ("User", "Bot")
+            and isinstance(user.get("login"), str)
+            and user["login"].strip()
+            and type(c.get("id")) is int
+            and c["id"] > 0
+        ):
+            raise Fail(f"incomplete comment identity; {retry}")
     return items
 
 
@@ -203,6 +217,20 @@ def red_sync_gate(args, repo: dict) -> str:
         raise Fail(line)
     say(line)
     return line if line.startswith("RED-SYNC OVERRIDE") else ""
+
+
+def record_override(args, plan_id: str) -> None:
+    """An existing READY review must stay intact. Identical retries share a record."""
+    from sync_red import lockstep_sync
+
+    row = dict(pr=args.pr, head=args.sha, plan_id=plan_id)
+    row.update(run=args.red_sync_run, reason=args.red_sync_reason.strip())
+    key = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+    try:
+        path = lockstep_sync.state_dir() / "overrides" / f"{args.pr}-{key}.json"
+        lockstep_sync.write_json(path, row)
+    except OSError as exc:
+        raise Fail(f"fix lockstep/overrides write error ({exc.strerror})") from None
 
 
 def soft_fail(args, msg: str) -> None:
@@ -599,7 +627,7 @@ def local_preflight(args, root: str) -> None:
 
 
 def pr_view(args, repo: str) -> dict:
-    return gh_json(
+    view = gh_json(
         [
             "pr",
             "view",
@@ -610,6 +638,59 @@ def pr_view(args, repo: str) -> dict:
             "state,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,mergeCommit,url,isCrossRepository,commits",
         ]
     )
+    if view.get("isCrossRepository") is not False:
+        raise Fail("use --pr for a branch in the same repository as the base")
+    return view
+
+
+def docs_only_skips(repo: str, sha: str, skipped: list) -> bool:
+    """Verify the skipped jobs and Changes output from the same PR workflow attempt."""
+    prefix = f"https://github.com/{repo}/actions/runs/"
+    run_id = skipped[0]["link"].removeprefix(prefix).split("/")[0]
+    if not re.fullmatch(r"[1-9][0-9]*", run_id):
+        return False
+    path = f"repos/{repo}/actions/runs/{run_id}"
+    info = gh_json(["api", path])
+    common: dict[str, object] = dict(head_sha=sha, status="completed")
+    ci = dict(common, id=int(run_id), path=".github/workflows/ci.yml")
+    attempt = info["run_attempt"]
+    if not ci.items() <= info.items() or info["event"] != "pull_request":
+        return False
+    if type(attempt) is not int or attempt < 1:
+        return False
+    url = f"{path}/attempts/{attempt}/jobs?per_page=100"
+    pages = gh_json(["api", "--paginate", "--slurp", url])
+    jobs = [j for page in pages for j in page["jobs"]]
+    if not pages or any(page["total_count"] != len(jobs) for page in pages):
+        return False
+    if any(type(j["id"]) is not int or j["id"] <= 0 for j in jobs):
+        return False
+    common.update(run_id=int(run_id), run_attempt=attempt)
+    for check in skipped:
+        if check["name"] not in DOCS_CHECKS or check["state"] != "SKIPPED":
+            return False
+        (job,) = [j for j in jobs if j["name"] == check["name"]]
+        if not dict(common, conclusion="skipped").items() <= job.items():
+            return False
+        if check["link"] != f"{prefix}{run_id}/job/{job['id']}":
+            return False
+    (changes,) = [j for j in jobs if j["name"] == "Changes"]
+    if not dict(common, conclusion="success").items() <= changes.items():
+        return False
+    cmd = ["gh", "run", "view", run_id, "-R", repo, "--attempt", str(attempt)]
+    log = run([*cmd, "--job", str(changes["id"]), "--log"])
+    pattern = r"^Changes\t([^\t\n]+)\t(\S+Z) docs_only=(.*)$"
+    ((step, stamp, value),) = re.findall(pattern, log, re.M)
+    if value != "true" or iso_to_ns(stamp) is None:
+        return False
+    label = "Classify changed paths"
+    if step == "UNKNOWN STEP":  # gh loses step labels in archived logs.
+        (source,) = [s for s in changes["steps"] if s["name"] == label]
+        start = datetime.fromisoformat(source["started_at"])
+        end = datetime.fromisoformat(source["completed_at"])
+        second = datetime.fromisoformat(stamp).replace(microsecond=0)
+        return source["conclusion"] == "success" and start <= second <= end
+    return step == label
 
 
 def check_pr(args, view: dict, repo: str) -> tuple:
@@ -634,7 +715,7 @@ def check_pr(args, view: dict, repo: str) -> tuple:
         "-R",
         repo,
         "--json",
-        "name,bucket,state",
+        "name,bucket,state,link",
     ]
     declared = upper  # judge the checks the repository declares in .shipkit.toml, not GitHub's required set
     try:
@@ -681,13 +762,22 @@ def check_pr(args, view: dict, repo: str) -> tuple:
             raise Fail("missing required checks: " + ", ".join(sorted(missing)))
     if not checks:
         raise Fail("no required checks reported; refusing to merge")
+    passing = {"pass"}
+    skipped = [c for c in checks if c.get("bucket") == "skipping"]
+    inspect = f"inspect gh pr checks {args.pr} -R {repo}"
+    if skipped and not declared and repo == SYNC_REPO:
+        try:
+            if docs_only_skips(repo, args.sha, skipped):
+                passing.add("skipping")
+        except (Fail, KeyError, TypeError, ValueError, AttributeError):
+            raise Fail(f"cannot prove docs-only skips; {inspect}") from None
     bad = [
         "{}={}".format(c.get("name"), c.get("bucket"))
         for c in checks
-        if c.get("bucket") not in (("pass",) if upper else PASSING_BUCKETS)
+        if c.get("bucket") not in passing
     ]
     if bad:
-        raise Fail("required checks not passing: " + ", ".join(bad))
+        raise Fail(f"required checks not passing: {', '.join(bad)}; {inspect}")
     say("required checks pass: " + ", ".join(c["name"] for c in checks))
     delay = float(os.environ.get("PR_FINISH_RETRY_DELAY_S", MERGEABLE_DELAY_S))
     for attempt in range(1, MERGEABLE_RETRIES + 1):
@@ -1525,9 +1615,10 @@ def _finish(args, proposals: list, local: str = "") -> int:
         soft_fail(args, str(exc))
     if not guest:
         repo = detect_repo(args)
+        origin = run(["git", "-C", root, "remote", "get-url", "origin"])
+        if guest_module().repo_from_url(origin) != repo["name"].lower():
+            raise Fail("origin mismatch; run pr:finish from the PR's checkout")
         view = pr_view(args, repo["name"])
-    if args.base != "main" and view.get("isCrossRepository") is not False:
-        raise Fail("a stack layer must belong to the same repository as its parent")
     if view.get("headRefName") != branch or view.get("baseRefName") != args.base:
         msg = (
             f"PR #{args.pr} is {view.get('headRefName')} -> {view.get('baseRefName')}, "
@@ -1638,6 +1729,8 @@ def _finish(args, proposals: list, local: str = "") -> int:
                 override_note = red_sync_gate(args, repo) or override_note
             except Fail as exc:
                 soft_fail(args, str(exc))
+            if override_note and not args.dry_run:
+                record_override(args, plan_id)
             try:
                 step(
                     merge_argv(args.pr, repo["name"], args.sha, queue["enabled"]),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -100,6 +101,15 @@ def _build_app() -> cyclopts.App:
                 f"already_applied={len(report.already_applied_ids)} "
                 f"md_bytes={report.proposal_md_bytes} ({report.timestamp})\n"
             )
+            for error in report.errors:
+                # Validation exceptions can include the full input and private paths.
+                location = re.match(
+                    r"((?:reviews|proposals)\.jsonl:\d+):"
+                    r"|Failed reading (?:.*/)?((?:reviews|proposals)\.jsonl|learning_proposal\.md):",
+                    error.message or "",
+                )
+                where = (location[1] or location[2]) if location else "learn state"
+                sys.stdout.write(f"  [{error.code.value}] {where}\n")
             for finding in report.findings:
                 sys.stdout.write(
                     f"  [{finding.severity.value}] {finding.kind.value}: {finding.message}\n"
