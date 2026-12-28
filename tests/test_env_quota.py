@@ -58,6 +58,86 @@ def test_one_crashing_probe_leaves_the_other_readings(monkeypatch, tmp_path):
     assert opencode.probe_ok and len(response.errors) == 1
 
 
+def _codex_meter(monkeypatch, limits, config_reply, *, config_first=False):
+    def rpc(args, messages, accept):
+        requests = {m["method"]: m for m in messages}
+        assert set(requests) == {
+            "initialize",
+            "initialized",
+            "account/rateLimits/read",
+            "config/read",
+        }
+        assert requests["config/read"]["params"] == {"includeLayers": False}
+        replies = [
+            {
+                "id": requests["account/rateLimits/read"]["id"],
+                "result": {"rateLimitsByLimitId": limits},
+            },
+            {"id": requests["config/read"]["id"], **config_reply},
+        ]
+        if config_first:
+            replies.reverse()
+        assert not accept({"method": "notification"})
+        assert not accept(replies[0])
+        assert accept(replies[1])
+        return replies[1]
+
+    monkeypatch.setattr(cli.quota, "rpc", rpc)
+    monkeypatch.setattr(cli, "read_credits", lambda now: [])
+    return cli.collect([cli.EnvSmokeHarness.CODEX])
+
+
+@pytest.mark.parametrize("config_first", [False, True])
+@pytest.mark.parametrize(
+    "session_left, smoke_left, shared_left, expected",
+    [(0, 90, 80, 0), (90, 0, 80, 80), (65, 90, 0, 0), (35, 90, 80, 35)],
+)
+def test_codex_meter_uses_the_session_and_shared_limits(
+    monkeypatch, config_first, session_left, smoke_left, shared_left, expected
+):
+    def bucket(model, left):
+        return {"normalModelSlug": model, "primary": {"usedPercent": 100 - left}}
+
+    limits = {
+        "codex": bucket(None, shared_left),
+        "session": bucket("configured-model", session_left),
+        "smoke": bucket(cli.quota.CODEX_SMOKE_MODEL, smoke_left),
+        "unrelated": bucket("other", 0),
+    }
+    config = {"result": {"config": {"model": "configured-model"}}}
+    response = _codex_meter(monkeypatch, limits, config, config_first=config_first)
+    result = response.readings[0].quota
+    assert result.model == "configured-model" and result.percent_left == expected
+    assert result.can_review.value == ("yes" if expected else "no")
+
+
+@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"error": {"message": "unrelated settings detail"}},
+        {"result": {"config": {"model": " "}}},
+        {"result": {"config": {"model": None}}},
+        {"result": {"config": ["unrelated settings detail"]}},
+    ],
+)
+def test_codex_unreadable_model_only_prevents_a_model_specific_choice(
+    monkeypatch, split, reply
+):
+    limits = {"codex": {"primary": {"usedPercent": 20}}}
+    if split:
+        limits["extra"] = {
+            "normalModelSlug": "some-model",
+            "primary": {"usedPercent": 100},
+        }
+    response = _codex_meter(monkeypatch, limits, reply)
+    result = response.readings[0].quota
+    assert result.model is None
+    assert result.can_review.value == ("unknown" if split else "yes")
+    assert result.fresh is not split
+    assert "unrelated settings detail" not in response.model_dump_json()
+
+
 NOW = datetime(2031, 1, 5, 12, tzinfo=UTC)
 
 
