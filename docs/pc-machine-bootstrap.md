@@ -655,11 +655,13 @@ and sends no agent messages.
 
 An unmatched Docker exec holds the first night. The report names the container, PID and age.
 Only at 05:30 the next night can the same exec pass, with the same container ID, exec ID and PID.
-It must still have no matching Docker client or Herdr tab and no other terminal owner. The timer
-checks the Docker socket connections with `ss` and checks the terminal's session and foreground
-group. An unknown client or unreadable result keeps the hold. The timer never kills a process to
-clear a hold. A newly created exec with no process is ignored only after a second read two
-seconds later still shows it stopped at PID zero with no exit code.
+It must still have no matching Herdr tab, no other terminal owner and no readable `docker exec`
+client with the same container and command. The timer checks the terminal's session and foreground
+group. It uses `ss` to match local Docker clients. Unidentified connections appear as a count and
+do not hold a session. If `ss` fails, the report says so and the timer proceeds as if no client
+was seen. An attached client that cannot be identified can therefore lose work in this slot.
+The timer never kills a process to clear a hold. An exec with no process is ignored only after a
+second read two seconds later still shows it stopped at PID zero with no exit code.
 
 `detect.json` keeps the missed deadlines and unowned execs. `run.json` records the notified tabs. After restoring the
 containers, `--resume` starts the saved Herdr sessions and sends "pc has restarted, go on" once

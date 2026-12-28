@@ -1396,36 +1396,43 @@ def test_a_failed_docker_ps_is_not_an_empty_list(monkeypatch):
     assert pu.guest_names() is None
 
 
-@pytest.mark.parametrize(
-    "case",
-    ["exec", "dial-stdio", "no-pid", "no-peer", "no-server", "no-listener", "exited"],
-)
-def test_client_probe_needs_both_socket_ends_and_a_known_command(monkeypatch, case):
+@pytest.mark.parametrize("extra", ["none", "exited", "server-gone"])
+def test_unknown_connections_do_not_hide_a_readable_docker_exec(monkeypatch, extra):
+    # The mix on pc includes an unnamed peer, a missing peer and remote dial-stdio.
     rows = [
-        "u_str LISTEN 0 10 /run/docker.sock 4 * 0",
+        "u_str ESTAB 0 0 /run/docker.sock 1 * 2",
+        "u_str ESTAB 0 0 * 2 /run/docker.sock 1",
+        "u_str ESTAB 0 0 /run/docker.sock 3 * 4",
         "u_str ESTAB 0 0 /run/docker.sock 5 * 6",
         'u_str ESTAB 0 0 * 6 /run/docker.sock 5 users:(("docker",pid=91,fd=9))',
+        "u_str ESTAB 0 0 /var/run/docker.sock 7 * 8",
+        'u_str ESTAB 0 0 * 8 /var/run/docker.sock 7 users:(("docker",pid=92,fd=3))',
     ]
-    if case == "no-pid":
-        rows[2] = rows[2].split(" users:")[0]
-    if case == "no-peer":
-        rows.pop()
-    if case == "no-server":
-        rows.pop(1)
-    if case == "no-listener":
-        rows.pop(0)
+    if extra == "exited":
+        rows.extend(
+            [
+                "u_str ESTAB 0 0 /run/docker.sock 9 * 10",
+                'u_str ESTAB 0 0 * 10 /run/docker.sock 9 users:(("docker",pid=93,fd=5))',
+            ]
+        )
+    elif extra == "server-gone":
+        rows.append("u_str ESTAB 0 0 * 10 /run/docker.sock 9")
 
     def arguments(path, mode):
-        assert (path, mode) == ("/proc/91/cmdline", "rb")
-        if case == "exited":
-            raise FileNotFoundError
-        if case == "dial-stdio":
+        assert mode == "rb"
+        if path == "/proc/91/cmdline":
             return io.BytesIO(b"docker\0system\0dial-stdio\0")
+        if path == "/proc/93/cmdline":
+            raise FileNotFoundError
+        assert path == "/proc/92/cmdline"
         return io.BytesIO(b"docker\0exec\0-it\0beta\0bash\0-s\0")
 
     monkeypatch.setattr(pu, "open", arguments, raising=False)
     monkeypatch.setattr(pu, "sh", lambda *a, **kw: (0, "\n".join(rows)))
-    assert pu.docker_clients() == ([["beta", "bash", "-s"]] if case == "exec" else None)
+    assert pu.docker_clients() == (
+        [["beta", "bash", "-s"]],
+        3 if extra == "none" else 4,
+    )
 
 
 def _tab(status="idle", **changes):
@@ -1642,7 +1649,8 @@ def test_an_old_tab_still_holds_the_second_night_and_is_named(pc, agents):
     [
         "none",
         "client",
-        "unknown",
+        "ss-failed",
+        "unrelated",
         "pid",
         "exec",
         "tab",
@@ -1657,18 +1665,22 @@ def test_an_old_tab_still_holds_the_second_night_and_is_named(pc, agents):
 def test_only_repeated_unowned_execs_can_pass_the_second_night(
     pc, agents, guests, monkeypatch, change
 ):
+    real_clients = pu.docker_clients
     agents.tabs.clear()
     cmd = ["bash", "-s"]
     guests.execs["beta"] = [{**_exec(*cmd), "Pid": 13}, {**_exec("agy"), "Pid": 14}]
     guests.execs["beta"][1]["ProcessConfig"]["tty"] = True
     guests.foreground[14] = 14  # only the exec's own Docker pty
     guests.procs["beta"] = ["bash -s", "agy private-prompt"]
-    monkeypatch.setattr(pu, "docker_clients", lambda: [])
+    monkeypatch.setattr(pu, "docker_clients", lambda: ([], 3))
     plan = pu.new_report("plan", agents.slot)
     pu.nightly_guests(plan, {}, ["beta"])
     assert [s["status"] for s in plan["steps"] if s["name"] == "unowned"] == [
         "skipped",
         "skipped",
+    ]
+    assert [s["detail"] for s in plan["steps"] if s["name"] == "docker-clients"] == [
+        "unidentified: 3"
     ]
     assert pc.night() == 0
     note = pc.saved()["deferral"]["detail"]
@@ -1685,9 +1697,19 @@ def test_only_repeated_unowned_execs_can_pass_the_second_night(
     assert pc.night() == 0
     agents.slot = "20261229T053002"
     if change == "client":
-        monkeypatch.setattr(pu, "docker_clients", lambda: [["beta", *cmd]])
-    elif change == "unknown":
-        monkeypatch.setattr(pu, "docker_clients", lambda: None)
+        monkeypatch.setattr(pu, "docker_clients", lambda: ([["beta", *cmd]], 3))
+    elif change == "unrelated":
+        monkeypatch.setattr(
+            pu, "docker_clients", lambda: ([["alpha", *cmd], ["beta", "sh"]], 3)
+        )
+    elif change == "ss-failed":
+        original = pu.sh
+        monkeypatch.setattr(pu, "docker_clients", real_clients)
+        monkeypatch.setattr(
+            pu,
+            "sh",
+            lambda argv, **kw: (127, "") if argv[0] == "ss" else original(argv, **kw),
+        )
     elif change == "pid":
         guests.execs["beta"][0]["Pid"] = 15
         guests.procs["beta"].append("bash -s")
@@ -1706,11 +1728,14 @@ def test_only_repeated_unowned_execs_can_pass_the_second_night(
     elif change == "gap":
         agents.slot = "20261231T053002"
     elif change == "late-client":
-        scans = iter([[], [["beta", *cmd]]])
+        scans = iter([([], 3), ([["beta", *cmd]], 3)])
         monkeypatch.setattr(pu, "docker_clients", lambda: next(scans))
-    assert pc.night() == int(change == "none")
+    clear = change in ("none", "ss-failed", "unrelated")
+    assert pc.night() == int(clear)
     assert not agents.sent
-    if change == "none":
+    if clear:
+        if change == "ss-failed":
+            assert "ss unavailable" in json.dumps(pc.last()["steps"])
         assert "exec session pid 13 1h" in json.dumps(pc.last()["steps"])
     else:
         assert not _stops(pc)

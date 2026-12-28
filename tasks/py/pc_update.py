@@ -927,50 +927,48 @@ def exec_sessions(name: str) -> tuple | None:
 
 
 def docker_clients():
-    """Return attached Docker exec commands. An unattributed client protects every unmatched exec."""
-    rc, out = sh(["ss", "-Hxanp"], timeout=10)
+    """Return readable exec commands and the count of other Docker peers, or None if ss failed."""
+    rc, out = sh(["ss", "-Hxnp"], timeout=10)
     if rc:
-        return None
+        return [], None
     sockets = {"/run/docker.sock", "/var/run/docker.sock"}
-    rows = [
-        line.split(None, 8) for line in out.splitlines() if line.startswith("u_str")
-    ]
-    if not any(len(r) >= 8 and r[1] == "LISTEN" and r[4] in sockets for r in rows):
-        return None
-    ends = {(r[5], r[7]): r for r in rows if len(r) >= 8 and r[1] == "ESTAB"}
+    rows = (line.split(None, 8) for line in out.splitlines())
+    ends = {
+        (r[5], r[7]): r for r in rows if len(r) >= 8 and r[:2] == ["u_str", "ESTAB"]
+    }
     clients = []
+    total = 0
     for (local, peer), row in ends.items():
         if row[6] in sockets and (peer, local) not in ends:
-            return None
+            total += 1
         if row[4] not in sockets:
             continue
+        total += 1
         other = ends.get((peer, local), [])
         users = re.findall(
             r'\("([^"]+)",pid=(\d+),fd=\d+\)', other[8] if len(other) > 8 else ""
         )
         if len(users) != 1 or users[0][0] != "docker":
-            return None
+            continue
         try:
             with open(f"/proc/{users[0][1]}/cmdline", "rb") as stream:
                 argv = os.fsdecode(stream.read()).rstrip("\0").split("\0")
         except OSError:
-            return None
+            continue
         command = docker_command(argv)
-        if len(command) < 2:
-            return None
-        clients.append(command)
-    return clients
+        if len(command) >= 2:
+            clients.append(command)
+    return clients, total - len(clients)
 
 
 def live_agent_containers(
-    names: list[str] | None, tabs: dict | None = None, *, allow_unowned=None
+    names: list[str] | None, tabs: dict | None = None, *, clients=(), allow_unowned=None
 ) -> list[dict]:
     """The busy guests and why: an exec session, a Tailscale SSH login or an agent process. A guest that cannot be
     read is busy too, and so is everything when docker cannot list the guests (None). Docker's own
     health check is not a session (exec_sessions)."""
     if names is None:
         return [{"container": "every guest", "agents": ["unreadable"]}]
-    clients = docker_clients() if names and allow_unowned else None
     found = []
     for name in names:
         inspected = exec_sessions(name)
@@ -1017,17 +1015,21 @@ def live_agent_containers(
                         if tab["tool"]:
                             owned[matches[0]] = tab["tool"]
                     protected.update(matches)
+            for container, *command in clients:
+                if container.lstrip("/") == name or cid.startswith(container):
+                    protected.update(
+                        pid for pid, argv, _, _ in execs if argv == command
+                    )
         ages: dict[str, int] = {}
         for process, age, sid, foreground, args in processes:
             pid = int(process)
             agent = AGENT_PROCESS.search(args)
             kind = "ssh session" if SSH_LOGIN in args else agent and agent.group(2)
             if tabs is not None and pid in roots and pid not in owned:
-                cmd, eid, tty = roots[pid]
+                _, eid, tty = roots[pid]
                 kind = kind or "exec session"
                 if (
                     allow_unowned is not None
-                    and clients is not None
                     and pid not in protected
                     and kind != "ssh session"
                     # No other session or foreground group may own this terminal.
@@ -1037,10 +1039,6 @@ def live_agent_containers(
                         or (tty is True and foreground == process)
                     )
                     and not (local and guest_pid(pid) in local)
-                    and not any(
-                        (c[0] == name or cid.startswith(c[0])) and c[1:] == cmd
-                        for c in clients
-                    )
                     and allow_unowned(
                         f"exec@{cid}@{eid}@{pid}",
                         name,
@@ -1103,7 +1101,14 @@ def nightly_guests(report, state, names, deadline=None, *, initial=False):
 
     try:
         tabs = herdr_agents()
-        busy = live_agent_containers(names, tabs, allow_unowned=allow_unowned)
+        clients, unknown = docker_clients() if names else ([], 0)
+        if unknown is None:
+            step(report, "docker-clients", "skipped", "ss unavailable, no client seen")
+        elif unknown:
+            step(report, "docker-clients", "ok", f"unidentified: {unknown}")
+        busy = live_agent_containers(
+            names, tabs, clients=clients, allow_unowned=allow_unowned
+        )
     except HERDR_ERRORS:
         # Never log an exception that can contain a command or a private registry row.
         return [{"container": "Herdr", "agents": ["unreadable"]}], {}
