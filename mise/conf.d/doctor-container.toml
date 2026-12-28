@@ -128,7 +128,7 @@ hint = "Pass merge_group.base_sha to the trusted classifier. Keep every shard be
 description = "The image step shared by the merge queue and main cache exporter declares an output. CI has no actions/cache or buildkit-cache-dance mount saves or bare buildx builds. The Phase 1b install runs with UV_LINK_MODE=copy."
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py ci-image-warnings"
-hint = "Keep `outputs: type=image,push=false` on the image build step, do not reintroduce BuildKit mount-cache saves, and keep UV_LINK_MODE=copy effective at the Phase 1b install (exported by the container:phase1b task, or set in the Dockerfile RUN). Verify a real run with `mise run ci:warnings --run <id>`. Details: `mise run doctor:explain ci-image-warnings`."
+hint = "Keep the conditional `outputs` on the image build step (`type=image,push=false` for the cache writer, `type=cacheonly` for readers), do not reintroduce BuildKit mount-cache saves, and keep UV_LINK_MODE=copy effective at the Phase 1b install (exported by the container:phase1b task, or set in the Dockerfile RUN). Verify a real run with `mise run ci:warnings --run <id>`. Details: `mise run doctor:explain ci-image-warnings`."
 
 [doctor.checks.cpp26-core]
 description = "Container C++26 core packages, llvm-tarball Dockerfile stage, cache config, and container:up flags satisfy parity"
