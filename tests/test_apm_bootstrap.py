@@ -11,6 +11,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 MISE = ROOT / "unix/home/.config/mise"
+GOOD = {
+    "schema_version": 1,
+    "passed": True,
+    "checks": [],
+    "policy": {"enforced": True, "enforcement": "block"},
+}
 SERVER = {"mcpServers": {"probe": {"command": "true"}}}
 # Like the real one, it refuses a plugin's server only when it gets a policy that denies servers.
 FAKE_APM = """#!/usr/bin/env bash
@@ -46,7 +52,7 @@ def home(tmp_path: Path) -> Path:
 
 
 def _check(
-    home: Path, report: str = '{"schema_version": 1, "passed": true, "checks": []}'
+    home: Path, report: str = json.dumps(GOOD)
 ) -> subprocess.CompletedProcess[str]:
     env = {
         "HOME": str(home),
@@ -86,6 +92,29 @@ def test_check_refuses_a_server_in_the_marketplace_entry(home: Path) -> None:
     assert "declares an MCP server" in res.stderr
 
 
-@pytest.mark.parametrize("report", ["", "all good", '{"passed": true}'])
-def test_check_refuses_a_report_it_cannot_read(home: Path, report: str) -> None:
+def test_check_refuses_a_server_list_that_apm_does_not_see(home: Path) -> None:
+    (home / ".agents/plugins/mise/plugin.json").write_text(
+        json.dumps({"name": "mise", "mcpServers": [SERVER["mcpServers"]]})
+    )
+    res = _check(home)
+    assert res.returncode == 1
+    assert "declares an MCP server" in res.stderr
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "",
+        "all good",
+        json.dumps(GOOD | {"schema_version": 2}),
+        json.dumps(GOOD | {"policy": {"enforced": False, "enforcement": None}}),
+        json.dumps(GOOD | {"policy": {"enforced": True, "enforcement": "warn"}}),
+    ],
+)
+def test_check_refuses_a_report_that_proves_nothing(home: Path, report: str) -> None:
     assert _check(home, report).returncode == 1
+
+
+def test_check_says_that_the_policy_was_not_enforced(home: Path) -> None:
+    report = json.dumps(GOOD | {"policy": {"enforced": False}})
+    assert "apm-policy.yml was not enforced" in _check(home, report).stderr

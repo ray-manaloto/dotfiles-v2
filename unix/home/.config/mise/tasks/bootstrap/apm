@@ -17,8 +17,8 @@ if [[ ${usage_check:-false} == true ]]; then
 	# Compares the lock with the manifest and the deployed files with the lock. The mcp-policy check does not see apm's
 	# plugins, so apm-policy.yml refuses one that brings an MCP server.
 	if ! audit="$(cd "${apm_home}" && timeout 60 apm audit --ci --no-fail-fast -f json --policy "${manifest%/*}/apm-policy.yml" </dev/null)" ||
-		! jq -e '.schema_version == 1 and .passed' <<<"${audit}" >/dev/null; then
-		fail "apm audit --ci failed: $(jq -r '[(.checks[]? | select(.passed | not) | .name + ": " + .message), .errors[]?.message] | join("; ")' <<<"${audit}" 2>/dev/null || echo "${audit}")"
+		! jq -e '.schema_version == 1 and .passed and .policy.enforced and .policy.enforcement == "block"' <<<"${audit}" >/dev/null; then
+		fail "apm audit --ci failed: $(jq -r '[(.checks[]? | select(.passed | not) | .name + ": " + .message), .errors[]?.message, (select((.policy.enforced and .policy.enforcement == "block") | not) | "apm-policy.yml was not enforced")] | join("; ")' <<<"${audit}" 2>/dev/null || echo "${audit}")"
 	fi
 	# The audit passes for a plugin that Claude's settings do not list, and `claude plugin list` never shows apm's
 	# plugins (microsoft/apm#7125), so read the settings. Only an empty manifest may leave no plugin.
@@ -28,9 +28,11 @@ if [[ ${usage_check:-false} == true ]]; then
 		! grep -q '^ *- ' "${manifest}" || fail "the manifest lists packages, but ${apm_home}/apm.lock.yaml names no plugin"
 	else
 		plugins="${HOME}/.agents/plugins"
-		# The audit does not read the marketplace file that apm writes for Claude.
-		jq -e 'all(.plugins[]; has("mcpServers") | not)' "${plugins}/.claude-plugin/marketplace.json" >/dev/null ||
-			fail "${plugins}/.claude-plugin/marketplace.json is unreadable or declares an MCP server"
+		# apm 1.0.2 does not see a server in the marketplace file, nor one that plugin.json declares as a list or as an
+		# .mcpb bundle. Only status 1 means that every file was read and none names a server.
+		found=0
+		grep -Rq --include=plugin.json --include=marketplace.json '"mcpServers"' "${plugins}" || found=$?
+		((found == 1)) || fail "a plugin.json or marketplace.json below ${plugins} declares an MCP server or is unreadable"
 		# false is the switch for one machine: `claude plugin disable` writes it, and an install keeps it.
 		off="$(jq -enr --argjson count "${count}" --slurpfile market "${plugins}/.claude-plugin/marketplace.json" \
 			--slurpfile settings "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json" \
