@@ -343,10 +343,18 @@ case "$1 $2" in
     printf 'ev1\tcom.github.pull_request.check_suite.status.changed.v1\n'
     printf 'ev1\tcom.github.pull_request.check_suite.status.changed.v1\n'
     printf 'ev2\tcom.github.pull_request.head.changed.v1\n'
+    # Handled after ev2, so its state read shows that ev2 is done.
+    printf 'ev3\tcom.github.pull_request.last.v1\n'
     exec sleep 60
     ;;
   "run watch")
-    sleep 3
+    # Ends once the watcher slept or read the state FAKE_VIEWS times. The limit stays below 5 s: then the watcher
+    # reads the state on its own, which would hide a missing read after an event.
+    while ((SECONDS < 4)); do
+      [[ -e "${d}/delay" || $(cat "${d}/views" 2>/dev/null || echo 0) -ge ${FAKE_VIEWS:-99} ]] && break
+      sleep 0.05
+    done
+    sleep "${FAKE_GRACE:-0}"
     echo "watched"
     exit 0
     ;;
@@ -410,6 +418,19 @@ def run_watch(
     )
 
 
+def record_long_sleeps(tmp_path: Path, env: dict[str, str]) -> None:
+    """Put a `sleep` first on PATH that notes the watcher's own waits (over 3 s) in fake/delay."""
+    real_sleep = shutil.which("sleep")
+    assert real_sleep is not None
+    env["REAL_SLEEP"] = real_sleep
+    sleep = tmp_path / "bin" / "sleep"
+    sleep.write_text(
+        '#!/bin/sh\nif [ "${1%.*}" -gt 3 ]; then echo "$1" > "$FAKE_DIR/delay"; fi\n'
+        'exec "$REAL_SLEEP" "$1"\n'
+    )
+    sleep.chmod(0o755)
+
+
 def pid_alive(pid_file: Path) -> bool:
     pid = int(pid_file.read_text().strip())
     try:
@@ -422,7 +443,8 @@ def pid_alive(pid_file: Path) -> bool:
 def test_event_mode_rereads_state_dedupes_events_and_stops_listener(
     tmp_path: Path,
 ) -> None:
-    env = build_env(tmp_path, pull_requests=[{"number": 7}])
+    # The first look at the run, then one for each of ev1, ev2 and ev3. The repeated ev1 gets none.
+    env = build_env(tmp_path, pull_requests=[{"number": 7}], FAKE_VIEWS="4")
     result = run_watch(tmp_path, env, "--progress-every", "60")
     assert result.returncode == 0, result.stderr
     out = result.stdout
@@ -462,7 +484,10 @@ def test_event_mode_rereads_state_dedupes_events_and_stops_listener(
     ids=["no-pr", "no-event-listen", "forced-poll", "no-progress"],
 )
 def test_mode_reason(tmp_path: Path, pull_requests, extra_env, extra_args, expected):
+    # Half a second more than the first look, so a listener that must not start has time to show up.
+    views = "0" if "--no-progress" in extra_args else "1"
     env = build_env(tmp_path, pull_requests=pull_requests, **extra_env)
+    env.update(FAKE_VIEWS=views, FAKE_GRACE="0.5")
     args = extra_args or ["--progress-every", "60"]
     result = run_watch(tmp_path, env, *args)
     assert result.returncode == 0, result.stderr
@@ -480,15 +505,8 @@ def test_events_required_but_impossible_exits_69(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("conclusion", ["timed_out", "cancelled", "action_required"])
 def test_poll_heartbeat_and_terminal_logs(tmp_path: Path, conclusion: str) -> None:
-    real_sleep = shutil.which("sleep")
-    assert real_sleep is not None
-    env = build_env(tmp_path, pull_requests=[], REAL_SLEEP=real_sleep)
-    sleep = tmp_path / "bin" / "sleep"
-    sleep.write_text(
-        '#!/bin/sh\nif [ "$1" -gt 3 ]; then echo "$1" > "$FAKE_DIR/delay"; fi\n'
-        'exec "$REAL_SLEEP" "$1"\n'
-    )
-    sleep.chmod(0o755)
+    env = build_env(tmp_path, pull_requests=[])
+    record_long_sleeps(tmp_path, env)
     job = run_document("failure")
     job["jobs"][0]["conclusion"] = conclusion
     (tmp_path / "fake" / "run-failed.json").write_text(json.dumps(job))
@@ -511,6 +529,7 @@ def test_poll_heartbeat_and_terminal_logs(tmp_path: Path, conclusion: str) -> No
 
 def test_dead_event_stream_falls_back_to_polling(tmp_path: Path) -> None:
     env = build_env(tmp_path, pull_requests=[{"number": 7}], FAKE_LISTEN_FAILS="1")
+    record_long_sleeps(tmp_path, env)
     result = run_watch(tmp_path, env, "--progress-every", "60")
     assert result.returncode == 0, result.stderr
     assert "watch mode: events" in result.stdout
