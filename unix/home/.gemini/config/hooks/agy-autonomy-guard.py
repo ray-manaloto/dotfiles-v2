@@ -1915,6 +1915,8 @@ class CommandCheck:
                 if finds:
                     why = _exposes(path, False)
                 else:
+                    # `fnox/./*.age`, `x/../*.age`, `//`; POSIX keeps two leading slashes.
+                    path = "/" + os.path.normpath(path).lstrip("/")
                     level = path.count("/")
                     deep = "**" in path
                     path = path.casefold()
