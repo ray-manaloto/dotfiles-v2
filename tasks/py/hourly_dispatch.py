@@ -10,18 +10,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-sys.path.insert(
-    0, str(Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib")
-)
 
 import ref_publish
 
+sys.path.insert(0, str(ref_publish.REPO_ROOT / "unix/home/.config/mise/lib"))
+
 from github_workflow_runs import ACTIVE, parse_runs, started
 
-TARGETS = (
-    Path(__file__).resolve().parents[2]
-    / "unix/home/.config/mise/assets/hourly-dispatch.json"
-)
+TARGETS = ref_publish.REPO_ROOT / "unix/home/.config/mise/assets/hourly-dispatch.json"
 TIMER = "dev.mise.hourly-dispatch-timer.timer"
 CGROUP = Path("/proc/self/cgroup")
 AGENTS_ID = 358133101  # ray-manaloto-agents[bot], the sender allowed by both receivers
