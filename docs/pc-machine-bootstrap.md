@@ -633,16 +633,18 @@ This replaces the earlier rule that upgrading pc needs owner approval each time.
 
 Start agents in kept Herdr tabs on pc or in a project container. Install the
 [resume hooks](harness-config.md#restoring-herdr-agent-tabs) first (#1522). Run
-`mise run doctor:explain herdr-agent-resume` on both ends. Even a tab marked `NOTE` because
-it predates installation holds the nightly run until it has a saved command. The deferral names
-it as `cannot come back: <tab>`. Arrange a handoff for old tabs when their work is safe.
+`mise run doctor:explain herdr-agent-resume` on both ends. A working agent without a saved
+command holds the nightly run even if the doctor marks the tab as a pre-installation `NOTE`.
+The deferral names it as `cannot come back: <tab>`. Unreadable state also holds the run.
 
 The timer checks Herdr on pc and in guests running it. It matches Docker terminals by container,
 command and process ID. A pc viewer and its guest agent count once. Use `mise run pc:update --plan`
 or `--dry-run` to preview the holds and planned notices. A run by hand still overrides busy guests
 and sends no agent messages.
 
-- Idle and done agents need no message. The report names blocked and error tabs and leaves them alone.
+- Idle, done, blocked and error tabs receive no message and never hold the update. For each of these
+  without a saved command, the report lists the tab and tool under `does not reopen by itself`.
+  The owner receives only the count. After restart the lead reopens any that are still needed by hand.
 - Working agents get one request to finish their step, commit, update the plan, stop background jobs
   and end the turn. The 25 minutes include the runner drain. The timer checks again before stopping
   any guest. A missed deadline leaves the containers running and releases the notified agents.

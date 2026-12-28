@@ -666,12 +666,12 @@ def guest_names() -> list[str] | None:
 
 def agent_action(status, covered, missed, slot, timed_out=False) -> str:
     """D256. Only the same warned turn may overrun a second consecutive night."""
-    if not covered:
-        return "cannot come back"
     if status in ("idle", "done"):
         return "ready"
     if status != "working":
         return status if status in ("blocked", "error") else "unreadable"
+    if not covered:
+        return "cannot come back"
     today = slot.date()
     yesterday = (today - datetime.timedelta(days=1)).isoformat()
     last_try = slot.hour == 5 and slot.minute >= 30 and yesterday in missed
@@ -770,7 +770,10 @@ def herdr_agents(scope="") -> dict:
         if scope:
             # A targeted check is strict even for a pre-installation NOTE.
             check = herdr_cmd(scope, "herdr-resume", "check", tab, tool)
-            agent["covered"] = sh(check, timeout=8)[0] == 0
+            rc, error = sh(check, timeout=8)
+            if rc not in (0, 1) or (rc and error):
+                raise OSError("cannot check guest resume command")
+            agent["covered"] = rc == 0
             continue
         agent["command"] = docker_command(fg["argv"]) or docker_command(info["argv"])
         # Reuse the doctor's private-registry check. A viewer's agent lives in
@@ -779,7 +782,10 @@ def herdr_agents(scope="") -> dict:
             resume = runpy.run_path(os.path.join(HC_BIN, "herdr-resume"))
             registry = resume["registry"]()
         row = registry.get(tab)
-        if not row or row["pid"] != info["pid"] or not row["keep"]:
+        if not row or row["pid"] != info["pid"]:
+            agent["status"] = None
+            continue
+        if not row["keep"]:
             continue
         for word in (row.get("resume") or {}).get("words", {}).values():
             record = word.get("record")
@@ -952,7 +958,7 @@ def busy_text(guests: list[dict]) -> str:
     )
 
 
-def nightly_guests(report, state, names, deadline=None):
+def nightly_guests(report, state, names, deadline=None, *, initial=False):
     """Inspect both ends before warning and again immediately before the first stop."""
     try:
         tabs = herdr_agents()
@@ -961,16 +967,12 @@ def nightly_guests(report, state, names, deadline=None):
         # Never log an exception that can contain a command or a private registry row.
         return [{"container": "Herdr", "agents": ["unreadable"]}], {}
     slot = datetime.datetime.strptime(report["run_id"], "%Y%m%dT%H%M%S")
-    history = (state.get("deferral") or {}).get("agent_timeouts")
-    timeouts = (
-        {
-            d: entries
-            for d, entries in history.items()
-            if isinstance(entries, list) and all(isinstance(s, str) for s in entries)
-        }
-        if isinstance(history, dict)
-        else {}
-    )
+    history = (state.get("deferral") or {}).get("agent_timeouts", {})
+    timeouts = {}
+    if isinstance(history, dict):
+        for date, entries in history.items():
+            if isinstance(entries, list) and all(isinstance(s, str) for s in entries):
+                timeouts[date] = entries
     warn, held, late = {}, [], []
     for key, tab in tabs.items():
         if tab.get("viewer"):
@@ -988,13 +990,17 @@ def nightly_guests(report, state, names, deadline=None):
         action = agent_action(tab["status"], tab["covered"], missed, slot, expired)
         if expired and tab["status"] == "working" and tab["covered"]:
             late.append(session)
-        if tab["status"] in ("blocked", "error"):
-            step(report, "agent", "ok", f"{tab['status']}: {key}")
-        if action == "warn" and deadline is None:
+        if action in ("ready", "blocked", "error"):
+            if action != "ready":
+                step(report, "agent", "ok", f"{action}: {key}")
+            if not initial and not tab["covered"]:
+                note = f"does not reopen by itself: {key} ({tab['tool']})"
+                step(report, "manual-reopen", "skipped", note)
+        elif action == "warn" and deadline is None:
             warn[key] = identity
         elif action == "force":
             step(report, "agent", "ok", f"{action}: {key}")
-        elif action not in ("ready", "blocked", "error"):
+        else:
             held.append(f"{'working' if action == 'warn' else action}: {key}")
     if late:
         today = slot.date()
@@ -1541,6 +1547,9 @@ def last_report() -> dict | None:
 
 def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -> int:
     report["outcome"] = outcome
+    manual = sum(s.get("name") == "manual-reopen" for s in report["steps"])
+    if manual:
+        text += f". Reopen {manual} agent tab{'s' if manual != 1 else ''} if needed"
     # A refusal or deferral changed nothing. While paused only a run that did the update step replaces the report.
     last = last_report()
     keep = outcome in ("refused", "deferred") or (
@@ -1846,7 +1855,7 @@ def cmd_run(args) -> int:
         busy = [
             u for u in (slot_units() or []) if slot_busy(u, containers) is not False
         ]
-        guests, targets = nightly_guests(report, state, guest_names())
+        guests, targets = nightly_guests(report, state, guest_names(), initial=True)
         report["live_agent_containers"] = guests
         if busy or guests:
             why = f"runner job active on: {', '.join(busy) or 'none'}; busy guests: {busy_text(guests)}"

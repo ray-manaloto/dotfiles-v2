@@ -43,7 +43,11 @@ pu = _load()
         ("blocked", True, (), "02:00", False, "blocked"),
         ("error", True, (), "02:00", False, "error"),
         (None, True, (), "02:00", False, "unreadable"),
-        ("idle", False, (), "02:00", False, "cannot come back"),
+        (None, False, (), "02:00", False, "unreadable"),
+        ("idle", False, (), "02:00", False, "ready"),
+        ("done", False, (), "02:00", False, "ready"),
+        ("blocked", False, (), "02:00", False, "blocked"),
+        ("error", False, (), "02:00", False, "error"),
         ("working", False, ("2026-12-31",), "05:30", True, "cannot come back"),
         ("working", True, (), "02:00", False, "warn"),
         ("working", True, (), "05:30", True, "working"),
@@ -1360,14 +1364,9 @@ def test_only_private_live_resume_records_cover_local_tabs(pc, monkeypatch, case
         if viewer
         else ["herdr-resume", "exec", "claude", "--resume", "private-session"]
     )
-    row = {
-        "address": "t1",
-        "pid": 3,
-        "keep": True,
-        "resume": {"words": {"3": {"record": {"argv": command}}}},
-    }
-    if case == "old":
-        row.pop("resume")
+    row = {"address": "t1", "pid": 3, "keep": True}
+    if case != "old":
+        row["resume"] = {"words": {"3": {"record": {"argv": command}}}}
     (root / "terminals.json").write_text(json.dumps({"terminals": {"1": row}}))
     monkeypatch.setattr(pu, "HC_BIN", str(pc.dir))
     (pc.dir / "herdr-resume").symlink_to(
@@ -1402,7 +1401,8 @@ def test_only_private_live_resume_records_cover_local_tabs(pc, monkeypatch, case
     assert agent["command"] == ["beta", "claude"]
     report = pu.new_report("plan", "20270101T053000")
     held, _ = pu.nightly_guests(report, {}, [])
-    assert bool(held) == (case != "covered")
+    assert bool(held) == (case in {"stale", "no-status"})
+    assert agent["covered"] == (case in {"covered", "no-status"})
     assert "private-session" not in json.dumps([report, held])
 
 
@@ -1445,21 +1445,18 @@ def test_guest_uses_its_own_pid_namespace_and_skips_the_attached_viewer(
         "hc attach t1",
         "codex",
     ]
-    tabs = {"t4": _tab(command=[cid, *command], viewer=cid + "/t1")}
-    monkeypatch.setattr(pu, "guest_pid", lambda pid: {13: 27, 16: 44}[pid])
-    monkeypatch.setattr(pu, "herdr_agents", lambda scope: {scope + "/t1": _tab(pid=27)})
-    assert pu.live_agent_containers(["beta"], tabs) == [
-        {"container": "beta", "agents": ["codex 4h"]}
-    ]
-    assert cid + "/t1" in tabs
-    guests.procs["beta"].pop()  # The unrelated Codex process has exited.
+    viewer = _tab(command=[cid, *command], viewer=cid + "/t1")
     target = _tab("working", pid=27)
 
     def inventory(scope=""):
-        return {cid + "/t1": target} if scope else {"t4": tabs["t4"]}
+        return {cid + "/t1": target} if scope else {"t4": viewer}
 
+    monkeypatch.setattr(pu, "guest_pid", lambda pid: {13: 27, 16: 44}[pid])
     monkeypatch.setattr(pu, "herdr_agents", inventory)
     report = pu.new_report("plan", "20270101T053000")
+    held, _ = pu.nightly_guests(report, {}, ["beta"])
+    assert held == [{"container": "beta", "agents": ["codex 4h"]}]
+    guests.procs["beta"].pop()  # The unrelated Codex process has exited.
     held, warn = pu.nightly_guests(report, {}, ["beta"])
     assert not held and list(warn) == [cid + "/t1"]
     assert report["herdr_guests"] == [cid]
@@ -1482,22 +1479,14 @@ def agents(pc, monkeypatch):
         op, key, *rest = args
         t = fake.tabs[key]
         if op == "get":
-            return {
-                "address": key,
-                "state": "live",
-                "created_ms": t["created_ms"],
-                "status": {"app": t["tool"], "state": t["status"]},
-                "turn": t["turn"],
-            }
+            status = {"app": t["tool"], "state": t["status"]}
+            return {**t, "address": key, "state": "live", "status": status}
         assert op == "send"
         if key in fake.fail:
             raise OSError("unavailable")
         fake.sent.append((key, rest[0]))
-        return {
-            "status": t["status"],
-            "turn": t["turn"],
-            "wait": {"reason": "timeout", "status": "working", "ended": False},
-        }
+        wait = {"reason": "timeout", "status": "working", "ended": False}
+        return {"status": t["status"], "turn": t["turn"], "wait": wait}
 
     monkeypatch.setattr(pu, "hc", hc)
     monkeypatch.setattr(
@@ -1524,9 +1513,7 @@ def test_timeout_cancels_and_only_the_second_nights_last_slot_can_force(pc, agen
     assert [key for key, _ in agents.sent] == ["t1", "t1"]
     assert "start nothing new" in agents.sent[0][1] and "go on" in agents.sent[-1][1]
     assert "t1" in pc.saved()["deferral"]["detail"]
-    pc.found = (
-        pc.saved()
-    )  # the next timer invocation reads back the saved detector state
+    pc.found = pc.saved()  # reload as the next invocation would
     agents.slot = "20261228T053001"
     assert pc.night() == 0
     assert len(agents.sent) == 2  # watch the late agent without repeating the warning
@@ -1583,6 +1570,9 @@ def test_last_look_never_forces_an_unwarned_or_unrecoverable_turn(
 def test_only_notified_tabs_get_one_wake_after_reboot(pc, agents, monkeypatch):
     pc.reboot.update(required=True, marker=True)
     agents.tabs["t2"] = _tab()
+    states = ("idle", "done", "blocked", "error")
+    legacy = {f"t{i}": _tab(s, covered=False) for i, s in enumerate(states, 3)}
+    agents.tabs.update(legacy)
 
     def drain(report, cap, stop):
         saved = json.loads((pc.dir / "run.json").read_text())
@@ -1599,6 +1589,11 @@ def test_only_notified_tabs_get_one_wake_after_reboot(pc, agents, monkeypatch):
     assert pu.cmd_resume(None) == 0
     assert pu.cmd_resume(None) == 0
     assert agents.sent[1:] == [("t1", "pc has restarted, go on")]
+    details = [s["detail"] for s in pc.last()["steps"] if s["name"] == "manual-reopen"]
+    assert details == [f"does not reopen by itself: {key} (codex)" for key in legacy]
+    notice = pc.notices[-1]
+    assert "4 agent tabs" in notice and "codex" not in notice
+    assert not any(key in notice for key in legacy)
 
 
 @pytest.mark.parametrize(
@@ -1627,10 +1622,14 @@ def test_restore_never_replays_input_into_an_unavailable_or_changed_tab(
 
 def test_read_only_and_manual_runs_never_send_notices(pc, agents, monkeypatch):
     monkeypatch.setattr(pu, "restart_held", lambda: "")
+    pc.found["deferral"] = {"epoch_s": 100, "detail": "old deferral"}
+    prior = pc.dir / "run.json"
+    prior.write_text('{"phase":"draining","report":{}}')
     assert pu.cmd_plan(None) == pu.EXIT_OK
     assert pu.cmd_run(_run_args(dry_run=True)) == pu.EXIT_OK
     assert pu.cmd_run(_run_args(scheduled=True, dry_run=True)) == pu.EXIT_OK
-    assert not (pc.dir / "run.json").exists() and not _stops(pc)
+    assert prior.read_text() == '{"phase":"draining","report":{}}' and not _stops(pc)
+    prior.unlink()
     assert pu.cmd_run(_run_args()) == pu.EXIT_OK
     assert pc.updates == 1 and not agents.sent
 
