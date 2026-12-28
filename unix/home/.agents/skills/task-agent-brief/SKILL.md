@@ -102,6 +102,8 @@ For subsequent edits return to step 3. Step 7 covers a necessary merge of main.
   and fill it. The template, `schemas/stage1_findings.schema.json` and the Stage 1
   section of `docs/shipping/review-and-receipts.md` define every field; read those, not memory. The `research` array must list
   all eight routes (`local`, `history`, `openwiki`, `ctx7`, `exa`, `firecrawl`, `last30days`, `github`); the template emits them with `TODO`. Fill `verification_altitude` per the `verification-altitude` skill.
+  `reuse` is `{"result": "nothing-new"}`, or `new-code` with `needed`, `shared` and `tools` when the change adds or grows a
+  script, wrapper, shim or hook, or uses mise or a jdx tool in a new way.
 - `head` is the exact committed sha under review, so commit before each round.
 - For any degraded last30days source, run `last30days-browser-fallback`. Mark the source
   error in the last30days note and add a `browser-<tool>` entry with visits and outcomes.
