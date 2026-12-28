@@ -12,7 +12,7 @@ updates it after each push, and never blocks a merge.
 - **Limits:** 200 KB of diff per PR, risky files first. The comment names every file that was not read. The monthly
   limit is set at the provider: the spend limit of the Anthropic workspace `github-reviews`, and the hard limit
   of the OpenAI project.
-- **Fixer:** after a failed `Lint and gates`, or on the comment `/ai-fix` or `/ai-fix F1`, it proposes a small change,
+- **Fixer:** after a failed `Lint and gates` or Python test job, or on `/ai-fix` or `/ai-fix F1`, it proposes a small change,
   tests it in a job without secrets, and commits it through the `ray-manaloto-autofix` App. At most two commits per
   PR, only in the folders that `ai-pr.yml` names, never when auto-merge is on.
 

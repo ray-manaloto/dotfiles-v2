@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 # Reusable PR reviewer and fixer on plan credit (D343): Claude first, OpenAI for risky files or as stand-in.
-# Public repositories only: OpenAI may train on what it gets (docs/api-credits.md).
+# Public repositories only: no private code goes to the OpenAI API (D347).
 # Claude needs no stored key: the job trades its GitHub identity for a 10-minute token. Each provider's own monthly
 # spend limit bounds the cost. A job with a model credential never checks out PR code; `verify` runs PR code and has
 # no credential; only `publish` can write to the branch, and it has no model credential.
