@@ -16,6 +16,89 @@ REPO_ROOT = LAND.parents[2]
 
 
 @pytest.mark.parametrize(
+    "origin",
+    [
+        "https://github.com/ray-manaloto/guest-example",
+        "git@github.com:ray-manaloto/guest-example.git",
+        "ssh://git@github.com/ray-manaloto/guest-example.git",
+    ],
+)
+def test_host_landing_scopes_proxy_to_declared_origin(tmp_path, monkeypatch, origin):
+    home = tmp_path / 'home with "quotes"'
+    agents = home / ".config/fnox/agents.toml"
+    agents.parent.mkdir(parents=True)
+    agents.write_text("[leases.gh-other]\n[leases.gh-guest-example] # project\n")
+    monkeypatch.setattr(os, "environ", {"HOME": str(home)})
+    main = runpy.run_path(str(REPO_ROOT / "unix/home/.local/bin/shipkit-land-gh"))[
+        "main"
+    ]
+    monkeypatch.setitem(main.__globals__, "profile", lambda: None)
+    monkeypatch.setitem(
+        main.__globals__,
+        "command",
+        lambda *args: origin if args[0] == "git" else args[-1],
+    )
+    monkeypatch.setattr(sys, "argv", ["shipkit-land-gh", "repo", "view"])
+    captured = []
+
+    def run(cmd, **kwargs):
+        config = Path(cmd[cmd.index("-c") + 1])
+        captured.append(config)
+        assert config.parent == Path(os.environ["GH_CONFIG_DIR"])
+        assert kwargs["stderr"] == subprocess.DEVNULL
+        assert "--no-defaults" in cmd and "--no-daemon" in cmd
+        assert tomllib.loads(config.read_text()) == {
+            "import": [str(agents)],
+            "proxy": {
+                "egress": "strict",
+                "rules": [
+                    {
+                        "lease": "gh-guest-example",
+                        "domain": "api.github.com",
+                        "header": "authorization",
+                        "methods": ["GET", "POST"],
+                        "paths": ["/graphql", "/repos/ray-manaloto/guest-example"],
+                    }
+                ],
+            },
+        }
+        return types.SimpleNamespace(returncode=7)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert main() == 7
+    assert len(captured) == 1 and not captured[0].parent.exists()
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://github.com/ray-manaloto/test",
+        "https://github.com/other/test-tools",
+        "git@github.com.other:ray-manaloto/test-tools",
+        "https://github.com/ray-manaloto/../test-tools",
+        "ssh://git@github.com/ray-manaloto/test-tools.git?query",
+    ],
+)
+def test_host_landing_rejects_undeclared_or_foreign_origin(
+    tmp_path, monkeypatch, origin
+):
+    agents = tmp_path / ".config/fnox/agents.toml"
+    agents.parent.mkdir(parents=True)
+    agents.write_text(
+        "# [leases.gh-test]\n[leases.gh-test.permissions]\n[leases.gh-test-tools]\n"
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    helper = runpy.run_path(str(REPO_ROOT / "unix/home/.local/bin/shipkit-land-gh"))
+    host_config = helper["host_config"]
+    monkeypatch.setitem(host_config.__globals__, "command", lambda *args: origin)
+    with pytest.raises(
+        ValueError, match=r"^no landing lease configured for this origin$"
+    ):
+        host_config(tmp_path)
+    assert not (tmp_path / "land.toml").exists()
+
+
+@pytest.mark.parametrize(
     ("kind", "mount"),
     [("linux", "/run/agent-secrets"), ("vm", "/Volumes/My Shared Files/agent-secrets")],
 )

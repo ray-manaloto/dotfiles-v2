@@ -4089,7 +4089,8 @@ def _check_guest_land_paths(repo_root: Path) -> list[str]:
         ]
     repos, errors = _leased_github_app_repos(agents)
     expected = {"/graphql", *(f"/repos/ray-manaloto/{repo}" for repo in repos)}
-    for name in ("guest-linux.toml", "guest-vm.toml"):
+    shared = "guest-proxy.toml"
+    for name in ("guest-linux.toml", "guest-vm.toml", shared):
         land_path = fnox_dir / "land" / name
         try:
             cfg = tomllib.loads(land_path.read_text(encoding="utf-8"))
@@ -4099,12 +4100,22 @@ def _check_guest_land_paths(repo_root: Path) -> list[str]:
                 "guest land path checks did not run"
             )
             continue
-        daemon_cfg = cfg.get("daemon")
-        if not isinstance(daemon_cfg, dict) or daemon_cfg.get("enabled") is not False:
-            errors.append(
-                f"config-hygiene: unix/home/.config/fnox/land/{name} must set [daemon] enabled = false "
-                "(rotating mounted lease must bypass fnox daemon cache)"
-            )
+        if name != shared:
+            daemon_cfg = cfg.get("daemon")
+            if (
+                not isinstance(daemon_cfg, dict)
+                or daemon_cfg.get("enabled") is not False
+            ):
+                errors.append(
+                    f"config-hygiene: unix/home/.config/fnox/land/{name} must set [daemon] enabled = false "
+                    "(rotating mounted lease must bypass fnox daemon cache)"
+                )
+            # A local [proxy] replaces the entire imported table.
+            if cfg.get("import") != [shared] or "proxy" in cfg:
+                errors.append(
+                    f"config-hygiene: unix/home/.config/fnox/land/{name} must import {shared} without overriding [proxy]"
+                )
+            continue
         allowed, path_errors = _allowed_github_api_paths(cfg, name)
         errors.extend(path_errors)
         missing = sorted(expected - allowed)

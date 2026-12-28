@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -58,10 +59,13 @@ def resolve_fnox() -> str:
 
 
 def command(*args):
-    return subprocess.check_output(args, text=True, stdin=subprocess.DEVNULL).strip()
+    return subprocess.check_output(
+        args, text=True, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    ).strip()
 
 
-def profile():
+def profile() -> str | None:
+    """A guest must use its mounted lease. Hosts select a lease from origin."""
     linux = Path("/run/agent-secrets")
     vm = Path("/Volumes/My Shared Files/agent-secrets")
     if (
@@ -73,15 +77,7 @@ def profile():
     elif vm.exists() or os.getenv("MISE_ENV") == "vm":
         kind, mount = "vm", vm
     else:
-        origin = command("git", "remote", "get-url", "origin").removesuffix(".git")
-        for repo in ("shipkit", "dotfiles-v2"):
-            if origin in (
-                f"https://github.com/ray-manaloto/{repo}",
-                f"git@github.com:ray-manaloto/{repo}",
-                f"ssh://git@github.com/ray-manaloto/{repo}",
-            ):
-                return f"host-{repo}"
-        raise ValueError("no landing lease configured for this origin")
+        return None
     info = (mount / "gh-token.env").lstat()
     if (
         not stat.S_ISREG(info.st_mode)
@@ -90,6 +86,43 @@ def profile():
     ):
         raise ValueError("guest landing lease is unavailable or stale")
     return f"guest-{kind}"
+
+
+def host_config(directory: Path) -> Path:
+    origin = command("git", "remote", "get-url", "origin").removesuffix(".git")
+    match = re.fullmatch(
+        r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)ray-manaloto/([a-z0-9][a-z0-9-]*)",
+        origin,
+    )
+    if not match:
+        raise ValueError("no landing lease configured for this origin")
+    repo = match[1]
+    agents = Path.home() / ".config/fnox/agents.toml"
+    # System Python 3.9 has no tomllib. Check the managed table header, then let
+    # fnox parse the file and resolve only the named lease.
+    with agents.open(encoding="utf-8") as stream:
+        if not any(
+            line.partition("#")[0].strip() == f"[leases.gh-{repo}]" for line in stream
+        ):
+            raise ValueError("no landing lease configured for this origin")
+    config = directory / "land.toml"
+    config.write_text(
+        f"""#:schema https://fnox.jdx.dev/schema.json
+import = [{json.dumps(str(agents), ensure_ascii=False)}]
+
+[proxy]
+egress = "strict"
+
+[[proxy.rules]]
+lease = "gh-{repo}"
+domain = "api.github.com"
+header = "authorization"
+methods = ["GET", "POST"]
+paths = ["/graphql", "/repos/ray-manaloto/{repo}"]
+""",
+        encoding="utf-8",
+    )
+    return config
 
 
 PRINT_MISE_DATA_DIR = "--shipkit-land-print-mise-data-dir"
@@ -105,7 +138,7 @@ def main():
             return 1
         sys.stdout.write(data_dir + "\n")
         return 0
-    config = Path.home() / ".config/fnox/land" / (profile() + ".toml")
+    guest = profile()
     gh = command("mise", "-C", str(Path.home()), "which", "--tool", "github-cli", "gh")
     fnox = resolve_fnox()
     for key in (
@@ -119,6 +152,11 @@ def main():
     os.environ["GH_PROMPT_DISABLED"] = "1"
     with tempfile.TemporaryDirectory(prefix="shipkit-gh-") as isolated:
         os.environ["GH_CONFIG_DIR"] = isolated
+        config = (
+            Path.home() / ".config/fnox/land" / (guest + ".toml")
+            if guest is not None
+            else host_config(Path(isolated))
+        )
         return subprocess.run(
             [
                 fnox,
@@ -143,5 +181,10 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+    except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
+        # Shipkit displays this line. Do not include paths, argv or subprocess output.
+        sys.exit(
+            f"shipkit-land-gh: cannot prepare landing query ({type(exc).__name__})"
+        )
+    except ValueError as exc:
         sys.exit(f"shipkit-land-gh: {exc}")
