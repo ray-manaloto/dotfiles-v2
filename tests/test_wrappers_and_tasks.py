@@ -246,6 +246,20 @@ def _make_stub(directory: Path, name: str, script_body: str) -> Path:
     return path
 
 
+@pytest.mark.parametrize("required", [None, [], ["write"], ["read"]])
+def test_stored_login_needs_a_scope_policy(tmp_path: Path, required) -> None:
+    _make_stub(tmp_path, "gh", "echo read")
+    policy = tmp_path / "scopes.json"
+    data = {"$schema": "schema", "required": required, "any_of": []}
+    policy.write_text("" if required is None else json.dumps(data))
+    task = (MISE_TASKS_DIR / "gh/login-check").read_text()
+    cmd = ["bash", "-c", task.replace("/run/agent-secrets", "./no-mount")]
+    env = {"HOME": str(tmp_path), "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    env.update(GH_SCOPES_FILE=str(policy), usage_check="scopes")
+    result = subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True)
+    assert result.returncode == (0 if required == ["read"] else 1), result.stderr
+
+
 @pytest.mark.parametrize(
     "fragment",
     ["conf.d/40-sync-gemini.toml", "conf.d/sync-gemini/mise.toml"],
@@ -1220,7 +1234,7 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
     (fake_home / ".gemini" / "config" / "skills" / "pwf-status").mkdir(parents=True)
     (
         (fake_home / ".gemini" / "config" / "skills" / "pwf-status") / "SKILL.md"
-    ).symlink_to("../../.agents/skills/pwf-status/SKILL.md")
+    ).symlink_to("../../../../.agents/skills/pwf-status/SKILL.md")
     zcode_skills = fake_home / ".zcode" / "skills"
     zcode_skills.mkdir(parents=True)
     (zcode_skills / "pwf-status").symlink_to("../../.agents/skills/pwf-status")
@@ -1659,11 +1673,13 @@ def test_maintenance_daily_scheduled_applies_all_leaves(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune --apply" in lines
+    assert "run host:harden-bins --scheduled" in lines
     assert "run agentsview:maintenance --scheduled" in lines
     assert [line for line in lines if "host:lock-reap" in line] == [
         "run host:lock-reap"
     ]
     assert "run gh:login-check" in lines
+    assert "run codex:remote-plugins-check --scheduled" in lines
     record = json.loads(
         (home / ".local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl")
         .read_text(encoding="utf-8")
@@ -1689,7 +1705,9 @@ def test_maintenance_daily_scheduled_skips_after_a_recent_success(
     assert not log.exists()
 
 
-@pytest.mark.parametrize("failed_task", ["host:prune", "host:lock-reap"])
+@pytest.mark.parametrize(
+    "failed_task", ["host:prune", "host:lock-reap", "host:harden-bins"]
+)
 def test_maintenance_daily_records_a_failed_leaf_and_runs_the_rest(
     tmp_path: Path,
     failed_task: str,
@@ -1706,6 +1724,7 @@ def test_maintenance_daily_records_a_failed_leaf_and_runs_the_rest(
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run agentsview:maintenance --scheduled" in lines
     assert "run gh:login-check" in lines
+    assert "run codex:remote-plugins-check --scheduled" in lines
     record = json.loads(
         (home / ".local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl")
         .read_text(encoding="utf-8")
@@ -1737,8 +1756,220 @@ def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
     assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune" in lines
+    assert "run host:harden-bins --scheduled --dry-run" in lines
     assert "run agentsview:maintenance" in lines
     assert [line for line in lines if "host:lock-reap" in line] == [
         "run host:lock-reap --check"
     ]
+    assert "run codex:remote-plugins-check --dry-run" in lines
     assert not any("--apply" in line for line in lines), lines
+
+
+def test_maintenance_runs_host_then_containers_sequentially(
+    tmp_path: Path,
+) -> None:
+    """Scheduled checks run on the host first, then each running development guest."""
+    bin_stub = tmp_path / "bin"
+    bin_stub.mkdir()
+    home = tmp_path / "home"
+    (home / ".local/bin").mkdir(parents=True)
+    # Place codex ONLY in ~/.local/bin (like pc's systemd unit without ~/.local/bin on PATH).
+    _make_stub(home / ".local/bin", "codex", "exit 0")
+    order_log = tmp_path / "order.log"
+
+    _make_stub(bin_stub, "uname", "echo Darwin")
+    _make_stub(bin_stub, "sysctl", "echo 0")
+    _make_stub(
+        bin_stub,
+        "docker",
+        'if [ -n "${DOCKER_HOST:-}" ]; then echo "ambient DOCKER_HOST leaked" >&2; exit 9; fi\n'
+        'if [ "$1" = "--context" ] && [ "$2" = "desktop-linux" ]; then shift 2; fi\n'
+        'if [ "$1" = "ps" ]; then\n'
+        '  printf "proj-beta|ray-manaloto/beta\\npc-hub-caddy|\\ndotfiles-v2|\\n'
+        "proj-alpha|ray-manaloto/alpha\\nproj-unlabelled|\\n"
+        "proj-gamma-candidate-abc123|ray-manaloto/gamma\\n"
+        'proj-delta-failed-123456789abc|ray-manaloto/delta\\n"\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = "exec" ]; then\n'
+        f'  printf "docker:%s\\n" "$*" >> "{order_log}"\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 0",
+    )
+    _make_stub(
+        bin_stub,
+        "python3",
+        f'printf "host:%s timeout=%s\\n" "$*" "${{DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S:-}}" >> "{order_log}"\n'
+        "exit 0",
+    )
+
+    base_env = {
+        "HOME": str(home),
+        "PATH": f"{bin_stub}:/usr/bin:/bin",
+        "DOCKER_HOST": "ssh://should-be-cleared",
+    }
+
+    dry = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "codex" / "remote-plugins-check")],
+        env={**base_env, "usage_dry_run": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dry.returncode == 0, dry.stdout + dry.stderr
+    assert "DRY-RUN: would run full remote Codex plugin check on mac" in dry.stdout
+    assert "container dotfiles-v2" in dry.stdout
+    assert "container proj-alpha" in dry.stdout
+    assert "pc-hub-caddy" not in dry.stdout
+    assert "proj-unlabelled" not in dry.stdout
+    assert "candidate" not in dry.stdout and "failed" not in dry.stdout
+    assert not order_log.exists()
+
+    live = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "codex" / "remote-plugins-check")],
+        env={**base_env, "usage_scheduled": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert live.returncode == 0, live.stdout + live.stderr
+    entries = order_log.read_text(encoding="utf-8").splitlines()
+    assert len(entries) == 4, entries
+    assert entries[0].startswith("host:") and "--force-remote" in entries[0]
+    assert "timeout=2400" in entries[0]
+    assert [e.split()[3] for e in entries[1:]] == [
+        "dotfiles-v2",
+        "proj-alpha",
+        "proj-beta",
+    ], entries
+    assert all(
+        "DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S=2400" in e and "--force-remote" in e
+        for e in entries[1:]
+    ), entries
+
+    # The daily full walk must reach the same running guests in the same order.
+    order_log.unlink()
+    installs = home / "installs"
+    installs.mkdir()
+    harden = ["bash", str(MISE_TASKS_DIR / "host/harden-bins")]
+    harden_env = {**base_env, "usage_dir": str(installs), "usage_scheduled": "true"}
+    preview = subprocess.run(
+        harden,
+        env={**harden_env, "usage_dry_run": "true"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "would run full binary hardening in container proj-alpha" in preview.stdout
+    assert len(order_log.read_text().splitlines()) == 1  # host preview only
+    order_log.unlink()
+    subprocess.run(harden, env=harden_env, check=True)
+    host, *guests = order_log.read_text().splitlines()
+    assert host.startswith("host:") and f"mise_binaries.py {installs} --full" in host
+    assert guests == [
+        "docker:exec -u dev -e MISE_AUTO_INSTALL=0 -e MISE_NOT_FOUND_AUTO_INSTALL=0 "
+        f"{name} mise -E container,linux -C /home/dev run --skip-tools host:harden-bins --full"
+        for name in ("dotfiles-v2", "proj-alpha", "proj-beta")
+    ]
+
+    # F4: docker inspect daemon error mid-exec must fail closed, never SKIP.
+    _make_stub(
+        bin_stub,
+        "docker",
+        'if [ "$1" = "--context" ] && [ "$2" = "desktop-linux" ]; then shift 2; fi\n'
+        'if [ "$1" = "ps" ]; then echo "dotfiles-v2|"; exit 0; fi\n'
+        'if [ "$1" = "exec" ]; then exit 1; fi\n'
+        'if [ "$1" = "inspect" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi\n',
+    )
+    daemon_err = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "codex" / "remote-plugins-check")],
+        env={**base_env, "usage_scheduled": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert daemon_err.returncode == 1
+    assert "docker inspect failed" in daemon_err.stderr
+
+    # F6: non-fleet macOS VM (sysctl 1 without vm-env.sh) skips --scheduled.
+    _make_stub(bin_stub, "sysctl", "echo 1")
+    non_fleet = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "codex" / "remote-plugins-check")],
+        env={**base_env, "usage_scheduled": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert non_fleet.returncode == 0
+    assert "not a fleet host: macos-other" in non_fleet.stdout
+
+
+def test_mise_update_moves_the_machine_and_each_running_guest(tmp_path: Path) -> None:
+    """The newest release goes to host:mise-install here and in our own running containers; a failure is reported."""
+    bin_stub, home, _ = _daily_env(tmp_path)
+    tasks = tmp_path / "host"
+    tasks.mkdir()
+    shutil.copy(MISE_TASKS_DIR / "host" / "mise-update", tasks)
+    log = tmp_path / "installs.log"
+    (tasks / "mise-install").write_text(f'echo "${{GUEST:-machine}} $1" >> "{log}"\n')
+    _make_stub(bin_stub, "mise", """echo '{'; echo '  "latest": "2026.12.20",'""")
+    _make_stub(
+        bin_stub,
+        "docker",
+        """[ "$1 $2" = "--context desktop-linux" ] && [ -z "${DOCKER_HOST:-}" ] || exit 9
+shift 2
+case "$1" in
+ps) printf '%s\\n' 'dotfiles-v2|' 'pc-hub-caddy|' 'proj-a|x/a' 'proj-b|x/b' 'proj-none|' 'proj-a-candidate-1|x/a' ;;
+exec) [ "$3" = dotfiles-v2 ] || exit 1; export GUEST="$3"; shift 3; exec "$@" ;;
+inspect) case "$*" in *proj-b) echo running ;; *) echo exited ;; esac ;;
+esac""",
+    )
+
+    def run(**env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(tasks / "mise-update")],
+            env={
+                "HOME": str(home),
+                "PATH": f"{bin_stub}:/usr/bin:/bin",
+                "DOCKER_HOST": "ssh://other-engine",
+                **env,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    assert run().returncode == 0
+    assert not log.exists()  # a preview installs nothing
+    proc = run(usage_apply="true")
+    assert log.read_text().splitlines() == [
+        "machine 2026.12.20",
+        "dotfiles-v2 2026.12.20",
+    ]
+    # proj-a stopped meanwhile, which is no failure; proj-b still runs, so its failure counts.
+    assert proc.returncode == 1
+    assert "proj-b did not reach" in proc.stderr and "proj-a" not in proc.stderr
+    log.unlink()
+    _make_stub(bin_stub, "mise", """echo '{'; echo '  "latest": null'""")
+    assert run(usage_apply="true").returncode == 1
+    assert not log.exists()
+
+
+def test_maintenance_daily_staggers_default_hour_on_vm_without_mise_env(
+    tmp_path: Path,
+) -> None:
+    """F3: VM pitchfork runs without MISE_ENV=vm, so maintenance:daily itself must pick hour 5 on vm."""
+    bin_stub, home, _ = _daily_env(tmp_path)
+    args_log = tmp_path / "py_args.log"
+    _make_stub(bin_stub, "sysctl", "echo 1")
+    (home / ".config/dotfiles-v2").mkdir(parents=True)
+    (home / ".config/dotfiles-v2/vm-env.sh").write_text("", encoding="utf-8")
+    _make_stub(
+        bin_stub,
+        "python3",
+        f'printf "%s\\n" "$*" >> "{args_log}"\nexit 0',
+    )
+    proc = _run_daily(bin_stub, home, {})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "--preferred-hour 5" in args_log.read_text(encoding="utf-8")

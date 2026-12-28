@@ -12,7 +12,7 @@ import time
 from contextlib import ExitStack
 
 from dotfiles_py.generated.fleet_watch_event_schema import WatchEventKind as Kind
-from fleet.watch import Sources, collect
+from fleet.watch import Sources, collect, tab_status
 from herdr_roll.herdr import hc_get
 
 # Dirty screens can repaint many times a second. Read their rendered text once per batch.
@@ -114,10 +114,10 @@ def follow() -> int:
                     if not row or not info:
                         inventory_changed = True
                         continue
-                    status = info.get("status") or {}
-                    if row.get("agent") != status.get("app"):
+                    agent, status = tab_status(row, info)
+                    if row.get("agent") != agent:
                         inventory_changed = True
-                    row.update(agent=status.get("app"), status=status.get("state"))
+                    row.update(agent=agent, status=status)
                     sources.live.info[address] = info
                 dirty.update(statuses)
                 for address in dirty:
@@ -202,7 +202,9 @@ def follow() -> int:
                     refresh, changed = changed_fact(message)
                     if message.get("method") == "missed":
                         history.clear()
-                    elif changed or refresh:
+                    # A repeated status is not progress. The history key already
+                    # distinguishes a real status change, tab and conversation.
+                    elif refresh or (changed and message["params"]["type"] == "turn"):
                         affected = message.get("params", {}).get("terminal")
                         for entry in list(history):
                             if entry[0] == affected:

@@ -115,8 +115,8 @@ stderr_path = "~/Library/Logs/dev.mise.beszel-agent.err.log"
 # against the user's ~/Library/Caches/mise and leaves root-owned entries that agents cannot prune (#1118). With HOME in
 # env_keep, always_set_home makes sudo use the target user's HOME, as Linux sudo already does (man sudoers). The file
 # name has no dot, which sudo's #includedir would skip. Mac host: the owner applies it once with
-# `mise bootstrap files apply` (asks for the sudo password); the VM gets it from vm:up's full bootstrap
-# (vm:sync applies only dotfiles, tools and the task). Doctor row sudo-resets-home fails while it is missing.
+# `mise bootstrap files apply` (asks for the sudo password). In the Tart guest, vm:up and vm:sync select this
+# declaration after validating the existing policy. Doctor row sudo-resets-home fails while it is missing.
 [bootstrap.files."/etc/sudoers.d/dotfiles-v2-set-home"]
 content = """
 # Managed by dotfiles-v2 (unix/home/.config/mise/config.macos.toml); do not edit.
@@ -192,9 +192,10 @@ check program disk-log with path "{{ env.HOME }}/.config/mise/tasks/disk/log" wi
     if status > 1 then exec "{{ mise_bin }} run --skip-tools monit:probe-slow"
         repeat every 240 cycles
 
-# Swap lives on the data volume: on 2026-12-02 it held 40 GB while the disk was full.
+# macOS grows swap in steps. Even 2 GB of 3 GB looks full by percentage. Catch sustained growth toward the
+# 40 GB that swap occupied on the data volume on 2026-12-02.
 check system $HOST
-    if swap usage > 25% for 5 cycles then exec "{{ mise_bin }} run --skip-tools monit:alert"
+    if swap usage > 10 GB for 5 cycles then exec "{{ mise_bin }} run --skip-tools monit:alert"
         repeat every 240 cycles
 """
 
@@ -227,9 +228,9 @@ environment = { HOME = "{{ env.HOME }}", MISE_YES = "1", PATH = "{{ env.HOME }}/
 stdout_path = "~/Library/Logs/dev.mise.agents-secrets.log"
 stderr_path = "~/Library/Logs/dev.mise.agents-secrets.log"
 
-# Codex remote plugin catalog warmer (Mac host and Tart VM). Codex caches the ~120 MB `openai-curated-remote` catalog for
-# 3 hours and refetches it synchronously (~140 s, longer than the lock-step `bootstrap:reviewer-plugins` bound; a killed fetch
-# writes nothing). This agent pays the fetch in the background: every 10 minutes `codex:catalog-warm` calls
+# Codex remote plugin catalog warmer (Mac host and Tart VM). Codex caches the ~360 MB (357-359 MB as of 2026-12-27;
+# grew from ~120 MB) `openai-curated-remote` catalog for 3 hours and refetches it synchronously (several minutes, longer
+# than the 180 s `bootstrap:reviewer-plugins` bound; a killed fetch writes nothing). This agent pays the fetch in the background: every 10 minutes `codex:catalog-warm` calls
 # `codex plugin list -m openai-curated-remote` (15 minute bound) only once the cache has outlived its TTL (181 minutes),
 # under a lock so runs never overlap. No login shell, no credentials (Codex reads its own); log and lock:
 # ~/.local/state/dotfiles-v2/codex-catalog-warm/. Doctor: `codex-catalog-warmer` (declaration) and `codex-catalog-cache` (age).

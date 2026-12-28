@@ -276,19 +276,15 @@ def worktree_facts(
     targets_main = pr is None or pr.get("base") == "main"
     here = Path(__file__).resolve()
     proof = {}
-    if (
-        stable
-        and targets_main
-        and here.parts[-6:]
-        == (
-            "unix",
-            "home",
-            ".config",
-            "mise",
-            "lib",
-            "stream_state.py",
-        )
-    ):
+    in_repo = here.parts[-6:] == (
+        "unix",
+        "home",
+        ".config",
+        "mise",
+        "lib",
+        "stream_state.py",
+    )
+    if stable and targets_main and in_repo:
         helper = here.parents[5] / "tasks/py/pr_ship_receipts.py"
         if helper.is_file():
             proof = runpy.run_path(str(helper))
@@ -326,6 +322,17 @@ def worktree_facts(
             )
         except OSError:
             gate = False
+    if not gate and code == 0 and stable and in_repo:
+        # A focused run (#1179) has its own receipt. It holds for this exact commit and target branch only.
+        scope = here.parents[5] / "tasks/py/pytest_scope.py"
+        if scope.is_file():
+            focused = runpy.run_path(str(scope))
+            gate = focused["qualifies"](
+                Path(path),
+                gate_file.with_name(focused["GATES_RECEIPT"]),
+                head,
+                pr["base"] if pr else "main",
+            )
     ancestor = (
         runner(["git", "-C", path, "merge-base", "--is-ancestor", head, BASE_REF])[0]
         if head

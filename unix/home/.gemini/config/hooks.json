@@ -134,7 +134,30 @@
       }
     ]
   },
+  "herdr-resume": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 -I -B ./hooks/herdr-resume.py agy",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 -I -B ./hooks/herdr-resume.py agy",
+        "timeout": 5
+      }
+    ]
+  },
   "post-task-learn": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 -I -B ./hooks/post-task-learn.py",
+        "timeout": 5
+      }
+    ],
     "SessionStart": [
       {
         "type": "command",
