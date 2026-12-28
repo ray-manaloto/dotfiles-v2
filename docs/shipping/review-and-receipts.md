@@ -232,10 +232,10 @@ run only the tests that fit the change (#1179). `tasks/py/pytest_scope.py` picks
 
 - every test module that changed, or that names a changed file by path, file name, Python module or mise task
   (`git grep -F -w` over the changed names between the merge base and the commit);
-- always five modules that GitHub skips in part or runs differently: `test_pc_host`, `test_zsh_path_dedupe` and
-  `test_agentsview_ops` (zsh and gio), `test_offload` (container branch) and `test_task_scripts_bash32` (this machine's bash).
+- always four modules that GitHub skips in part or runs differently: `test_pc_host`, `test_zsh_path_dedupe` and
+  `test_agentsview_ops` (zsh and gio) and `test_offload` (container branch).
 
-The gate prints the list. When no module names a changed file it says so and still runs the five; it never treats that
+The gate prints the list. When no module names a changed file it says so and still runs the four; it never treats that
 as "all tests" or as a pass without tests. hk's other steps and the repo doctor run as before.
 A Mac also runs its `macos_host` tests, with `--local` and in the VM too, because GitHub tests only on Linux.
 

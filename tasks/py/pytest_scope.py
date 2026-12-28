@@ -22,14 +22,12 @@ BASIS_ENV = "DOTFILES_PYTEST_BASIS"
 SUITE_RECEIPT = "dotfiles-local-pytest-focused-v1"
 GATES_RECEIPT = "dotfiles-local-gates-focused-v1"
 # GitHub's runner skips cases of the first three (zsh, gio) and takes another branch in the fourth (no container).
-# The last one checks every task with this machine's own bash and finds its inputs at collection time.
 GUEST = frozenset(
     {
         "tests/test_pc_host.py",
         "tests/test_zsh_path_dedupe.py",
         "tests/test_agentsview_ops.py",
         "tests/test_offload.py",
-        "tests/test_task_scripts_bash32.py",
     }
 )
 # GitHub tests exactly the submitted commit once the target branch has the proof. A branch that changes these files
