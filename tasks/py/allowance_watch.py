@@ -236,7 +236,7 @@ def check(
         for name, new in now.items():
             told = changes(ais.get(name), new)
             sys.stdout.write(f"allowance-watch: {name}: {', '.join(told) or 'no change'}\n")  # fmt: skip
-            pending = name in agy_resume.GROUPS and (
+            pending = name in agy_resume.RESUMABLE and (
                 "is back" in told or ais.get(name, {}).get("resume") is True
             )
             if pending and new["answer"] == again[name]["answer"] == "yes":
@@ -244,7 +244,7 @@ def check(
                 if agy_resume.MIN_LEFT <= left <= 100:
                     ready.add(name)
                 else:
-                    sys.stdout.write(f"agy-resume: holding {name} for allowance\n")
+                    sys.stdout.write(f"allowance-watch: holding {name} for allowance\n")
             if dry_run:
                 continue
             if told:

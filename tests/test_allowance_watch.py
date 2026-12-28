@@ -62,7 +62,8 @@ class Watch:
 
 
 @pytest.fixture
-def watch() -> Watch:
+def watch(tmp_path, monkeypatch) -> Watch:
+    monkeypatch.setenv("DOTFILES_AGENT_STREAMS_STATE", str(tmp_path))
     return Watch()
 
 
@@ -91,22 +92,39 @@ Quota limit reached  (Google AI Ultra)
   Wait until quota resets 6:08 AM
 Keyboard: ↑/↓ Navigate  enter Select  esc Close
 {BAR}"""
+CODEX_LIMIT = """■ You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at
+6:08 AM."""
+CODEX_MENU = """Approaching rate limits
+Switch to gpt-6-luna for lower credit usage?
+› 1. Switch to gpt-6-luna                   Fast and affordable model for easier tasks.
+  2. Keep current model
+  3. Keep current model (never show again)  Hide future rate limit reminders about switching models
+enter select · esc back"""
+CODEX_STOP = CODEX_LIMIT + "\n" + CODEX_MENU
+CODEX_EMPTY = """› Ask Codex to do anything
+GPT-6.2 High · /w · task · [default]
+← for agents · ? for shortcuts          ∞ active · ⚠ 2 warnings · ctrl+o to view"""
+CODEX_PROMPT = CODEX_LIMIT + "\n" + CODEX_EMPTY
 
 
 @pytest.fixture
 def replay(tmp_path, monkeypatch):
     actions, screens, records, live, gates = [], {}, [], {}, []
-    monkeypatch.setenv("DOTFILES_AGENT_STREAMS_STATE", str(tmp_path))
 
-    def add(tab, *frames, slug="task", state="error", **overrides):
-        row = dict(terminal=tab, worktree="/w", slug=slug, verified=True, harness="agy", plan_id="p")  # fmt: skip
+    def add(tab, *frames, slug="task", state="error", harness="agy", **overrides):
+        row = dict(terminal=tab, worktree="/w", slug=slug, verified=True, harness=harness, plan_id="p")  # fmt: skip
         records.append(json.dumps(row | overrides))
         (tmp_path / "launches.jsonl").write_text("\n".join(records))
         screens[tab] = list(frames)
         prompt = agents_launch.FOOTER.format(**row)
+        app, argv = {
+            "agy": ("antigravity", ["agy", "-i", prompt]),
+            "codex": ("codex", ["codex", "--no-daemon", prompt]),
+            "claude": ("claude-code", ["claude", prompt]),
+        }[harness]
         live[tab] = dict(
-            address=tab, state="live", status=dict(app="antigravity", state=state),
-            foreground=dict(cwd="/w", argv=["agy", "-i", prompt]),
+            address=tab, state="live", status=dict(app=app, state=state),
+            foreground=dict(cwd="/w", argv=argv),
         )  # fmt: skip
         return live[tab]
 
@@ -134,6 +152,107 @@ def replay(tmp_path, monkeypatch):
 
 def agy(left=30):
     return {GEMINI: reading("yes" if left else "no", left)["codex"]}
+
+
+@pytest.mark.parametrize("frame", ["   \n\n", "[hc] incomplete: redraw\n" + PROMPT])
+def test_blank_first_screen_retries_on_a_steady_reading(watch, replay, frame, capsys):
+    add, actions, _, _ = replay
+    add("t1", frame, PROMPT)
+    watch(agy(0))
+    assert watch(agy(), agy())[0] == ["is back"]
+    assert "waiting for a complete screen" in capsys.readouterr().out
+    assert not actions
+    assert watch(agy()) == ([], [])
+    assert actions == [("send", "t1", "continue")]
+    assert watch(agy()) == ([], [])
+    assert len(actions) == 1
+
+
+def test_legacy_launch_does_not_block_a_verified_stream(watch, replay, tmp_path):
+    add, actions, _, _ = replay
+    add("t1", PROMPT)
+    add("t2", PROMPT)
+    log = tmp_path / "launches.jsonl"
+    old, current = map(json.loads, log.read_text().splitlines())
+    del old["harness"]
+    log.write_text(json.dumps(old) + "\n" + json.dumps(current))
+    watch(agy(0))
+    watch(agy(), agy())
+    assert actions == [("send", "t2", "continue")]
+
+
+def test_mixed_return_keeps_priority_and_native_wait(watch, replay, capsys):
+    add, actions, _, gates = replay
+    add("t1", PROMPT)
+    menu = CODEX_LIMIT + "\n▸ task running\n" + CODEX_MENU
+    reviewer = dict(harness="codex", slug="reviewer-2", state="working")
+    add("t2", menu, menu, menu, menu, CODEX_PROMPT, **reviewer)
+    add("t3", "Continuing automatically · esc to cancel", harness="claude")
+
+    def both(left=33):
+        quotas = reading("yes" if left else "no", left)
+        return agy(left) | quotas | {"claude": quotas["codex"]}
+
+    watch(both(0))
+    aw.check(both, lambda _: None, dry_run=True)
+    assert "reviewer-2 would esc then send continue" in capsys.readouterr().out
+    assert not actions and not watch.events()
+    pauses = []
+    aw.check(both, pauses.append, watch.send)
+    assert actions == [
+        ("keys", "t2", "esc"), ("send", "t2", "continue"), ("send", "t1", "continue"),
+    ]  # fmt: skip
+    assert pauses == [aw.CONFIRM_SECONDS, 2, 20] and len(gates) == 4
+    assert watch(both()) == ([], []) and len(actions) == 3
+
+
+def test_codex_requires_its_own_allowance_and_empty_composer(watch, replay):
+    add, actions, hold, gates = replay
+    notice = CODEX_LIMIT.replace("\u2019", "'").replace("\n", " Jan 2nd, 2000 ")
+    jobs = "1 background terminal running · /ps to view · /stop to close"
+    add("t1", f"{notice}\n{jobs}\n{CODEX_EMPTY}", harness="codex")
+    add("t2", PROMPT)
+    watch(agy(0) | reading("no", 0))
+    watch(agy(), agy())
+    assert actions == [("send", "t2", "continue")]
+    actions.clear()
+    watch(reading("yes", 7), reading("yes", 7))
+    hold.append(True)
+    assert watch(reading("yes", 15), reading("yes", 15))[0] == ["was refilled"]
+    assert not actions and len(gates) == 2
+    hold.clear()
+    watch(reading("yes", 15))
+    assert actions == [("send", "t1", "continue")]
+
+
+def test_codex_rejects_stale_limits_drafts_and_unrelated_menus(watch, replay):
+    add, actions, _, _ = replay
+    draft = CODEX_PROMPT.replace("Ask Codex to do anything", "draft")
+    for i, frame in enumerate(
+        (
+            CODEX_MENU,
+            CODEX_STOP + "\nAllow once?",
+            CODEX_STOP.replace("esc back", "esc cancel"),
+            CODEX_STOP.replace("1. Switch to gpt-6-luna", "1. Switch to another"),
+            CODEX_LIMIT + "\n• New turn\n" + CODEX_MENU,
+            CODEX_EMPTY,
+            draft,
+            CODEX_PROMPT.rsplit("\n", 1)[0],
+            CODEX_PROMPT + "\nRun this command?",
+            CODEX_LIMIT + "\n› continue\n" + CODEX_EMPTY,
+        )
+    ):
+        add(f"t{i}", frame, harness="codex")
+    add("ta", CODEX_PROMPT, harness="codex")["foreground"]["argv"].remove("--no-daemon")
+    add("tb", CODEX_PROMPT, harness="codex")["status"]["app"] = "antigravity"
+    add("tc", CODEX_STOP, draft, harness="codex")
+    add("td", CODEX_STOP, CODEX_STOP, draft, harness="codex")
+    add("te", CODEX_STOP, harness="codex")
+    add("tf", CODEX_PROMPT, harness="codex", verified=False)
+    add("tg", CODEX_PROMPT, harness="codex")["foreground"]["argv"][-1] = "owner"
+    watch(reading("no", 0))
+    watch(reading("yes", 50), reading("yes", 50))
+    assert actions == [("keys", "td", "esc"), ("keys", "te", "esc")]
 
 
 def test_confirmed_return_wakes_reviewers_first(watch, replay):
