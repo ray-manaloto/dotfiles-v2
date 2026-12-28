@@ -249,7 +249,7 @@ run_phase2_bootstrap() {
 		# Trust /workspace and the managed config dir once, for agy, Codex and Claude Code, so a fresh
 		# container never prompts (container:sync does the same).
 		# host:trust writes Claude folder trust only under a trust root. New images list /project in
-		# the ENV and profile.d; /etc/profile.d is rendered only at image build, so an older-image
+		# the ENV and profile.d; both come from the image here, so an older-image
 		# guest still lacks it: append /project here so sync grants it on every image.
 		case ":${MISE_TRUSTED_CONFIG_PATHS:-}:" in
 		*:/project:*) ;;

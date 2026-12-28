@@ -86,7 +86,9 @@ def guest(tmp_path: Path) -> Guest:
 def test_repair_turns_an_old_guest_green_and_then_does_nothing(guest: Guest) -> None:
     rc, err = guest.check()
     assert rc == 1
-    assert err.count("a hook setting names") == 2, "Claude's and Codex's python"
+    assert err.count("a hook setting names no program") == 2, (
+        "Claude's and Codex's python"
+    )
     assert "is not the link to" in err
     assert guest.repair()[0] == 0
     rc, err = guest.check()
@@ -124,6 +126,25 @@ def test_a_host_is_judged_by_the_named_python_only(guest: Guest, env: dict) -> N
     python.parent.mkdir(parents=True)
     python.symlink_to("/bin/sh")
     assert guest.check(**env) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        ('{"env": {"TE_PYTHON": "", "PWF_TRUSTED_PYTHON": "/bin/sh"}}', "TE_PYTHON="),
+        ('{"env": {"TE_PYTHON": "/bin", "PWF_TRUSTED_PYTHON": "/bin/sh"}}', "=/bin"),
+        ('{"env": ', "cannot read"),
+        ("", "cannot read"),
+    ],
+)
+def test_an_unusable_setting_is_red(guest: Guest, settings: str, message: str) -> None:
+    (guest.home / ".codex/.env").write_text("TE_PYTHON=/bin/sh\n")
+    good = '{"env": {"TE_PYTHON": "/bin/sh"}}'
+    (guest.home / ".claude/settings.json").write_text(good)
+    assert guest.check(container="") == (0, "")
+    (guest.home / ".claude/settings.json").write_text(settings)
+    rc, err = guest.check(container="")
+    assert rc == 1 and message in err
 
 
 def test_the_repair_leaves_a_host_alone(guest: Guest) -> None:

@@ -494,7 +494,7 @@ def target_plan(
                         "apply",
                     ],
                 ),
-                # A config that only loses a tool installs nothing, so the tool's shims stay until a reshim (#1634).
+                # A new name in shims.exclude installs nothing, so its shim stays until a reshim (#1634).
                 # A failure only warns, as below.
                 (
                     "reshim",
