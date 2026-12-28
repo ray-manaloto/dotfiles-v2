@@ -189,9 +189,10 @@ check program disk-log with path "{{ env.HOME }}/.config/mise/tasks/disk/log" wi
     if status > 1 then exec "{{ mise_bin }} run --skip-tools monit:probe-slow"
         repeat every 240 cycles
 
-# Swap lives on the data volume: on 2026-12-02 it held 40 GB while the disk was full.
+# macOS grows swap in steps. Even 2 GB of 3 GB looks full by percentage. Catch sustained growth toward the
+# 40 GB that swap occupied on the data volume on 2026-12-02.
 check system $HOST
-    if swap usage > 25% for 5 cycles then exec "{{ mise_bin }} run --skip-tools monit:alert"
+    if swap usage > 10 GB for 5 cycles then exec "{{ mise_bin }} run --skip-tools monit:alert"
         repeat every 240 cycles
 """
 

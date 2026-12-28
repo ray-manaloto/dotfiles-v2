@@ -548,16 +548,23 @@ and desktop alerts and the weekly heartbeat are unavailable.
 Every other alert about pc is sent by pc itself, so none reports a power loss. `pc-silent.timer` leaves a message with
 ntfy.sh every 10 minutes that is due in 30 minutes and replaces the one before it. When pc goes silent, nobody replaces
 it and the phone gets "pc is silent" 20 to 30 minutes later. It comes once, with no reminder and no "it is back".
+The regular ten-minute schedule uses 144 of the 250 messages per day that ntfy.sh allows per internet address.
+That leaves about 106 for all other senders at home. Retries and manual renewals can reduce that margin.
 
 - **Restarts:** the timer renews the message one minute after pc starts, so a restart raises no alarm while pc is away
   for less than about 18 minutes. A restart that hangs at the BIOS screen or the disk password does raise it.
 - **Before you turn pc off on purpose:** run `ssh -t pc sudo systemctl start pc-silent-cancel`. It stops the timer and
   deletes the waiting message; an error means that the message still comes. The iPhone app may show an empty row.
   The timer starts again at the next boot, or with `ssh -t pc sudo systemctl start pc-silent.timer`.
+  Running `mise run pc:apply-system --apply` after cancellation can also restart it before shutdown.
 - **False alarms:** two missed renewals in a row are enough, so 10 to 20 minutes without internet at home or without
   ntfy.sh can also look like a silent pc.
-- **ntfy.sh fails:** the run is only logged (`journalctl -t pc-silent`); no unit fails and no check turns red.
-- It reads the same `/etc/hw-watch/ntfy-topic` as the other alerts. Without that file no message is ever left.
+- **Renewal failures** appear in `journalctl -t pc-silent`. A short outage leaves the timer running. Only a completed
+  HTTP 200 renewal updates `/var/lib/pc-silent/renewed`. Cancellation also requires HTTP 200 and leaves that file alone.
+- **Health check** — `mise run pc:doctor` reports `pc-silent-renewed` as failed if the shared, root-only
+  `/etc/hw-watch/ntfy-topic` is missing, unreadable or blank, or if there is no successful renewal in the last 24 hours.
+  On first installation, allow a minute for the timer to run. Check the journal and restore the private file if needed.
+  Never print its contents.
 
 ## Applying system files
 

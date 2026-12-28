@@ -14,7 +14,7 @@ import tempfile
 import time
 import tomllib
 from pathlib import Path
-from stat import S_ISDIR
+from stat import S_ISDIR, S_ISREG
 from urllib.request import urlopen
 
 # Where the runner-orphans check reads process identity (a test points it at a fixture).
@@ -83,6 +83,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/usr/local/sbin/h1-pump-full",
     "file:/usr/local/sbin/h1-radfan-curve",
     "file:/usr/local/sbin/hw-watch",
+    "file:/usr/local/sbin/pc-silent",
     "file:/etc/systemd/system/rr-zen.service",
     "file:/usr/lib/systemd/system-sleep/rr-zen",
     "file:/usr/local/lib/rr/zen_workaround.py",
@@ -506,6 +507,29 @@ def scrub_timer() -> str:
     except ValueError as error:
         raise ValueError(f"{unit} (monthly btrfs scrub) is off ({error})") from error
     return "monthly btrfs scrub timer is enabled and active"
+
+
+PC_SILENT_RENEWED = Path("/var/lib/pc-silent/renewed")
+
+
+def pc_silent_renewed(now: float | None = None) -> str:
+    """An active timer alone cannot prove that ntfy accepted a scheduled message."""
+    try:
+        run("sudo", "-n", "grep", "-q", "[^[:space:]]", "/etc/hw-watch/ntfy-topic")
+    except ValueError:
+        raise ValueError("phone topic missing, unreadable or empty") from None
+    try:
+        stamp = PC_SILENT_RENEWED.lstat()
+    except OSError as error:
+        raise ValueError(
+            "no readable pc-silent renewal stamp, check journalctl -t pc-silent"
+        ) from error
+    age = (time.time() if now is None else now) - stamp.st_mtime
+    if not S_ISREG(stamp.st_mode) or not 0 <= age <= 86400:
+        raise ValueError(
+            "no valid pc-silent renewal in the last 24 hours, check journalctl -t pc-silent"
+        )
+    return f"pc-silent renewed {age / 60:.0f} minutes ago"
 
 
 # agents:secrets-write (systemd timer every 10 min) rewrites a guest's 1-hour GitHub App lease once it is 30 minutes
@@ -1119,6 +1143,7 @@ def main() -> int:
         ("cooling", cooling),
         ("smartd", smartd),
         ("btrfs-scrub-timer", scrub_timer),
+        ("pc-silent-renewed", pc_silent_renewed),
         ("guest-lease-age", guest_lease_age),
         ("scrutiny", scrutiny),
         ("nvme-media-errors", nvme_media_errors),
