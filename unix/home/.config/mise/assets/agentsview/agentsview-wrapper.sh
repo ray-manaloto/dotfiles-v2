@@ -18,7 +18,10 @@ if [[ -r "${HOME}/.config/agentsview/env.sh" ]]; then
 	. "${HOME}/.config/agentsview/env.sh"
 fi
 if [[ -n ${orig_server} && ${orig_server} != "${AGENTSVIEW_SERVER:-}" ]]; then
-	# A caller selecting a different server must supply its own credentials.
+	# Login shells already source env.sh. Its key is not a caller override.
+	if [[ ${orig_token_file} == "${AGENTSVIEW_SERVER_TOKEN_FILE:-}" ]]; then
+		orig_token_file=""
+	fi
 	unset AGENTSVIEW_SERVER_TOKEN_FILE
 	export AGENTSVIEW_SERVER="${orig_server}"
 fi
@@ -26,6 +29,9 @@ if [[ -n ${orig_token_file} ]]; then
 	export AGENTSVIEW_SERVER_TOKEN_FILE="${orig_token_file}"
 fi
 if [[ -n ${orig_skills_server} && ${orig_skills_server} != "${AGENTSVIEW_SKILLS_SERVER:-}" ]]; then
+	if [[ ${orig_skills_token} == "${AGENTSVIEW_SKILLS_SERVER_TOKEN_FILE:-}" ]]; then
+		orig_skills_token=""
+	fi
 	unset AGENTSVIEW_SKILLS_SERVER_TOKEN_FILE
 	export AGENTSVIEW_SKILLS_SERVER="${orig_skills_server}"
 fi
@@ -62,8 +68,8 @@ if [[ ${is_ts_target} -eq 1 ]]; then
 	fi
 fi
 
-# Session, recall and insight accept output flags before the verb. Only
-# inspect a copy of argv and leave all target selection for reads to AgentsView.
+# Session, recall and insight accept output flags before the verb.
+# Inspect a copy of argv to identify commands that honor a saved remote.
 uses_saved_remote() {
 	local group="${1:-}"
 	case "${group}" in
@@ -87,38 +93,63 @@ uses_saved_remote() {
 }
 
 # Keep the mapping here so a direct maintenance call stays local.
+server="${AGENTSVIEW_SERVER:-}"
+token_file="${AGENTSVIEW_SERVER_TOKEN_FILE:-}"
 if uses_saved_remote "$@"; then
-	if [[ -z ${AGENTSVIEW_REMOTE_URL:-} && -n ${AGENTSVIEW_SERVER:-} ]]; then
-		export AGENTSVIEW_REMOTE_URL="${AGENTSVIEW_SERVER}"
-		export AGENTSVIEW_REMOTE_TOKEN_FILE="${AGENTSVIEW_REMOTE_TOKEN_FILE:-${AGENTSVIEW_SERVER_TOKEN_FILE:-}}"
+	# Take both fields from the same source. AgentsView merges [remote] fields
+	# independently, so an empty token override would still read the saved file.
+	if [[ ${AGENTSVIEW_REMOTE_URL:-} == *[![:space:]]* ]]; then
+		server="${AGENTSVIEW_REMOTE_URL}"
+		token_file="${AGENTSVIEW_REMOTE_TOKEN_FILE:-}"
 	fi
-	exec "${bin}" "$@"
+	if [[ ${server} != *[![:space:]]* ]]; then
+		exec "${bin}" "$@"
+	fi
+	if [[ ${token_file} == *[![:space:]]* ]]; then
+		export AGENTSVIEW_REMOTE_URL="${server}"
+		export AGENTSVIEW_REMOTE_TOKEN_FILE="${token_file}"
+		exec "${bin}" "$@"
+	fi
+	# Only an explicit --server bypasses a token_file saved for another URL.
+	unset AGENTSVIEW_REMOTE_URL AGENTSVIEW_REMOTE_TOKEN_FILE
+	token_file=""
+	# These local commands reject --server. On MCP, a synthetic flag would
+	# also take precedence over a caller's memory archive selection.
+	case "$1:${2:-}:${3:-}" in
+	mcp:status:* | mcp:calls:* | project:identities:* | report:usage:statusline) exec "${bin}" "$@" ;;
+	mcp:*)
+		if [[ ${AGENTSVIEW_MEMORY_SERVER:-}${AGENTSVIEW_MEMORY_SERVER_TOKEN_FILE:-}${AGENTSVIEW_MEMORY_PG:-} == *[![:space:]]* ]]; then
+			exec "${bin}" "$@"
+		fi
+		;;
+	esac
+else
+	case "${1:-}:${2:-}" in
+	session:* | recall:* | why:* | friction:*) ;;
+	skills:install)
+		if [[ -n ${AGENTSVIEW_SKILLS_SERVER:-} ]]; then
+			server="${AGENTSVIEW_SKILLS_SERVER}"
+			token_file="${AGENTSVIEW_SKILLS_SERVER_TOKEN_FILE:-}"
+		fi
+		;;
+	*) exec "${bin}" "$@" ;;
+	esac
 fi
 
-case "${1:-}:${2:-}" in
-session:* | recall:* | why:* | friction:* | skills:install)
-	# Watch, writes and installed skill templates still require explicit flags.
-	# Keep local-only operations (including prune) from silently targeting this client.
-	for arg in "$@"; do
-		case "${arg}" in
-		--server | --server=* | --pg | --pg=* | --local | --local=true | -h | --help | -v | --version)
-			exec "${bin}" "$@"
-			;;
-		esac
-	done
-	server="${AGENTSVIEW_SERVER:-}"
-	token_file="${AGENTSVIEW_SERVER_TOKEN_FILE:-}"
-	if [[ $1 == skills && -n ${AGENTSVIEW_SKILLS_SERVER:-} ]]; then
-		server="${AGENTSVIEW_SKILLS_SERVER}"
-		token_file="${AGENTSVIEW_SKILLS_SERVER_TOKEN_FILE:-}"
-	fi
-	if [[ -n ${server} ]]; then
-		subcmd="$1"
-		shift
-		extra=(--server "${server}")
-		[[ -z ${token_file} ]] || extra+=(--server-token-file "${token_file}")
-		exec "${bin}" "${subcmd}" "${extra[@]}" "$@"
-	fi
-	;;
-esac
+# Watch, writes and installed skill templates also require explicit flags.
+# Keep local-only operations (including prune) from silently targeting this client.
+for arg in "$@"; do
+	case "${arg}" in
+	--server | --server=* | --pg | --pg=* | --local | --local=true | -h | --help | -v | --version)
+		exec "${bin}" "$@"
+		;;
+	esac
+done
+if [[ -n ${server} ]]; then
+	subcmd="$1"
+	shift
+	extra=(--server "${server}")
+	[[ -z ${token_file} ]] || extra+=(--server-token-file "${token_file}")
+	exec "${bin}" "${subcmd}" "${extra[@]}" "$@"
+fi
 exec "${bin}" "$@"
