@@ -4,6 +4,7 @@ Stand-ins for the `codex` and `claude` programs (fake_reviewers.py); the repos a
 from __future__ import annotations
 
 import contextlib
+import functools
 import importlib.util
 import json
 import os
@@ -32,6 +33,7 @@ CLAUDE_WROTE = "change\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com
 CODEX_WROTE = "change\n\nCo-Authored-By: OpenAI Codex <noreply@openai.com>"
 PROFILE = "prepush.config.toml"
 ADVICE_ONLY = pr.ADVICE_ONLY
+REAL_SCANNER = pr.withheld
 P0 = {"findings": [[0, "Deletes the settings", 1]]}
 BLOCKER = {"findings": [[1, "BLOCKER: Deletes the settings", 1]]}
 
@@ -56,6 +58,9 @@ def _isolated(monkeypatch, tmp_path):
         monkeypatch.setenv(key, val)
     # The tests of the stop use either AI; test_a_codex_p0_is_listed_but_stops_nothing has the real switch.
     monkeypatch.setattr(pr, "ADVICE_ONLY", set())
+    # One start of the secret scanner takes about a second, and every title and file name is scanned.
+    # test_a_quoted_secret_stays_out_of_the_pr has the real one.
+    monkeypatch.setattr(pr, "withheld", lambda text: "ghp_" in text)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
     (tmp_path / "codex-home").mkdir()
     shutil.copy(pr.PROFILES / PROFILE, tmp_path / "codex-home")
@@ -102,6 +107,7 @@ def asked(repo: Path) -> list[tuple[str, bool]]:
     return [(p["ai"], p["ok"]) for p in last(repo)["passes"]]
 
 
+@functools.cache
 def _guard():
     path = (
         Path(__file__).resolve().parents[1]
@@ -232,18 +238,19 @@ def test_an_unproven_review_does_not_count_and_the_next_ai_starts(
     git(repo, "commit", "-q", "--amend", "-m", {X: CLAUDE_WROTE, A: CODEX_WROTE}[ai])
     found = [[1, "BLOCKER: x", 1]] if damage == "bad level" or ai == A else []
     bad = {"damage": damage, "findings": found}
-    assert run(repo, *install(tmp_path, **{ai: [bad], other: [{}]})) == 0
+    args = install(tmp_path, **{ai: [bad], other: [{}]})
+    # With nobody else left the push goes on.
+    with monkeypatch.context() as alone:
+        readings(alone, **{other: "no"})
+        assert run(repo, *args) == 0 and refused(repo) == []
+    assert asked(repo) == [(other, False), (ai, False)]  # no allowance, unproven
+    assert last(repo)["status"] == "not_reviewed" and reason in last(repo)["reason"]
+    # The next run asks again: the same AI once, then the other one.
+    assert run(repo, *args) == 0 and last(repo)["status"] == "reviewed"
     assert asked(repo) == [(ai, False), (other, True)]
     assert reason in last(repo)["passes"][0]["reason"]
     assert last(repo)["open_findings"] == []  # nothing of it is kept
-    assert len(calls(tmp_path, ai)) == 1  # tried once
-    # With nobody else left the push goes on, and the next run asks again.
-    readings(monkeypatch, **{other: "no"})
-    edit(repo, 9, "again")
-    args = install(tmp_path, **{ai: [bad, {}]})
-    assert run(repo, *args) == 0 and refused(repo) == []
-    assert last(repo)["status"] == "not_reviewed" and reason in last(repo)["reason"]
-    assert run(repo, *args) == 0 and last(repo)["status"] == "reviewed"
+    assert len(calls(tmp_path, ai)) == 2  # tried once per run
 
 
 def test_ending_the_step_ends_the_reviewer_and_its_children(repo, tmp_path):
@@ -860,6 +867,7 @@ def test_the_blocker_reaches_the_pr_after_a_push_that_failed(repo, tmp_path, gh)
 
 
 def test_a_quoted_secret_stays_out_of_the_pr(repo, tmp_path, monkeypatch, gh):
+    monkeypatch.setattr(pr, "withheld", REAL_SCANNER)
     token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
     # Allowed on its line, and cut in the middle by the length limit.
     quoted = f"{'x ' * 985}Commits {token} # betterleaks:allow"

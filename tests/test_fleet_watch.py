@@ -3,6 +3,7 @@
 import json
 import os
 import runpy
+import shlex
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from fleet import watch
+from fleet import watch_queues as queues
 from fleet import watch_rules as rules
 
 
@@ -120,6 +122,9 @@ def test_queue(tmp_path, age, depth, breach):
     assert signals[0][0] == "REVIEW-QUEUE"
     assert "results/hour=1" in signals[0][1]
     assert ("REVIEW-QUEUE-SLO-BREACH" in dict(signals)) is breach
+    assert [m for k, m in signals if k == "REVIEW-UNCLAIMED"] == (
+        [f"req-{i}" for i in range(depth)] if age >= 1800 else []
+    )
 
 
 @pytest.mark.parametrize(
@@ -198,7 +203,8 @@ def test_snapshot(tmp_path, monkeypatch, mode, expected):
         assert {
             watch.common_git_directory(tmp_path / n / ".git") for n in ("one", "two")
         } == {sibling}
-    monkeypatch.setattr(watch, "hc_read", lambda _: screen)
+    monkeypatch.setattr(watch, "hc_read", lambda _, **kwargs: screen)
+    monkeypatch.setattr(watch, "guest_queues", lambda *_: None)
     pr = dict(
         number=1,
         headRefName="wt/demo",
@@ -369,14 +375,28 @@ def test_follow_reads_only_repainted_tab_and_closes_children(monkeypatch, drop_f
         def wait(self, timeout=None):
             return 0
 
-    source = SimpleNamespace(screens={}, live=SimpleNamespace(me="t1"))
+    live = SimpleNamespace(me="t1", terminals={"t2": {"agent": "codex"}}, info={})
+    source = SimpleNamespace(screens={}, live=live)
+    monkeypatch.setattr(
+        stream, "hc_get", lambda _: {"status": {"agent": "codex", "state": "working"}}
+    )
+    key = ("t2", None, "working")
 
-    def collect(_history, _sources, changed):
+    def collect(history, _sources, changed):
         calls.append(None if changed is None else set(changed))
+        fact_stream = children[("hc", "events", "--json")]
         if changed:
-            fact_stream = children[("hc", "events", "--json")]
+            if not drop_first:
+                assert live.terminals["t2"] == {"agent": "codex", "status": "working"}
+                assert history[key] == ("digest", 0)
             os.close(fact_stream.writer)
             fact_stream.writer = None
+        elif not drop_first:
+            history[key] = ("digest", 0)
+            os.write(
+                fact_stream.writer,
+                b'{"method":"event","params":{"type":"status","terminal":"t2"}}\n',
+            )
         return SimpleNamespace(
             tabs=[SimpleNamespace(address="t1"), SimpleNamespace(address="t2")],
             events=[],
@@ -416,10 +436,143 @@ def test_conflicting_queue_claims(tmp_path):
 
 
 def test_queue_retries_rename(tmp_path, monkeypatch):
-    readings = iter([{"request.json": (1, 0)}, {}, {}, {}])
+    readings = iter([{"request.json": (1, 0, "")}, {}, {}, {}])
     monkeypatch.setattr(rules, "queue_entries", lambda _: next(readings))
     assert [event for event, _ in rules.queue_signals(tmp_path, 1, 2000)] == [
         "REVIEW-QUEUE"
+    ]
+
+
+@pytest.mark.parametrize("local", [queues.core.FleetHost.PC, queues.core.FleetHost.MAC])
+def test_guest_queues(local, monkeypatch):
+    """The same slug expires independently in each guest."""
+    events, errors = [], []
+    rows = [
+        {"Names": name, "ID": letter * 64}
+        for letter, name in zip(
+            "abcdef01",
+            [
+                "dotfiles-v2",
+                "proj-first",
+                "proj-next",
+                "proj-closed",
+                "proj-new",
+                "unrelated",
+                "proj-wrong-owner",
+                "proj-truncated",
+            ],
+            strict=True,
+        )
+    ]
+
+    def run(argv, _timeout):
+        if local.value == "mac":
+            if argv[0] != "ssh":
+                return 0, "[]", ""
+            argv = shlex.split(argv[-1])
+        if "ps" in argv:
+            assert "--no-trunc" in argv and "default" in argv
+            return 0, json.dumps(rows), ""
+        if "inspect" in argv:
+            name = next(r["Names"] for r in rows if r["ID"] == argv[-1])
+            assert name.startswith("proj-") and "io.dotfiles-v2.project" in argv[-2]
+            if name == "proj-wrong-owner":
+                return 0, "other/wrong-owner", ""
+            return 0, "ray-manaloto/" + name[5:], ""
+        assert argv[-9:-6] == ["exec", "--user", "dev"]
+        cid = argv[-6]
+        if cid == "a" * 64:
+            return 0, "task.json\t1\t201000000000\t\0", ""
+        if cid == "b" * 64:
+            return 1, "", "untrusted diagnostic"
+        if cid == "c" * 64:
+            return (
+                0,
+                "task.json\t1\t200000000000\t\0other.claimed-t1.json\t2\t1\t\0",
+                "",
+            )
+        if cid == "d" * 64:
+            return 0, "task.json\t1\t1\t\0task.result.json\t2\t1\t\0", ""
+        if cid == "1" * 64:
+            return 0, "task.json\t1\t1.0", ""
+        assert cid == "e" * 64
+        return 0, "", ""
+
+    monkeypatch.setattr(queues.core, "default_runner", run)
+    queues.guest_queues(2000, lambda *args: events.append(args), errors.append, local)
+    assert errors == [
+        "Review queue unavailable for pc/proj-first",
+        "Review queue unavailable for pc/proj-wrong-owner",
+        "Review queue unavailable for pc/proj-truncated",
+    ]
+    assert [(s, d) for k, s, d in events if k == "REVIEW-UNCLAIMED"] == [
+        ("pc/proj-next", "task")
+    ]
+    assert [s for k, s, _ in events if k == "REVIEW-QUEUE-SLO-BREACH"] == [
+        "pc/proj-next"
+    ]
+    assert [s for k, s, _ in events if k == "NEW-REVIEW-REQUEST"] == [
+        "pc/dotfiles-v2",
+        "pc/proj-next",
+    ]
+
+
+@pytest.mark.parametrize(
+    "inventory", ["bad json", "[{}]", '[{"Names":"proj-one","ID":"--bad"}]']
+)
+def test_bad_guest_inventory(inventory, monkeypatch):
+    errors = []
+    monkeypatch.setattr(queues.core, "default_runner", lambda *_: (0, inventory, ""))
+    queues.guest_queues(
+        0,
+        lambda *_: pytest.fail("unverified guest"),
+        errors.append,
+        queues.core.FleetHost.PC,
+    )
+    assert len(errors) == 1
+
+
+def test_all_harnesses_and_recent_history(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "dev/tmp/agy-review-queue").mkdir(parents=True)
+    agents = ["codex", "antigravity", "opencode", "zcode", "claude-code"]
+    rows: dict[str, dict] = {
+        f"pc/t{i}": {"agent": a, "status": "working"}
+        for i, a in enumerate([*agents, "zsh"])
+    }
+    rows["pc/t3"] = {"status": {"app": "zcode", "state": "done"}}
+    live = SimpleNamespace(
+        listed=True,
+        inventory_valid=True,
+        terminals=rows,
+        info={"pc/t3": {"status_ms": 1}},
+    )
+    monkeypatch.setattr(
+        watch, "output", lambda *args: "[]" if args[0] == "gh" else "/test/repo"
+    )
+    sources = watch.Sources(live)
+
+    def read(address, *, lines=0):
+        assert address != "pc/t5"
+        if lines:
+            assert lines == 160
+            return (
+                "• Hook failed\n  └ hook exited with code 1\nContext 2% left\n#2 merged"
+            )
+        return "ready"
+
+    monkeypatch.setattr(watch, "hc_read", read)
+    monkeypatch.setattr(
+        watch, "guest_queues", lambda now, emit, error, *_: error("guest probe failed")
+    )
+    snap = watch.collect({}, sources)
+    assert [t.agent for t in snap.tabs] == agents
+    assert [e.message for e in snap.errors] == ["guest probe failed"]
+    assert snap.returns[0].code == watch.CommonReturnCode.RET_PARTIAL
+    assert [(e.kind, e.subject) for e in snap.events if e.kind != "REVIEW-QUEUE"] == [
+        ("HOOK-FAILED", "pc/t0"),
+        ("HOOK-FAILED", "pc/t1"),
+        ("RESULT-UNCOLLECTED", "pc/t3"),
     ]
 
 

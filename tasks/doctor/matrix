@@ -7,7 +7,7 @@ repo_root="$(cd "${script_dir}/../.." && pwd -P)"
 zsh_bin="$(command -v zsh || true)"
 failed=0
 
-# Summary line plus every FAIL line from one `mise doctor project` run.
+# Summary plus the names of failures and execution errors, including timeouts.
 report() {
 	local label="$1"
 	shift
@@ -19,7 +19,7 @@ report() {
 	local summary
 	summary="$(printf '%s\n' "${out}" | grep -E '[0-9]+ passed, [0-9]+ failed' | tail -1 || true)"
 	printf '%-36s %s\n' "${label}" "${summary:-no summary (exit ${rc})}"
-	printf '%s\n' "${out}" | grep -E '^FAIL ' | sed 's/^/    /' || true
+	printf '%s\n' "${out}" | grep -E '^(FAIL|ERROR)[[:space:]]' | sed 's/^/    /' || true
 	if [[ ${rc} -ne 0 || -z ${summary} ]]; then
 		failed=1
 	fi

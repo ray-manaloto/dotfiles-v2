@@ -324,6 +324,8 @@ def held_targets() -> tuple[dict[str, str], str]:
         for name in names:
             held.setdefault(name, reason or "hold file")
         source = f"{source} + {hold_file}" if source else str(hold_file)
+    if "pc" in held:
+        held.setdefault("ctr-pc", held["pc"])
     return held, source
 
 
@@ -1025,6 +1027,9 @@ def image_inputs(recipe: str, dockerfile: str) -> list[str] | None:
         dockerfile + ".dockerignore",
         ".dockerignore",
         "tasks/container/up",
+        # up also reconciles launch-time ports, even if the image ID is unchanged.
+        "docker/ubuntu/guest-ports.json",
+        "docker/ubuntu/guest-ports.jq",
         *sources,
     ]
 
@@ -1660,8 +1665,9 @@ def publish_receipt(receipt: dict) -> None:
     if (
         receipt["status"] == "ok"
         and receipt["ref"] == "main"
+        and receipt.get("explicit_targets", False) is False
         and set(TARGETS) <= set(receipt["targets"])
-    ):  # a subset or non-main run is never "the last all-target sync"; held targets count (see `held`)
+    ):  # Even a list of all five fixed targets skips project discovery.
         write_json(state / "last-success.json", receipt)
     per_target = read_json(state / "targets.json") or {}
     for name, res in receipt["targets"].items():
@@ -2891,7 +2897,7 @@ def ci_wait(root: Path, ref: str, watch_dirty: bool) -> tuple[str, str, str]:
     """Wait until origin/<ref>'s CI is green. Returns (verdict, sha, detail).
 
     verdict: go (green), superseded (a newer land marked dirty: the caller reruns for the newest sha),
-    or skip (red, or no usable verdict before the timeout; `detail` is the receipt reason).
+    defer (recheck a prior success on fallback), or skip (red or timeout).
     A cancelled run is treated as superseded by a newer merge: keep waiting on the newest sha.
     """
     poll = float(os.environ.get("DOTFILES_LOCKSTEP_CI_POLL", CI_POLL_S))
@@ -2928,6 +2934,17 @@ def ci_wait(root: Path, ref: str, watch_dirty: bool) -> tuple[str, str, str]:
             return "go", sha, detail
         if state == "red":
             return "skip", sha, f"main CI red at {sha[:12]}: {detail}{stale}"
+        # A fallback rechecks the saved success even after a skip or a targeted run.
+        if watch_dirty and not fetch_error and ref == "main":
+            marker = read_json(claimed_path()) or {}
+            saved = read_json(state_dir() / "last-success.json") or {}
+            if (
+                not _forced(marker)
+                and marker.get("sha") == sha
+                and sync_watch.covered_sha(saved, require_ci=False) == sha
+                and not sync_watch.covered_sha(saved, require_ci=True)
+            ):
+                return "defer", sha, f"main CI {state} at {sha[:12]}: {detail}"
         if time.monotonic() >= deadline:
             return (
                 "skip",
@@ -3069,6 +3086,11 @@ def run_once(
         verified_sha = sha
         if verdict == "superseded":
             return True  # a newer land is pending: the runner loop gates the newest sha
+        if verdict == "defer":
+            sys.stderr.write(
+                f"sync:all: {detail}. Retry on fallback or run `mise run sync:now`\n"
+            )
+            return False
         if verdict == "skip":
             started = time.time_ns()
             sys.stderr.write(f"sync:all: WARNING skipped: {detail}\n")
@@ -3194,16 +3216,15 @@ def _covered_by_last_sync(marker: dict, tip: str) -> bool:
         return False
     state = state_dir()
     last = read_json(state / "last.json") or {}
-    # publish_receipt copies the whole receipt to last-success for all fixed targets.
-    # Holds count there, and naming all five targets still skips project discovery.
+    require_ci = marker.get("require_ci") != "0"
+    # A deliberate hold counts for last-success, but a repeat must catch up held targets.
     return (
         last.get("status") == "ok"
         and last.get("ref") == "main"
-        and last.get("sha") == tip
+        and sync_watch.covered_sha(last, require_ci=require_ci) == tip
         and isinstance(last.get("run_id"), str)
         and bool(last["run_id"])
         and last.get("held", []) == []
-        and last.get("explicit_targets", False) is False
         and last == read_json(state / "last-success.json")
         and _deferrals_covered(state, last)
     )
@@ -3594,6 +3615,14 @@ def main(argv: list[str] | None = None) -> int:
     add("status", cmd_status)
     add("doctor", cmd_doctor)
     args = parser.parse_args(argv)
+    # Releasing a hold triggers catch-up. Check before unlinking it or replacing
+    # a pending main sync's marker, even when another runner already has the lock.
+    releasing_hold = args.cmd == "hold" and args.off
+    if releasing_hold or (args.cmd == "trigger" and not guest_signal()):
+        root = Path(args.root).resolve()
+        common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not common or Path(common).resolve().parent != root:
+            die("run sync:hold --off and sync:all --trigger from the main checkout", 2)
     return args.func(args)
 
 
