@@ -342,17 +342,30 @@ def authors(root: Path, merge_base: str) -> set[str]:
     return {ai for mail, ai in AUTHOR_MAIL.items() if f"<{mail}>" in text}
 
 
-def read_allowance(root: Path) -> dict[str, tuple[str, str]]:
+def read_allowance(root: Path, *, live: bool = False) -> dict[str, tuple[str, str]]:
     """{ai: (yes, no or unknown, reason)} from one `env:quota` reading; an AI without a usable answer is unknown."""
     found = {}
     try:
-        for row in agent_allowance.readings(
-            TASKS, list(REVIEWERS), lambda cmd: launch(cmd, root, 90)[:2]
-        ):
+        rows = agent_allowance.readings(
+            TASKS,
+            list(REVIEWERS),
+            lambda cmd: launch(cmd, root, 20 if live else 90)[:2],
+        )
+        if live and sorted(r["harness"] for r in rows) != sorted(REVIEWERS):
+            raise ValueError("missing or duplicate allowance reading")
+        for row in rows:
             quota = row["quota"]
+            if live and not (
+                quota["probe_ok"] is True
+                and quota["fresh"] is True
+                and quota["reason"].strip()
+            ):
+                raise ValueError("no fresh allowance reading")
             until = f", resets {quota['resets_at']}" if quota.get("resets_at") else ""
             found[row["harness"]] = (quota["can_review"], f"{quota['reason']}{until}")
     except (Unproven, OSError, ValueError, KeyError, TypeError):
+        if live:
+            raise
         say(f"{WHO}: env:quota gave no reading; every AI counts as unknown", err=True)
     unread = ("unknown", "its allowance could not be read")
     return {
@@ -519,6 +532,26 @@ def post(root: Path, branch: str, head: str, body: str) -> int:
     return 0
 
 
+def validate_round(rnd: dict) -> None:
+    """Check the record the writer can reuse and the Git hook can accept."""
+    if type(rnd["stopped"]) is not bool or not isinstance(rnd["passes"], list):
+        raise ValueError
+    if rnd["stopped"] and not rnd["findings"] and not rnd.get("answer", "").strip():
+        raise ValueError
+    reviewed = False
+    for entry in rnd["passes"]:
+        if entry["ai"] not in REVIEWERS or type(entry["ok"]) is not bool:
+            raise ValueError
+        if entry["ok"]:
+            uuid.UUID(entry["usage"]["session"])
+            reviewed = True
+    if reviewed != (rnd["status"] == "reviewed"):
+        raise ValueError
+    comment(
+        rnd, rnd, "", []
+    )  # Every finding and its disposition must still be readable.
+
+
 def load_rounds(path: Path) -> list[dict]:
     """Earlier rounds. A damaged receipt, or one of the two-reviewer version, only costs a new review."""
     try:
@@ -526,7 +559,7 @@ def load_rounds(path: Path) -> list[dict]:
         rounds = [r for r in rounds if "passes" in r]
         for r in rounds:  # one that lacks a field fails here, not later
             _ = [r[k] for k in ("key", "tree", "stopped", "recheck", "findings")]
-            comment(r, r, "", [])
+            validate_round(r)
         return rounds
     except (OSError, ValueError, LookupError, TypeError, AttributeError):
         return []
@@ -547,7 +580,7 @@ def report(rnd: dict, path: Path) -> int:
         names = " and ".join(p["ai"] for p in rnd["passes"] if p["ok"])
         say(f"{WHO}: reviewed by {names}, {len(rnd['open_findings'])} finding(s)")
     else:
-        say(f"{WHO}: NOT REVIEWED: {rnd['reason']} (the push goes on)")
+        say(f"{WHO}: NOT REVIEWED: {rnd['reason']}")
     for f in rnd["open_findings"]:
         say(f"  {level(f)} {f['ai']}: {f['file']}:{f['line']} {f['title']}")
     say(f"{WHO}: receipt {path} (list every finding in your report)")

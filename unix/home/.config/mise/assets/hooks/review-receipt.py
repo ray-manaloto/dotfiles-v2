@@ -9,7 +9,6 @@ import runpy
 import signal
 import subprocess
 import sys
-import uuid
 from pathlib import Path
 from typing import NoReturn
 from urllib.parse import unquote
@@ -64,28 +63,15 @@ def owner(common: Path, head: str, shipping: bool) -> None:
 
 def exhausted(passes: list) -> bool:
     names = sorted(review.REVIEWERS)
-    if (
-        sorted(
-            p["ai"]
-            for p in passes
-            if p["ok"] is False and p["reason"].startswith("no allowance (")
-        )
-        != names
+    if sorted(p["ai"] for p in passes) != names or not all(
+        p["reason"].startswith("no allowance (") for p in passes
     ):
         return False
-    rows = review.agent_allowance.readings(
-        review.TASKS, names, lambda cmd: review.launch(cmd, DOTFILES, 20)[:2]
-    )
-    return sorted(r["harness"] for r in rows) == names and all(
-        q["probe_ok"] is True
-        and q["fresh"] is True
-        and q["can_review"] == "no"
-        and q["reason"].strip()
-        for q in (r["quota"] for r in rows)
-    )
+    live = review.read_allowance(DOTFILES, live=True)
+    return all(live[name][0] == "no" for name in names)
 
 
-def check(repo: str, ref: str, head: str) -> str:
+def check(repo: str, ref: str, head: str, local: bytes) -> str:
     directory, tree = git(
         "rev-parse",
         "--path-format=absolute",
@@ -106,6 +92,15 @@ def check(repo: str, ref: str, head: str) -> str:
     paths = git("diff", "--name-only", "--no-renames", "-z", merge, head)
     if base == "main" and all(guard["_is_doc_path"](p) for p in paths.split("\0") if p):
         return ""
+    # proof:publish sends the checked-out commit by SHA to a throwaway name.
+    if local == head.encode() and ref.endswith("-proof"):
+        from tasks.py.ref_publish import PROOF_BRANCH
+
+        if (
+            PROOF_BRANCH.fullmatch(ref.removeprefix("refs/heads/"))
+            and git("rev-parse", "HEAD") == head
+        ):
+            ref = git("symbolic-ref", "HEAD")
     rnd: dict = {}
     problems = guard["_prepush_review_problems"](
         common,
@@ -113,20 +108,14 @@ def check(repo: str, ref: str, head: str) -> str:
         tree,
         head,
         root=Path.cwd(),
-        base_ref=target,
+        target=(target, merge),
         selected=rnd,
         check_dispositions=shipping and repo == "dotfiles-v2",
     )
     if problems:
-        refuse(problems[0].partition(" although pr:ship")[0])
-    if rnd["stopped"] and not rnd.get("answer", "").strip():
-        refuse("missing answer to the blocker")
-    if rnd["status"] == "reviewed" and any(
-        p["ok"] is True
-        and p["ai"] in review.REVIEWERS
-        and uuid.UUID(p["usage"]["session"])
-        for p in rnd["passes"]
-    ):
+        refuse(problems[0])
+    review.validate_round(rnd)
+    if rnd["status"] == "reviewed":
         return ""
     if rnd["status"] == "not_reviewed" and exhausted(rnd["passes"]):
         return "no allowance"
@@ -139,11 +128,13 @@ def main() -> None:
     match = TARGET.fullmatch(unquote(sys.argv[2]))
     if not match:
         return
+    if sys.stdin.isatty():
+        refuse("missing Git ref stream")
     repo = match[1].lower()
     audit = []
-    for _, oid, ref, _ in parse_push_records(sys.stdin.buffer.read()):
+    for local, oid, ref, _ in parse_push_records(sys.stdin.buffer.read()):
         if ref.startswith(b"refs/heads/") and not is_zero(oid.decode()):
-            kind = check(repo, ref.decode(), oid.decode())
+            kind = check(repo, ref.decode(), oid.decode(), local)
             if kind:
                 from tasks.py.pc_update import ts_ns
 

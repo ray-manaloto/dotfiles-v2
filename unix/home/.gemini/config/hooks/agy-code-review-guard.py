@@ -2396,11 +2396,18 @@ def _restored_at_cap(common_dir: Path, base: str, head: str, tree: str) -> bool:
 
 
 def _prepush_review_round(
-    root: Path, head: str, tree: str, rounds: list, base_ref: str
+    root: Path, head: str, tree: str, rounds: list, target: tuple[str, str] | None
 ) -> dict | None:
     """Require an exact tree/base pair or the writer's proven original review."""
-    rc, base = _git_output(root, "merge-base", "--all", base_ref, head)
-    if rc or not re.fullmatch("[0-9a-f]{40}", base):
+    if target is None:
+        base_ref = "refs/remotes/origin/main"
+        rc, base = _git_output(root, "merge-base", "--all", base_ref, head)
+        if rc:
+            raise ValueError
+    else:
+        # Use the same merge base the global hook checked for plain docs.
+        base_ref, base = target
+    if not re.fullmatch("[0-9a-f]{40}", base):
         raise ValueError
     current = [r for r in rounds if r["key"] == f"{tree}:{base}"]
     if not any(r["status"] == "reviewed" for r in current):
@@ -2420,7 +2427,7 @@ def _prepush_review_problems(
     *,
     root: Path | None = None,
     check_dispositions: bool = False,
-    base_ref: str = "refs/remotes/origin/main",
+    target: tuple[str, str] | None = None,
     selected: dict | None = None,
 ) -> list[str]:
     """No receipt state can clear a known P0/P1 on the pushed tree."""
@@ -2430,10 +2437,9 @@ def _prepush_review_problems(
         / "prepush-review"
         / f"{hashlib.sha256(branch.encode()).hexdigest()[:12]}.json"
     )
-    missing = (
-        f"no pre-push review receipt for tree {tree_sha[:7]} although pr:ship ran the review step: "
-        "the branch changed after it; commit, then run `pr:ship` again"
-    )
+    missing = f"no pre-push review receipt for tree {tree_sha[:7]} and its merge base"
+    if selected is None:
+        missing += " after the review step. Commit and run `pr:ship` again"
     refused = f"the pre-push review of tree {tree_sha[:7]} is not clean"
     try:
         data = json.loads(
@@ -2450,7 +2456,7 @@ def _prepush_review_problems(
             raise ValueError
         source = tree_sha
         if root is not None:
-            chosen = _prepush_review_round(root, head, tree_sha, rounds, base_ref)
+            chosen = _prepush_review_round(root, head, tree_sha, rounds, target)
             source = chosen["tree"] if chosen else ""
             if chosen and selected is not None:
                 # Give the global hook the very same round, without a second read.

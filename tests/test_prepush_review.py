@@ -440,7 +440,7 @@ def test_only_a_blocker_stops_and_the_rest_is_listed(
 
 @pytest.mark.parametrize("claude_stops", [False, True])
 def test_a_codex_p0_is_listed_but_stops_nothing(
-    repo, tmp_path, monkeypatch, gh, claude_stops
+    repo, tmp_path, monkeypatch, gh, claude_stops, upload
 ):
     monkeypatch.setattr(pr, "ADVICE_ONLY", ADVICE_ONLY)
     edit(repo, 3, name="hk.pkl")  # risky: both review
@@ -450,6 +450,7 @@ def test_a_codex_p0_is_listed_but_stops_nothing(
     assert asked(repo) == [(X, True), (A, True)]
     assert [f["ai"] for f in last(repo)["findings"]] == [A] * claude_stops
     assert len(refused(repo)) == claude_stops
+    assert bool(upload().returncode) == claude_stops
     (said,) = gh()
     marked = "- **[P0, serious, did not stop the push]** `a.py:1` Deletes the settings"
     assert marked in said.partition("**Findings:**")[2]
@@ -482,12 +483,15 @@ def test_an_answer_reaches_a_stopped_tree_that_comes_back(repo, tmp_path, capsys
     assert "no blocker to answer" in capsys.readouterr().err
 
 
-def test_the_review_after_a_stop_never_stops_but_a_later_one_can(repo, tmp_path):
+def test_the_review_after_a_stop_never_stops_but_a_later_one_can(
+    repo, tmp_path, upload
+):
     args = install(tmp_path, codex=[P0])
     assert run(repo, *args) == 3
     edit(repo, 3)
     assert run(repo, *args) == 0 and refused(repo) == []
     assert last(repo)["open_findings"] and len(calls(tmp_path, X)) == 2
+    assert upload().returncode == 0
     edit(repo, 4)
     assert run(repo, *args) == 3
 
@@ -811,6 +815,66 @@ def test_upload_same_tree_different_base_needs_new_proof(repo, tmp_path, upload)
     assert upload().returncode
     assert run(repo, *install(tmp_path)) == 0
     assert upload().returncode == 0
+
+
+@pytest.mark.parametrize("ai", [X, A])
+def test_upload_without_project_review_rules(repo, tmp_path, monkeypatch, ai, upload):
+    git(repo, "checkout", "-q", "main")
+    git(repo, "rm", "-q", "REVIEW.md")
+    git(repo, "commit", "-qm", "no project rules")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "checkout", "-q", "-B", "wt/demo")
+    edit(repo, 3)
+    readings(monkeypatch, codex="yes" if ai == X else "no")
+    assert upload().returncode
+    finding = {"findings": [[1, "A P1 needs a reply before READY", 1]]}
+    assert run(repo, *install(tmp_path, codex=[finding], claude=[finding])) == 0
+    review = last(repo)
+    assert review["open_findings"][0]["ai"] == ai
+    assert not review["findings"] and upload().returncode == 0
+
+
+def test_upload_corrupt_proof_requires_fresh_review(repo, tmp_path, upload):
+    args = install(tmp_path)
+    assert run(repo, *args) == 0
+    path = next((repo / ".git/prepush-review").glob("*.json"))
+    for bad in (
+        {"passes": []},
+        {"stopped": True, "answer": " "},
+        {"passes": [{"ok": True, "ai": X}]},
+    ):
+        data = json.loads(path.read_text())
+        data["rounds"][-1].update(bad)
+        path.write_text(json.dumps(data))
+        assert upload().returncode
+        assert run(repo, *args) == 0 and upload().returncode == 0
+    assert len(calls(tmp_path, X)) == 4
+
+
+def test_upload_upper_layer_uses_the_parent_base(repo, tmp_path, upload):
+    git(repo, "update-ref", "refs/remotes/origin/wt/parent", "HEAD")
+    edit(repo, 3)
+    args = install(tmp_path)
+    assert run(repo, *args, "--base", "wt/parent") == 0
+    assert upload().returncode
+    assert (
+        upload(
+            **{_guard().SHIP_PUSH_ENV: "1", "DOTFILES_PR_BASE": "wt/parent"}
+        ).returncode
+        == 0
+    )
+
+
+def test_upload_proof_publish_uses_the_checked_out_review_for_its_exact_head(
+    repo, tmp_path, upload
+):
+    head = git(repo, "rev-parse", "HEAD")
+    lines = f"{head} {head} refs/heads/change-proof {'0' * 40}\n"
+    assert upload(lines=lines).returncode
+    assert run(repo, *install(tmp_path)) == 0
+    assert upload(lines=lines).returncode == 0
+    edit(repo, 3)
+    assert upload(lines=lines).returncode
 
 
 def test_upload_checks_every_outgoing_tree_even_without_hk(repo, tmp_path, upload):
