@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -588,6 +589,80 @@ def test_a_fix_that_no_ai_can_check_does_not_block(repo, tmp_path, monkeypatch):
 
 
 # --- the receipt and the push guard ---
+
+
+@pytest.fixture
+def upload(repo, tmp_path):
+    """Run the managed Git entries on disposable refs, without contacting a remote."""
+    home = tmp_path / "home"
+    (home / ".config").mkdir(parents=True)
+    config = pr.TASKS.parent / "unix/home/.config/mise"
+    (home / ".config/mise").symlink_to(config)
+    files = tomllib.loads((config / "conf.d/dotfiles.toml").read_text())["dotfiles"]
+    blocks = [v["block"] for k, v in files.items() if k.startswith("~/.gitconfig/")]
+    (home / ".gitconfig").write_text("\n".join(blocks))
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    refs = tmp_path / "refs"
+
+    def check(url="git@github.com:ray-manaloto/example.git", lines=None, **env):
+        head = git(repo, "rev-parse", "HEAD")
+        git(repo, "config", "remote.origin.url", url)
+        if lines is None:
+            lines = f"{REF} {head} {REF} {'0' * 40}\n"
+        refs.write_text(lines)
+        return subprocess.run(
+            [
+                "git",
+                "hook",
+                "run",
+                f"--to-stdin={refs}",
+                "pre-push",
+                "--",
+                "origin",
+                url,
+            ],
+            cwd=repo,
+            env={
+                "HOME": str(home),
+                "PATH": os.environ["PATH"],
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "HK": "0",
+                **env,
+            },
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    return check
+
+
+def test_upload_checks_every_outgoing_tree_even_without_hk(repo, tmp_path, upload):
+    missing = upload()
+    assert missing.returncode and "pr:review-prepush --repo" in missing.stderr
+    assert run(repo, *install(tmp_path)) == 0
+    assert upload().returncode == 0
+    reviewed = git(repo, "rev-parse", "HEAD")
+    edit(repo, 3)
+    changed = git(repo, "rev-parse", "HEAD")
+    assert upload().returncode
+    git(repo, "checkout", "-q", "--detach", reviewed)
+    zero = "0" * 40
+    assert upload(
+        lines=f"{REF} {reviewed} {REF} {zero}\n{REF} {changed} refs/heads/other {zero}\n"
+    ).returncode
+
+
+def test_upload_checks_existing_blocker_decision(repo, tmp_path, monkeypatch, upload):
+    readings(monkeypatch, codex="no")
+    assert run(repo, *install(tmp_path, claude=[BLOCKER])) == 3
+    assert upload().returncode
+    assert run(repo, "--answer", "Not reachable with the supported configuration") == 0
+    assert upload().returncode == 0
+    receipt = next((repo / ".git/prepush-review").glob("*.json"))
+    receipt.write_text("{")
+    assert upload().returncode
 
 
 @pytest.mark.parametrize("stops", [False, True])
