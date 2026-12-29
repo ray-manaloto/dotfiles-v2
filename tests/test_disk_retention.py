@@ -10,9 +10,12 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import time
+import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
@@ -66,6 +69,7 @@ def _engine_without_containers(
         'case "$*" in *"context inspect "*) echo unix:///var/run/docker.sock ;; esac\n'
     )
     bindir = tmp_path_factory.mktemp("docker")
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
     monkeypatch.setenv("PATH", _stub_docker(bindir, body))
     yield
     assert str(bindir) in os.environ["PATH"].split(os.pathsep), (
@@ -664,7 +668,16 @@ def test_edge_trees_spaces_readonly_unreadable_symlink_mount_longname(
                 else "[Trash Info]\nPath=/x\nDeletionDate=2025-01-01T00:00:00\n",
                 encoding="utf-8",
             )
-    res2 = _run_cli(home, "--apply", "--trash-only")
+    monkeypatch.setattr(
+        mod,
+        "_mac_date_added_batch",
+        lambda ps: ({p: int(ts) if "readonly-mod." in p else None for p in ps}, None),
+    )
+    # Only names and records were made older above, the folders are new.
+    monkeypatch.setattr(mod, "_folder_dates", lambda fd: (ts, ts))
+    res2 = _run_inproc(
+        mod, monkeypatch, home, "--apply", "--trash-only", now_offset_days=0
+    )
     assert res2.returncode == 0, res2.stdout + res2.stderr
     assert not any(e.name.startswith("readonly-mod.") for e in trash_files.iterdir())
     assert all(moved[os.path.realpath(p)].exists() for p in (spaced, long_dir))
@@ -718,7 +731,6 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
     from contextlib import ExitStack
 
     home = tmp_path / "mac-home"
-    orig_batch = mod._mac_date_added_batch
     trash = home / ".Trash"
     trash.mkdir(parents=True)
     scratch = home / "dev/tmp"
@@ -796,8 +808,8 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
     monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local/state"))
     monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
 
-    # Probe failure (mdls error) fails --check even when no entry is expired.
-    monkeypatch.setattr(mod, "_mac_date_added_batch", lambda _ps: ({}, "mdls exited 1"))
+    # Probe failure fails --check even when no entry is expired.
+    monkeypatch.setattr(mod, "_mac_date_added_batch", lambda _ps: ({}, "no answer"))
     with ExitStack() as stack:
         tfd = mod.directory(stack, str(trash))
         assert tfd is not None
@@ -806,7 +818,7 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
             == 1
         )
 
-    # An entry with this script's own stamp had a record: without it --check fails.
+    # macOS dates every entry: one without a date fails --check, with or without our stamp.
     monkeypatch.setattr(
         mod, "_mac_date_added_batch", lambda ps: ({p: None for p in ps}, None)
     )
@@ -819,43 +831,11 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
             == 1
         )
     err = capsys.readouterr().err
-    for stamped in (old_stamp_entry, stamp_only):
-        assert f"ERROR trash-retention: Trash/{stamped.name}: no deletion date" in err
-        stamped.unlink()
-    assert "ERROR trash-retention: Trash/undated" not in err
+    for entry in (old_stamp_entry, stamp_only, undated):
+        assert f"ERROR trash-retention: Trash/{entry.name}: no deletion date" in err
+        entry.unlink()
 
-    # Undated entries alone pass --check, which still names them.
-    with ExitStack() as stack:
-        tfd = mod.directory(stack, str(trash))
-        assert tfd is not None
-        assert (
-            mod.MacTrash(stack, tfd, str(trash), "check", info_dir=str(info_dir)).run()
-            == 0
-        )
-    assert "WARN trash-retention: Trash/undated: no deletion date" in (
-        capsys.readouterr().err
-    )
-
-    # Mixed Trash: one fresh dated entry + one undated entry passes --check too.
-    fresh_dated = trash / "fresh-dated"
-    fresh_dated.write_text("fresh", encoding="utf-8")
-    monkeypatch.setattr(
-        mod,
-        "_mac_date_added_batch",
-        lambda ps: (
-            {p: int(time.time()) if p.endswith("fresh-dated") else None for p in ps},
-            None,
-        ),
-    )
-    with ExitStack() as stack:
-        tfd = mod.directory(stack, str(trash))
-        assert tfd is not None
-        assert (
-            mod.MacTrash(stack, tfd, str(trash), "check", info_dir=str(info_dir)).run()
-            == 0
-        )
-
-    # An entry that is dated and past the limit fails --check next to undated ones.
+    # An entry that is dated and past the limit fails --check.
     monkeypatch.setattr(mod, "_mac_date_added_batch", fake_mdls_batch)
     capsys.readouterr()
     with ExitStack() as stack:
@@ -867,9 +847,8 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
         )
     err = capsys.readouterr().err
     assert "ERROR trash-retention: Trash/mdls-old: older than 9 days" in err
-    assert "ERROR trash-retention: Trash/undated" not in err
 
-    # Full ScratchRetention -> MacTrash sidecar lifecycle when mdls returns (null).
+    # Full ScratchRetention -> MacTrash sidecar lifecycle when the file system gives no date.
     side_home = tmp_path / "mac-sidecar-home"
     side_trash = side_home / ".Trash"
     side_scratch = side_home / "dev/tmp"
@@ -910,7 +889,7 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
     sidecar_files = list(side_info.glob("*.json"))
     assert len(sidecar_files) == 1
 
-    # Fresh sidecar passes --check and survives --apply even with mdls returning (null).
+    # Fresh sidecar passes --check and survives --apply even without the file system's date.
     with ExitStack() as stack:
         tfd = mod.directory(stack, str(side_trash))
         assert tfd is not None
@@ -958,22 +937,27 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
     assert not trashed_items[0].exists()
     assert not sidecar_files[0].exists()
 
-    # Batched NUL-delimited mdls parsing and count-mismatch fail-closed.
-    monkeypatch.setattr(mod, "_mac_date_added_batch", orig_batch)
-    monkeypatch.setattr(
-        mod,
-        "_run_bounded",
-        lambda argv, **_kw: subprocess.CompletedProcess(
-            argv,
-            0,
-            stdout="2026-12-01 00:00:00 +0000\0(null)\0",
-            stderr="",
-        ),
-    )
-    parsed, err = mod._mac_date_added_batch(["/a", "/b"])
-    assert err is None and parsed["/a"] is not None and parsed["/b"] is None
-    _bad_parsed, bad_err = mod._mac_date_added_batch(["/a", "/b", "/c"])
-    assert bad_err is not None and "returned 2 values for 3 paths" in bad_err
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="getattrlist(2) is a macOS call")
+def test_macos_dates_an_entry_by_its_move_into_the_trash(
+    tmp_path: Path, mod: ModuleType
+) -> None:
+    trash = tmp_path / ".Trash"
+    trash.mkdir()
+    old = tmp_path / "old"
+    old.write_text("x", encoding="utf-8")
+    _age(old, 400)
+    link = tmp_path / "link"
+    link.symlink_to("missing")
+    before = int(time.time())
+    for entry in (old, link):
+        entry.rename(trash / entry.name)
+    paths = [str(trash / name) for name in ("old", "link")]
+    dates, problem = mod._mac_date_added_batch(paths)
+    assert problem is None and list(dates) == paths
+    assert all(before - 1 <= date <= time.time() for date in dates.values())
+    dates, problem = mod._mac_date_added_batch([*paths, str(trash / "gone")])
+    assert dates == {} and "No such file" in problem
 
 
 def test_cache_gate_remote_and_container_tmp_guards(
@@ -1602,7 +1586,7 @@ def test_dangling_worktree_gitfile_warns_and_unreadable_gitdir_fails_closed(
     wt_root = home / "dev/worktrees"
     scratch.mkdir(parents=True)
     # 1. Dangling .git FILE under worktree root -> warn, skip probe, protect folder, trash old scratch.
-    dangling = wt_root / "demo-repo/feat-42"
+    dangling = wt_root / "tmp/feat-42"
     dangling.mkdir(parents=True)
     (dangling / ".git").write_text(
         "gitdir: /nonexistent/tmp/demo/.git/worktrees/feat-42\n", encoding="utf-8"
@@ -1635,7 +1619,7 @@ def test_dangling_worktree_gitfile_warns_and_unreadable_gitdir_fails_closed(
         home,
         "--apply",
         "--scratch-root",
-        str(wt_root / "demo-repo"),
+        str(wt_root / "tmp"),
         env_extra={"DOTFILES_WORKTREE_ROOT": str(wt_root)},
     )
     assert res_self.returncode == 0, res_self.stdout + res_self.stderr
@@ -1770,7 +1754,7 @@ esac
     assert "WOULD TRASH scratch/source-2 " in res.stdout
 
     # One read per run: all containers of the engine of this machine, only their mounts, and its volumes.
-    ps_call, inspect_call, volume_call = calls.read_text(encoding="utf-8").splitlines()
+    ps_call, inspect_call, volume_call, _ = calls.read_text("utf-8").splitlines()
     assert volume_call.startswith("host=unset --context ") and " volume ls " in (
         volume_call
     )
@@ -1784,12 +1768,305 @@ esac
         res = _dry_run(mod, monkeypatch, home, env_extra=env)
         assert res.returncode == 0 and "WOULD TRASH" not in res.stdout, outer
 
-    # Without a docker command nothing changes.
+    # Without a docker command nothing changes, unless the machine has an engine.
     empty = tmp_path / "empty"
     empty.mkdir()
+    _engine_paths_below(monkeypatch, empty)
     res = _dry_run(mod, monkeypatch, home, env_extra={"PATH": str(empty)})
     assert res.returncode == 0, res.stdout + res.stderr
     assert "WOULD TRASH scratch/source " in res.stdout
+    (empty / "var/run/docker.sock").mkdir(parents=True)
+    res = _dry_run(mod, monkeypatch, home, env_extra={"PATH": str(empty)})
+    assert res.returncode == 1 and "WOULD TRASH" not in res.stdout
+    assert "/var/run/docker.sock but no docker command" in res.stdout
+
+
+def test_folders_of_a_second_engine_keep_scratch_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    for name in ("by-context", "by-host", "free"):
+        (scratch / name).mkdir(parents=True)
+    # A socket path may have about 100 bytes: tmp_path is too long on macOS.
+    with tempfile.TemporaryDirectory(dir="/tmp") as short, contextlib.ExitStack() as st:
+        Path(short, "file").touch()  # no socket, so no engine
+        for name in ("context", "host", "dead"):
+            sock = st.enter_context(socket.socket(socket.AF_UNIX))
+            sock.bind(f"{short}/{name}")
+            if name != "dead":  # nothing listens there: its engine does not run
+                sock.listen()
+        path = _stub_docker(
+            tmp_path / "bin",
+            f"""case "$*" in
+  "context ls --format "*) printf '%s\\n' "other unix://{short}/context" \\
+    "gone unix://{short}/gone" "stopped unix://{short}/dead" "far ssh://elsewhere" \\
+    "file unix://{short}/file" "below unix://{short}/file/sock" \\
+    "long unix://{short}/{"x" * 120}" ;;
+  *"/host ps "* | *"/context ps "*) [ ! -e '{short}/broken' ] || exit 1; echo {"ab" * 32} ;;
+  *"/context volume ls "*) [ ! -e '{short}/no-volumes' ] ;;
+  *"/host container inspect "*) echo '"{scratch}/by-host"' ;;
+  *"/context container inspect "*) echo '"{scratch}/by-context"' ;;
+esac
+""",
+        )
+        env = {"PATH": path, "DOCKER_HOST": f"unix://{short}/host"}
+        res = _dry_run(mod, monkeypatch, home, env_extra=env)
+        assert res.returncode == 0, res.stdout + res.stderr
+        for name in ("by-context", "by-host"):
+            assert f"KEEP scratch/{name} (bind mount of a Docker " in res.stdout, name
+        assert "WOULD TRASH scratch/free " in res.stdout
+
+        # A second engine that runs but does not answer keeps everything, and the message names it.
+        Path(short, "no-volumes").touch()
+        res = _dry_run(mod, monkeypatch, home, env_extra=env)
+        assert res.returncode == 1 and "WOULD TRASH" not in res.stdout
+        assert f"unix://{short}/context: docker volume ls failed" in res.stderr
+        Path(short, "broken").touch()
+        res = _dry_run(mod, monkeypatch, home, env_extra=env)
+        assert res.returncode == 1 and "WOULD TRASH" not in res.stdout
+        assert f"docker ps failed for unix://{short}/context" in res.stderr
+
+
+def test_macos_knows_a_folder_under_another_spelling(
+    monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    target = "/Users/a/Dev/Tmp/Caf\u00e9"
+    spelled = unicodedata.normalize("NFD", target.lower())
+    command = f"tool --in={spelled}/x"
+    for platform, same in (("darwin", True), ("linux", False)):
+        monkeypatch.setattr(sys, "platform", platform)
+        assert mod._path_matches_boundary(f"{spelled}/x", target) is same
+        assert mod._path_matches_boundary(target, spelled) is same
+        assert mod._cmdline_references_path(command, target) is same
+        assert not mod._path_matches_boundary(f"{spelled}2", target)
+
+
+def test_a_move_stays_when_only_shared_files_or_the_trash_itself_are_in_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    trash, _ = _trash_places(home)
+    files = (
+        "deps/repo/.venv/lib/mod.py",
+        "node_modules/run/README.md",
+        "bare/objects/pack/a.pack",
+        "clone/.git/objects/pack/a.pack",
+    )
+    for file in files:
+        (scratch / file).parent.mkdir(parents=True)
+        (scratch / file).write_text("x", encoding="utf-8")
+    (scratch / "bare/refs").mkdir()
+    (scratch / "bare/HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    for folder in ("refs", "hooks", "info", "objects/info"):
+        (scratch / "clone/.git" / folder).mkdir()
+    (scratch / "clone/.git/HEAD").write_text("ref: refs/heads/main\n", "utf-8")
+    monkeypatch.setattr(mod.ScratchRetention, "_git_reason", lambda *_: None)
+    _age_tree(scratch, 30)
+    built = max(p.lstat().st_ctime for p in scratch.rglob("*"))
+    time.sleep(0.1)
+    for n, file in enumerate(files):  # a later install or clone links them again
+        os.link(scratch / file, tmp_path / f"again{n}")
+    for file in ("hooks/pre-commit", "info/exclude", "objects/info/commit-graph"):
+        (scratch / "clone/.git" / file).touch()  # the walk before the move skips these
+    limit = (built + (scratch / files[0]).stat().st_ctime) / 2
+    monkeypatch.setattr(sys.modules[__name__], "_REAL_TIME", lambda: limit + 7 * DAY)
+    # A container that sees the whole Trash uses none of the entries.
+    monkeypatch.setattr(mod, "_collect_docker_binds", lambda: ({str(trash)}, None))
+    monkeypatch.setattr(mod, "_collect_mac_proc_paths", lambda: ([], []))
+    monkeypatch.setattr(mod, "_collect_linux_proc_paths", lambda: ([], []))
+    monkeypatch.setattr(
+        mod, "_mac_date_added_batch", lambda ps: ({p: None for p in ps}, None)
+    )
+    res = _run_inproc(mod, monkeypatch, home, "--apply", now_offset_days=0)
+    assert "put back" not in res.stdout, res.stdout + res.stderr
+    assert list(scratch.iterdir()) == [], res.stdout + res.stderr
+    assert res.stdout.count("TRASHED scratch/") == 4
+
+
+def test_a_moved_link_is_not_judged_by_what_it_points_to_from_the_trash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    (home / "dev/tmp").mkdir(parents=True)
+    (home / "dev/tmp/link").symlink_to("../Documents")
+    trash, _ = _trash_places(home)
+    seen_from_there = trash.parent / "Documents"
+    seen_from_there.mkdir(parents=True)
+    used = [("4242", f"{seen_from_there}/open.txt")]
+    monkeypatch.setattr(mod, "_collect_mac_proc_paths", lambda: (used, []))
+    monkeypatch.setattr(mod, "_collect_linux_proc_paths", lambda: (used, []))
+    monkeypatch.setattr(
+        mod, "_mac_date_added_batch", lambda ps: ({p: None for p in ps}, None)
+    )
+    res = _run_inproc(mod, monkeypatch, home, "--apply")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "put back" not in res.stdout
+    assert [p.is_symlink() for p in trash.iterdir()] == [True]
+
+
+@pytest.mark.parametrize(
+    ("changed_days_ago", "backdated", "kept"),
+    [
+        (0, False, True),
+        (6, False, True),
+        (12, False, False),
+        (-400, False, False),
+        (12, True, True),
+    ],
+)
+def test_an_old_trash_folder_stays_while_something_newer_lies_in_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mod: ModuleType,
+    changed_days_ago: int,
+    backdated: bool,
+    kept: bool,
+) -> None:
+    home = tmp_path / "home"
+    trash, info = _trash_places(home)
+    (trash / "build/deep").mkdir(parents=True)
+    info.mkdir(parents=True)
+    _age_tree(trash / "build", 30)
+    (tmp_path / "again").mkdir()
+    (tmp_path / "again/new").write_text("x", encoding="utf-8")
+    _age_tree(tmp_path / "again", 30)  # what is moved in can be old itself
+    (tmp_path / "again").rename(trash / "build/deep/again")
+    _age(trash / "build/deep", changed_days_ago)
+    if (
+        not backdated
+    ):  # a test cannot set the change date, which `rsync -a` leaves at now
+        dates = mod._folder_dates
+        monkeypatch.setattr(mod, "_folder_dates", lambda fd: dates(fd)[:1])
+    trashed = int(_REAL_TIME()) - 20 * DAY
+    day = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(trashed))
+    record = f"[Trash Info]\nPath=/x/build\nDeletionDate={day}\n"
+    (info / "build.trashinfo").write_text(record, encoding="utf-8")
+    monkeypatch.setattr(
+        mod, "_mac_date_added_batch", lambda ps: ({p: trashed for p in ps}, None)
+    )
+
+    def run(mode: str) -> subprocess.CompletedProcess[str]:
+        args = (mode, "--trash-only") if mode != "--check" else (mode,)
+        return _run_inproc(mod, monkeypatch, home, *args, now_offset_days=0)
+
+    assert run("--check").returncode == int(not kept)
+    assert ("WOULD REMOVE" in run("--dry-run").stdout) is not kept
+    res = run("--apply")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (trash / "build/deep/again/new").exists() is kept
+
+
+def test_a_wrong_scratch_root_does_not_stop_the_trash_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    (home / "dev/scratch/old").mkdir(parents=True)
+    trash, info = _trash_places(home)
+    trash.mkdir(parents=True)
+    info.mkdir(parents=True)
+    (trash / "gone").touch()
+    trashed = int(_REAL_TIME()) - 20 * DAY
+    day = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(trashed))
+    record = f"[Trash Info]\nPath=/x/gone\nDeletionDate={day}\n"
+    (info / "gone.trashinfo").write_text(record, encoding="utf-8")
+    monkeypatch.setattr(
+        mod, "_mac_date_added_batch", lambda ps: ({p: trashed for p in ps}, None)
+    )
+    root = {"DOTFILES_SCRATCH_ROOT": str(home / "dev/scratch")}
+    res = _run_inproc(mod, monkeypatch, home, "--apply", env_extra=root)
+    assert res.returncode == 1 and "must be a folder named tmp" in res.stderr
+    assert (home / "dev/scratch/old").is_dir()
+    assert not (trash / "gone").exists(), res.stdout + res.stderr
+
+
+def test_macos_accepts_the_scratch_root_under_another_spelling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    root = home / "dev/Tmp"
+    root.mkdir(parents=True)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert mod._resolve_scratch_root(str(home), str(root)) == str(root)
+    monkeypatch.setattr(sys, "platform", "linux")
+    with pytest.raises(ValueError, match="folder named tmp"):
+        mod._resolve_scratch_root(str(home), str(root))
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "process",
+        "mount",
+        "write",
+        "lease inode",
+        "deleted file",
+        "mount of a new folder",
+    ],
+)
+def test_a_use_that_starts_during_the_move_puts_the_entry_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType, use: str
+) -> None:
+    home = tmp_path / "home"
+    old = home / "dev/tmp/old"
+    (old / "inner").mkdir(parents=True)
+    (old / "inner/f").write_text("x", encoding="utf-8")
+    (old / "inner/temp").touch()
+    trash, info = _trash_places(home)
+    procs: list[tuple[str, str]] = []
+    binds: set[str] = set()
+    real_move = mod._move_noreplace_any
+    moves: list[str] = []
+
+    def use_then_move(sfd: int, sname: str, dfd: int, dname: str) -> None:
+        moves.append(dname)
+        if len(moves) == 1:
+            later = _REAL_TIME() + 15 * DAY
+            if use == "process":
+                procs.append(("4242", f"{trash}/{dname}/inner"))
+            elif use == "mount":
+                binds.add(str(old))
+            elif use == "write":
+                os.utime(old / "inner/f", (later, later))
+            elif use == "lease inode":
+                st = (old / "inner").stat()
+                where = {"worktrees": [f"{st.st_dev}:{st.st_ino}"]}
+                lease = {"id": "late", "pgid": os.getpgrp(), **where}
+                leases = home / ".local/state/dotfiles-v2/leases"
+                leases.mkdir(parents=True)
+                (leases / "late.json").write_text(json.dumps(lease), encoding="utf-8")
+            elif use == "deleted file":
+                (old / "inner/temp").unlink()
+                os.utime(old / "inner", (later, later))
+        real_move(sfd, sname, dfd, dname)
+
+    def answer() -> tuple[set[str], None]:
+        if moves and use == "mount of a new folder":  # Docker makes a missing source
+            old.mkdir()
+            binds.add(str(old))
+        return set(binds), None
+
+    monkeypatch.setattr(mod, "_move_noreplace_any", use_then_move)
+    monkeypatch.setattr(mod, "_collect_docker_binds", answer)
+    monkeypatch.setattr(mod, "_collect_mac_proc_paths", lambda: (list(procs), []))
+    monkeypatch.setattr(mod, "_collect_linux_proc_paths", lambda: (list(procs), []))
+    monkeypatch.setattr(
+        mod, "_mac_date_added_batch", lambda ps: ({p: None for p in ps}, None)
+    )
+    res = _run_inproc(mod, monkeypatch, home, "--apply")
+    said = res.stdout + res.stderr
+    if (
+        use == "mount of a new folder"
+    ):  # somebody made the folder again: nothing is overwritten
+        assert res.returncode == 1 and "but it stays in the Trash" in res.stderr, said
+        assert list(old.iterdir()) == []
+        assert (trash / moves[0] / "inner/f").read_text("utf-8") == "x"
+        assert len(list(info.iterdir())) == 1
+        return
+    assert res.returncode == 0 and "KEEP scratch/old (put back: " in res.stdout, said
+    assert (old / "inner/f").read_text(encoding="utf-8") == "x"
+    assert list(trash.iterdir()) == [] and list(info.iterdir()) == []
 
 
 @pytest.mark.parametrize(
@@ -1987,7 +2264,7 @@ def test_no_engine_needs_every_trace_of_one_to_be_missing(
         tmp_path / "bin",
         f"""case "$*" in
   "context inspect "*) {host} ;;
-  "context ls -q") {contexts}; exit 0 ;;
+  "context ls "*) {contexts}; exit 0 ;;
 esac
 exit 1
 """,
@@ -2016,6 +2293,8 @@ def test_folders_mounted_through_a_volume_keep_scratch_entries(
         "by-rbind",
         "holder/sub",
         "desktop",
+        "lower",
+        "upper",
         "other",
         "last",
     ):
@@ -2029,13 +2308,16 @@ def test_folders_mounted_through_a_volume_keep_scratch_entries(
   *" volume ls "*) cat '{names}' ;;
   *" volume inspect "*)
     echo "$#" >> '{calls}'
-    case " $* " in *" the-last "*) cat '{answer}' ;; *) echo null ;; esac ;;
+    case " $* " in *" the-last "*) cat '{answer}' ;; *) echo '{{"Driver":"local","Options":null}}' ;; esac ;;
 esac
 """,
     )
 
-    def volumes(*options: object) -> subprocess.CompletedProcess[str]:
-        answer.write_text("".join(json.dumps(o) + "\n" for o in options), "utf-8")
+    def volumes(
+        *options: object, driver: str = "local"
+    ) -> subprocess.CompletedProcess[str]:
+        lines = (json.dumps({"Driver": driver, "Options": o}) + "\n" for o in options)
+        answer.write_text("".join(lines), "utf-8")
         return _dry_run(mod, monkeypatch, home, env_extra={"PATH": path})
 
     names.write_text("the-last\n", encoding="utf-8")
@@ -2047,16 +2329,38 @@ esac
         {"device": f"{scratch}/by-rbind", "o": "rbind"},
         {"device": f"{scratch}/holder/sub", "o": "bind", "type": "none"},
         {"device": f"/host_mnt{os.path.realpath(scratch)}/desktop", "o": "bind"},
-        # No bind, or no path of this machine.
-        {"device": f"{scratch}/other", "o": "addr=nas,nobind", "type": "nfs"},
+        {
+            "device": "overlay",
+            "o": f"lowerdir=/x:{scratch}/lower,upperdir={scratch}/upper",
+            "type": "overlay",
+        },
+        # No path of this machine.
+        {"device": ":/", "o": "addr=nas,rw", "type": "nfs"},
+        {"device": f"nas:{scratch}", "o": "addr=nas", "type": "nfs4"},
+        {"sshcmd": f"ray@nas:{scratch}/other"},
+        {"device": "other", "o": "addr=nas,nobind", "type": "nfs"},
         {"device": "tmpfs", "o": "size=1m", "type": "tmpfs"},
         {"device": "relative", "o": "bind", "type": "none"},
         {"o": "bind"},
+        {"device": "/dev/sda2", "o": "rw,subvol=/", "type": "btrfs"},
     )
     assert res.returncode == 0, res.stdout + res.stderr
-    for name in ("by-option", "by-type", "by-rbind", "holder", "desktop"):
+    for name in (
+        "by-option",
+        "by-type",
+        "by-rbind",
+        "holder",
+        "desktop",
+        "lower",
+        "upper",
+    ):
         assert f"KEEP scratch/{name} (bind mount of a Docker " in res.stdout, name
     assert "WOULD TRASH scratch/other " in res.stdout
+
+    # `/` of a plugin is the top folder of its server. The local driver would mean this machine.
+    for driver, free in (("plugin", True), ("local", False)):
+        res = volumes({"path": "/"}, driver=driver)
+        assert ("WOULD TRASH scratch/other " in res.stdout) is free, driver
 
     # Very many volumes: small groups, each with its own time limit, and none left out.
     calls.unlink()
@@ -2077,6 +2381,7 @@ esac
         '*" volume ls "*) echo v ;; *" volume "*) echo TOKEN=private >&2; exit 1 ;;',
         '*" volume ls "*) echo v ;; *" volume "*) echo TOKEN=private ;;',
         '*" volume ls "*) echo v ;; *" volume "*) echo \'["private"]\' ;;',
+        '*" volume ls "*) echo v ;; *" volume "*) echo \'{"private":1}\' ;;',
     ],
 )
 def test_volumes_without_a_readable_answer_keep_every_entry(
@@ -2356,6 +2661,9 @@ def test_scratch_root_must_not_hold_home_repositories_or_worktrees(
         folder.mkdir(parents=True)
     alias = tmp_path / "alias"
     alias.symlink_to(home)
+    (home / "Documents").mkdir()
+    linked = tmp_path / "tmp"
+    linked.symlink_to(home / "Documents")
     refused = (
         home,
         alias,
@@ -2365,6 +2673,8 @@ def test_scratch_root_must_not_hold_home_repositories_or_worktrees(
         tmp_path / "trees",
         tmp_path / "trees/all",
         Path("/"),
+        home / "Documents",
+        linked,
     )
     for folder in refused:
         res = _dry_run(
@@ -2440,7 +2750,10 @@ def test_gate_remote_own_bundle_and_dependency_pems_do_not_keep_it(
     # Also not for other folders next to the gate copies.
     (cache / "other").mkdir()
     (cache / "other/head.bundle").write_text("x", encoding="utf-8")
-    res = _dry_run(mod, monkeypatch, home, "--scratch-root", str(cache))
+    cache.rename(home / "tmp")
+    root = str(home / "tmp")
+    env = {"XDG_CACHE_HOME": root}
+    res = _dry_run(mod, monkeypatch, home, "--scratch-root", root, env_extra=env)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "WOULD TRASH scratch/gate-remote.AAAAAAAA " in res.stdout
     assert "KEEP scratch/other (contains protected/backup file" in res.stdout

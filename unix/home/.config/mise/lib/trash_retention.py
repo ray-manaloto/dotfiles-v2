@@ -17,13 +17,17 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import time
+import unicodedata
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, suppress
 from datetime import datetime
+from functools import lru_cache
 from io import TextIOWrapper
 from urllib.parse import quote
 
@@ -283,88 +287,36 @@ def _ensure_dir(stack: ExitStack, parent_fd: int, name: str, mode: int = 0o700) 
 
 
 def _mac_date_added_batch(paths: list[str]) -> tuple[dict[str, int | None], str | None]:
-    """Batch-query macOS Spotlight kMDItemDateAdded via mdls (chunks <= 100, NUL-delimited)."""
+    """When each path came into its folder, from getattrlist(2). Spotlight has no dates for ~/.Trash."""
+    returned, added_time, nofollow = 0x80000000, 0x10000000, 1
+    # struct attrlist: count, reserved, then the common, volume, folder, file and fork attributes.
+    wanted = struct.pack("=HHIIIII", 5, 0, returned | added_time, 0, 0, 0, 0)
+    libc = ctypes.CDLL(None, use_errno=True)
     results: dict[str, int | None] = {}
-    if not paths:
-        return results, None
-    for i in range(0, len(paths), 100):
-        chunk = paths[i : i + 100]
-        try:
-            proc = _run_bounded(
-                [
-                    "mdls",
-                    "-raw",
-                    "-nullMarker",
-                    "(null)",
-                    "-name",
-                    "kMDItemDateAdded",
-                    *chunk,
-                ],
-                timeout=15.0,
-            )
-        except (OSError, TimeoutError) as exc:
-            return {}, f"mdls failed: {exc}"
-        if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout).strip()
-            return {}, f"mdls exited {proc.returncode}: {detail or 'error'}"
-        body = proc.stdout[:-1] if proc.stdout.endswith("\0") else proc.stdout
-        parts = body.split("\0") if body else []
-        if len(parts) != len(chunk):
-            return {}, f"mdls returned {len(parts)} values for {len(chunk)} paths"
-        for path, raw_part in zip(chunk, parts, strict=True):
-            raw = raw_part.strip()
-            if not raw:
-                return {}, f"empty mdls value for {path}"
-            if raw == "(null)":
-                results[path] = None
-                continue
-            try:
-                epoch = int(datetime.strptime(raw, "%Y-%m-%d %H:%M:%S %z").timestamp())
-            except (ValueError, OverflowError, OSError):
-                return {}, f"unparsable mdls date: {raw!r}"
-            results[path] = epoch if epoch >= MIN_EPOCH else None
+    for path in paths:
+        # The answer: its length, five sets of returned attributes, then a struct timespec.
+        buf = ctypes.create_string_buffer(40)
+        size = ctypes.c_size_t(len(buf))
+        if libc.getattrlist(os.fsencode(path), wanted, buf, size, nofollow):
+            return {}, f"getattrlist failed: {os.strerror(ctypes.get_errno())}"
+        common, epoch = struct.unpack_from("=I", buf, 4)[0], None
+        if common & added_time:
+            epoch = struct.unpack_from("=q", buf, 24)[0]
+        results[path] = epoch if epoch is not None and epoch >= MIN_EPOCH else None
     return results, None
 
 
-def _mac_date_added_result(path: str) -> tuple[int | None, str | None]:
-    """Query macOS Spotlight kMDItemDateAdded via mdls; returns (epoch_or_None, probe_error_or_None)."""
-    batch, err = _mac_date_added_batch([path])
-    if err is not None:
-        return None, err
-    return batch.get(path), None
-
-
-def _mac_date_added(path: str) -> int | None:
-    """Compatibility helper returning epoch seconds or None."""
-    epoch, _err = _mac_date_added_result(path)
-    return epoch
-
-
 def _mac_deletion_epoch(
-    name: str,
-    path: str,
-    *,
-    mdls_epoch: int | None = None,
-    sidecar_epoch: int | None = None,
-    use_mdls: bool = True,
-) -> tuple[int | None, str | None]:
-    """Later trustworthy epoch from kMDItemDateAdded, verified sidecar, and STAMP suffix.
+    name: str, added: int | None, sidecar_epoch: int | None
+) -> int | None:
+    """Later trustworthy epoch from the file system, verified sidecar, and STAMP suffix.
 
-    Requires kMDItemDateAdded or a verified identity-matched ScratchRetention sidecar so a
+    Requires the file system's date or a verified identity-matched ScratchRetention sidecar so a
     creation-time suffix alone can never authorize deleting a newly trashed item.
     """
-    added: int | None = mdls_epoch
-    if use_mdls and mdls_epoch is None:
-        added, err = _mac_date_added_result(path)
-        if err is not None:
-            return None, err
-    times: list[int] = []
-    if added is not None and added >= MIN_EPOCH:
-        times.append(added)
-    if sidecar_epoch is not None and sidecar_epoch >= MIN_EPOCH:
-        times.append(sidecar_epoch)
+    times = [t for t in (added, sidecar_epoch) if t is not None and t >= MIN_EPOCH]
     if not times:
-        return None, None
+        return None
     suffix = STAMP.search(name)
     if suffix:
         with suppress(ValueError, OverflowError, OSError):
@@ -373,7 +325,7 @@ def _mac_deletion_epoch(
             )
             if val >= MIN_EPOCH:
                 times.append(val)
-    return max(times), None
+    return max(times)
 
 
 def _default_mac_trash_info_dir(home: str) -> str:
@@ -384,6 +336,37 @@ def _default_mac_trash_info_dir(home: str) -> str:
 
 def _entry_recent(st: os.stat_result) -> float:
     return max(st.st_mtime, st.st_ctime)
+
+
+def _file_recent(st: os.stat_result, folder: str) -> float:
+    """Each install links package cache files again, which renews ctime in every old copy."""
+    shared = stat.S_ISREG(st.st_mode) and st.st_nlink > 1
+    if shared and DEPS_DIR.search(f"/{folder}"):
+        return st.st_mtime
+    return _entry_recent(st)
+
+
+def _folder_dates(fd: int) -> tuple[float, float]:
+    st = os.fstat(fd)
+    return st.st_mtime, st.st_ctime
+
+
+def _trashed_later(
+    name: str, item: os.stat_result, dir_fd: int, epoch: int, cutoff: float
+) -> int:
+    """The deletion date, or a later one if something was moved into this Trash folder since.
+
+    `mv build ~/.Trash/build` puts the new folder inside the old one. Only the folder that takes it
+    gets a new date. `rsync -a` sets the modification date back, but not the change date.
+    """
+    if epoch >= cutoff or not stat.S_ISDIR(item.st_mode):
+        return epoch
+    latest = time.time() + DAY  # a date in the far future says nothing
+    for _root, _dirs, _files, fd in os.fwalk(name, dir_fd=dir_fd):
+        for changed in _folder_dates(fd):
+            if cutoff <= changed <= latest:
+                return int(changed)
+    return epoch
 
 
 def _clean_git_env() -> dict[str, str]:
@@ -435,8 +418,16 @@ def _open_shared_dir(stack: ExitStack, path: str) -> int | None:
     return fd
 
 
+@lru_cache(maxsize=65536)
+def _same_case(path: str) -> str:
+    """macOS opens one folder under names that differ in case or in how accents are stored."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", path).casefold())
+
+
 def _path_matches_boundary(text: str, prefix: str) -> bool:
     """True when *prefix* equals *text* or is a path-boundary prefix of *text*."""
+    if sys.platform == "darwin":
+        text, prefix = _same_case(text), _same_case(prefix)
     norm_p = prefix.rstrip("/") or "/"
     if norm_p == "/":
         return text == "/"
@@ -455,6 +446,8 @@ def _cmdline_references_path(token: str, target: str) -> bool:
             if part.startswith("/") and _path_matches_boundary(part, target):
                 return True
     # The split loses a path that itself holds a space or another separator: search the whole text.
+    if sys.platform == "darwin":
+        token, target = _same_case(token), _same_case(target)
     path = re.escape(target.rstrip("/") or "/")
     edge = r"""\s'"`;&|()<>:,"""
     whole = re.compile(rf"(?<![^{edge}=]){path}(?![^{edge}/])")
@@ -935,39 +928,102 @@ def _docker_inspect(
     raise ValueError(f"docker {kind} inspect failed twice")
 
 
+def _docker_sources(docker: list[str], env: dict[str, str]) -> list[str] | None:
+    """Every folder that containers and volumes of one engine name, None if it does not answer."""
+    show = '{{range .Mounts}}{{if eq .Type "bind"}}{{json .Source | println}}{{end}}{{end}}'
+    ls = ["ps", "-aq", "--no-trunc"]
+    mounts = _docker_inspect(docker, "container", ls, "[0-9a-f]{64}", show, env)
+    if mounts is None:
+        return None
+    sources = [json.loads(line) for line in mounts]
+    ls = ["volume", "ls", "-q"]
+    show = '{"Driver":{{json .Driver}},"Options":{{json .Options}}}'
+    volumes = _docker_inspect(docker, "volume", ls, "[^-].*", show, env)
+    if volumes is None:
+        raise ValueError("docker volume ls failed")
+    for volume in map(json.loads, volumes):
+        if not isinstance(volume, dict) or not {"Driver", "Options"} <= volume.keys():
+            raise ValueError("unreadable volume")
+        options = volume["Options"]
+        if not isinstance(options, dict | None):
+            raise ValueError("unreadable volume options")
+        # A bind has its folder in `device`, an overlay has several in `o` (`lowerdir=/a:/b`).
+        # A path after a host (`nas:/x`, NFS also `:/`) lies on another machine.
+        for value in map(str, (options or {}).values()):
+            value = re.sub(r"(^|,)subvol=[^,]*", "", value)  # a path inside the volume
+            fields = [f for f in re.split("[,=]", value) if f.startswith("/")]
+            whole = [value] if value.startswith("/") else []
+            found = whole + [p for f in fields for p in f.split(":") if p[:1] == "/"]
+            # A plugin's bare `/` is the top folder of its server, not of this machine.
+            sources += [p for p in found if p != "/" or volume["Driver"] == "local"]
+    return sources
+
+
+def _other_engines(context: str, env: dict[str, str]) -> list[str]:
+    """Sockets of this machine's running engines besides the one of *context*."""
+    show = "{{.Name}} {{.DockerEndpoint}}"
+    argv = ["docker", "context", "ls", "--format", show]
+    listed = _run_bounded(argv, timeout=10.0, env=env)
+    if listed.returncode != 0:
+        raise ValueError("docker context ls failed")
+    ends = dict(line.split(" ", 1) for line in listed.stdout.split("\n") if " " in line)
+    own = ends.pop(context, "").removeprefix("unix://")
+    seen, found = {os.path.realpath(own)}, []
+    for end in (*ends.values(), os.environ.get("DOCKER_HOST", "")):
+        sock = end.removeprefix("unix://")
+        if not end.startswith("unix:///") or os.path.realpath(sock) in seen:
+            continue
+        seen.add(os.path.realpath(sock))
+        if len(os.fsencode(sock)) > (103 if sys.platform == "darwin" else 107):
+            continue  # too long for a socket: nothing can listen there
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.settimeout(10.0)
+            try:
+                probe.connect(sock)
+            except (FileNotFoundError, NotADirectoryError, ConnectionRefusedError):
+                continue  # nothing runs there
+            except OSError as exc:
+                if exc.errno == errno.ENOTSOCK:
+                    continue
+                raise ValueError(f"{end}: {exc.strerror or exc}") from exc
+        found.append(end)
+    return found
+
+
 def _collect_docker_binds() -> tuple[set[str], str | None]:
-    """Return (folders that containers or volumes of this machine's engine mount, probe error)."""
+    """Return (folders that containers or volumes of this machine's engines mount, probe error)."""
     if shutil.which("docker") is None:
-        return set(), None
+        traces = [
+            "/var/run/docker.sock",
+            os.path.expanduser("~/.docker/run/docker.sock"),
+        ]
+        if sys.platform == "linux":
+            traces.append("/var/lib/docker")
+        try:
+            left = [trace for trace in traces if not _is_missing(trace)]
+        except OSError as exc:
+            return set(), str(exc)
+        found = f"{', '.join(left)} but no docker command"
+        return set(), found if left else None
     # As in maintenance-containers.sh: DOCKER_HOST or DOCKER_CONTEXT may name another machine.
     env = {k: v for k, v in os.environ.items() if not k.startswith("DOCKER_")}
     context = "desktop-linux" if sys.platform == "darwin" else "default"
     docker = ["docker", "--context", context]
-    show = '{{range .Mounts}}{{if eq .Type "bind"}}{{json .Source | println}}{{end}}{{end}}'
     binds: set[str] = set()
     try:
-        ls = ["ps", "-aq", "--no-trunc"]
-        mounts = _docker_inspect(docker, "container", ls, "[0-9a-f]{64}", show, env)
-        if mounts is None:  # no engine at all, or one that does not answer?
-            if _only_docker_command(context, env):
-                return binds, None
-            raise ValueError("docker ps failed")
-        sources = [json.loads(line) for line in mounts]
-        ls = ["volume", "ls", "-q"]
-        volumes = _docker_inspect(
-            docker, "volume", ls, "[^-].*", "{{json .Options}}", env
-        )
-        if volumes is None:
-            raise ValueError("docker volume ls failed")
-        for options in map(json.loads, volumes):
-            if not isinstance(options, dict | None):
-                raise ValueError("unreadable volume options")
-            opts = options or {}
-            is_bind = {"bind", "rbind"} & set(
-                str(opts.get("o")).split(",")
-            ) or opts.get("type") == "none"
-            if is_bind and str(opts.get("device")).startswith("/"):
-                sources.append(opts["device"])
+        sources = _docker_sources(docker, env)
+        if sources is None:  # no engine at all, or one that does not answer?
+            if not _only_docker_command(context, env):
+                raise ValueError("docker ps failed")
+            sources = []
+        for end in _other_engines(context, env):
+            try:
+                more = _docker_sources(["docker", "--host", end], env)
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"{end}: {exc}") from exc
+            if more is None:
+                raise ValueError(f"docker ps failed for {end}")
+            sources += more
         for source in sources:
             if not isinstance(source, str) or not source.startswith("/"):
                 raise ValueError("unreadable mount source")
@@ -1226,6 +1282,12 @@ def _resolve_scratch_root(home: str, override: str | None) -> str | None:
     real = os.path.realpath(used)
     repos = os.environ.get("DOTFILES_REPOS_ROOT") or f"{home}/dev/github"
     trees = os.environ.get("DOTFILES_WORKTREE_ROOT") or f"{home}/dev/worktrees.noindex"
+    # docs/dev-roots.md: scratch is `<dev_root>/tmp`. No other folder is ever emptied.
+    names = {os.path.basename(used), os.path.basename(real)}
+    if sys.platform == "darwin":
+        names = set(map(_same_case, names))
+    if names != {"tmp"}:
+        raise ValueError(f"scratch root {used!r} must be a folder named tmp")
     for kept in (home, repos, trees):
         if real == "/" or _path_matches_boundary(os.path.realpath(kept), real):
             raise ValueError(f"scratch root {used!r} must not be or contain {kept}")
@@ -1428,6 +1490,7 @@ class Trash:
         epoch = deletion_epoch(name, data)
         if epoch is None:
             raise Unusable("no deletion date")
+        epoch = _trashed_later(name, item, self.files, epoch, self.cutoff)
         if not self.expired(f"Trash/files/{name}", epoch):
             return
         stage = self.staging(create=True)
@@ -1587,6 +1650,9 @@ class Trash:
         return int(self.failed)
 
 
+GIT_STATE = ("HEAD", "index", "config", "packed-refs", "FETCH_HEAD", "ORIG_HEAD")
+
+
 def _git_metadata_recent(
     base_dir: str,
     top_dev: int,
@@ -1597,15 +1663,7 @@ def _git_metadata_recent(
 ) -> tuple[float, str | None]:
     """Screen Git metadata dirs/files for safety and return newest max(mtime, ctime)."""
     newest = 0.0
-    for rel in (
-        "",
-        "HEAD",
-        "index",
-        "config",
-        "packed-refs",
-        "FETCH_HEAD",
-        "ORIG_HEAD",
-    ):
+    for rel in ("", *GIT_STATE):
         target = base_dir if not rel else os.path.join(base_dir, rel)
         try:
             st = os.lstat(target)
@@ -1715,7 +1773,7 @@ def _git_metadata_recent(
 
 
 class MacTrash:
-    """macOS ~/.Trash retention using kMDItemDateAdded or verified sidecar (never bare stamps or st_mtime)."""
+    """macOS ~/.Trash retention using the file system's added time or verified sidecar (never bare stamps or st_mtime)."""
 
     def __init__(
         self,
@@ -1830,36 +1888,24 @@ class MacTrash:
                 )
                 continue
             owned.append((name, os.path.join(self.trash_path, name), item))
-        mdls_map: dict[str, int | None] = {}
+        added: dict[str, int | None] = {}
         if owned:
-            mdls_map, batch_err = _mac_date_added_batch([p for _, p, _ in owned])
+            added, batch_err = _mac_date_added_batch([p for _, p, _ in owned])
             if batch_err is not None:
                 fail(f"Trash: {batch_err}")
                 self.failed = True
                 return 1
         for name, full_path, item in owned:
             try:
-                sidecar_ep = self._sidecar_epoch(name, item)
-                epoch, probe_err = _mac_deletion_epoch(
-                    name,
-                    full_path,
-                    mdls_epoch=mdls_map.get(full_path),
-                    sidecar_epoch=sidecar_ep,
-                    use_mdls=False,
+                epoch = _mac_deletion_epoch(
+                    name, added.get(full_path), self._sidecar_epoch(name, item)
                 )
-                if probe_err is not None:
-                    fail(f"Trash/{name}: {probe_err}")
-                    self.failed = True
-                    continue
                 if epoch is None:
-                    # An item put here by hand has no record. One that no longer fits is an error,
-                    # and so is a missing one where the name has this script's own stamp.
-                    record = os.path.join(self.info_dir or "/", f"{name}.json")
-                    if self.mode == "check" and (
-                        STAMP.search(name) or os.path.lexists(record)
-                    ):
+                    # macOS dates every entry. Without a date the Trash would never be emptied.
+                    if self.mode == "check":
                         raise ValueError("no deletion date and no usable record")
                     raise Unusable("no deletion date")
+                epoch = _trashed_later(name, item, self.trash_fd, epoch, self.cutoff)
                 if epoch >= self.cutoff:
                     continue
                 if self.mode == "check":
@@ -2170,13 +2216,7 @@ class ScratchRetention:
                         git_entries,
                         f"in use by active lease {self._lease_inodes[f_key]}",
                     )
-                # Each install links package cache files again, which renews ctime in every old copy.
-                shared = (
-                    stat.S_ISREG(fst.st_mode)
-                    and fst.st_nlink > 1
-                    and DEPS_DIR.search(f"/{root}")
-                )
-                newest = max(newest, fst.st_mtime if shared else _entry_recent(fst))
+                newest = max(newest, _file_recent(fst, root))
         if unreadable:
             return newest, git_entries, f"unreadable subtree ({unreadable[0].strerror})"
         return newest, git_entries, None
@@ -2228,7 +2268,7 @@ class ScratchRetention:
         item: os.stat_result,
         raw_path: str,
         label: str,
-    ) -> None:
+    ) -> tuple[str, str]:
         files_fd, info_fd = self._open_trash_for_move()
         now_ns = int(self.now * 1_000_000_000)
         stamp = _stamp_now(now_ns)
@@ -2279,7 +2319,7 @@ class ScratchRetention:
                 if lookup(parent_fd, name) is not None:
                     raise ValueError("source still present after move to Trash")
                 sys.stdout.write(f"TRASHED {label}/{name} -> Trash/{dest_name}\n")
-                return
+                return dest_name, info_name
             raise ValueError(f"no free Trash name for {name}")
         assert info_fd is not None
         # Linux freedesktop Trash: reserve .trashinfo exclusively first.
@@ -2325,8 +2365,86 @@ class ScratchRetention:
             if lookup(parent_fd, name) is not None:
                 raise ValueError("source still present after move to Trash")
             sys.stdout.write(f"TRASHED {label}/{name} -> Trash/files/{dest_name}\n")
-            return
+            return dest_name, info_name
         raise ValueError(f"no free Trash name for {name}")
+
+    def _written(self, name: str, dir_fd: int, old_name: str) -> bool:
+        """True when something in *name* changed since the walk that found it unused.
+
+        It must count dates as that walk did, or it undoes every move of an entry with shared files.
+        """
+        top = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        if top.st_mtime >= self.cutoff:  # the move itself renews its ctime
+            return True
+        if not stat.S_ISDIR(top.st_mode):
+            return False
+        errors: list[OSError] = []
+        stores: list[str] = []
+        try:
+            for root, dirs, files, fd in os.fwalk(
+                name, dir_fd=dir_fd, onerror=errors.append
+            ):
+                if "HEAD" in files and {"objects", "refs"} <= set(dirs):
+                    stores.append(f"{root}/objects")
+                if root != name and os.path.basename(root) == ".git":
+                    files[:] = [f for f in files if f in GIT_STATE]
+                    dirs[:] = [d for d in dirs if d in ("objects", "refs", "logs")]
+                if root in stores:
+                    dirs[:] = [d for d in dirs if re.fullmatch("pack|[0-9a-f]{2}", d)]
+                if any(f"{root}/".startswith(f"{store}/") for store in stores):
+                    files.clear()  # a local clone shares them; a new one renews its folder
+                folder = old_name + root[len(name) :]
+                for entry in (*dirs, *files):
+                    st = os.stat(entry, dir_fd=fd, follow_symlinks=False)
+                    if _file_recent(st, folder) >= self.cutoff:
+                        return True
+        except OSError:  # something vanished during the walk
+            return True
+        return bool(errors)
+
+    def _put_back_if_used(
+        self,
+        parent_fd: int,
+        name: str,
+        raw_path: str,
+        real_path: str,
+        moved: tuple[str, str],
+        fresh_use: Callable[[str, str], str | None],
+    ) -> str | None:
+        """Undo the move if a use began between the last look and the move."""
+        files_fd, info_fd = self._open_trash_for_move()
+        assert info_fd is not None
+        dest_name, info_name = moved
+        trash = ".Trash" if sys.platform == "darwin" else ".local/share/Trash/files"
+        now_at = os.path.join(self.home, trash, dest_name)
+        now_real = os.path.join(os.path.realpath(os.path.dirname(now_at)), dest_name)
+        known_inodes = self._lease_inodes
+        self._refresh_docker()
+        reason = self._docker_reason(raw_path, real_path)
+        # A container that mounts a parent of the Trash does not use this entry.
+        if not reason and any(
+            _path_matches_boundary(bind, at)
+            for bind in self._docker_binds
+            for at in (now_at, now_real)
+        ):
+            reason = "bind mount of a Docker container"
+        reason = (
+            reason
+            or fresh_use(raw_path, now_at)
+            or self._active_proc_reason(real_path, now_real)
+            or self._active_lease_reason(real_path, now_real)
+        )
+        if not reason and self._lease_inodes.keys() - known_inodes.keys():
+            reason = "a lease started during the move"
+        if not reason and self._written(dest_name, files_fd, name):
+            reason = "written during the move"
+        if reason:
+            try:
+                _move_noreplace_any(files_fd, dest_name, parent_fd, name)
+            except OSError as exc:
+                raise ValueError(f"{reason}, but it stays in the Trash: {exc}") from exc
+            os.unlink(info_name, dir_fd=info_fd)
+        return reason
 
     def _scan_root(self, label: str, root_path: str) -> None:
         if label == "tmp":
@@ -2481,7 +2599,12 @@ class ScratchRetention:
                 if self._lease_inodes.keys() - walked_inodes.keys():
                     self._keep(label, name, "a lease started during the check")
                     continue
-                self._move_to_trash(parent_fd, name, item, raw_path, label)
+                moved = self._move_to_trash(parent_fd, name, item, raw_path, label)
+                use_reason = self._put_back_if_used(
+                    parent_fd, name, raw_path, real_path, moved, fresh_use
+                )
+                if use_reason:
+                    self._keep(label, name, f"put back: {use_reason}")
             except Unusable as exc:
                 self._keep(label, name, str(exc))
             except (OSError, ValueError) as exc:
@@ -2545,9 +2668,13 @@ def main() -> int:
         else:
             trash_path = os.path.join(home, ".local", "share", "Trash")
             has_trash = os.path.lexists(trash_path)
-        scratch_root = (
-            None if args.trash_only else _resolve_scratch_root(home, args.scratch_root)
-        )
+        scratch_root = None
+        if not args.trash_only:
+            try:
+                scratch_root = _resolve_scratch_root(home, args.scratch_root)
+            except ValueError as exc:
+                fail(str(exc))
+                rc = 1
         cache_dir = (
             None
             if args.trash_only
@@ -2576,7 +2703,7 @@ def main() -> int:
             and bool(scratch_root or _has_cache_gate_remote(cache_dir) or tmp_dir)
         )
         if not has_trash and not has_scratch_targets:
-            return 0
+            return rc
         if has_scratch_targets:
             rc |= ScratchRetention(
                 stack,
