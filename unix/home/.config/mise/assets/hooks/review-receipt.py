@@ -14,11 +14,14 @@ from pathlib import Path
 from typing import NoReturn
 from urllib.parse import unquote, urlsplit
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[6]))
 from tasks.py import pr_ship_receipts as proof
 from tasks.py import prepush_review as review
 from tasks.py.push_leak_scan import is_zero, parse_push_records
-from tasks.py.ref_publish import GITHUB_HOST, PROOF_BRANCH
+from tasks.py.ref_publish import PROOF_BRANCH
+
+from project_harness_overrides import POLICY_HARNESSES, TRUSTED_HOSTS
 
 DOTFILES = review.TASKS.parent
 guard = runpy.run_path(str(DOTFILES / proof.GUARD_REL))
@@ -44,9 +47,9 @@ def project(url: str) -> str:
     if "://" not in url:
         url = re.sub(r"^([^/:]+):", r"ssh://\1/", url)
     remote = urlsplit(url)
-    if remote.scheme == "file" or (remote.hostname or "").rstrip(".") not in (
-        GITHUB_HOST,
-        "ssh." + GITHUB_HOST,
+    if (
+        remote.scheme == "file"
+        or (remote.hostname or "").rstrip(".") not in TRUSTED_HOSTS
     ):
         return ""
     path = unquote(remote.path).strip("/").lower().removesuffix(".git")
@@ -62,10 +65,13 @@ def git(*args: str) -> str:
 
 
 def owner(common: Path, head: str, shipping: bool) -> None:
-    from tasks.py.pc_update import AGENT_PROCESS
+    from tasks.py.pc_update import agent_process
 
+    agent = agent_process("|".join(POLICY_HARNESSES))
     pid = os.getppid()
-    while pid > 1:
+    while True:
+        if pid < 1:
+            refuse("cannot read owner process ancestry")
         row = subprocess.check_output(
             ["/bin/ps", "-ww", "-p", str(pid), "-o", "ppid=,args="],
             text=True,
@@ -74,8 +80,10 @@ def owner(common: Path, head: str, shipping: bool) -> None:
         parent, args = row.split(None, 1)
         if not args.strip():
             refuse("cannot read owner process ancestry")
-        if AGENT_PROCESS.search(args):
+        if agent.search(args):
             refuse("owner marker inside an agent harness")
+        if pid == 1:
+            break
         pid = int(parent)
     if shipping:
         waiver = json.loads(

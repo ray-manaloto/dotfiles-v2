@@ -655,11 +655,12 @@ def devices(upload, tmp_path):
 
     def check(*, parent="1 /bin/zsh", rows=(), code=0, **env):
         reading = json.dumps({"readings": rows})
+        replies = [parent, "0 /sbin/init"] if isinstance(parent, str) else parent
         wrapper.write_text(
             "import runpy, sys\n"
             "from unittest.mock import patch\n"
             f"sys.path.insert(0, {str(pr.TASKS.parent)!r})\n"
-            f"with patch('subprocess.check_output', return_value={parent!r}), "
+            f"with patch('subprocess.check_output', side_effect={replies!r}), "
             f"patch('tasks.py.prepush_review.launch', return_value=({code}, {reading!r}, '')):\n"
             f"    runpy.run_path({str(hook)!r}, run_name='__main__')\n"
         )
@@ -673,12 +674,28 @@ def audit(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "harness", ["claude", "codex app-server", "agy", "opencode", "node /bin/zcode.js"]
+    "harness",
+    [
+        "claude",
+        "codex app-server",
+        "agy",
+        "opencode",
+        "opencode serve --service",
+        "node /bin/zcode.js",
+        "python /bin/hermes",
+    ],
 )
 def test_upload_owner_marker_from_agent_is_refused(devices, tmp_path, harness):
     result = devices(parent=f"1 /bin/{harness}", **{_guard().OWNER_PUSH_ENV: "1"})
     assert result.returncode and "agent harness" in result.stderr
     assert not audit(tmp_path).exists()
+
+
+def test_upload_marker_is_refused_with_a_harness_at_pid_one(devices):
+    result = devices(
+        parent=["1 /bin/sh", "0 /bin/claude"], **{_guard().OWNER_PUSH_ENV: "1"}
+    )
+    assert result.returncode and "agent harness" in result.stderr
 
 
 def test_upload_owner_needs_positive_marker_and_shipping_needs_waiver(
@@ -765,6 +782,7 @@ def test_upload_failed_review_is_not_a_quota_waiver(repo, tmp_path, devices):
 def test_upload_scope_uses_destination_and_updates(repo, upload):
     for url in (
         "https://github.com/RAY-MANALOTO/new-project",
+        "https://www.github.com/ray-manaloto/new-project",
         "ssh://git@ssh.github.com:443/ray-manaloto/new-project.git",
         "github.com:ray-manaloto/new-project/",
         "https://x%2Fy@github.com/ray-manaloto/%6Eew-project.git",
@@ -775,6 +793,7 @@ def test_upload_scope_uses_destination_and_updates(repo, upload):
         assert "private@" not in result.stderr
     for url in (
         "https://github.com/ray-manaloto-2/project",
+        "ssh://git@example.invalid/ray-manaloto/project",
         "git@github.com.example:ray-manaloto/project",
         "file:///ray-manaloto/project",
     ):
