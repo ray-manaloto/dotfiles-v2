@@ -165,6 +165,11 @@ def check(repo: str, ref: str, head: str, local: bytes) -> str:
         refuse(problems[0])
     review.validate_round(rnd)
     if rnd["status"] == "reviewed":
+        # ls-tree succeeds with empty output for a missing file, unlike an unreadable base.
+        if rnd.get("rules") != git(
+            "ls-tree", "--format=%(objectname)", target, "--", "REVIEW.md"
+        ):
+            refuse("the base REVIEW.md changed since the review")
         return ""
     if rnd["status"] == "not_reviewed" and exhausted(rnd["passes"]):
         return "no allowance"

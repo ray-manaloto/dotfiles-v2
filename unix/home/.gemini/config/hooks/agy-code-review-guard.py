@@ -2424,9 +2424,14 @@ def read_prepush_rounds(path: Path, branch: str) -> list:
     return rounds
 
 
-def _prepush_review_round(
-    root: Path, head: str, tree: str, rounds: list, target: tuple[str, str] | None
-) -> dict | None:
+def _prepush_review_source(
+    root: Path,
+    head: str,
+    tree: str,
+    rounds: list,
+    target: tuple[str, str] | None = None,
+    selected: dict | None = None,
+) -> str:
     """Require an exact tree/base pair or the writer's proven original review."""
     if target is None:
         base_ref = "refs/remotes/origin/main"
@@ -2439,13 +2444,15 @@ def _prepush_review_round(
     if not re.fullmatch("[0-9a-f]{40}", base):
         raise ValueError
     current = [r for r in rounds if r["key"] == f"{tree}:{base}"]
+    prior = None
     if not any(r["status"] == "reviewed" for r in current):
-        # As in prepush_review.py, a skip or cap isn't a fresh reviewed round.
+        # A skipped review never clears a blocker on the original tree.
         lookup = _receipt_proof().get("prior_review")
         prior = lookup(root, head, rounds, base_ref) if lookup else None
-        if prior:
-            return prior
-    return current[-1] if current else None
+    if selected is not None:
+        # Use the newest exact attempt, including a retry after REVIEW.md changed.
+        selected.update(current[-1] if current else prior or {})
+    return prior["tree"] if prior else tree if current else ""
 
 
 def _prepush_review_problems(
@@ -2474,11 +2481,9 @@ def _prepush_review_problems(
         rounds = read_prepush_rounds(path, branch)
         source = tree_sha
         if root is not None:
-            chosen = _prepush_review_round(root, head, tree_sha, rounds, target)
-            source = chosen["tree"] if chosen else ""
-            if chosen and selected is not None:
-                # Give the global hook the very same round, without a second read.
-                selected.update(chosen)
+            source = _prepush_review_source(
+                root, head, tree_sha, rounds, target, selected
+            )
         blockers: dict[str, str] = {}
         capped = set()
         matched = False

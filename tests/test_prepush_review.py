@@ -1017,6 +1017,45 @@ def new_rules(repo: Path, text: str) -> None:
     git(repo, "checkout", "-q", "wt/demo")
 
 
+@pytest.mark.parametrize("merge", [False, True])
+def test_upload_requires_current_review_rules(repo, tmp_path, upload, merge):
+    args = install(tmp_path)
+    assert run(repo, *args) == 0 and upload().returncode == 0
+    new_rules(repo, "# Updated rules\n")
+    if merge:
+        git(repo, "merge", "-qm", "merge main", "origin/main")
+    refusal = upload()
+    assert refusal.returncode and "REVIEW.md" in refusal.stderr
+    assert run(repo, *args) == 0 and upload().returncode == 0
+    assert len(calls(tmp_path, X)) == 2
+
+
+@pytest.mark.parametrize("merge", [False, True])
+def test_upload_new_rules_at_depletion(repo, tmp_path, monkeypatch, devices, gh, merge):
+    args = install(tmp_path, codex=[{"findings": [[1, "Prior finding", 1]]}, {}])
+    assert run(repo, *args) == 0
+    new_rules(repo, "# Updated rules\n")
+    if merge:
+        git(repo, "merge", "-qm", "merge main", "origin/main")
+    with monkeypatch.context() as empty:
+        readings(empty, "no", "no")
+        assert run(repo, *args) == 0
+    assert last(repo)["status"] == "not_reviewed"
+    assert devices().returncode
+    quota = {
+        "can_review": "no",
+        "fresh": True,
+        "probe_ok": True,
+        "reason": "nothing left",
+    }
+    assert (
+        devices(rows=[{"harness": ai, "quota": quota} for ai in (A, X)]).returncode == 0
+    )
+    note = gh()[-1]
+    assert "Not reviewed" in note and "no allowance" in note and "Prior finding" in note
+    assert run(repo, *args) == 0 and devices().returncode == 0
+
+
 def test_a_blocker_stays_open_under_new_rules(repo, tmp_path):
     args = install(tmp_path, codex=[P0, {}])
     assert run(repo, *args) == 3

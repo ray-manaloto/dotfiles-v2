@@ -344,7 +344,9 @@ on the PR with `fixed` and the commit or a reason it does not apply. Include eve
 - **The PR says it:** one comment per commit, updated by later runs, with who reviewed, which AIs did not and why, the blocker with its
   answer, and every other finding. A finding that the leak scan flags is listed without its text. If it cannot be written, `pr:ship` fails after the push: run the same command again.
 - **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json`, keyed to tree and merge base, so a message-only commit or a clean merge of
-  main reuses the review, unless `REVIEW.md` on the base changed since and an AI can review again. `findings` holds only a blocker that still stops, and the hk `review-receipts` step refuses the push while one is
+  main reuses the review unless `REVIEW.md` on the base changed. Then rerun the review. If both reviewers have exhausted
+  their allowance, the PR still lists earlier findings and explains the exception. `findings` holds only a blocker that still stops,
+  and the hk `review-receipts` step refuses the push while one is
   there. Everything else is in `open_findings`. `DOTFILES_PREPUSH_REVIEW=1` requests the additional hk receipt check in
   dotfiles-v2. The managed hook checks the current receipt format on every covered push. Rerun the review for an older or damaged receipt.
 - **REVIEW.md:** the repo-root `REVIEW.md` holds our recurring defect classes with concrete triggers, and it defines what

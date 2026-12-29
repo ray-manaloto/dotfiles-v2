@@ -489,6 +489,8 @@ def comment(
         lines += ["", "**Earlier blockers:**", *listed(earlier)]
     if ok:
         lines += ["", "**Findings:**", *(listed(found) or ["- none"])]
+    elif found:
+        lines += ["", "**Earlier findings before REVIEW.md changed:**", *listed(found)]
     return "\n".join(lines)
 
 
@@ -659,7 +661,7 @@ def main(argv: list[str] | None = None) -> int:
     merge_base = git(root, "merge-base", base_sha, head) if base_sha else ""
     key = f"{tree}:{merge_base or 'none'}"
     rnd = next((r for r in rounds[::-1] if r["key"] == key), None)
-    if (rnd is None or rnd["status"] != "reviewed") and rounds and base == "main":
+    if rnd is None and rounds and base == "main":
         # The same PR diff after a clean merge of main keeps its review.
         rnd = proof["prior_review"](root, head, rounds, base) or rnd
     reviewed = [r for r in rounds if r["status"] == "reviewed"]
@@ -691,9 +693,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 3
     rules = git(root, *spec, f"{base_sha}:REVIEW.md")
-    old = rnd if rnd and rnd["status"] == "reviewed" else None
-    if rnd and not rnd["findings"]:
-        rnd = old if old and old.get("rules") == rules else None
+    previous = rnd
+    if (
+        rnd
+        and not rnd["findings"]
+        and (rnd["status"] != "reviewed" or rnd.get("rules") != rules)
+    ):
+        rnd = None
     answer = public(root, args.answer) if args.answer.strip() else ""
     # Without an open one, the answer of the last stop can still be corrected: it is public.
     target = held or (last if last and last["stopped"] else None)
@@ -718,8 +724,6 @@ def main(argv: list[str] | None = None) -> int:
         else:
             binaries = {ai: getattr(args, f"{ai}_bin") for ai in REVIEWERS}
             rnd.update(review(root, base_sha, merge_base, binaries))
-        if old and rnd["status"] != "reviewed":
-            return report(old, path)  # better that review than none
         # Which blocker it is: not its line, which moves with every edit. One in other words stops once more.
         known = {
             (f["priority"], f["file"], f["title"]): f.get("answered") or r["answer"]
@@ -737,7 +741,17 @@ def main(argv: list[str] | None = None) -> int:
         # The review of a fix does not stop the push again.
         if blockers and not (last and last["findings"]):
             rnd.update(stopped=True, findings=blockers, recheck=key)
-        rounds = [r for r in rounds if r["key"] != key or r.get("answer")] + [rnd]
+        # An unsuccessful refresh must say why, without losing the prior review or
+        # presenting its findings as new blockers under the updated rules.
+        if previous and rnd["status"] != "reviewed":
+            rnd["open_findings"] = previous["open_findings"]
+        rounds = [
+            r
+            for r in rounds
+            if r["key"] != key
+            or r.get("answer")
+            or (rnd["status"] != "reviewed" and r["status"] == "reviewed")
+        ] + [rnd]
         try:
             write_receipt(path, branch, rounds)
         except OSError:
