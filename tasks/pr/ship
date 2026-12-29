@@ -187,15 +187,15 @@ else
 	review_rc=0
 	wait "${review_pid}" || review_rc=$?
 	trap - EXIT INT TERM
-	# 3 = a blocker, or uncommitted changes. Any other failure is a broken review step: the ship goes on and the PR says so, unless
-	# the receipt still holds a blocker that nobody answered.
+	# A broken review step cannot clear an existing blocker. The managed Git hook
+	# independently checks the outgoing tree even if the step failed.
 	((review_rc == 0 || review_rc == 3)) || "${prepush[@]}" --open-blocker </dev/null || review_rc=$?
 	((review_rc != 3)) || exit 3
 	if ((review_rc == 0)); then
-		# The push gate requires the review receipt only when this ship wrote one.
+		# Also request the repository's hk receipt check.
 		export DOTFILES_PREPUSH_REVIEW=1
 	else
-		echo "pr:ship: the review step failed (exit ${review_rc}); not reviewed, and the push goes on" >&2
+		echo "pr:ship: the review step failed (exit ${review_rc}). Git still requires proof of review or an allowed exception." >&2
 	fi
 fi
 unset usage_blocker_answer
@@ -315,6 +315,7 @@ fi
 if ((ship_rc != 0)); then
 	report_failed_hooks
 elif [[ -z ${no_ai} ]]; then
+	printf '%s\n' 'Before reporting READY, answer each P1 on the PR with "fixed" and the commit or a reason it does not apply.' >&2
 	printf '%s\n' 'At READY, run post-task-learn and record the review for the pinned PLAN_ID now. Report to the lead and stop. The lead merges and verifies the review after merge.' >&2
 fi
 exit "${ship_rc}"

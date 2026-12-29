@@ -189,7 +189,8 @@ findings.
 - **Scope:** For every reviewer (pre-push Codex and Claude `/code-review`, bots, Stage 1): review the diff from the merge base; report only consequences the patch introduces, exposes or worsens.
 - **Findings:** State a supported trigger and a concrete consequence. Omit speculative defects, style and cleanup; leave what lint or tests catch to CI.
 - **Recurring classes:** identity or ownership decided by heuristic; state changed before a step that can fail; a parse, lookup or check that fails open; a secret or private path printed or logged; behaviour that differs between environments.
-- **Blocks the push:** a P0 only (Claude `/code-review`: the `BLOCKER:` mark that `REVIEW.md` defines), once. Every other finding is listed on the PR and in the READY report for the independent reader; settled items are not raised again.
+- **Before upload** run the independent review. Only a Claude `BLOCKER:` stops a push, once (D237, D295). Codex findings stay advisory (D259).
+- **Before READY** list every finding on the PR and in the READY report. Answer each P1 on the PR with `fixed` and the commit or a reason it does not apply. Say why if no AI reviewed the change. Leave settled items closed.
 
 ## Context7 docs lookup
 
