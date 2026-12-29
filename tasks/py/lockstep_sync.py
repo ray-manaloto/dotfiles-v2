@@ -1026,6 +1026,12 @@ def declared_checks(root: Path) -> set[str]:
     return names
 
 
+def row_name(word: str, root: Path) -> str:
+    """The word of a printed FAIL row as it may be told on: a declared check or a target, else `unnamed check`."""
+    known = declared_checks(root) | _ENV_DOCTOR_LABELS
+    return word if word in known else _UNNAMED
+
+
 def env_doctor_failed_rows(text: str, declared: set[str]) -> list[str]:
     """What failed in one env:doctor step's output, in order: each nested doctor row by name, and the target of each
     env:doctor row of its own unless it only wraps a nested doctor whose rows were named. A word that is neither a
