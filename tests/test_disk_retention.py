@@ -70,6 +70,7 @@ def _engine_without_containers(
     )
     bindir = tmp_path_factory.mktemp("docker")
     monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.delenv("DOCKER_CONFIG", raising=False)
     monkeypatch.setenv("PATH", _stub_docker(bindir, body))
     yield
     assert str(bindir) in os.environ["PATH"].split(os.pathsep), (
@@ -1803,10 +1804,10 @@ def test_folders_of_a_second_engine_keep_scratch_entries(
     "gone unix://{short}/gone" "stopped unix://{short}/dead" "far ssh://elsewhere" \\
     "file unix://{short}/file" "below unix://{short}/file/sock" \\
     "long unix://{short}/{"x" * 120}" ;;
-  *"/host ps "* | *"/context ps "*) [ ! -e '{short}/broken' ] || exit 1; echo {"ab" * 32} ;;
-  *"/context volume ls "*) [ ! -e '{short}/no-volumes' ] ;;
+  *"/host ps "* | "--context other ps "*) [ ! -e '{short}/broken' ] || exit 1; echo {"ab" * 32} ;;
+  "--context other volume ls "*) [ ! -e '{short}/no-volumes' ] ;;
   *"/host container inspect "*) echo '"{scratch}/by-host"' ;;
-  *"/context container inspect "*) echo '"{scratch}/by-context"' ;;
+  "--context other container inspect "*) echo '"{scratch}/by-context"' ;;
 esac
 """,
         )
@@ -1826,6 +1827,54 @@ esac
         res = _dry_run(mod, monkeypatch, home, env_extra=env)
         assert res.returncode == 1 and "WOULD TRASH" not in res.stdout
         assert f"docker ps failed for unix://{short}/context" in res.stderr
+
+
+def test_engines_on_a_loopback_port_or_in_a_second_config_keep_scratch_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    for name in ("by-port", "by-host", "by-config", "free"):
+        (scratch / name).mkdir(parents=True)
+    config = tmp_path / "config"
+    with tempfile.TemporaryDirectory(dir="/tmp") as short, contextlib.ExitStack() as st:
+        ports = []
+        for _ in range(2):
+            sock = st.enter_context(socket.socket())
+            sock.bind(("127.0.0.1", 0))
+            sock.listen()
+            ports.append(sock.getsockname()[1])
+        by_port, by_host = ports
+        with socket.socket() as sock:  # closed again: a port nobody listens on
+            sock.bind(("127.0.0.1", 0))
+            dead = sock.getsockname()[1]
+        unix = st.enter_context(socket.socket(socket.AF_UNIX))
+        unix.bind(f"{short}/e")
+        unix.listen()
+        path = _stub_docker(
+            tmp_path / "bin",
+            f"""case "$*" in
+  "context ls --format "*) printf '%s\\n' "lo tcp://127.0.0.1:{by_port}" \\
+    "dead tcp://127.0.0.1:{dead}" "far tcp://192.0.2.1:2375" "off ssh://elsewhere" ;;
+  "--config {config} context ls --format "*) echo "more unix://{short}/e" ;;
+  "--context lo ps "* | "--host tcp://127.0.0.1:{by_host} ps "* | \\
+  "--config {config} --context more ps "*) echo {"ab" * 32} ;;
+  "--context lo container inspect "*) echo '"{scratch}/by-port"' ;;
+  "--host tcp://127.0.0.1:{by_host} container inspect "*) echo '"{scratch}/by-host"' ;;
+  "--config {config} --context more container inspect "*) echo '"{scratch}/by-config"' ;;
+esac
+""",
+        )
+        env = {
+            "PATH": path,
+            "DOCKER_HOST": f"127.0.0.1:{by_host}",  # Docker reads this as tcp
+            "DOCKER_CONFIG": str(config),
+        }
+        res = _dry_run(mod, monkeypatch, home, env_extra=env)
+    assert res.returncode == 0, res.stdout + res.stderr
+    for name in ("by-port", "by-host", "by-config"):
+        assert f"KEEP scratch/{name} (bind mount of a Docker " in res.stdout, name
+    assert "WOULD TRASH scratch/free " in res.stdout
 
 
 def test_macos_knows_a_folder_under_another_spelling(
@@ -2236,6 +2285,9 @@ exit 1
         ("linux", "echo default", "/var/run/docker.sock", True),
         ("linux", "echo default", "/var/lib/docker", True),
         ("darwin", "echo default", "/var/lib/docker", False),
+        # Docker Desktop's own socket, with no context left that names it.
+        ("darwin", "echo default", "~/.docker/run/docker.sock", True),
+        ("linux", "echo default", "~/.docker/run/docker.sock", True),
         # A folder that may not be read does not show that they are missing.
         ("darwin", "echo default", "locked /var/run", True),
         ("linux", "echo default", "locked /var/lib", True),
@@ -2253,7 +2305,9 @@ def test_no_engine_needs_every_trace_of_one_to_be_missing(
     is_locked = present.startswith("locked ")
     if is_locked and os.geteuid() == 0:
         pytest.skip("root reads every folder")
-    trace = Path(f"{tmp_path}{present.removeprefix('locked ')}")
+    spot = present.removeprefix("locked ")
+    in_home = spot.startswith("~")
+    trace = Path(os.path.expanduser(spot) if in_home else f"{tmp_path}{spot}")
     trace.mkdir(parents=True, exist_ok=True)
     host = (
         f"echo 'context \"desktop-linux\": {_NOT_FOUND}' >&2; exit 1"

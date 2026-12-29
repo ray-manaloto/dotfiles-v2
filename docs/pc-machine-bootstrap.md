@@ -530,14 +530,14 @@ hides changes in them. In `~/.cache/gate-remote.*`, its own `head.bundle` and `*
 
 Where a `docker` command exists, each run reads the bind mount sources of all containers, running or stopped, and every
 local folder that the options of a volume name (a bind, or the layers of an overlay) from the machine's own engine (context
-`desktop-linux` on macOS, `default` on Linux) and from every other engine that listens on a local socket of a Docker
-context or of `DOCKER_HOST`. It asks again right before each move. An entry that is such a folder, holds one or lies
+`desktop-linux` on macOS, `default` on Linux) and from every other engine that listens on a local socket or a loopback
+port of a Docker context (also one in the folder `DOCKER_CONFIG` names) or of `DOCKER_HOST`. It asks again right before each move. An entry that is such a folder, holds one or lies
 inside one stays. On macOS, names that differ only in case or in how accents are stored count as the same folder. If
 Docker does not answer within 10 seconds per call or its answer cannot be read, every scratch entry stays and the run
 fails. That includes a Mac where Docker Desktop is stopped. A machine with only the `docker` command, such as the VM,
 goes on as if there were no Docker. For that, the context must not exist (on Linux its socket may be missing instead),
-`docker context ls` must list only `default`, and `/var/run/docker.sock` and, on Linux, `/var/lib/docker` must not
-exist. A machine with one of these traces, or with `~/.docker/run/docker.sock`, but no `docker` command keeps every
+`docker context ls` must list only `default`, and `/var/run/docker.sock`, `~/.docker/run/docker.sock` and, on Linux,
+`/var/lib/docker` must not exist. A machine with one of these traces but no `docker` command keeps every
 scratch entry, and the run fails and names the trace. If Docker was uninstalled, remove what it left there.
 
 An old entry stays if anything in its folders was added or removed in the last 7 days, for example by

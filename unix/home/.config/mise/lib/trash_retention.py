@@ -10,6 +10,7 @@ import ctypes
 import errno
 import fcntl
 import fnmatch
+import ipaddress
 import json
 import os
 import pwd
@@ -29,7 +30,7 @@ from contextlib import ExitStack, suppress
 from datetime import datetime
 from functools import lru_cache
 from io import TextIOWrapper
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 STAGE = ".prune-staging"
@@ -879,6 +880,14 @@ def _is_missing(path: str) -> bool:
     return False
 
 
+def _engine_traces() -> list[str]:
+    """What an engine of this machine leaves behind: one list for every way of asking."""
+    traces = ["/var/run/docker.sock", os.path.expanduser("~/.docker/run/docker.sock")]
+    if sys.platform == "linux":
+        traces.append("/var/lib/docker")
+    return [trace for trace in traces if not _is_missing(trace)]
+
+
 def _only_docker_command(context: str, env: dict[str, str]) -> bool:
     """True when this machine has the `docker` command but no trace of an engine."""
     host = "{{.Endpoints.docker.Host}}"
@@ -895,8 +904,7 @@ def _only_docker_command(context: str, env: dict[str, str]) -> bool:
     return (
         names.returncode == 0
         and names.stdout.split() == ["default"]
-        and _is_missing("/var/run/docker.sock")
-        and (sys.platform != "linux" or _is_missing("/var/lib/docker"))
+        and not _engine_traces()
     )
 
 
@@ -959,48 +967,100 @@ def _docker_sources(docker: list[str], env: dict[str, str]) -> list[str] | None:
     return sources
 
 
-def _other_engines(context: str, env: dict[str, str]) -> list[str]:
-    """Sockets of this machine's running engines besides the one of *context*."""
-    show = "{{.Name}} {{.DockerEndpoint}}"
-    argv = ["docker", "context", "ls", "--format", show]
-    listed = _run_bounded(argv, timeout=10.0, env=env)
-    if listed.returncode != 0:
-        raise ValueError("docker context ls failed")
-    ends = dict(line.split(" ", 1) for line in listed.stdout.split("\n") if " " in line)
-    own = ends.pop(context, "").removeprefix("unix://")
-    seen, found = {os.path.realpath(own)}, []
-    for end in (*ends.values(), os.environ.get("DOCKER_HOST", "")):
+def _this_machine(host: str | None) -> bool:
+    """True for a name or address that leads back to this machine."""
+    if not host or host.rstrip(".") == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+def _listens(end: str) -> bool:
+    """True when something on this machine accepts a connection at the Docker endpoint *end*."""
+    if end.startswith("unix:///"):
         sock = end.removeprefix("unix://")
-        if not end.startswith("unix:///") or os.path.realpath(sock) in seen:
-            continue
-        seen.add(os.path.realpath(sock))
         if len(os.fsencode(sock)) > (103 if sys.platform == "darwin" else 107):
-            continue  # too long for a socket: nothing can listen there
+            return False  # too long for a socket: nothing can listen there
         with socket.socket(socket.AF_UNIX) as probe:
             probe.settimeout(10.0)
             try:
                 probe.connect(sock)
             except (FileNotFoundError, NotADirectoryError, ConnectionRefusedError):
-                continue  # nothing runs there
+                return False  # nothing runs there
             except OSError as exc:
                 if exc.errno == errno.ENOTSOCK:
-                    continue
+                    return False
                 raise ValueError(f"{end}: {exc.strerror or exc}") from exc
-        found.append(end)
+        return True
+    url = urlsplit(end)
+    # ssh, or tcp to another host: that engine mounts the folders of another machine.
+    if url.scheme != "tcp" or not _this_machine(url.hostname):
+        return False
+    # Without a port Docker uses 2375, or 2376 with TLS.
+    for port in [url.port] if url.port else [2375, 2376]:
+        try:
+            address = (url.hostname or "127.0.0.1", port)
+            socket.create_connection(address, timeout=10.0).close()
+        except ConnectionRefusedError:
+            continue
+        except OSError as exc:
+            raise ValueError(f"{end}: {exc.strerror or exc}") from exc
+        return True
+    return False
+
+
+def _endpoint_key(end: str) -> str:
+    """One name per engine: two contexts can reach a socket by different paths."""
+    if end.startswith("unix:///"):
+        return os.path.realpath(end.removeprefix("unix://"))
+    return end
+
+
+def _other_engines(context: str, env: dict[str, str]) -> list[tuple[str, list[str]]]:
+    """This machine's running engines besides the one of *context*: endpoint and how docker asks it.
+
+    A context is asked by its name, so that its TLS settings are used.
+    """
+    show = "{{.Name}} {{.DockerEndpoint}}"
+    configs: list[list[str]] = [[]]
+    other = os.environ.get("DOCKER_CONFIG", "")
+    usual = os.path.expanduser("~/.docker")
+    if other and os.path.realpath(other) != os.path.realpath(usual):
+        configs.append(["--config", other])
+    seen: set[str] = set()
+    known: list[tuple[str, list[str]]] = []
+    for config in configs:
+        argv = ["docker", *config, "context", "ls", "--format", show]
+        listed = _run_bounded(argv, timeout=10.0, env=env)
+        if listed.returncode != 0:
+            raise ValueError("docker context ls failed")
+        lines = listed.stdout.split("\n")
+        ends = dict(line.split(" ", 1) for line in lines if " " in line)
+        if not config:
+            seen.add(_endpoint_key(ends.pop(context, "")))
+        known += [(end, [*config, "--context", name]) for name, end in ends.items()]
+    host = os.environ.get("DOCKER_HOST", "")
+    if host:
+        end = host if "://" in host else f"tcp://{host}"
+        known.append((end, ["--host", end]))
+    found = []
+    for end, args in known:
+        key = _endpoint_key(end)
+        if key not in seen:
+            seen.add(key)
+            if _listens(end):
+                found.append((end, args))
     return found
 
 
 def _collect_docker_binds() -> tuple[set[str], str | None]:
     """Return (folders that containers or volumes of this machine's engines mount, probe error)."""
     if shutil.which("docker") is None:
-        traces = [
-            "/var/run/docker.sock",
-            os.path.expanduser("~/.docker/run/docker.sock"),
-        ]
-        if sys.platform == "linux":
-            traces.append("/var/lib/docker")
         try:
-            left = [trace for trace in traces if not _is_missing(trace)]
+            left = _engine_traces()
         except OSError as exc:
             return set(), str(exc)
         found = f"{', '.join(left)} but no docker command"
@@ -1016,9 +1076,9 @@ def _collect_docker_binds() -> tuple[set[str], str | None]:
             if not _only_docker_command(context, env):
                 raise ValueError("docker ps failed")
             sources = []
-        for end in _other_engines(context, env):
+        for end, args in _other_engines(context, env):
             try:
-                more = _docker_sources(["docker", "--host", end], env)
+                more = _docker_sources(["docker", *args], env)
             except (OSError, ValueError) as exc:
                 raise ValueError(f"{end}: {exc}") from exc
             if more is None:
