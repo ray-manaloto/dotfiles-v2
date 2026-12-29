@@ -760,7 +760,13 @@ def main(mode: str, pytest_args: list[str] | None = None) -> int:
         and (repo_root / ".mode").exists()
         and git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo_root).startswith("wt/")
     ):
-        proof = runpy.run_path(str(Path(__file__).with_name("pr_ship_receipts.py")))
+        export = os.environ.get("DOTFILES_TRUSTED_ROOT")
+        helper = (
+            Path(export) / "tasks/py/pr_ship_receipts.py"
+            if export
+            else Path(__file__).resolve().with_name("pr_ship_receipts.py")
+        )
+        proof = runpy.run_path(str(helper))
         problem = proof["worktree_plan_error"](repo_root)
         if not problem:
             try:

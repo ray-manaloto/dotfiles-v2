@@ -37,6 +37,7 @@ UNCACHED_TEST_ENV = (
     "CODEX_THREAD_ID",
     "CODEX_SESSION_ID",
     "DOTFILES_PR_BASE",
+    "DOTFILES_TRUSTED_ROOT",
     "DOTFILES_PREPUSH_REVIEW",  # pr:ship exports it, and its own gates run this suite
     "SHIPKIT_BASE",
     "PYTEST_ADDOPTS",
@@ -725,6 +726,53 @@ def gate_tools(repo: Repo, tmp_path: Path):
     )
     uv.chmod(0o755)
     return run, call, env, count, junit, plan, env_plan, tools
+
+
+def test_sanctioned_preflight_requires_learning_even_without_local_gates(
+    repo, monkeypatch, capsys
+):
+    proof = load_module("pr_ship_receipts")
+    repo.commit(".mode", "autonomous\n")
+    monkeypatch.setenv("PLAN_ID", PLAN)
+    monkeypatch.setenv("XDG_STATE_HOME", repo.env["XDG_STATE_HOME"])
+    monkeypatch.setattr(sys, "argv", [str(HELPER), "--repo", str(repo.work)])
+    monkeypatch.setattr(proof, "worktree_plan_error", lambda root: None)
+    # A previous owner run on this head cannot stand in for the agent's review.
+    monkeypatch.setattr(proof, "_no_ai_waiver", lambda common, head: True)
+    assert proof.main() == 1
+    assert "post-task-learn" in capsys.readouterr().err
+    seed_learn(repo.env, repo.work)
+    assert proof.main() == 0
+
+
+def test_learning_preflight_with_only_origin_master(repo, monkeypatch):
+    proof = load_module("pr_ship_receipts")
+    monkeypatch.setenv("PLAN_ID", PLAN)
+    monkeypatch.setenv("XDG_STATE_HOME", repo.env["XDG_STATE_HOME"])
+    repo.git("update-ref", "refs/remotes/origin/master", "HEAD")
+    repo.git("update-ref", "-d", "refs/remotes/origin/main")
+    repo.commit("work", "change")
+    seed_learn(repo.env, repo.work)
+    proof.require_gate_review(repo.work, "main")
+    with pytest.raises(ValueError, match="wt/missing"):
+        proof.require_gate_review(repo.work, "wt/missing")
+
+
+@pytest.mark.parametrize("mode", ["run", "remote"])
+def test_sanctioned_gate_reads_exported_checker(repo, gate_tools, tmp_path, mode):
+    run, _, env, count, *_ = gate_tools
+    repo.commit(".mode", "autonomous\n")
+    export = tmp_path / "export"
+    helpers = export / "tasks/py"
+    helpers.mkdir(parents=True)
+    (helpers / "pr_ship_receipts.py").write_text(
+        "def worktree_plan_error(root): return None\n"
+        'def require_gate_review(root, base): raise ValueError("from trusted export")\n'
+    )
+    env["DOTFILES_TRUSTED_ROOT"] = str(export)
+    refused = run(mode)
+    assert refused.returncode == 1 and "from trusted export" in refused.stderr
+    assert not count.exists()
 
 
 def test_learning_preflight_uses_the_target_branch(repo, monkeypatch):

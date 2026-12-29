@@ -87,6 +87,8 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
    With zero proposals use `- [x] post-task-learn rev-123 | no new proposals`. Keep private paths and proposal text out.
    Use the latest finished review ID and list each proposal once across all finished reviews of this checkout's plan
    since the PR's first commit. A later empty review leaves earlier proposals on the list.
+   Before starting the project gates, the sanctioned launcher checks for the review using its verified copy of the
+   shipping helper. Local and remote gates also check the review when run separately.
    `pr:ship` checks the live body for the pushed head before promoting a draft or accepting an existing PR.
    Update the existing PR directly because `--body-file` only sets the body on creation.
    If final review or tests reveal a new lesson, make one short addendum with the original and new IDs, update the line

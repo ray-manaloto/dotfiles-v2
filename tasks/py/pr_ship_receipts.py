@@ -301,16 +301,19 @@ def _learn_review(root: Path, since: int | None) -> tuple[str, set[str]]:
     return review_id, proposals
 
 
-def require_gate_review(root: Path, base: str) -> None:
+def require_gate_review(root: Path, base: str, *, allow_waiver: bool = True) -> None:
     """Check learning before local or remote shipping tests using this PR's commit window."""
     head_rc, head = _git(root, "rev-parse", "HEAD")
     rc, common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if head_rc or rc or not head or not common:
         raise ValueError("cannot identify the shipping worktree")
-    if _no_ai_waiver(Path(common), head):
+    if allow_waiver and _no_ai_waiver(Path(common), head):
         return
     base = base.removeprefix("refs/remotes/").removeprefix("origin/")
     ref = f"refs/remotes/origin/{base}"
+    # The gate defaults to main. Match pr:ship on legacy repos with only master.
+    if ref == MAIN and _git(root, "show-ref", "--verify", "--quiet", MAIN)[0] == 1:
+        ref = "refs/remotes/origin/master"
     rc, dates = _git(root, "log", "--format=%ct", f"{ref}..{head}", "--")
     if rc or not dates:
         raise ValueError(f"need a commit on this branch after {ref} before final gates")
@@ -1199,6 +1202,16 @@ def main() -> int:
             sys.stderr.write("pr:ship: local HEAD moved during receipt verification\n")
             return 4
         return 0
+    # The sanctioned launcher runs this file from its verified export, before
+    # invoking any project gate. A normal ship cannot reuse an earlier owner waiver.
+    if (root / ".mode").exists():
+        try:
+            if not base:
+                raise ValueError("fetch the remote base before shipping")
+            require_gate_review(root, base, allow_waiver=False)
+        except ValueError as exc:
+            sys.stderr.write(f"pr:ship: REFUSED before push: post-task-learn: {exc}\n")
+            return 1
     problems = check_stale(root, Path(common), head, branch, base)
     if not problems:
         problems = check_errors_table(root, Path(common), head, base)
