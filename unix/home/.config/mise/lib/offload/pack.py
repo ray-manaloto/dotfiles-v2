@@ -7,6 +7,7 @@ import re
 import stat
 import sys
 import tarfile
+from collections import Counter
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -32,7 +33,7 @@ def roots(path, parts, skip, states, parent=None):
                 if "*" in pattern and (entry.name.startswith(".") or skip(entry.name)):
                     continue
                 if entry.is_symlink():
-                    states.add("symlink")
+                    states["symlink"] += 1
                 elif entry.is_dir(follow_symlinks=False):
                     yield from roots(path / entry.name, tail, skip, states, fd)
     finally:
@@ -43,6 +44,7 @@ def sources(base, spec, rules, states):
     def fail(error):
         raise error
 
+    skip_root = re.compile(rules["exclude_roots"], re.I).search
     skip = re.compile(rules["exclude_dirs"], re.I).search
     exclude = re.compile(rules["exclude"], re.I).fullmatch
     parts = list(Path(spec).parts)
@@ -55,12 +57,14 @@ def sources(base, spec, rules, states):
             return
     try:
         if base.resolve() != base:
-            states.add("symlink")
+            states["symlink"] += 1
             return
-        for root, directory in roots(base, parts, skip, states):
-            states.add("empty")
+        for root, directory in roots(base, parts, skip_root, states):
+            states["empty"] += 1
             for folder, dirs, files, fd in os.fwalk(dir_fd=directory, onerror=fail):
                 if ".git" in dirs or ".git" in files:
+                    if folder == ".":
+                        states["git root refused"] += 1
                     dirs.clear()
                     continue
                 dirs[:] = [d for d in dirs if not skip(d)]
@@ -68,8 +72,10 @@ def sources(base, spec, rules, states):
                     if not include.search(name) or exclude(name):
                         continue
                     st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                    regular = stat.S_ISREG(st.st_mode) and st.st_nlink == 1
-                    if not regular or st.st_size > rules["max_bytes"]:
+                    if not stat.S_ISREG(st.st_mode):
+                        continue
+                    if st.st_nlink != 1 or st.st_size > rules["max_bytes"]:
+                        states["filtered"] += 1
                         continue
                     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
                     with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as f:
@@ -82,7 +88,7 @@ def sources(base, spec, rules, states):
                         if st.st_ctime_ns != end.st_ctime_ns or st.st_ino != end.st_ino:
                             sys.exit("plan changed while reading")
     except OSError:
-        states.add("unreadable")
+        states["unreadable"] += 1
 
 
 def pack(base, rules, host, output):
@@ -92,7 +98,7 @@ def pack(base, rules, host, output):
     with tarfile.open(fileobj=output, mode="w|zst") as tar:
         for spec in dict.fromkeys(rules[host] + optional):
             required = spec in rules[host]
-            states = set()
+            states = Counter()
             for path, st, f in sources(base, spec, rules, states):
                 if path.is_relative_to(base):
                     name = path.relative_to(base)
@@ -103,15 +109,21 @@ def pack(base, rules, host, output):
                 item.size, item.mtime = st.st_size, int(st.st_mtime)
                 tar.addfile(item, f)
                 count += 1
-                states.add("present")
+                states["present"] += 1
             state = next(
-                (s for s in ("unreadable", "present", "empty") if s in states),
+                (
+                    s
+                    for s in ("unreadable", "git root refused", "present", "empty")
+                    if s in states
+                ),
                 "missing",
             )
-            if required and state in ("missing", "unreadable"):
+            if required and state not in ("present", "empty"):
                 failed = True
             label = "" if required else "optional "
             note = " (symlink refused)" if "symlink" in states else ""
+            if states["filtered"]:
+                note += f" (size or link exclusions={states['filtered']})"
             sys.stderr.write(f"plan source {spec}: {label}{state}{note}\n")
     if not count:
         sys.exit("no plan files found")

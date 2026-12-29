@@ -28,6 +28,7 @@ class PlanBackup(BaseModel):
     include: Annotated[StrictStr, Field(min_length=1)]
     notes: Annotated[StrictStr, Field(min_length=1)]
     exclude: Annotated[StrictStr, Field(min_length=1)]
+    exclude_roots: Annotated[StrictStr, Field(min_length=1)]
     exclude_dirs: Annotated[StrictStr, Field(min_length=1)]
     max_bytes: Annotated[StrictInt, Field(ge=1, le=5000000)]
     days: Annotated[StrictInt, Field(ge=1)]

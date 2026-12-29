@@ -147,7 +147,11 @@ def test_mac_selection(policy, tmp_path):
 def test_pc_paths_are_distinct_and_narrow(policy, tmp_path):
     expected = {}
     for vol in ("dotfiles-v2-build", "another-build"):
-        for folder in ("worktrees/workspace/topic/.planning", "research/work-lead"):
+        for folder in (
+            "worktrees/workspace/topic/.planning",
+            "worktrees/tools/vendor/.planning",
+            "research/work-lead",
+        ):
             name = f"{vol}/{folder}/decisions.md"
             write(tmp_path / name, vol.encode())
             expected[name] = vol.encode()
@@ -165,6 +169,8 @@ def test_credential_words_in_plan_names(policy):
     home = Path.home()
     worktrees = Path(os.environ["DOTFILES_WORKTREE_ROOT"]) / "repo"
     notes = [write(work_notes() / "author-notes.md")]
+    notes.append(write(worktrees / "src/.planning/topic/findings.md"))
+    write(worktrees / "src/.planning/src/unwanted.md")
     for slug in ("auth-refresh", "login-fix", "tokenizer", "credential-hardening"):
         folder = worktrees / slug / ".planning" / slug
         notes.append(write(folder / "findings.md"))
@@ -193,7 +199,7 @@ def test_scratch_notes_exclude_settings(policy, tmp_path, host):
 
 
 @pytest.mark.parametrize(
-    "failure", ["unset", "missing", "absent-root", "symlink", "unreadable"]
+    "failure", ["unset", "missing", "absent-root", "symlink", "git", "unreadable"]
 )
 def test_required_source_failure_prevents_publication(
     local, monkeypatch, capfd, failure
@@ -210,6 +216,10 @@ def test_required_source_failure_prevents_publication(
     elif failure == "symlink":
         folder.rmdir()
         folder.symlink_to(work_notes(), target_is_directory=True)
+    elif failure == "git":
+        write(folder / ".git")
+        write(folder / "lost.md")
+        write(worktrees / "repo/other/.planning/ok.md")
     else:
         if os.getuid() == 0:
             pytest.skip("root ignores mode bits")
@@ -224,6 +234,15 @@ def test_required_source_failure_prevents_publication(
     condition = "missing" if failure in ("unset", "absent-root") else failure
     assert any("WORKTREE_ROOT" in s and condition in s for s in err.splitlines())
     assert str(Path.home()) not in err and "local note" not in err
+
+
+def test_size_and_link_exclusions_reach_the_caller(local, tmp_path, capfd):
+    write(work_notes() / "oversized.md", b"x" * 5_000_001)
+    (work_notes() / "alias.md").hardlink_to(write(tmp_path / "outside.md"))
+    plans.main()
+    err = capfd.readouterr().err
+    assert "work-lead: present (size or link exclusions=2)" in err
+    assert "oversized.md" not in err and "alias.md" not in err
 
 
 def test_source_coverage_and_nested_failure(policy, capsys):
@@ -585,6 +604,7 @@ def test_pack_pc_reads_only_build_volumes(local, monkeypatch, tmp_path):
         cmd = cmd[cmd.index("run") + 1 :]
         assert {
             "--pull=never",
+            "--log-driver=none",
             "--network=none",
             "--read-only",
             "container=docker",

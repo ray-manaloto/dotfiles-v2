@@ -18,6 +18,7 @@
     "include": "[.](md|tsv|txt|jsonl?|ya?ml|toml)\\Z",
     "notes": "[.](md|tsv|txt)\\Z",
     "exclude": "[.]env([.].*)?|age[.]txt|[.]?(credentials?|more-credentials|auth|oauth2?|tokens?|key-token|(access|refresh|id)[-_]?token|secrets?|client[-_]?secret|passwords?|sign[-_]?in|login|cookies?|session[-_]?log|transcript|service[-_]?account|(private|access|api)[-_]?key|keyfile)[.][^.]+",
+    "exclude_roots": "[.]noindex\\Z",
     "exclude_dirs": "[.]noindex\\Z|^([.](git|ssh|aws|config|venv|claude|codex|gemini)|sessions?|chats?|__pycache__|node_modules|downloads?|tools|vendor|out|src|apm-1-0-1|ci-1464|six|six-scratch-4d)\\Z",
     "max_bytes": 5000000,
     "days": 14,

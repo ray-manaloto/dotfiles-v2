@@ -25,7 +25,8 @@ def run_with_coverage(cmd, specs, **options):
     for line in (proc.stderr or b"").decode(errors="replace").splitlines():
         label, _, state = line.partition(": ")
         if label.removeprefix("plan source ") in specs and re.fullmatch(
-            r"(optional )?(present|empty|missing|unreadable)( \(symlink refused\))?",
+            r"(optional )?(present|empty|missing|unreadable|git root refused)"
+            r"( \(symlink refused\))?( \(size or link exclusions=[0-9]+\))?",
             state,
         ):
             sys.stderr.write(f"{line}\n")
@@ -47,6 +48,7 @@ def pack(host, policy, dest):
         image = query("inspect", "-f", "{{.Image}}", "dotfiles-v2")
         query("volume", "inspect", "-f", "{{.Name}}", "dotfiles-v2-build")
         cmd = [*docker, "run", "-i", "--rm", "--pull=never"]
+        cmd += ["--log-driver=none"]
         cmd += ["--network=none", "--read-only", "-u", "1000", "-e", "container=docker"]
         cmd += ["--entrypoint", "/opt/mise/installs/python/latest/bin/python"]
         for name in ["dotfiles-v2-build", *volumes.split()]:

@@ -150,6 +150,8 @@ Only the Mac uploads `plans` and `first-plans` to `Offload/mac/plans/`. `mise ru
 Each new snapshot reports coverage by source pattern on stderr. Both Mac plan patterns, `phase0-finish`, `work-lead` and both pc patterns are required on their respective hosts.
 Each pattern must match at least one readable directory. An empty match is reported separately. Only `session-sweep` and Claude memory are optional. A snapshot with no eligible files fails.
 Sources reached through symlinks are skipped and reported. Scratch and memory accept Markdown, plain text and TSV. Only `.planning` also accepts JSON, JSON Lines, YAML and TOML.
+Project and worktree names such as `tools` and `src` are allowed. Hidden names and `.noindex` directories stay excluded. A Git checkout at a required source root fails the snapshot.
+Each source reports a count of eligible names skipped for multiple hard links or size over 5 MB. The pc backup container disables Docker logging before streaming data to age.
 The file filter checks whole credential names. Notes can still contain sensitive text, so every archive is encrypted.
 
 The pc receiver refuses terminal input, more than 1 GiB or 60 seconds without data. Both senders keep damaged pending archives and skip them when selecting the next day.
