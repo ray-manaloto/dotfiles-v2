@@ -131,12 +131,19 @@ class Repo:
         (plan / "reviews").mkdir(parents=True, exist_ok=True)
         (plan / "task_plan.md").write_text(f"# Plan\n\n### Phase 1\n\n{errors}")
 
-    def report(self, head: str, fix_sha: str | None, name: str = "stage1.md") -> str:
+    def report(
+        self,
+        head: str,
+        fix_sha: str | None,
+        name: str = "stage1.md",
+        *,
+        file: str = "f.txt",
+    ) -> str:
         findings = []
         if fix_sha:
             findings.append(
                 {"id": "F1", "severity": "medium", "title": "off by one", "disposition": "fixed",
-                 "sha": fix_sha, "file": "f.txt"}
+                 "sha": fix_sha, "file": file}
             )  # fmt: skip
         block = {
             "schema": "dotfiles-v2/stage1-findings/1",
@@ -1204,10 +1211,14 @@ def test_errors_table_still_required_for_docs_review_after_merge(repo, tmp_path)
     repo.env.update(
         DOTFILES_TRUSTED_ROOT=str(ROOT), CODEX_THREAD_ID="", CODEX_SESSION_ID=""
     )
-    fix = repo.commit("f.txt", "fix docs\n")
+    fix = repo.commit("guide.md", "fix docs\n")
     repo.plan(EMPTY_TABLE)
     repo.guard(
-        "--record", "--review-report", repo.report(fix, fix), "--summary", "docs review"
+        "--record",
+        "--review-report",
+        repo.report(fix, fix, file="guide.md"),
+        "--summary",
+        "docs review",
     )
     assert "medium" in repo.gate().stderr
     _push_main_ahead(repo, tmp_path)

@@ -259,7 +259,7 @@ def test_ending_the_step_ends_the_reviewer_and_its_children(repo, tmp_path):
     # A copy of the step without an `env:quota` beside it: the real one would ask the real accounts.
     tasks = tmp_path / "tasks/py"
     tasks.mkdir(parents=True)
-    for name in ("prepush_review.py", "mise_upgrade_policy.py"):
+    for name in ("prepush_review.py", "mise_upgrade_policy.py", "pr_ship_receipts.py"):
         shutil.copy(pr.TASKS / "py" / name, tasks)
     lib = tmp_path / "unix/home/.config/mise/lib"
     lib.mkdir(parents=True)
