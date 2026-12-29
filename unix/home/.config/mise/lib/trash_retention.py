@@ -37,6 +37,7 @@ DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}")
 IDENTITY = r"[0-9]+:[0-9]+:-?[0-9]+"
 CLAIM = re.compile(rf"v1 ({IDENTITY}) ({IDENTITY}|-) ([0-9]+)\n")
 GATE_REMOTE_RE = re.compile(r"^gate-remote\.[A-Za-z0-9]{8}\Z")
+DEPS_DIR = re.compile(r"/(?:\.venv|node_modules)(?:/|\Z)")
 MAX_NAME_BYTES = 255
 PROTECTED_SCRATCH_PATTERNS = (
     "wt-rescue.noindex",
@@ -447,7 +448,10 @@ def _cmdline_references_path(token: str, target: str) -> bool:
         for part in candidates:
             if part.startswith("/") and _path_matches_boundary(part, target):
                 return True
-    return False
+    # The split loses a path that itself holds a space or another separator: search the whole text.
+    path = re.escape(target.rstrip("/") or "/")
+    edge = r"""\s'"`;&|()<>:,"""
+    return re.search(rf"(?<![^{edge}=]){path}(?![^{edge}/])", token) is not None
 
 
 def _is_protected_scratch_name(name: str) -> bool:
@@ -751,9 +755,8 @@ def _collect_mac_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
                 if len(parts) != 2 or parts[0] == self_pid:
                     continue
                 pid, args = parts
-                for token in args.split():
-                    if "/" in token:
-                        refs.append((pid, token))
+                if "/" in args:
+                    refs.append((pid, args))  # unsplit: a path may hold spaces
     return refs, errors
 
 
@@ -864,6 +867,38 @@ def _collect_lease_paths(
                     if isinstance(p, str) and os.path.isabs(p):
                         refs.append((lease_id, p))
     return refs, inodes, errors
+
+
+def _collect_docker_binds() -> tuple[set[str], str | None]:
+    """Return (bind mount sources of all containers of this machine's engine, probe error)."""
+    if shutil.which("docker") is None:
+        return set(), None
+    # As in maintenance-containers.sh: DOCKER_HOST or DOCKER_CONTEXT may name another machine.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("DOCKER_")}
+    context = "desktop-linux" if sys.platform == "darwin" else "default"
+    docker = ["docker", "--context", context]
+    show = '{{range .Mounts}}{{if eq .Type "bind"}}{{json .Source | println}}{{end}}{{end}}'
+    binds: set[str] = set()
+    try:
+        ps = _run_bounded([*docker, "ps", "-aq", "--no-trunc"], timeout=10.0, env=env)
+        ids = ps.stdout.split()
+        if ps.returncode != 0 or not all(re.fullmatch("[0-9a-f]{64}", i) for i in ids):
+            raise ValueError(f"unusable container list (exit {ps.returncode})")
+        if not ids:
+            return binds, None
+        argv = [*docker, "container", "inspect", "--format", show, *ids]
+        mounts = _run_bounded(argv, timeout=10.0, env=env)
+        if mounts.returncode != 0:
+            raise ValueError(f"docker container inspect exited {mounts.returncode}")
+        for source in map(json.loads, filter(None, mounts.stdout.split("\n"))):
+            if not isinstance(source, str) or not source.startswith("/"):
+                raise ValueError("unreadable mount source")
+            # Docker Desktop may name a folder of the Mac below /host_mnt.
+            for path in (source, re.sub(r"^/host_mnt(?=/|$)", "", source) or "/"):
+                binds.update((os.path.normpath(path), os.path.realpath(path)))
+    except (OSError, ValueError) as exc:
+        return set(), str(exc)
+    return binds, None
 
 
 def _git_config_unsafe_reason(config_path: str) -> str | None:
@@ -980,6 +1015,17 @@ def _git_repo_reason(
             else:
                 return "uncommitted git work"
         try:
+            ls_proc = _run_bounded(
+                [*git_prefix, "ls-files", "-v", "-z"], timeout=15.0, env=env
+            )
+        except (OSError, TimeoutError) as exc:
+            return f"git ls-files failed ({exc})"
+        if ls_proc.returncode != 0:
+            return f"git ls-files exited {ls_proc.returncode}"
+        # Lowercase is assume-unchanged, S is skip-worktree: `git status` shows no change in either.
+        if any(e[:1] == "S" or e[:1].islower() for e in ls_proc.stdout.split("\0")):
+            return "files hidden from git status (assume-unchanged or skip-worktree)"
+        try:
             stash_proc = _run_bounded(
                 [*git_prefix, "stash", "list"], timeout=15.0, env=env
             )
@@ -1064,9 +1110,16 @@ def _default_cache_dir(home: str) -> str:
 
 
 def _resolve_scratch_root(home: str, override: str | None) -> str | None:
+    raw = os.environ.get("DOTFILES_SCRATCH_ROOT", "").strip()
+    used = os.path.normpath(raw or f"{home}/dev/tmp") if override is None else override
+    real = os.path.realpath(used)
+    repos = os.environ.get("DOTFILES_REPOS_ROOT") or f"{home}/dev/github"
+    trees = os.environ.get("DOTFILES_WORKTREE_ROOT") or f"{home}/dev/worktrees.noindex"
+    for kept in (home, repos, trees):
+        if real == "/" or _path_matches_boundary(os.path.realpath(kept), real):
+            raise ValueError(f"scratch root {used!r} must not be or contain {kept}")
     if override is not None:
         return override if os.path.isdir(override) else None
-    raw = os.environ.get("DOTFILES_SCRATCH_ROOT", "").strip()
     if raw:
         norm = os.path.normpath(raw)
         parts = [p for p in norm.split("/") if p]
@@ -1074,8 +1127,6 @@ def _resolve_scratch_root(home: str, override: str | None) -> str | None:
             raise ValueError(
                 f"DOTFILES_SCRATCH_ROOT={raw!r} must be absolute with at least two components"
             )
-        if os.path.realpath(norm) == os.path.realpath(home):
-            raise ValueError("DOTFILES_SCRATCH_ROOT must not be HOME")
         return norm if os.path.isdir(norm) else None
     candidate = os.path.join(home, "dev", "tmp")
     return candidate if os.path.isdir(candidate) else None
@@ -1667,11 +1718,9 @@ class MacTrash:
                 raise ValueError("symlink-safe rmtree required")
             fcntl.flock(self.trash_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         owned: list[tuple[str, str, os.stat_result]] = []
-        saw_entries = 0
         for name in sorted(os.listdir(self.trash_fd)):
             if name == ".DS_Store":
                 continue
-            saw_entries += 1
             item = lookup(self.trash_fd, name)
             if item is None:
                 continue
@@ -1688,7 +1737,6 @@ class MacTrash:
                 fail(f"Trash: {batch_err}")
                 self.failed = True
                 return 1
-        dated_entries = 0
         for name, full_path, item in owned:
             try:
                 sidecar_ep = self._sidecar_epoch(name, item)
@@ -1704,10 +1752,11 @@ class MacTrash:
                     self.failed = True
                     continue
                 if epoch is None:
-                    if self.mode == "check":
-                        raise ValueError("no deletion date")
+                    # An item put here by hand has no record. One that no longer fits is an error.
+                    record = os.path.join(self.info_dir or "/", f"{name}.json")
+                    if self.mode == "check" and os.path.lexists(record):
+                        raise ValueError("no deletion date and an unusable record")
                     raise Unusable("no deletion date")
-                dated_entries += 1
                 if epoch >= self.cutoff:
                     continue
                 if self.mode == "check":
@@ -1726,9 +1775,6 @@ class MacTrash:
                 fail(f"Trash/{name}: {exc}")
                 self.failed = True
         self._cleanup_orphan_sidecars()
-        if self.mode == "check" and saw_entries > 0 and dated_entries == 0:
-            fail("Trash contains entries but none could be dated via mdls or sidecar")
-            self.failed = True
         return int(self.failed)
 
 
@@ -1767,6 +1813,8 @@ class ScratchRetention:
         self._lease_refs: list[tuple[str, str]] = []
         self._lease_inodes: dict[str, str] = {}
         self._lease_err: str | None = None
+        self._docker_binds: set[str] = set()
+        self._docker_err: str | None = None
 
     def _keep(self, label: str, name: str, reason: str) -> None:
         sys.stdout.write(f"KEEP {label}/{name} ({reason})\n")
@@ -1801,6 +1849,12 @@ class ScratchRetention:
             self.failed = True
             sys.stderr.write(
                 f"WARN trash-retention: worktree probe incomplete: {self._worktree_err}\n"
+            )
+        self._docker_binds, self._docker_err = _collect_docker_binds()
+        if self._docker_err:
+            self.failed = True
+            sys.stderr.write(
+                f"WARN trash-retention: Docker probe failed: {self._docker_err}\n"
             )
         self._refresh_runtime_context()
 
@@ -1850,6 +1904,15 @@ class ScratchRetention:
                 return True
         return False
 
+    def _docker_reason(self, raw: str, real: str) -> str | None:
+        if self._docker_err:
+            return f"Docker check failed ({self._docker_err})"
+        for bind in self._docker_binds:
+            for a, b in ((bind, raw), (bind, real), (raw, bind), (real, bind)):
+                if bind == "/" or _path_matches_boundary(a, b):
+                    return "bind mount of a Docker container"
+        return None
+
     def _active_proc_reason(self, raw_path: str, real_path: str) -> str | None:
         if self._proc_err:
             return f"process check failed ({self._proc_err})"
@@ -1896,6 +1959,7 @@ class ScratchRetention:
                 git_entries,
                 f"in use by active lease {self._lease_inodes[top_key]}",
             )
+        gate_copy = top_path == os.path.join(self.cache_dir or "", name)
         for root, dirs, files, dirfd in os.fwalk(
             name, dir_fd=parent_fd, follow_symlinks=False, onerror=unreadable.append
         ):
@@ -1964,7 +2028,11 @@ class ScratchRetention:
                 newest = max(newest, _entry_recent(dst))
             for f in files:
                 low = f.lower()
-                if (
+                rebuilt = gate_copy and (
+                    (root == name and f == "head.bundle")
+                    or (low.endswith(".pem") and DEPS_DIR.search(root))
+                )
+                if not rebuilt and (
                     f in PROTECTED_FILE_NAMES
                     or low.startswith(".env.")
                     or low.endswith(PROTECTED_FILE_SUFFIXES)
@@ -2167,6 +2235,10 @@ class ScratchRetention:
                     continue
                 if self._is_registered_worktree(raw_path):
                     self._keep(label, name, "registered git worktree")
+                    continue
+                docker_reason = self._docker_reason(raw_path, real_path)
+                if docker_reason:
+                    self._keep(label, name, docker_reason)
                     continue
                 item_key = f"{item.st_dev}:{item.st_ino}"
                 if item_key in self._lease_inodes:

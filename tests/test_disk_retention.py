@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -22,6 +23,26 @@ SCRIPT = ROOT / "unix/home/.config/mise/lib/trash_retention.py"
 HOST_PRUNE = ROOT / "unix/home/.config/mise/tasks/host/prune"
 DAY = 86400
 _REAL_TIME = time.time
+
+
+def _stub_docker(bindir: Path, body: str) -> str:
+    """Write a fake `docker` and return a PATH that finds it first."""
+    bindir.mkdir(parents=True, exist_ok=True)
+    stub = bindir / "docker"
+    stub.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    stub.chmod(0o755)
+    return f"{bindir}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}"
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _engine_without_containers(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[None]:
+    """No test asks the real Docker engine of the machine that runs it."""
+    path = _stub_docker(tmp_path_factory.mktemp("docker"), "exit 0\n")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("PATH", path)
+        yield
 
 
 @pytest.fixture
@@ -576,7 +597,10 @@ def test_edge_trees_spaces_readonly_unreadable_symlink_mount_longname(
 
 
 def test_macos_trash_stamp_mdls_post_verify_and_check(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mod: ModuleType,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     from contextlib import ExitStack
 
@@ -669,7 +693,7 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
             == 1
         )
 
-    # Non-empty Trash where zero entries can be dated fails --check.
+    # Undated entries alone pass --check, which still names them.
     monkeypatch.setattr(
         mod, "_mac_date_added_batch", lambda ps: ({p: None for p in ps}, None)
     )
@@ -678,10 +702,13 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
         assert tfd is not None
         assert (
             mod.MacTrash(stack, tfd, str(trash), "check", info_dir=str(info_dir)).run()
-            == 1
+            == 0
         )
+    assert "WARN trash-retention: Trash/undated: no deletion date" in (
+        capsys.readouterr().err
+    )
 
-    # Mixed Trash: one fresh dated entry + one undated entry STILL fails --check.
+    # Mixed Trash: one fresh dated entry + one undated entry passes --check too.
     fresh_dated = trash / "fresh-dated"
     fresh_dated.write_text("fresh", encoding="utf-8")
     monkeypatch.setattr(
@@ -697,8 +724,22 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
         assert tfd is not None
         assert (
             mod.MacTrash(stack, tfd, str(trash), "check", info_dir=str(info_dir)).run()
+            == 0
+        )
+
+    # An entry that is dated and past the limit fails --check next to undated ones.
+    monkeypatch.setattr(mod, "_mac_date_added_batch", fake_mdls_batch)
+    capsys.readouterr()
+    with ExitStack() as stack:
+        tfd = mod.directory(stack, str(trash))
+        assert tfd is not None
+        assert (
+            mod.MacTrash(stack, tfd, str(trash), "check", info_dir=str(info_dir)).run()
             == 1
         )
+    err = capsys.readouterr().err
+    assert "ERROR trash-retention: Trash/mdls-old: older than 9 days" in err
+    assert "ERROR trash-retention: Trash/undated" not in err
 
     # Full ScratchRetention -> MacTrash sidecar lifecycle when mdls returns (null).
     side_home = tmp_path / "mac-sidecar-home"
@@ -1497,3 +1538,253 @@ def test_dangling_worktree_gitfile_warns_and_unreadable_gitdir_fails_closed(
         assert res_err.returncode == 1, res_err.stdout + res_err.stderr
         assert keep_on_err.exists()
         assert "worktree probe incomplete" in res_err.stdout
+
+
+def _dry_run(
+    mod: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    home: Path,
+    *args: str,
+    env_extra: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Preview with an empty process list, so the result depends only on the rule under test."""
+    monkeypatch.setattr(mod, "_collect_mac_proc_paths", lambda: ([], []))
+    monkeypatch.setattr(mod, "_collect_linux_proc_paths", lambda: ([], []))
+    return _run_inproc(mod, monkeypatch, home, "--dry-run", *args, env_extra=env_extra)
+
+
+def test_git_changes_hidden_from_status_keep_the_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    _make_pushed_repo(tmp_path, scratch / "clean")
+    flags = {
+        "assumed": ["--assume-unchanged"],
+        "skipped": ["--skip-worktree"],
+        "both": ["--assume-unchanged", "--skip-worktree"],
+    }
+    for name, options in flags.items():
+        repo = scratch / name
+        _make_pushed_repo(tmp_path, repo)
+        for option in options:
+            subprocess.run(
+                ["git", "-C", str(repo), "update-index", option, "f.txt"], check=True
+            )
+        (repo / "f.txt").write_text("only here\n", encoding="utf-8")
+        status = ["git", "-C", str(repo), "status", "--porcelain"]
+        assert subprocess.check_output(status, text=True) == ""
+
+    res = _dry_run(mod, monkeypatch, home)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "WOULD TRASH scratch/clean " in res.stdout
+    for name in flags:
+        assert f"KEEP scratch/{name} (files hidden from git status" in res.stdout
+
+    # A list that fails or times out keeps the repository too.
+    real_run = mod._run_bounded
+
+    def broken_ls_files(argv, **kw):
+        if "ls-files" not in argv:
+            return real_run(argv, **kw)
+        if fault == "timeout":
+            raise TimeoutError("command timed out")
+        return subprocess.CompletedProcess(argv, 128, stdout="", stderr="bad index")
+
+    monkeypatch.setattr(mod, "_run_bounded", broken_ls_files)
+    for fault in ("timeout", "exit"):
+        res = _dry_run(mod, monkeypatch, home)
+        assert "KEEP scratch/clean (git ls-files " in res.stdout, fault
+
+
+def test_bind_mounts_of_containers_keep_scratch_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    for name in ("source", "holder/sub", "desktop", "linked", "a b", "source-2"):
+        (scratch / name).mkdir(parents=True)
+    alias = tmp_path / "alias"
+    alias.symlink_to(scratch)
+    real_scratch = os.path.realpath(scratch)
+    calls = tmp_path / "docker.calls"
+    answer = tmp_path / "docker.answer"
+    path = _stub_docker(
+        tmp_path / "bin",
+        f"""printf '%s\\n' "host=${{DOCKER_HOST-unset}} $*" >> '{calls}'
+case " $* " in
+  *" ps "*) echo {"ab" * 32} ;;
+  *" inspect "*) cat '{answer}' ;;
+esac
+""",
+    )
+    env = {"PATH": path, "DOCKER_HOST": "ssh://elsewhere"}
+
+    def mounts(*sources: str) -> None:
+        answer.write_text(
+            "\n".join(json.dumps(src) for src in sources) + "\n\n", encoding="utf-8"
+        )
+
+    mounts(
+        str(scratch / "source"),
+        str(scratch / "holder/sub"),
+        f"/host_mnt{real_scratch}/desktop",
+        str(alias / "linked"),
+        str(scratch / "a b/file"),
+    )
+    res = _dry_run(mod, monkeypatch, home, env_extra=env)
+    assert res.returncode == 0, res.stdout + res.stderr
+    for name in ("source", "holder", "desktop", "linked", "a b"):
+        assert f"KEEP scratch/{name} (bind mount of a Docker container)" in res.stdout
+    assert "WOULD TRASH scratch/source-2 " in res.stdout
+
+    # One read per run: all containers of the engine of this machine, only their mounts.
+    ps_call, inspect_call = calls.read_text(encoding="utf-8").splitlines()
+    assert ps_call.startswith("host=unset --context ") and " ps -aq " in ps_call
+    assert "host=unset --context " in inspect_call and ".Mounts" in inspect_call
+    assert "Env" not in inspect_call and "Labels" not in inspect_call
+
+    # An entry inside a mounted folder is kept, also when that folder is the root.
+    for outer in (str(scratch), "/", "/host_mnt"):
+        mounts(outer)
+        res = _dry_run(mod, monkeypatch, home, env_extra=env)
+        assert res.returncode == 0 and "WOULD TRASH" not in res.stdout, outer
+
+    # Without a docker command nothing changes.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    res = _dry_run(mod, monkeypatch, home, env_extra={"PATH": str(empty)})
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "WOULD TRASH scratch/source " in res.stdout
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "echo TOKEN=private >&2; exit 1",
+        'case " $* " in *" ps "*) echo TOKEN=private ;; esac',
+        f'case " $* " in *" ps "*) echo {"ab" * 32} ;; *) echo TOKEN=private >&2; exit 1 ;; esac',
+        f'case " $* " in *" ps "*) echo {"ab" * 32} ;; *) echo TOKEN=private ;; esac',
+        f'case " $* " in *" ps "*) echo {"ab" * 32} ;; *) echo 17 ;; esac',
+        f'case " $* " in *" ps "*) echo {"ab" * 32} ;; *) echo \'"relative"\' ;; esac',
+        "timeout",
+    ],
+)
+def test_docker_without_a_readable_answer_keeps_every_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType, body: str
+) -> None:
+    home = tmp_path / "home"
+    (home / "dev/tmp/old").mkdir(parents=True)
+    path = _stub_docker(tmp_path / "bin", body + "\n")
+    if body == "timeout":
+
+        def no_answer(argv, **_kw):
+            raise TimeoutError(f"command timed out: {argv[0]}")
+
+        monkeypatch.setattr(mod, "_run_bounded", no_answer)
+    res = _dry_run(mod, monkeypatch, home, env_extra={"PATH": path})
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "KEEP scratch/old (Docker check failed (" in res.stdout
+    assert "WARN trash-retention: Docker probe failed: " in res.stderr
+    assert "private" not in res.stdout + res.stderr
+
+
+def test_macos_command_line_finds_paths_with_spaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    names = ("in use", "last arg", "quoted one", "longer", "longer name", "tail of")
+    for name in names:
+        (scratch / name).mkdir(parents=True)
+    lines = [
+        f"101 /usr/bin/tool --input={scratch}/in use/data.txt --fast",
+        f"102 /usr/bin/tool {scratch}/last arg",
+        f"103 sh -c cat '{scratch}/quoted one'",
+        f"104 /usr/bin/tool {scratch}/longer name2/data.txt",
+        f"105 /usr/bin/tool /backup{scratch}/tail of/data.txt",
+    ]
+    real_run = mod._run_bounded
+
+    def fake_run(argv, **kw):
+        if argv[0] == "lsof":
+            out = "p99\0\nn/dev/null\0"
+        elif argv[0] == "ps":
+            out = "\n".join(lines) + "\n"
+        else:
+            return real_run(argv, **kw)
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(mod, "_run_bounded", fake_run)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    res = _run_inproc(mod, monkeypatch, home, "--dry-run")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "KEEP scratch/in use (in use by PID 101)" in res.stdout
+    assert "KEEP scratch/last arg (in use by PID 102)" in res.stdout
+    assert "KEEP scratch/quoted one (in use by PID 103)" in res.stdout
+    # `longer name2` and `/backup/...` only contain these names.
+    assert "WOULD TRASH scratch/longer name " in res.stdout
+    assert "WOULD TRASH scratch/tail of " in res.stdout
+
+
+def test_scratch_root_must_not_hold_home_repositories_or_worktrees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    roots = {
+        "DOTFILES_REPOS_ROOT": str(tmp_path / "code/repos"),
+        "DOTFILES_WORKTREE_ROOT": str(tmp_path / "trees/all"),
+    }
+    for folder in (home / "dev/tmp", *map(Path, roots.values())):
+        folder.mkdir(parents=True)
+    alias = tmp_path / "alias"
+    alias.symlink_to(home)
+    refused = (
+        home,
+        alias,
+        tmp_path,
+        tmp_path / "code",
+        tmp_path / "code/repos",
+        tmp_path / "trees",
+        tmp_path / "trees/all",
+        Path("/"),
+    )
+    for folder in refused:
+        res = _dry_run(
+            mod, monkeypatch, home, "--scratch-root", str(folder), env_extra=roots
+        )
+        assert res.returncode == 1 and "scratch root" in res.stderr, folder
+        assert res.stdout == "", folder
+    from_env = {**roots, "DOTFILES_SCRATCH_ROOT": str(tmp_path / "code")}
+    res = _dry_run(mod, monkeypatch, home, env_extra=from_env)
+    assert res.returncode == 1 and "scratch root" in res.stderr
+    assert _dry_run(mod, monkeypatch, home, env_extra=roots).returncode == 0
+
+
+def test_gate_remote_own_bundle_and_dependency_pems_do_not_keep_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    cache = home / ".cache"
+    files = {
+        cache / "gate-remote.AAAAAAAA": (
+            "head.bundle",
+            "repo/.venv/lib/certifi/cacert.pem",
+            "repo/node_modules/pkg/test.pem",
+        ),
+        cache / "gate-remote.BBBBBBBB": ("repo/server.pem",),
+        cache / "gate-remote.CCCCCCCC": ("repo/head.bundle",),
+        cache / "gate-remote.DDDDDDDD": ("repo/.venv/own.key",),
+        home / "dev/tmp/gate-remote.EEEEEEEE": ("head.bundle",),
+    }
+    for folder, names in files.items():
+        for name in names:
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text("x", encoding="utf-8")
+    res = _dry_run(mod, monkeypatch, home)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "WOULD TRASH cache/gate-remote.AAAAAAAA " in res.stdout
+    for kept in ("cache/gate-remote.BBBBBBBB", "cache/gate-remote.CCCCCCCC"):
+        assert f"KEEP {kept} (contains protected/backup file" in res.stdout
+    assert "KEEP cache/gate-remote.DDDDDDDD (contains protected" in res.stdout
+    assert "KEEP scratch/gate-remote.EEEEEEEE (contains protected" in res.stdout
