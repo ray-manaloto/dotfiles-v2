@@ -173,9 +173,15 @@ again. Do not add a stranger's clone to the `trusted_config_paths` setting: `hos
 trusted for agy too. After a plain `mise trust <config>` the next prune ignores it again. When the clone has no origin, when any of its
 remotes is outside GitHub or under one of the owner's accounts (a copy of our own checkout, or an upstream clone
 with our fork as second remote, #1716), or when `trusted_config_paths` covers the clone or cannot be read, it leaves
-the config alone, prints a `SKIP` line and removes only the wrapper, which the next reshim writes again. It never drops
+the config alone, prints a `SKIP` line and removes only the wrapper, which the next reshim writes again. This step never drops
 mise's record of a config, because `mise prune` would then uninstall that tree's tools. The owner's accounts are the two in
 `lib/project_wrappers.py`; a clone from an organization of the owner counts as someone else's.
+`host:prune` also drops mise's records of configs in scratch folders (`~/dev/tmp`, `/tmp`, `/dev/shm`, `$TMPDIR` and
+`~/.cache/gate-remote.*`), here and after every land (`--staging-only`), because `mise doctor` and `mise prune` read each
+one. A copy is recorded again when mise runs there. One that declares a tool, version or wrapper which the global
+config lacks keeps its record, and so does a file that is not mise's own TOML, such as `.tool-versions`, or that cannot
+be read.
+The row `tracked-configs` fails above 8,000 records and names the biggest folders (#1563).
 `host:prune` collects every failed step (`mise prune --configs`, cache prune, reshim) and exits
 non-zero at the end instead of aborting the later sections. It fails closed when the native prune
 probe or its reference check is blocked, so the schedule surfaces the break instead of skipping it;

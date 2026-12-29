@@ -216,6 +216,31 @@ run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then 
 hint = "The message names the failed step and its fix. Re-run with `mise run maintenance:daily --apply` (records the run) or `mise run host:reclaim --apply`; a stale run means the hourly trigger is not firing (pitchfork global/maintenance-daily on Mac and VM, the dev.mise.maintenance-daily timer on pc). Details: `mise run doctor:explain maintenance-last-run`."
 timeout = "60s"
 
+# mise records every config file it loads and reads them all in `mise doctor`, `mise prune` and `mise upgrade`: 11,772
+# records took 84 s of processor time, 4,158 took 26 s (#1563), so 8,000 are about a minute. A worktree of dotfiles-v2
+# adds 20 to 35; 130 of them and the trusted exports had 4,262 on 29 December.
+# A failed find is red, because its count is partial; only a missing folder or a link that vanished meanwhile is not.
+[doctor.checks.tracked-configs]
+description = "mise tracks at most 8000 config files on this host"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; exit 0; fi
+d="${MISE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/mise}/tracked-configs"
+errf=$(mktemp); trap 'rm -f "$errf"' EXIT
+rc=0; links=$(LC_ALL=C find "$d/" -type l 2>"$errf") || rc=$?
+errs=$(grep -v ': No such file or directory$' "$errf") || errs=
+if [ -n "$errs" ] || { [ "$rc" -ne 0 ] && [ ! -s "$errf" ]; }; then
+  echo "tracked-configs: find could not read all of $d (exit $rc: $(printf '%s\n' "${errs:-no message}" | head -1)), so the count is unproven" >&2
+  exit 1
+fi
+n=$(printf '%s\n' "$links" | grep -c .) || n=0
+[ "$n" -gt 8000 ] || exit 0
+echo "tracked-configs: mise tracks $n config files, more than 8000. The biggest folders:" >&2
+find "$d/" -type l -exec readlink {} + | sed "s|^$HOME/|~/|" | cut -d/ -f1-4 | sort | uniq -c | sort -rn | head -5 >&2
+exit 1
+'''
+hint = "Delete finished copies and worktrees (`mise run worktree:audit`), then run `mise run host:prune --apply`: it forgets deleted configs and those in scratch folders. Details: `mise run doctor:explain tracked-configs`."
+timeout = "30s"
+
 # A root-owned entry in the mise cache (inferred: a past `sudo mise` run) makes `mise cache prune` fail, which failed
 # host:prune and host:reclaim every night on the Mac (2026-12). mise resolves its cache from XDG_CACHE_HOME in a shell
 # but from the OS default under launchd/pitchfork, so the row checks both directories.
