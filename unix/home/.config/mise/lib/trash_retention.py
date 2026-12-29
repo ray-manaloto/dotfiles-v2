@@ -455,6 +455,25 @@ def _is_protected_scratch_name(name: str) -> bool:
     return any(fnmatch.fnmatchcase(low, pat) for pat in PROTECTED_SCRATCH_PATTERNS)
 
 
+def _dangling_worktree_gitdir(slug_path: str) -> str | None:
+    """Missing gitdir path when *slug_path*/.git is a regular gitfile pointing nowhere."""
+    git_path = os.path.join(slug_path, ".git")
+    with suppress(OSError, ValueError):
+        if not stat.S_ISREG(os.lstat(git_path).st_mode):
+            return None
+        with open(git_path, encoding="utf-8", errors="replace") as fh:
+            first = fh.read(4096).splitlines()
+        if first and first[0].startswith("gitdir:"):
+            raw = first[0].removeprefix("gitdir:").strip()
+            target = os.path.normpath(os.path.join(slug_path, raw)) if raw else ""
+            if target:
+                try:
+                    os.lstat(target)
+                except FileNotFoundError:
+                    return target
+    return None
+
+
 def _collect_worktrees(
     home: str, repos_root: str | None = None
 ) -> tuple[set[str], list[str]]:
@@ -508,6 +527,14 @@ def _collect_worktrees(
                         if slug.is_dir(follow_symlinks=False) and os.path.lexists(
                             os.path.join(slug.path, ".git")
                         ):
+                            missing_gd = _dangling_worktree_gitdir(slug.path)
+                            if missing_gd is not None:
+                                sys.stderr.write(
+                                    f"WARN trash-retention: skipping dangling worktree gitfile {slug.path} (missing gitdir {missing_gd})\n"
+                                )
+                                worktrees.add(os.path.normpath(slug.path))
+                                worktrees.add(os.path.realpath(slug.path))
+                                continue
                             roots.append(slug.path)
             except OSError as exc:
                 errors.append(f"cannot scan worktree root {wt_root}: {exc}")

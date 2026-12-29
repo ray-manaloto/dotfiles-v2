@@ -1420,3 +1420,80 @@ def test_stage1_hardening_proc_bare_refs_config_redact_shell_cmd_lease_symlink_m
         assert tfd is not None
         mt = mod.MacTrash(stack, tfd, str(fake_trash), "check", info_dir=str(fake_info))
         assert mt._sidecar_epoch("a" * 253, fake_trash.stat()) is None
+
+
+def test_dangling_worktree_gitfile_warns_and_unreadable_gitdir_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    wt_root = home / "dev/worktrees"
+    scratch.mkdir(parents=True)
+    # 1. Dangling .git FILE under worktree root -> warn, skip probe, protect folder, trash old scratch.
+    dangling = wt_root / "demo-repo/feat-42"
+    dangling.mkdir(parents=True)
+    (dangling / ".git").write_text(
+        "gitdir: /nonexistent/tmp/demo/.git/worktrees/feat-42\n", encoding="utf-8"
+    )
+    _age_tree(dangling, 15)
+    old_candidate = scratch / "old-candidate"
+    old_candidate.mkdir()
+    (old_candidate / "f.txt").write_text("stale", encoding="utf-8")
+    _age_tree(old_candidate, 15)
+
+    res = _run_inproc(
+        mod,
+        monkeypatch,
+        home,
+        "--apply",
+        "--scratch-root",
+        str(scratch),
+        env_extra={"DOTFILES_WORKTREE_ROOT": str(wt_root)},
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "WARN trash-retention: skipping dangling worktree gitfile" in res.stderr
+    assert str(dangling) in res.stderr
+    assert not old_candidate.exists()
+    assert "TRASHED scratch/old-candidate" in res.stdout
+
+    # Scanning the dangling folder's parent keeps the dangling folder itself protected.
+    res_self = _run_inproc(
+        mod,
+        monkeypatch,
+        home,
+        "--apply",
+        "--scratch-root",
+        str(wt_root / "demo-repo"),
+        env_extra={"DOTFILES_WORKTREE_ROOT": str(wt_root)},
+    )
+    assert res_self.returncode == 0, res_self.stdout + res_self.stderr
+    assert dangling.exists()
+    assert "KEEP scratch/feat-42 (registered git worktree)" in res_self.stdout
+
+    # 2. Existing but unreadable gitdir stays fail-closed (nothing touched).
+    if os.geteuid() != 0:
+        locked_gd = tmp_path / "locked-gitdir"
+        locked_gd.mkdir()
+        locked_wt = wt_root / "demo-repo/locked-wt"
+        locked_wt.mkdir(parents=True)
+        (locked_wt / ".git").write_text(f"gitdir: {locked_gd}\n", encoding="utf-8")
+        keep_on_err = scratch / "keep-on-err"
+        keep_on_err.mkdir()
+        (keep_on_err / "x.txt").write_text("keep", encoding="utf-8")
+        _age_tree(keep_on_err, 15)
+        locked_gd.chmod(0)
+        try:
+            res_err = _run_inproc(
+                mod,
+                monkeypatch,
+                home,
+                "--apply",
+                "--scratch-root",
+                str(scratch),
+                env_extra={"DOTFILES_WORKTREE_ROOT": str(wt_root)},
+            )
+        finally:
+            locked_gd.chmod(0o700)
+        assert res_err.returncode == 1, res_err.stdout + res_err.stderr
+        assert keep_on_err.exists()
+        assert "worktree probe incomplete" in res_err.stdout
