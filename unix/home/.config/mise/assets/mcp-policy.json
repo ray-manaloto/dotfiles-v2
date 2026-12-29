@@ -602,14 +602,6 @@
       "replacement": "TokenEconomizer local scripts"
     },
     {
-      "name": "typescript-native-lsp@dotfiles",
-      "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Retired from reviewer-plugins.json (sunset ray-manaloto/dotfiles); kept here until Wave 3 cleans up existing host installs.",
-      "replacement": "TypeScript native CLI where the dotfiles TypeScript toolchain is provisioned"
-    },
-    {
       "name": "firebase",
       "kind": "plugin",
       "harnesses": ["agy"],
