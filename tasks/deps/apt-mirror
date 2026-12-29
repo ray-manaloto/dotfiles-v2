@@ -14,21 +14,10 @@
 #USAGE flag "--builder <name>" help="capture: docker buildx builder (default: the current one)"
 set -euo pipefail
 
-script_dir="$(cd "$(dirname "$0")" && pwd -P)"
-repo_root="$(cd "${script_dir}/../.." && pwd -P)"
+# shellcheck source=unix/home/.config/mise/lib/venv.sh
+. "$(cd "$(dirname "$0")/../.." && pwd -P)/unix/home/.config/mise/lib/venv.sh"
 caller_cwd="${MISE_ORIGINAL_CWD:-${PWD}}"
-lib_dir="${repo_root}/unix/home/.config/mise/lib"
-venv_py="${repo_root}/.venv/bin/python"
-if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
-	common_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-	if [[ -n ${common_dir} && -x "${common_dir}/../.venv/bin/python" ]]; then
-		venv_py="$(cd "${common_dir}/.." && pwd -P)/.venv/bin/python"
-	fi
-fi
-if [[ ! -x ${venv_py} ]]; then
-	echo "deps:apt-mirror: missing .venv/bin/python; run 'mise deps uv'" >&2
-	exit 1
-fi
+need_venv deps:apt-mirror
 
 py() {
 	"${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from deps_apt_pin.mirror import main; raise SystemExit(main(sys.argv[2:]))' "${lib_dir}" "$@"
