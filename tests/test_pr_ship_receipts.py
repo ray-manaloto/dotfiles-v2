@@ -12,6 +12,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import time
 from contextlib import chdir
 from io import StringIO
 from pathlib import Path
@@ -207,7 +208,7 @@ def seed_learn(env, root, **changes):
         "plan_id": PLAN,
         "repo_root": str(root),
         "worktree_slug": "demo",
-        "timestamp_unix_ns": 1_800_000_000_000_000_000,
+        "timestamp_unix_ns": time.time_ns(),
         "outcome": "no_new_proposals",
         "survivor_count": 0,
         "proposal_ids": [],

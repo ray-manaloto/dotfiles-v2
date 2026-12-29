@@ -286,8 +286,8 @@ def _learn_review(root: Path, since: int | None) -> tuple[str, set[str]]:
     for review in reviews:
         ids = review.get("proposal_ids", [])
         count = review.get("survivor_count", 0)
-        # record-review accepts a count without IDs. A later addendum can
-        # supply them, but must retain every ID already named on this plan.
+        # Only rows older than record-review's ID requirement look like this. A later
+        # addendum can supply the IDs, but must retain every ID already named here.
         if (
             ids == []
             and type(count) is int

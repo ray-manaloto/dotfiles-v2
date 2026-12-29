@@ -1143,3 +1143,21 @@ def test_red_main_sync_refuses_the_merge_and_the_lead_flag_passes(tmp_path):
     (record,) = records.glob("*.json")
     saved = json.loads(record.read_text())
     assert saved == dict(pr=9, head=f.sha, plan_id="PID", run="r1", reason=flags[-1])
+
+
+def test_review_argv_counts_a_repeated_proposal_once() -> None:
+    argv = pf.review_argv(
+        "/w/.planning/p/task_plan.md",
+        "sha",
+        "proposed",
+        0,
+        ["prop-a", "prop-a"],
+        "step",
+        "p",
+        "slug",
+        "",
+        [],
+        "/w",
+    )
+    assert argv[argv.index("--survivor-count") + 1] == "1"
+    assert argv.count("--proposal-id") == 1

@@ -529,6 +529,7 @@ def review_argv(
     repo_root: str,
 ) -> list:
     """`plan_key` is the absolute task_plan.md path; it is also passed as --plan-path."""
+    ids = list(dict.fromkeys(ids))  # record-review refuses a count that repeats an ID
     argv = [
         *mise_run("learn:record-review"),
         "--plan-key",
