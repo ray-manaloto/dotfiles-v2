@@ -182,7 +182,11 @@ one. A copy is recorded again when mise runs there. One that declares a tool, ve
 config lacks keeps its record, and so does a file that is not mise's own TOML, such as `.tool-versions`, or that cannot
 be read.
 The row `tracked-configs` fails above 8,000 records and names the biggest folders (#1563).
-`host:prune` collects every failed step (`mise prune --configs`, cache prune, reshim) and exits
+`host:prune` runs the single 7-day Trash and scratch retention policy (`DOTFILES_TRASH_RETENTION_DAYS`, D191 / #1348)
+via `lib/trash_retention.py` on the Mac, pc host and VM, and sequentially inside running `dotfiles-v2` and `proj-*`
+containers (via `lib/maintenance-containers.sh`), covering Linux/macOS Trash, `DOTFILES_SCRATCH_ROOT`,
+`~/.cache/gate-remote.*`, and dev-owned container `/tmp` entries (including `/tmp/gate-*`). `host:prune` collects every
+failed step (`mise prune --configs`, cache prune, reshim) and exits
 non-zero at the end instead of aborting the later sections. It fails closed when the native prune
 probe or its reference check is blocked, so the schedule surfaces the break instead of skipping it;
 `mise run host:prune --allow-prune-skip` restores exit 0 for that case on provisioning paths
