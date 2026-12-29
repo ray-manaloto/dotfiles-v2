@@ -199,10 +199,7 @@ jobs:
         run: |
           actual="$(git rev-parse HEAD)"
           echo "Testing ${actual} (expected ${EXPECTED_SHA})"
-          if [[ "${actual}" != "${EXPECTED_SHA}" ]]; then
-            echo "Checkout SHA mismatch" >&2
-            exit 1
-          fi
+          [[ "${actual}" == "${EXPECTED_SHA}" ]] || exit 1
           printf 'proof=%s-%s-%s\n' "${actual}" "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}" >> "${GITHUB_OUTPUT}"
 
       - &ci-mise
