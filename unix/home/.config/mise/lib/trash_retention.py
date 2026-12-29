@@ -401,11 +401,12 @@ def _collect_worktrees(
 ) -> tuple[set[str], list[str]]:
     """Collect realpaths of all registered git worktrees; return (paths, probe_errors)."""
     roots: list[str] = []
-    rr = (
-        repos_root
-        if repos_root is not None
-        else os.environ.get("DOTFILES_REPOS_ROOT", "")
-    )
+    if repos_root is not None:
+        rr = repos_root
+    else:
+        rr = os.environ.get("DOTFILES_REPOS_ROOT") or os.path.join(
+            home, "dev", "github"
+        )
     if rr and os.path.isdir(rr):
         try:
             for owner in os.scandir(rr):
@@ -423,19 +424,29 @@ def _collect_worktrees(
         roots.append(v2)
     worktrees: set[str] = set()
     errors: list[str] = []
-    wt_root = os.environ.get("DOTFILES_WORKTREE_ROOT", "")
-    if wt_root and os.path.isdir(wt_root) and repos_root is None:
-        try:
-            for owner in os.scandir(wt_root):
-                if not owner.is_dir(follow_symlinks=False):
-                    continue
-                for slug in os.scandir(owner.path):
-                    if slug.is_dir(follow_symlinks=False) and os.path.lexists(
-                        os.path.join(slug.path, ".git")
-                    ):
-                        roots.append(slug.path)
-        except OSError as exc:
-            errors.append(f"cannot scan worktree root {wt_root}: {exc}")
+    if repos_root is None:
+        wt_roots: list[str] = [
+            os.environ.get("DOTFILES_WORKTREE_ROOT")
+            or os.path.join(home, "dev", "worktrees.noindex")
+        ]
+        if _is_container():
+            wt_roots.append("/build/worktrees")
+            if os.path.lexists(os.path.join("/workspace", ".git")):
+                roots.append("/workspace")
+        for wt_root in wt_roots:
+            if not wt_root or not os.path.isdir(wt_root):
+                continue
+            try:
+                for owner in os.scandir(wt_root):
+                    if not owner.is_dir(follow_symlinks=False):
+                        continue
+                    for slug in os.scandir(owner.path):
+                        if slug.is_dir(follow_symlinks=False) and os.path.lexists(
+                            os.path.join(slug.path, ".git")
+                        ):
+                            roots.append(slug.path)
+            except OSError as exc:
+                errors.append(f"cannot scan worktree root {wt_root}: {exc}")
     # Deduplicate by resolved path.
     seen: set[str] = set()
     unique_roots: list[str] = []
@@ -478,6 +489,7 @@ def _collect_worktrees(
 def _collect_linux_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
     """Return ([(pid, abs_path_or_token), ...], errors) for own-UID processes and Unix sockets."""
     uid = os.getuid()
+    uid_str = str(uid)
     self_pid = str(os.getpid())
     try:
         entries = list(os.scandir("/proc"))
@@ -491,12 +503,21 @@ def _collect_linux_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
             continue
         pid_dir = entry.path
         try:
-            if os.lstat(pid_dir).st_uid != uid:
-                continue
-        except FileNotFoundError:
-            continue
+            pid_uid = os.lstat(pid_dir).st_uid
         except OSError:
             continue
+        if pid_uid != uid:
+            matched_uid = False
+            with (
+                suppress(FileNotFoundError, PermissionError, OSError),
+                open(f"{pid_dir}/status", encoding="utf-8", errors="replace") as sfh,
+            ):
+                for sline in sfh:
+                    if sline.startswith("Uid:"):
+                        matched_uid = uid_str in sline.split()[1:]
+                        break
+            if not matched_uid:
+                continue
         for field in ("cwd", "exe"):
             with suppress(FileNotFoundError, PermissionError, OSError):
                 target = os.readlink(f"{pid_dir}/{field}")
@@ -796,6 +817,14 @@ def _git_repo_reason(
     for extra in ("config.worktree", "commondir"):
         if os.path.lexists(os.path.join(git_dir, extra)):
             return f"git repo has {extra}"
+    wt_dir = os.path.join(git_dir, "worktrees")
+    if os.path.lexists(wt_dir):
+        try:
+            with os.scandir(wt_dir) as wt_it:
+                if any(wt_it):
+                    return "git repo has linked worktrees"
+        except OSError as exc:
+            return f"git repo worktrees unreadable ({exc.strerror})"
     modules_dir = os.path.join(git_dir, "modules")
     if os.path.lexists(modules_dir):
         return "git repo has submodules"
@@ -1342,6 +1371,8 @@ class MacTrash:
                     self.failed = True
                     continue
                 if epoch is None:
+                    if self.mode == "check":
+                        raise ValueError("no deletion date")
                     raise Unusable("no deletion date")
                 dated_entries += 1
                 if epoch >= self.cutoff:
@@ -1501,10 +1532,11 @@ class ScratchRetention:
         top: os.stat_result,
         top_path: str,
     ) -> tuple[float, list[tuple[str, str, bool, bool]], str | None]:
-        """Single os.fwalk pass: return (newest_mtime, git_entries, keep_reason)."""
+        """Single os.fwalk pass: return (newest_mtime_or_ctime, git_entries, keep_reason)."""
+        top_recent = max(top.st_mtime, top.st_ctime)
         if sys.platform.startswith("linux") and mounted_at_or_under(name, parent_fd):
-            return top.st_mtime, [], "mount point inside or at entry"
-        newest = top.st_mtime
+            return top_recent, [], "mount point inside or at entry"
+        newest = top_recent
         uid = os.getuid()
         unreadable: list[OSError] = []
         git_entries: list[tuple[str, str, bool, bool]] = []
@@ -1659,7 +1691,7 @@ class ScratchRetention:
         label: str,
     ) -> None:
         files_fd, info_fd = self._open_trash_for_move()
-        now_ns = time.time_ns()
+        now_ns = int(self.now * 1_000_000_000)
         stamp = _stamp_now(now_ns)
         base = _trash_dest_base(name, stamp)
         if info_fd is None:
@@ -1777,9 +1809,10 @@ class ScratchRetention:
                         f"in use by active lease {self._lease_inodes[item_key]}",
                     )
                     continue
+                top_recent = max(item.st_mtime, item.st_ctime)
                 if is_dir:
-                    if item.st_mtime >= self.cutoff:
-                        # Deepest mtime can only be >= top-level mtime; skip walking fresh trees.
+                    if top_recent >= self.cutoff:
+                        # Moved/created recently; skip walking fresh trees.
                         continue
                     newest, git_entries, tree_reason = self._scan_dir_tree(
                         parent_fd, name, item, raw_path
@@ -1788,7 +1821,7 @@ class ScratchRetention:
                         self._keep(label, name, tree_reason)
                         continue
                 else:
-                    newest = item.st_mtime
+                    newest = top_recent
                     git_entries = []
                     if is_reg and label in ("scratch", "tmp"):
                         low = name.lower()

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -19,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "unix/home/.config/mise/lib/trash_retention.py"
 HOST_PRUNE = ROOT / "unix/home/.config/mise/tasks/host/prune"
 DAY = 86400
+_REAL_TIME = time.time
 
 
 @pytest.fixture
@@ -54,6 +57,7 @@ def _run_cli(
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": str(home),
         "DOTFILES_TRASH_RETENTION_DAYS": "7",
+        "DOTFILES_SCRATCH_ROOT": str(home / "dev/tmp"),
         "XDG_CACHE_HOME": str(home / ".cache"),
         "XDG_STATE_HOME": str(home / ".local/state"),
         "LEASE_STATE_DIR": str(home / ".local/state/dotfiles-v2/leases"),
@@ -69,6 +73,47 @@ def _run_cli(
         capture_output=True,
         text=True,
         check=False,
+    )
+
+
+def _run_inproc(
+    mod: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    home: Path,
+    *args: str,
+    now_offset_days: float = 15.0,
+    env_extra: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "DOTFILES_TRASH_RETENTION_DAYS": "7",
+        "DOTFILES_SCRATCH_ROOT": str(home / "dev/tmp"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_STATE_HOME": str(home / ".local/state"),
+        "LEASE_STATE_DIR": str(home / ".local/state/dotfiles-v2/leases"),
+        "DOTFILES_REPOS_ROOT": str(home / "dev/github"),
+        "DOTFILES_V2_ROOT": str(home / "dev/nonexistent-v2"),
+        "DOTFILES_WORKTREE_ROOT": str(home / "dev/worktrees"),
+    }
+    if env_extra:
+        env.update(env_extra)
+    shifted_now = _REAL_TIME() + now_offset_days * DAY
+    out = io.StringIO()
+    err = io.StringIO()
+    with monkeypatch.context() as mp:
+        for k, v in env.items():
+            mp.setenv(k, v)
+        mp.setattr(mod.time, "time", lambda: shifted_now)
+        mp.setattr(sys, "argv", [str(SCRIPT), *args])
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = mod.main()
+            except (OSError, ValueError) as exc:
+                mod.fail(str(exc))
+                rc = 1
+    return subprocess.CompletedProcess(
+        [str(SCRIPT), *args], rc, stdout=out.getvalue(), stderr=err.getvalue()
     )
 
 
@@ -111,17 +156,26 @@ def test_single_setting_lifecycle_scratch_to_trash_and_fail_closed(
     _age_tree(old, 10)
     fresh = scratch / "fresh-dir"
     fresh.mkdir()
-    (fresh / "b.txt").write_text("y", encoding="utf-8")
+    fresh_file = fresh / "b.txt"
+    fresh_file.write_text("y", encoding="utf-8")
+    fresh_ts = _REAL_TIME() + 14 * DAY
+    os.utime(fresh_file, (fresh_ts, fresh_ts))
+    os.utime(fresh, (fresh_ts, fresh_ts))
 
     # Apply moves old-dir to Trash with a fresh 7-day window; second apply keeps it in Trash.
-    res = _run_cli(home, "--apply", "--scratch-root", str(scratch))
+    res = _run_inproc(mod, monkeypatch, home, "--apply", "--scratch-root", str(scratch))
     assert res.returncode == 0, res.stdout + res.stderr
     assert "TRASHED scratch/old-dir -> Trash/files/" in res.stdout
     assert not old.exists()
     assert fresh.exists()
     trash_files = list((home / ".local/share/Trash/files").iterdir())
     assert len(trash_files) == 1
-    assert _run_cli(home, "--apply", "--scratch-root", str(scratch)).returncode == 0
+    assert (
+        _run_inproc(
+            mod, monkeypatch, home, "--apply", "--scratch-root", str(scratch)
+        ).returncode
+        == 0
+    )
     assert trash_files[0].exists()
 
     # Invalid retention days & pre-2023 clock fail closed.
@@ -138,15 +192,18 @@ def test_single_setting_lifecycle_scratch_to_trash_and_fail_closed(
         mod._check_clock()
 
 
-def test_deepest_newest_mtime_protects_active_tree(tmp_path: Path) -> None:
+def test_deepest_newest_mtime_protects_active_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
     home = tmp_path / "home"
     scratch = home / "dev/tmp"
     nested = scratch / "active/a/b/c"
     nested.mkdir(parents=True)
-    (nested / "deep.txt").write_text("new", encoding="utf-8")
+    deep = nested / "deep.txt"
+    deep.write_text("new", encoding="utf-8")
     old_parent = scratch / "active"
     # Age top-level and intermediate dirs, leave deep.txt fresh.
-    ts = time.time() - 15 * DAY
+    ts = _REAL_TIME() - 15 * DAY
     for p in (old_parent, scratch / "active/a", scratch / "active/a/b", nested):
         os.utime(p, (ts, ts))
     old_sibling = scratch / "stale"
@@ -154,13 +211,27 @@ def test_deepest_newest_mtime_protects_active_tree(tmp_path: Path) -> None:
     (old_sibling / "f.txt").write_text("old", encoding="utf-8")
     _age_tree(old_sibling, 10)
 
-    res = _run_cli(home, "--apply", "--scratch-root", str(scratch))
+    # Shift clock by +10d (so old_parent/old_sibling ctimes age past 7d) and make deep.txt
+    # newer than shifted cutoff (+9d).
+    fresh_ts = _REAL_TIME() + 9 * DAY
+    os.utime(deep, (fresh_ts, fresh_ts))
+    res = _run_inproc(
+        mod,
+        monkeypatch,
+        home,
+        "--apply",
+        "--scratch-root",
+        str(scratch),
+        now_offset_days=10.0,
+    )
     assert res.returncode == 0, res.stdout + res.stderr
     assert old_parent.exists()
     assert not old_sibling.exists()
 
 
-def test_protected_names_markers_keys_and_planning_untouched(tmp_path: Path) -> None:
+def test_protected_names_markers_keys_and_planning_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
     home = tmp_path / "home"
     scratch = home / "dev/tmp"
     scratch.mkdir(parents=True)
@@ -201,7 +272,9 @@ def test_protected_names_markers_keys_and_planning_untouched(tmp_path: Path) -> 
         plan_dir.chmod(0)
     _age(with_plan, 20)
     try:
-        res = _run_cli(home, "--apply", "--scratch-root", str(scratch))
+        res = _run_inproc(
+            mod, monkeypatch, home, "--apply", "--scratch-root", str(scratch)
+        )
     finally:
         if os.geteuid() != 0:
             plan_dir.chmod(0o700)
@@ -211,7 +284,9 @@ def test_protected_names_markers_keys_and_planning_untouched(tmp_path: Path) -> 
     assert "KEEP scratch/with-plan (contains .planning)" in res.stdout
 
 
-def test_registered_worktree_and_ancestor_are_protected(tmp_path: Path) -> None:
+def test_registered_worktree_and_ancestor_are_protected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
     home = tmp_path / "home"
     repos = home / "dev/github/owner"
     main_repo = repos / "proj"
@@ -234,14 +309,14 @@ def test_registered_worktree_and_ancestor_are_protected(tmp_path: Path) -> None:
         check=True,
     )
     _age_tree(wt_dir.parent, 20)
-    res = _run_cli(home, "--apply", "--scratch-root", str(scratch))
+    res = _run_inproc(mod, monkeypatch, home, "--apply", "--scratch-root", str(scratch))
     assert res.returncode == 0, res.stdout + res.stderr
     assert wt_dir.exists()
     assert "KEEP scratch/outer (registered git worktree)" in res.stdout
 
 
 def test_git_dirty_stashed_unpushed_nested_corrupt_vs_clean_pushed(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
 ) -> None:
     home = tmp_path / "home"
     scratch = home / "dev/tmp"
@@ -291,7 +366,7 @@ def test_git_dirty_stashed_unpushed_nested_corrupt_vs_clean_pushed(
     for child in scratch.iterdir():
         _age_tree(child, 15)
 
-    res = _run_cli(home, "--apply", "--scratch-root", str(scratch))
+    res = _run_inproc(mod, monkeypatch, home, "--apply", "--scratch-root", str(scratch))
     assert res.returncode == 0, res.stdout + res.stderr
     assert not clean.exists()
     for kept in (dirty, stashed, unpushed, detached, noremote, nested_parent, corrupt):
@@ -317,7 +392,7 @@ def test_run_bounded_kills_entire_process_group_on_timeout(
 
 
 def test_active_flock_process_and_lease_protect_entries(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
 ) -> None:
     home = tmp_path / "home"
     tmp_dir = tmp_path / "fake-tmp"
@@ -355,8 +430,15 @@ def test_active_flock_process_and_lease_protect_entries(
         encoding="utf-8",
     )
     try:
-        res = _run_cli(
-            home, "--apply", "--tmp-dir", str(tmp_dir), "--lease-dir", str(lease_dir)
+        res = _run_inproc(
+            mod,
+            monkeypatch,
+            home,
+            "--apply",
+            "--tmp-dir",
+            str(tmp_dir),
+            "--lease-dir",
+            str(lease_dir),
         )
     finally:
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
@@ -379,8 +461,15 @@ def test_active_flock_process_and_lease_protect_entries(
     unlocked2.mkdir()
     _age_tree(unlocked2, 15)
     (lease_dir / "broken.json").write_text("{not json", encoding="utf-8")
-    res2 = _run_cli(
-        home, "--apply", "--tmp-dir", str(tmp_dir), "--lease-dir", str(lease_dir)
+    res2 = _run_inproc(
+        mod,
+        monkeypatch,
+        home,
+        "--apply",
+        "--tmp-dir",
+        str(tmp_dir),
+        "--lease-dir",
+        str(lease_dir),
     )
     assert res2.returncode == 1, res2.stdout + res2.stderr
     assert unlocked2.exists() and "lease check failed" in res2.stdout
@@ -423,7 +512,9 @@ def test_edge_trees_spaces_readonly_unreadable_symlink_mount_longname(
         _age_tree(p, 15)
     # Restore mtime check on unreadable? _age_tree handles own dirs; keep aged.
     try:
-        res = _run_cli(home, "--apply", "--scratch-root", str(scratch))
+        res = _run_inproc(
+            mod, monkeypatch, home, "--apply", "--scratch-root", str(scratch)
+        )
     finally:
         if os.geteuid() != 0 and (unreadable / "secret").exists():
             (unreadable / "secret").chmod(0o700)
@@ -463,6 +554,7 @@ def test_edge_trees_spaces_readonly_unreadable_symlink_mount_longname(
     _age_tree(mnt_dir, 15)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
+    monkeypatch.setattr(mod.time, "time", lambda: _REAL_TIME() + 15 * DAY)
     monkeypatch.setattr(mod, "mounted_at_or_under", lambda _n, _fd: True)
     from contextlib import ExitStack
 
@@ -562,9 +654,24 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
         assert tfd is not None
         assert mod.MacTrash(stack, tfd, str(trash), "check").run() == 1
 
+    # Mixed Trash: one fresh dated entry + one undated entry STILL fails --check.
+    fresh_dated = trash / "fresh-dated"
+    fresh_dated.write_text("fresh", encoding="utf-8")
+    monkeypatch.setattr(
+        mod,
+        "_mac_date_added_result",
+        lambda p: (
+            (int(time.time()), None) if p.endswith("fresh-dated") else (None, None)
+        ),
+    )
+    with ExitStack() as stack:
+        tfd = mod.directory(stack, str(trash))
+        assert tfd is not None
+        assert mod.MacTrash(stack, tfd, str(trash), "check").run() == 1
+
 
 def test_cache_gate_remote_and_container_tmp_guards(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
 ) -> None:
     home = tmp_path / "home"
     cache = home / ".cache"
@@ -581,7 +688,9 @@ def test_cache_gate_remote_and_container_tmp_guards(
     os.mkfifo(fifo)
     _age(fifo, 20)
 
-    res = _run_cli(
+    res = _run_inproc(
+        mod,
+        monkeypatch,
         home,
         "--apply",
         "--cache-dir",
@@ -595,13 +704,22 @@ def test_cache_gate_remote_and_container_tmp_guards(
     assert fifo.exists()
 
 
-def test_dry_run_never_mutates_disk(tmp_path: Path) -> None:
+def test_dry_run_never_mutates_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
     home = tmp_path / "home"
     scratch = home / "dev/tmp"
     old = scratch / "would-go"
     old.mkdir(parents=True)
     _age_tree(old, 15)
-    res = _run_cli(home, "--dry-run", "--scratch-root", str(scratch))
+    # Subprocess --dry-run at real time keeps freshly moved old-mtime dir untouched.
+    cli_res = _run_cli(home, "--dry-run", "--scratch-root", str(scratch))
+    assert cli_res.returncode == 0, cli_res.stdout + cli_res.stderr
+    assert "WOULD TRASH" not in cli_res.stdout
+    assert old.exists()
+    res = _run_inproc(
+        mod, monkeypatch, home, "--dry-run", "--scratch-root", str(scratch)
+    )
     assert res.returncode == 0, res.stdout + res.stderr
     assert "WOULD TRASH scratch/would-go" in res.stdout
     assert old.exists()
@@ -781,7 +899,9 @@ def test_prepush_review_regressions_lease_bare_tags_fsmonitor_socket_tmp_mac_toc
     _age(tmp_id, 15)
 
     try:
-        res = _run_cli(
+        res = _run_inproc(
+            mod,
+            monkeypatch,
             home,
             "--apply",
             "--scratch-root",
@@ -834,6 +954,8 @@ def test_prepush_review_regressions_lease_bare_tags_fsmonitor_socket_tmp_mac_toc
     monkeypatch.undo()
     monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
     monkeypatch.setenv("HOME", str(home))
+    shifted_now = _REAL_TIME() + 15 * DAY
+    monkeypatch.setattr(mod.time, "time", lambda: shifted_now)
     with ExitStack() as stack:
         sr = mod.ScratchRetention(
             stack,
@@ -848,7 +970,9 @@ def test_prepush_review_regressions_lease_bare_tags_fsmonitor_socket_tmp_mac_toc
         orig_refresh = sr._refresh_runtime_context
 
         def mutate_then_refresh() -> None:
-            (toctou / "new.txt").write_text("active", encoding="utf-8")
+            new_file = toctou / "new.txt"
+            new_file.write_text("active", encoding="utf-8")
+            os.utime(new_file, (shifted_now, shifted_now))
             orig_refresh()
 
         monkeypatch.setattr(sr, "_refresh_runtime_context", mutate_then_refresh)
@@ -859,7 +983,7 @@ def test_prepush_review_regressions_lease_bare_tags_fsmonitor_socket_tmp_mac_toc
 
 
 def test_round2_p1_hardening_allowlist_ignored_git_mtime_lsof_utf8_and_bare_worktree(
-    tmp_path: Path, mod: ModuleType
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
 ) -> None:
     home = tmp_path / "home"
     scratch = home / "dev/tmp"
@@ -906,7 +1030,8 @@ def test_round2_p1_hardening_allowlist_ignored_git_mtime_lsof_utf8_and_bare_work
     git_active = scratch / "git-active"
     _make_pushed_repo(tmp_path, git_active)
     _age_tree(git_active, 15)
-    os.utime(git_active / ".git/index", None)
+    fresh_idx = _REAL_TIME() + 10 * DAY
+    os.utime(git_active / ".git/index", (fresh_idx, fresh_idx))
 
     # 4. Linked worktree of a bare repo (gitdir contains /worktrees/, not /.git/worktrees/).
     bare_wt = scratch / "bare-wt"
@@ -916,7 +1041,7 @@ def test_round2_p1_hardening_allowlist_ignored_git_mtime_lsof_utf8_and_bare_work
     )
     _age_tree(bare_wt, 15)
 
-    res = _run_cli(home, "--apply", "--scratch-root", str(scratch))
+    res = _run_inproc(mod, monkeypatch, home, "--apply", "--scratch-root", str(scratch))
     assert res.returncode == 0, res.stdout + res.stderr
     assert alias_repo.exists() and "non-allowlisted section (alias)" in res.stdout
     assert cw_repo.exists() and "git repo has config.worktree" in res.stdout
@@ -929,3 +1054,57 @@ def test_round2_p1_hardening_allowlist_ignored_git_mtime_lsof_utf8_and_bare_work
     assert mod._decode_lsof_path("/tmp/caf\\xc3\\xa9") == "/tmp/café"
     with pytest.raises(UnicodeDecodeError):
         mod._decode_lsof_path("/tmp/bad\\xff")
+
+
+def test_old_mtime_fresh_ctime_kept_until_aged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    moved_in = scratch / "moved-old-mtime"
+    moved_in.mkdir(parents=True)
+    (moved_in / "data.txt").write_text("just moved", encoding="utf-8")
+    _age_tree(moved_in, 30)
+
+    # Fresh ctime protects entry today even with 30-day-old mtime.
+    kept_res = _run_inproc(
+        mod,
+        monkeypatch,
+        home,
+        "--apply",
+        "--scratch-root",
+        str(scratch),
+        now_offset_days=0.0,
+    )
+    assert kept_res.returncode == 0, kept_res.stdout + kept_res.stderr
+    assert moved_in.exists()
+
+    # Once ctime ages past retention window, entry is trashed.
+    gone_res = _run_inproc(
+        mod,
+        monkeypatch,
+        home,
+        "--apply",
+        "--scratch-root",
+        str(scratch),
+        now_offset_days=10.0,
+    )
+    assert gone_res.returncode == 0, gone_res.stdout + gone_res.stderr
+    assert not moved_in.exists()
+    assert "TRASHED scratch/moved-old-mtime" in gone_res.stdout
+
+
+def test_clean_pushed_repo_with_linked_worktrees_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    repo = scratch / "has-linked-wt"
+    _make_pushed_repo(tmp_path, repo)
+    (repo / ".git/worktrees/wt1").mkdir(parents=True)
+    _age_tree(repo, 15)
+
+    res = _run_inproc(mod, monkeypatch, home, "--apply", "--scratch-root", str(scratch))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert repo.exists()
+    assert "git repo has linked worktrees" in res.stdout
