@@ -45,6 +45,7 @@ def make_pr(**changes: Any) -> dict[str, Any]:
         "draft": False,
         "auto_merge": None,
         "commits": 0,
+        "changed_files": 3,
         "user": {"login": "dev"},
         "head": {"ref": "wt/x", "sha": HEAD, "repo": dict(repo)},
         "base": {"ref": "main", "sha": "b" * 40, "repo": dict(repo)},
@@ -71,8 +72,10 @@ class GitHub:
         path = args[-1].split("?")[0]
         hits = [k for k in self.answers if path.endswith(k)]
         if not hits:
-            raise agent.Skip(f"HTTP 404 {path}")
+            raise agent.Missing(f"HTTP 404 {path}")
         got = self.answers[max(hits, key=len)]
+        if isinstance(got, Exception):
+            raise got
         if isinstance(got, str):
             return got
         return json.dumps([got] if "--slurp" in args else got)
@@ -98,7 +101,7 @@ def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
             "GITHUB_ACTOR": "dev",
             "GITHUB_TRIGGERING_ACTOR": "dev",
             "RUN_ACTOR": "dev",
-            "FIX_PREFIXES": LIB,
+            "FIX_FILES": f"{LIB}*.py",
             "REQUIRED_CHECKS": "Lint and gates",
         }
         for key, value in {**base, **env}.items():
@@ -442,6 +445,10 @@ def test_our_app_may_start_a_review(run: Any, monkeypatch: pytest.MonkeyPatch) -
         'password = "notareal' + '[password]123"',
         'password = "[notareal' + 'password"',
         "password = \"it's-not-" + 'a-real1"',
+        'password = "not a ' + 'real one"',
+        "password=not@a!" + "real#one",
+        "password=$2b$12$not" + "arealhash",
+        "api-key: not-a-" + "real-one",
     ],
 )
 def test_a_named_secret_is_not_sent(line: str) -> None:
@@ -457,6 +464,8 @@ def test_a_named_secret_is_not_sent(line: str) -> None:
         "api_key = os.environ['SOME_NAME']",
         'token = "${SOME_TOKEN_NAME}"',
         'token = "<your-token-goes-here>"',
+        "token: ${{ secrets.SOME_TOKEN_NAME }}",
+        "password=$(read_the_password)",
     ],
 )
 def test_code_about_secrets_is_reviewed(code: str) -> None:
@@ -485,11 +494,88 @@ def test_only_real_findings_and_safe_text() -> None:
         "x",
     ]
     body = agent.render_review(
-        HEAD, [("Claude", {"findings": raw})], [], {"a.py": {2}}, []
+        HEAD, [("Claude", {"findings": raw})], [], {"a.py": {2}}, [], []
     )
     assert body.count("- **F") == 1 and "`a.py:2`" in body
+    assert "/ai-fix" not in body
+    assert "4 more finding(s) left out" in body
     assert "@owner" not in body and "<!-- x" not in body
     assert "[secret]" in agent.plain(f"leaks {FAKE_KEY}")
+
+
+def test_a_fix_is_offered_only_where_one_is_possible() -> None:
+    raw = [FINDING, {**FINDING, "file": "b.sh"}, {**FINDING, "file": "c.py"}]
+    lines = {"a.py": {2}, "b.sh": {2}, "c.py": {2}}
+    body = agent.render_review(
+        HEAD, [("Claude", {"findings": raw})], [], lines, [], ["*.py"]
+    )
+    assert "a fix of F1, F3, `/ai-fix F1` for one" in body
+
+
+def test_dropped_findings_are_not_no_findings() -> None:
+    raw = [{**FINDING, "line": 9}]
+    body = agent.render_review(
+        HEAD, [("Claude", {"findings": raw})], [], {"a.py": {2}}, [], []
+    )
+    assert "No findings" not in body and "1 more finding(s) left out" in body
+
+
+@pytest.mark.parametrize(
+    ("patch", "lines"),
+    [
+        ("@@ -4,4 +4,2 @@\n a\n-b\n-c\n d", {4, 5}),
+        ("@@ -1,2 +0,0 @@\n-a\n-b", {0}),
+        ("@@ -1,2 +1,3 @@\n a\n+b\n c", {2}),
+    ],
+)
+def test_a_finding_may_stand_next_to_a_deletion(patch: str, lines: set[int]) -> None:
+    assert agent.annotate(patch)[1] == lines
+
+
+def test_a_renamed_key_file_is_not_sent() -> None:
+    file = {"filename": "a.txt", "previous_filename": "a.pem", "patch": PATCH}
+    sent, _, left_out = agent.pick_patches([file])
+    assert sent == [] and "may hold a key" in left_out[0]
+
+
+@pytest.mark.parametrize(
+    ("rules", "asked"),
+    [
+        (None, ["Claude"]),
+        (agent.Skip("GitHub did not answer (TimeoutExpired)."), []),
+        ({"content": base64.b64encode(b"\xff").decode()}, []),
+    ],
+)
+def test_no_review_when_the_rules_cannot_be_read(
+    run: Any, monkeypatch: pytest.MonkeyPatch, rules: Any, asked: list[str]
+) -> None:
+    got = provide(monkeypatch, Claude={"findings": []})
+    answers = pr_answers() | ({"contents/REVIEW.md": rules} if rules else {})
+    run("review", answers)
+    assert got == asked
+
+
+def test_only_a_404_means_there_is_no_such_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(text: str) -> type[Exception]:
+        done = subprocess.CompletedProcess([], 1, "", text)
+        monkeypatch.setattr(agent.subprocess, "run", lambda *_a, **_k: done)
+        with pytest.raises(agent.Skip) as got:
+            agent.gh_text("x")
+        return got.type
+
+    assert fail("gh: Not Found (HTTP 404)") is agent.Missing
+    assert fail("gh: API rate limit exceeded (HTTP 403)") is agent.Skip
+
+
+def test_a_cut_off_file_list_is_named_and_counts_as_risky(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = provide(monkeypatch, Claude={"findings": []}, OpenAI={"findings": []})
+    out, _, _ = run("review", pr_answers(changed_files=3001))
+    assert "2998 file(s) that GitHub did not list" in out["review"]["body"]
+    assert asked == ["Claude", "OpenAI"]
 
 
 def test_comment_passes_pr_finish_and_is_updated_in_place(run: Any) -> None:
@@ -500,7 +586,7 @@ def test_comment_passes_pr_finish_and_is_updated_in_place(run: Any) -> None:
     pr_finish: Any = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pr_finish)
     body = agent.render_review(
-        HEAD, [("Claude", {"findings": [FINDING]})], [], {"a.py": {2}}, []
+        HEAD, [("Claude", {"findings": [FINDING]})], [], {"a.py": {2}}, [], []
     )
     ours = {
         "id": 5,
@@ -583,7 +669,8 @@ def test_fix_from_failed_check_to_commit(
         ({}, {"RUN_ACTOR": "stranger"}, "404"),
         ({}, {"RUN_ACTOR": ""}, "not trusted"),
         ({}, {"REQUIRED_CHECKS": "Other"}, "no check"),
-        ({}, {"FIX_PREFIXES": "app/"}, "no file"),
+        ({}, {"FIX_FILES": "app/*.py"}, "no file"),
+        ({"draft": True}, {}, "draft"),
         ({}, {"RUN_ID": "", "COMMENT_BODY": "/ai-fixup"}, "the command is"),
         ({}, {"RUN_ID": "", "COMMENT_BODY": "/ai-fix F1"}, "no such finding"),
     ],
@@ -639,7 +726,7 @@ def test_fix_one_finding_of_this_commit(
     run: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     two = {"findings": [FINDING, {**FINDING, "title": "Second thing"}]}
-    body = agent.render_review(HEAD, [("Claude", two)], [], {"a.py": {2}}, [])
+    body = agent.render_review(HEAD, [("Claude", two)], [], {"a.py": {2}}, [], [])
     seen: list[str] = []
 
     def call(_env: Any, _prompt: str, data: str, _schema: Any) -> tuple[str, int, int]:
@@ -667,6 +754,7 @@ def test_fix_one_finding_of_this_commit(
         ({**EDIT, "path": f"{LIB}../../x.py"}, "may not change"),
         ({**EDIT, "path": f"{LIB}hook_guard.py"}, "may not change"),
         ({**EDIT, "path": f"{LIB}data.json"}, "may not change"),
+        ({**EDIT, "path": f"{LIB}run.sh"}, "may not change"),
         ({**EDIT, "old": "="}, "exactly once"),
         ({**EDIT, "old": ""}, "exactly once"),
         ({**EDIT, "new": FAKE_KEY}, "secret"),
@@ -675,7 +763,7 @@ def test_fix_one_finding_of_this_commit(
 )
 def test_refused_edits(edit: dict[str, str], why: str) -> None:
     with pytest.raises(agent.Skip, match=why):
-        agent.apply_edits([edit], lambda _: "x = 1\ny = 2\n", [LIB])
+        agent.apply_edits([edit], lambda _: "x = 1\ny = 2\n", [f"{LIB}*.py"])
 
 
 def test_apply_writes_plain_files_only(
@@ -690,9 +778,16 @@ def test_apply_writes_plain_files_only(
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.setenv("PR_DIR", str(tmp_path))
     monkeypatch.setenv("FIX", json.dumps({"edits": [EDIT]}))
-    monkeypatch.setenv("FIX_PREFIXES", LIB)
+    monkeypatch.setenv("FIX_FILES", f"{LIB}*.py")
     assert agent.main(["apply"]) == 0
     assert file.read_bytes() == b"x = 1\r\ny = 3"
     file.write_bytes(b"y = 2")
+
+    def hang(*_a: Any, **_k: Any) -> None:
+        raise subprocess.TimeoutExpired("git", 60)
+
+    with monkeypatch.context() as m:
+        m.setattr(agent.subprocess, "run", hang)
+        assert agent.main(["apply"]) == 3
     subprocess.run([*git, "update-index", "--chmod=+x", "--", TARGET], check=True)
     assert agent.main(["apply"]) == 3

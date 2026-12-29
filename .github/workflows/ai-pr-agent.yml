@@ -17,7 +17,7 @@ on:
       review_environment: {required: false, type: string, default: openai-pr-review}
       fix_environment: {required: false, type: string, default: openai-pr-fix}
       required_checks: {required: false, type: string, default: '', description: 'Names of the CI jobs the fixer works on, separated by |'}
-      fix_prefixes: {required: false, type: string, default: '', description: 'Folders the fixer may change, each ending in / and separated by |'}
+      fix_files: {required: false, type: string, default: '', description: 'Patterns of the files the fixer may change, separated by |; * also matches /. Only files that verify_command tests, and nothing that judges a fix.'}
       verify_command: {required: false, type: string, default: ''}
       autofix_app_client_id: {required: false, type: string, default: ''}
     secrets:
@@ -65,6 +65,7 @@ jobs:
           CLAUDE_MODEL: ${{ inputs.claude_model }}
           OPENAI_MODEL: ${{ inputs.openai_model }}
           PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
+          FIX_FILES: ${{ inputs.fix_files }} # the comment offers a fix only for these
         run: python3 -I -B engine/.github/ai-pr/agent.py review
 
   comment:
@@ -87,7 +88,7 @@ jobs:
     name: Propose a fix (no PR code)
     if: >-
       ${{ inputs.mode == 'fix' && github.event.repository.visibility == 'public' &&
-      inputs.fix_prefixes != '' && inputs.verify_command != '' }}
+      inputs.fix_files != '' && inputs.verify_command != '' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     environment: ${{ inputs.fix_environment }}
@@ -116,7 +117,7 @@ jobs:
           COMMENT_BODY: ${{ github.event.comment.body }}
           FINDING_ID: ${{ inputs.finding_id }}
           REQUIRED_CHECKS: ${{ inputs.required_checks }}
-          FIX_PREFIXES: ${{ inputs.fix_prefixes }}
+          FIX_FILES: ${{ inputs.fix_files }}
         run: python3 -I -B engine/.github/ai-pr/agent.py propose
 
   verify:
@@ -138,7 +139,7 @@ jobs:
         env:
           PR_DIR: ${{ github.workspace }}/pr
           FIX: ${{ needs.propose.outputs.fix }}
-          FIX_PREFIXES: ${{ inputs.fix_prefixes }}
+          FIX_FILES: ${{ inputs.fix_files }}
           VERIFY_COMMAND: ${{ inputs.verify_command }}
         run: |
           python3 -I -B engine/.github/ai-pr/agent.py apply
@@ -168,5 +169,5 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           FIX: ${{ needs.propose.outputs.fix }}
-          FIX_PREFIXES: ${{ inputs.fix_prefixes }}
+          FIX_FILES: ${{ inputs.fix_files }}
         run: python3 -I -B engine/.github/ai-pr/agent.py publish

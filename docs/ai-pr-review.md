@@ -8,14 +8,16 @@ updates it after each push, and never blocks a merge.
   Apps. Drafts wait until they are ready. Update PRs (`mise/upgrade-*`) are reviewed once, when they open.
 - **Risky files:** the list `RISKY_FILES` in `tasks/py/mise_upgrade_policy.py`, the same one that `pr:ship` uses.
 - **No credit:** a provider that does not answer, for whatever reason, is skipped and the next one is asked. If none
-  answers there is no comment. The reason is in the summary of the workflow run.
-- **Limits:** 200 KB of diff per PR, risky files first. The comment names every file that was not read. The monthly
+  answers there is no comment. The same goes for a `REVIEW.md` that exists but cannot be read. The reason is in the
+  summary of the workflow run.
+- **Limits:** 200 KB of diff per PR, risky files first. The comment names what was not read, and counts findings
+  that it leaves out. The monthly
   limit is set at the provider: the spend limit of the Anthropic workspace `github-reviews`, and the hard limit
   of the OpenAI project.
-- **Fixer:** after a failed `Lint and gates` or Python test job, or on `/ai-fix` or `/ai-fix F1`, it proposes a small change,
+- **Fixer:** after a failed `Lint and gates` or Python test job of a ready PR, or on `/ai-fix` or `/ai-fix F1`, it proposes a small change,
   checks it in a job without secrets, and commits it through the `ray-manaloto-autofix` App. That check is quick and
   static; whether a failed test passes now shows only in the CI run of the new commit. At most two commits per PR,
-  only in the folders that `ai-pr.yml` names, never when auto-merge is on.
+  only in the files that `fix_files` in `ai-pr.yml` names, never when auto-merge is on. No gate or check may lie there.
 
 The parts: `ai-pr.yml` starts it, `ai-pr-agent.yml` is the reusable workflow, `.github/ai-pr/agent.py` does the work.
 
@@ -28,7 +30,7 @@ Nothing else is needed for Claude: the sign-in rule and the four `AI_PR_ANTHROPI
 The prefix keeps them apart from a project's own `ANTHROPIC_*` variables, which would win over the organization's.
 Without an OpenAI key the project gets one review for risky files too, and the comment says so. For the second one, add
 `OPENAI_REVIEW_API_KEY` to an environment `openai-pr-review` that is limited to `main`. The small file does not
-start the fixer, because each project first has to name its folders and its test command.
+start the fixer, because each project first has to name its files and its test command.
 
 ## When Claude does not answer
 
