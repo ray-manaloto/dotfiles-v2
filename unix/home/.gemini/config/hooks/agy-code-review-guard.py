@@ -30,7 +30,7 @@ _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"})
+DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc"})
 # Markdown that steers agents is behavior, not documentation: a change to it needs review.
 AGENT_INSTRUCTION_NAMES = frozenset(
     {
@@ -2395,21 +2395,58 @@ def _restored_at_cap(common_dir: Path, base: str, head: str, tree: str) -> bool:
     return False
 
 
-def _prepush_review_source(root: Path, head: str, tree: str, rounds: list) -> str:
-    """Require an exact tree/base pair or the writer's proven original review."""
-    rc, base = _git_output(
-        root, "merge-base", "--all", "refs/remotes/origin/main", head
+def read_prepush_rounds(path: Path, branch: str) -> list:
+    """The reviewer must not reuse a receipt that the push guard cannot read."""
+    data = json.loads(
+        path.read_text(encoding="utf-8"),
+        object_pairs_hook=_strict_json_object,
+        parse_constant=_reject_json_constant,
     )
-    if rc or not re.fullmatch("[0-9a-f]{40}", base):
+    rounds = data["rounds"]
+    if (
+        data["branch"] != branch
+        or data["rounds_unknown"] is not False
+        or not isinstance(rounds, list)
+    ):
+        raise ValueError
+    for entry in rounds:
+        if (
+            not re.fullmatch(r"[0-9a-f]{40}:(?:[0-9a-f]{40}|none)", entry["key"])
+            or entry["tree"] != entry["key"][:40]
+        ):
+            raise ValueError
+    return rounds
+
+
+def _prepush_review_source(
+    root: Path,
+    head: str,
+    tree: str,
+    rounds: list,
+    target: tuple[str, str] | None = None,
+    selected: dict | None = None,
+) -> str:
+    """Require an exact tree/base pair or the writer's proven original review."""
+    if target is None:
+        base_ref = "refs/remotes/origin/main"
+        rc, base = _git_output(root, "merge-base", "--all", base_ref, head)
+        if rc:
+            raise ValueError
+    else:
+        # Use the same merge base the global hook checked for plain docs.
+        base_ref, base = target
+    if not re.fullmatch("[0-9a-f]{40}", base):
         raise ValueError
     current = [r for r in rounds if r["key"] == f"{tree}:{base}"]
+    prior = None
     if not any(r["status"] == "reviewed" for r in current):
-        # As in prepush_review.py, a skip or cap isn't a fresh reviewed round.
+        # A skipped review never clears a blocker on the original tree.
         lookup = _receipt_proof().get("prior_review")
-        prior = lookup(root, head, rounds) if lookup else None
-        if prior:
-            return prior["tree"]
-    return tree if current else ""
+        prior = lookup(root, head, rounds, base_ref) if lookup else None
+    if selected is not None:
+        # Use the newest exact attempt, including a retry after REVIEW.md changed.
+        selected.update(current[-1] if current else prior or {})
+    return prior["tree"] if prior else tree if current else ""
 
 
 def _prepush_review_problems(
@@ -2420,6 +2457,8 @@ def _prepush_review_problems(
     *,
     root: Path | None = None,
     check_dispositions: bool = False,
+    target: tuple[str, str] | None = None,
+    selected: dict | None = None,
 ) -> list[str]:
     """No receipt state can clear a known P0/P1 on the pushed tree."""
     branch = remote_ref.removeprefix("refs/heads/")
@@ -2428,38 +2467,22 @@ def _prepush_review_problems(
         / "prepush-review"
         / f"{hashlib.sha256(branch.encode()).hexdigest()[:12]}.json"
     )
-    missing = (
-        f"no pre-push review receipt for tree {tree_sha[:7]} although pr:ship ran the review step: "
-        "the branch changed after it; commit, then run `pr:ship` again"
-    )
+    missing = f"no pre-push review receipt for tree {tree_sha[:7]} and its merge base"
+    if selected is None:
+        missing += " after the review step. Commit and run `pr:ship` again"
     refused = f"the pre-push review of tree {tree_sha[:7]} is not clean"
     try:
-        data = json.loads(
-            path.read_text(encoding="utf-8"),
-            object_pairs_hook=_strict_json_object,
-            parse_constant=_reject_json_constant,
-        )
-        rounds = data["rounds"]
-        if (
-            data["branch"] != branch
-            or data["rounds_unknown"] is not False
-            or not isinstance(rounds, list)
-        ):
-            raise ValueError
-        source = (
-            _prepush_review_source(root, head, tree_sha, rounds)
-            if root is not None
-            else tree_sha
-        )
+        rounds = read_prepush_rounds(path, branch)
+        source = tree_sha
+        if root is not None:
+            source = _prepush_review_source(
+                root, head, tree_sha, rounds, target, selected
+            )
         blockers: dict[str, str] = {}
         capped = set()
         matched = False
         for index, entry in enumerate(rounds, 1):
             tree, base = entry["key"].split(":")
-            if tree != entry["tree"] or not re.fullmatch(
-                r"[0-9a-f]{40}:(?:[0-9a-f]{40}|none)", entry["key"]
-            ):
-                raise ValueError
             findings = _prepush_blockers(entry)
             # Reuse qualifies a review, never an exemption. Inspect every
             # record for both trees, even if a later base has a clean review.
@@ -3978,7 +4001,7 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
     checks.append("command_parsers_ok")
 
     assert _is_doc_path("docs/skills/a.md") and _is_doc_path("skills.md")
-    assert _is_doc_path("README.md") and _is_doc_path("notes.txt")
+    assert _is_doc_path("README.md") and not _is_doc_path("data.txt")
     assert not _is_doc_path("unix/home/.agents/AGENTS.md")
     assert not _is_doc_path("unix/home/.agents/skills/x/references/y.md")
     assert not _is_doc_path("Docs/SKILL.MD") and not _is_doc_path("a/../.claude/x.md")

@@ -80,11 +80,18 @@ CLASS_RULES = (
     ("omarchy", re.compile(r"^omarchy(-.+)?$")),
 )
 UPDATE_LINE = re.compile(r"^(?P<name>\S+) (?P<old>\S+) -> (?P<new>\S+)$")
+
+
+def agent_process(names: str) -> re.Pattern:
+    """Match a harness command. The idle check and owner check cover different processes."""
+    return re.compile(rf"(^|/)({names})(\.[mc]?js|-cli)?(\s|$)")
+
+
 # The five harnesses a guest supports (tasks/container/guest-smoke). zcode runs as `node .../zcode.js`, its child
 # `zcode.cjs`, and `zcode-cli`. `opencode serve --service` is a shared server that stays after its clients are gone; a
 # client is its own process. `codex app-server` counts: it keeps an active turn running after its client has closed.
-AGENT_PROCESS = re.compile(
-    r"(^|/)(claude|codex( app-server)?|agy|opencode(?! serve --service)|zcode)(\.[mc]?js|-cli)?(\s|$)"
+AGENT_PROCESS = agent_process(
+    r"claude|codex( app-server)?|agy|opencode(?! serve --service)|zcode"
 )
 SSH_LOGIN = "tailscaled be-child ssh --login-shell"
 SLOT_UNIT = re.compile(r"^gha-slot@[a-z0-9_-]+\.service$")

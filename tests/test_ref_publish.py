@@ -59,7 +59,7 @@ def _publish_answers(**over):
             "local\tgit@github.com:ray-manaloto/dotfiles-v2.git\n",
             "",
         ),
-        "hook list": (0, "global\thk-pre-push\n", ""),
+        "hook list": (0, "global\thk-pre-push\nglobal\treview-pre-push\n", ""),
         "graphql": (
             0,
             '{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[{"pattern":"main"}]}}}}',
@@ -256,6 +256,23 @@ def test_publish_refuses_without_the_managed_pre_push_hook(listed) -> None:
     answers = _publish_answers(**{"hook list": listed})
     with pytest.raises(
         rp.Refused, match="managed pre-push hook 'hk-pre-push' is not enabled"
+    ):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        "global\thk-pre-push\n",
+        "global\thk-pre-push\nglobal\tdisabled\treview-pre-push\n",
+        "global\thk-pre-push\nlocal\treview-pre-push\n",
+    ],
+)
+def test_publish_refuses_without_the_review_pre_push_hook(listed) -> None:
+    # The upload review is its own hook; hk alone does not check it.
+    answers = _publish_answers(**{"hook list": (0, listed, "")})
+    with pytest.raises(
+        rp.Refused, match="managed pre-push hook 'review-pre-push' is not enabled"
     ):
         rp.publish("/w", "g17-proof", run=FakeRun(answers))
 
@@ -918,6 +935,7 @@ def real_clone(tmp_path: Path) -> RealClone:
     # hk installs its hooks as global `hook.<name>` config, so a clone has no hooks/pre-push file.
     gitconfig.write_text(
         '[hook "hk-pre-push"]\n\tevent = pre-push\n\tcommand = true\n'
+        '[hook "review-pre-push"]\n\tevent = pre-push\n\tcommand = true\n'
         "[user]\n\tname = T\n\temail = t@example.invalid\n"
     )
     env = {
