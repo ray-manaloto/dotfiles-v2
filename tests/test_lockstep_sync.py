@@ -3661,6 +3661,10 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
             "echo 'shell: sh -c'; echo stuck; exit 124",
             "second run timed out (exit 124): stuck",
         ),
+        (
+            "echo 'shell: sh -c'; echo big; exit 137",
+            "second run timed out or was killed (exit 137): big",
+        ),
         # The check itself never ran.
         (
             "echo \"doctor:explain: unknown check 'x'\"; echo other-check; exit 2",
@@ -3696,6 +3700,7 @@ def test_a_second_run_is_summed_up_in_one_line(tmp_path: Path, script, reason) -
             "exit 1: OSError: no",
         ),
         ("note: a ignored\ncheck: b is old", "exit 1: check: b is old"),
+        ("WARNING x: restart\n{\nx UNTRUSTED: y", "exit 1: x UNTRUSTED: y"),
         (
             "$ mise run x\nssh: refused\nFAIL  pc:doctor (pc)\n[x] ERROR task failed",
             "exit 1: ssh: refused",
@@ -3749,6 +3754,9 @@ def test_the_receipt_gets_no_private_detail(monkeypatch) -> None:
         "Command exited with exit status: 1": "Command exited with exit status: 1",
     }.items():
         assert ls.redact(said) == kept
+    # Whatever breaks the redactor, the reason is withheld and the rollout's result survives.
+    monkeypatch.setitem(sys.modules, "project_harness_overrides", None)
+    assert ls.redact("/home/bob").startswith("reason withheld: ")
 
 
 def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:

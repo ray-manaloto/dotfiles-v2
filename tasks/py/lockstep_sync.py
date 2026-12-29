@@ -772,14 +772,14 @@ def target_plan(
         ]
     elif name == "vm":
 
-        def in_vm(tail: str) -> list[str]:
+        def in_vm(tail: str, shell: str = "-lc") -> list[str]:
             # The VM guest's fixed checkout, cloned by tasks/vm/up; trust it as tasks/vm/sync does.
             return [
                 "tart",
                 "exec",
                 VM_NAME,
                 "/bin/bash",
-                "-lc",
+                shell,
                 'export PATH="/usr/local/bin:$PATH" co="$HOME/dev/dotfiles-v2" && '  # dev-root: ok
                 'export MISE_TRUSTED_CONFIG_PATHS="$co:$HOME/.config/mise" && cd "$co" && '
                 + tail,
@@ -789,13 +789,14 @@ def target_plan(
             'python3 -I -B tasks/py/rollout_verify.py --root "$co" --sha '
             + shlex.quote(expect_sha)
         )
-        # The environment in which tasks/env/doctor runs the guest's doctor, or a check could pass only here.
+        # The environment in which tasks/env/doctor runs the guest's doctor (no login shell), or a check could pass
+        # only here.
         doctor_env = (
             'export MISE_ENV=vm PATH="$HOME/.local/share/mise/shims:$HOME/.opencode/bin:$HOME/.local/bin:'
             '/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:$PATH" && '
         )
         plan["explain"] = lambda check, limit: in_vm(
-            doctor_env + shlex.join(explain_argv(check, limit))
+            doctor_env + shlex.join(explain_argv(check, limit)), shell="-c"
         )
     return plan
 
@@ -1046,7 +1047,7 @@ def env_doctor_messages(text: str) -> dict[str, str]:
 # Lines of a check's output that never say why it failed: rows that are fine, notes, uv's progress, and mise's header
 # of a nested task.
 _NOT_A_REASON = re.compile(
-    r"(?:mise )?(?:PASS|OK|SKIP|INFO|WARN|N/A|KEEP)\b|(?:note|MODE): |----|\[[^\]]+\] \$ |"
+    r"(?:mise )?(?:PASS|OK|SKIP|INFO|WARN(?:ING)?|N/A|KEEP)\b|(?:note|MODE): |----|[][{}(),]+$|\[[^\]]+\] \$ |"
     r"(?:Resolved|Checked|Audited) \d+ packages?\b"
 )
 
@@ -1113,12 +1114,13 @@ def redact(text: str) -> str:
         sys.path.append(lib)
     try:
         from privacy_patterns import redact as redact_private
+
+        home = str(Path.home())
+        # Written with dashes, a name that has one itself is only known here.
+        text = redact_private(text.replace(home.replace("/", "-"), "-~"))
+        return text.replace(home, "~")  # last: it can be the start of another user's
     except Exception:  # a reason is never worth the rollout's result
-        return "reason withheld: privacy_patterns.py cannot be loaded, see the log"
-    home = str(Path.home())
-    # Written with dashes, a name that has one itself is only known here.
-    text = redact_private(text.replace(home.replace("/", "-"), "-~"))
-    return text.replace(home, "~")  # last: it can be the start of another user's
+        return "reason withheld: privacy_patterns.py cannot be used, see the log"
 
 
 def rerun_reason(text: str) -> str:
@@ -1139,11 +1141,10 @@ def rerun_reason(text: str) -> str:
         tail -= 1
     if hit := next(filter(None, map(_MISE_TIMEOUT.match, lines[tail:])), None):
         end, lines = hit.group(1), lines[:tail]
-    elif end in (
-        "exit 124",
-        "exit 137",
-    ):  # the outer `timeout` of explain_argv, or one in the check
+    elif end == "exit 124":  # the outer `timeout` of explain_argv, or one in the check
         end = f"timed out ({end})"
+    elif end == "exit 137":  # its SIGKILL, or one for lack of memory
+        end = f"timed out or was killed ({end})"
     # doctor:explain prints the command and then `shell: ...` before the check's own output.
     head = next((i for i, line in enumerate(lines) if line.startswith("shell: ")), 0)
     if (
@@ -1776,7 +1777,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                         head = []
                     for line in head:
                         log.write(f"rerun| {line}\n")
-                    why = step_reason("\n".join([*head, said]), code)
+                    why = step_reason("\n".join([said, *head]), code)
                     keep_reason(label, f"no readable JSON report; {why}", ns_stamp())
                     return
                 failed_checks.extend(messages)
