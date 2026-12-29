@@ -37,6 +37,7 @@ _SPEC.loader.exec_module(_POLICY)
 MAX_DIFF_BYTES = (
     200_000  # per PR; at most about $0.33 a call at $2/$10 per million tokens
 )
+MAX_FILES = 500  # per PR; each one is a call of betterleaks, 0.2 to 0.5 s
 MAX_FIX_BYTES = 150_000
 MAX_OUTPUT_TOKENS = 16_000  # includes the model's thinking
 MAX_FINDINGS = 8  # per reviewer
@@ -227,7 +228,10 @@ def file_text(repo: str, path: str, ref: str) -> str:
 
 
 def scrub(text: str) -> str:
-    """The text with `[secret]` for each secret in it. Without an answer from betterleaks nothing may go on."""
+    """The text with `[secret]` from each secret to the end of its line, since what follows may belong to it.
+
+    Without an answer from betterleaks nothing may go on.
+    """
     cmd = ["betterleaks", "redact", "--whole", "--log-level", "error"]
     try:
         clean = subprocess.run(
@@ -243,7 +247,11 @@ def scrub(text: str) -> str:
     if text and not clean:
         raise Skip("betterleaks gave no answer (empty).")
     # It knows a private key only as a whole; a diff or a log may show a part.
-    return "[secret]" if re.search(KEY_MARK, clean) else clean
+    if re.search(KEY_MARK, clean):
+        return "[secret]"
+    if clean == text:
+        return text
+    return re.sub(r"\[secret\][^\n]*", "[secret]", clean)
 
 
 # ---------------------------------------------------------------- providers
@@ -500,7 +508,7 @@ def pick_patches(
     patches: list[dict[str, str]] = []
     lines: dict[str, set[int]] = {}
     left_out: list[str] = []
-    used = 0
+    used = scanned = 0
     for f in sorted(files, key=lambda f: not risky(f)):
         path, patch = f["filename"], f.get("patch") or ""
         # By the old name too: a rename must not hide what a key file held.
@@ -512,8 +520,12 @@ def pick_patches(
             why = "GitHub shows no diff"
         if not why and used + size > limit:
             why = f"over the limit of {limit // 1000} KB"
-        if not why and scrub(patch) != patch:
-            why = "looks like a secret"
+        if not why and scanned >= MAX_FILES:
+            why = f"over the limit of {MAX_FILES} files"
+        if not why:
+            scanned += 1
+            if scrub(patch) != patch:
+                why = "looks like a secret"
         if why:
             left_out.append(f"`{path}` ({why})")
             continue
@@ -706,9 +718,7 @@ def failure_report(env: Any, repo: str) -> str:
     log = ANSI_RE.sub("", raw)
     if re.search(KEY_MARK, log):
         raise Skip("the log contains a private key.")
-    # To the end of the line: what follows a secret may belong to it.
-    log = re.sub(r"\[secret\][^\n]*", "[secret]", scrub(log))
-    return f"Failed check: {job['name']}\n{log[-12_000:]}"
+    return f"Failed check: {job['name']}\n{scrub(log)[-12_000:]}"
 
 
 def finding_report(repo: str, pr: dict[str, Any], finding: str) -> str:

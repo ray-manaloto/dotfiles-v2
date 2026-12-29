@@ -234,13 +234,13 @@ def test_provider_error_hides_accounts_and_keys() -> None:
         {
             "error": {
                 "code": "invalid_api_key",
-                "message": f"Bad key {FAKE_KEY} in org-AbC123",
+                "message": f"In org-AbC123 a bad key {FAKE_KEY}",
             }
         }
     )
     assert (
         agent._why(401, raw.encode())
-        == "HTTP 401 invalid_api_key: Bad key [secret] in [id]"
+        == "HTTP 401 invalid_api_key: In [id] a bad key [secret]"
     )
     assert agent._why(502, b"<html>") == "HTTP 502"
 
@@ -482,6 +482,18 @@ def test_our_app_may_start_a_review(run: Any, monkeypatch: pytest.MonkeyPatch) -
         "password=<notareal" + "password1",
         "password={notareal" + "password1",
         'password: "ab1' + '!x"',
+        "password: '$ummer" + "Holiday2026'",
+        "url = '?token={token}&password=hunter22" + "hunter'",
+        "url = '<host>?token=<x>&password=hunter22" + "hunter'",
+        "password=${X}" + "hunter22",
+        "password: str = 'Winter-in-" + "Oslo'",
+        "password = b'Winter-in-" + "Oslo'",
+        "DB_PASS=Winter-in-" + "Oslo",
+        "pwd=Winter-in-" + "Oslo",
+        "passphrase: Winter-in-" + "Oslo",
+        "tool --password Winter-in-" + "Oslo --x",
+        '"{\\"password\\": \\"Winter-in-' + 'Oslo\\"}"',
+        "Authorization: Basic bm90YTpyZWFs" + "b25lYXRhbGw=",
         # A call looks the same, so it is held too, and the comment names the file.
         "token = resolve_token(env)",
     ],
@@ -546,6 +558,45 @@ def test_a_known_key_format_is_not_sent(key: str) -> None:
     assert key not in agent.plain(f"leaks {key}")
 
 
+def test_a_key_is_found_beside_any_sign() -> None:
+    """The default rules want a space or a quote after many keys, and a fitting name before others."""
+    jwt = "ey" + "J" + fake(120) + ".ey" + "J" + fake(260) + "." + fake(120)
+    keys = {
+        "new GitHub App": "gh" + "s_" + fake(7, "123456789") + "_" + jwt,
+        "sk 32": "sk" + "-" + fake(32, "0123456789abcdef"),
+        "sk 48": "sk" + "-" + fake(48),
+        "Google client": "GOC" + "SPX-" + fake(28),
+        "Hugging Face": "hf" + "_" + fake(34),
+        "npm": "np" + "m_" + fake(36),
+        "Google": "AI" + "za" + fake(35),
+        "Stripe": "sk" + "_live_" + fake(24),
+        "Groq": "gs" + "k_" + fake(52),
+        "Firecrawl": "f" + "c-" + fake(32, "0123456789abcdef"),
+        "Discord": "discord.com/api/" + f"webhooks/{fake(18, '123456789')}/" + fake(68),
+        "JWT": jwt,
+    }
+    around = (
+        "login({}, 1)",
+        "Authorization: token {}",
+        "https://h.acme.net/x?k={}&y=1",
+        "It was {}.",
+        "key_{}",
+    )
+    # One text per surrounding: betterleaks replaces a value that it found everywhere in the same text.
+    for form in around:
+        clean = agent.scrub("\n\n".join(form.replace("{}", k) for k in keys.values()))
+        assert [n for n, k in keys.items() if k in clean] == [], form
+
+
+def test_what_follows_a_secret_goes_too() -> None:
+    text = "one\nsecret: postgres_password: hunter22" + "hunter and more\ntwo"
+    assert agent.scrub(text) == "one\nsecret: [secret]\ntwo"
+    assert "hunter" not in agent.plain("It logs secret: password: hunter22" + "hunter")
+    assert (
+        agent.scrub("a [secret] b\n") == "a [secret] b\n"
+    )  # nothing found, nothing cut
+
+
 @pytest.mark.parametrize(
     "code",
     [
@@ -557,6 +608,8 @@ def test_a_known_key_format_is_not_sent(key: str) -> None:
         'token = "<your-token-goes-here>"',
         "token: ${{ secrets.SOME_TOKEN_NAME }}",
         "password=$(read_the_password)",
+        "tool --password $DB_PASSWORD --token <token> --secret {name}",
+        "tool --token-file /run/x",
     ],
 )
 def test_code_about_secrets_is_reviewed(code: str) -> None:
@@ -627,6 +680,16 @@ def test_every_held_diff_is_named(run: Any, monkeypatch: pytest.MonkeyPatch) -> 
     body = out["review"]["body"]
     assert asked == ["Claude"] and "`z.py` (looks like a secret)" in body
     assert "read by no one" in body and "No findings" not in body
+
+
+def test_a_huge_pr_ends_in_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each file is one call of betterleaks, so their number is limited, also when all of them are held back."""
+    calls: list[str] = []
+    monkeypatch.setattr(agent, "scrub", lambda text: calls.append(text) or "[secret]")
+    files = [{"filename": f"f{n}.py", "patch": PATCH} for n in range(900)]
+    sent, _, left_out = agent.pick_patches(files)
+    assert sent == [] and len(calls) == agent.MAX_FILES < 900 == len(left_out)
+    assert left_out[-1] == f"`f899.py` (over the limit of {agent.MAX_FILES} files)"
 
 
 def test_limit_keeps_risky_files() -> None:

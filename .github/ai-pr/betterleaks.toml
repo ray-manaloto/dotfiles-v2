@@ -11,15 +11,15 @@ useDefault = true
 [[rules]]
 id = "own-named-secret"
 description = "A value assigned to a name such as password, secret, token or api key"
-regex = '''(?i)(?:password|passwd|secret|(?:api|private)[-_]?key|secret[-_]?(?:access[-_]?)?key|token)["']?\s*[:=]\s*(?:"((?:\\.|[^"\\\n]){5,})"|'((?:\\.|[^'\\\n]){5,})'|([^\s"'`]{5,}))'''
-keywords = ["password", "passwd", "secret", "key", "token"]
-# Placeholders, not values.
+regex = '''(?i)(?:pass(?:word|wd|phrase)|pwd|[-_]pass|secret|(?:api|private)[-_]?key|secret[-_]?(?:access[-_]?)?key|token)\\?["']?\s*(?::\s*[A-Za-z_][\w.\[\] |]{0,40}=|[:=])\s*[bfru]{0,2}\\?(?:"((?:\\.|[^"\\\n]){5,})"|'((?:\\.|[^'\\\n]){5,})'|([^\s"'`]{5,}))'''
+keywords = ["pass", "pwd", "secret", "key", "token"]
+# Placeholders, not values. Anything after one may be a value, so it must be the whole match.
 filter = '''
 matchesAny(finding["secret"], [
-  `^\$[({]`,
-  `^\$[A-Za-z_][A-Za-z0-9_]*[,;:)/.]?$`,
-  `^<[^>]{0,200}>`,
-  `^\{[^}]{0,200}\}`
+  `^\$[({][^)}]{0,200}[)}]*[,;:)/.]*$`,
+  `^\$[A-Z_][A-Z0-9_]*[,;:)/.]*$`,
+  `^<[^>]{0,200}>[,;:)/.]*$`,
+  `^\{[^}]{0,200}\}[,;:)/.]*$`
 ])
 '''
 
@@ -56,9 +56,9 @@ expect = []
 
 [[rules]]
 id = "own-token-formats"
-description = "Key formats that the default rules leave out or want a name beside: Doppler, Tailscale, New Relic, Twilio, Stripe webhook, age"
-regex = '''\b(dp\.(?:st|ct|sa|scim|audit)\.[A-Za-z0-9_.-]{20,}|tskey-[A-Za-z0-9_-]{8,}|NRAK-[A-Z0-9]{27}|SK[0-9a-f]{32}|whsec_[A-Za-z0-9+/=]{24,}|AGE-SECRET-KEY-PQ-1[A-Z0-9]{20,})'''
-keywords = ["dp.", "tskey-", "nrak-", "sk", "whsec_", "age-secret-key-pq-"]
+description = "Key formats that the default rules leave out, want a name beside, or miss before a comma, a dot or an &"
+regex = '''(?:\b|_)((?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|xapp-|npm_|AIza|AGE-SECRET-KEY-|gl(?:pat|dt|rt|cbt|ptt)-|pypi-AgE|GOCSPX-|[rs]k_(?:live|test)_|whsec_|hf_|gsk_|xai-|tvly-|dckr_[a-z]{3}_|NRAK-|SG\.|eyJ[\w-]{8,400}\.eyJ)[A-Za-z0-9_.+/=-]{12,}|A[KS]IA[A-Za-z0-9]{12,}|SK[0-9a-f]{32}|fc-[0-9a-f]{32}|discord(?:app)?\.com/api/webhooks/[0-9]+/[\w-]{12,}|tskey-[A-Za-z0-9_-]{4,}|dp\.(?:st|ct|pt|sa|scim|audit)\.[A-Za-z0-9_.-]{4,})'''
+keywords = ["sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xox", "xapp-", "npm_", "aiza", "age-secret-key-", "gl", "pypi-", "gocspx-", "k_live_", "k_test_", "whsec_", "hf_", "gsk_", "xai-", "tvly-", "dckr_", "nrak-", "sg.", "eyj", "akia", "asia", "sk", "fc-", "webhooks/", "tskey-", "dp."]
 
 [[rules.tests]]
 name = "Doppler and Tailscale"
@@ -77,5 +77,21 @@ expect = [{ secret = "wh\u0073ec_aaaaaaaaaaaaaaaaaaaaaaaa" }, { secret = "AG\u00
 
 [[rules.tests]]
 name = "too short"
-input = "dp.st.short tskey-no SK12 whsec_no"
+input = "dp.st.no tskey-no SK12 whsec_no sk-learn ghp_short"
+expect = []
+
+[[rules]]
+id = "own-flag"
+description = "A secret after a command line option, or basic access data in a header"
+regex = '''(?i)(?:--?[a-z-]{0,30}(?:password|passwd|passphrase|secret|token|api-key)\s+["']?([^\s"'`<$\[{-][^\s"'`]{7,})|\bBasic\s+([A-Za-z0-9+/]{16,}={0,2}))'''
+keywords = ["pass", "secret", "token", "key", "basic"]
+
+[[rules.tests]]
+name = "an option"
+input = "tool --token not-a-real-one --x"
+expect = [{ secret = "not-a-real-one" }]
+
+[[rules.tests]]
+name = "no value"
+input = "tool --password $DB_PASSWORD --token <token> --token-file /run/x"
 expect = []
