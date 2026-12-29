@@ -1,8 +1,8 @@
 """Zero-token quota pre-flight readers for the 6 smoke-tested AI harnesses.
 
 Adapted (read-only logic, not imported) from the herdr-app session-tree meters.
-Every reset/expiry is derived from provider payloads compared to the current
-time; nothing here hardcodes a calendar date.
+Reset estimates are for display. Decisions use the measured balance and its age.
+An actual plan or credit expiry still limits which units can be spent.
 """
 
 from __future__ import annotations
@@ -38,7 +38,6 @@ PROBE_TIMEOUT_S = 15.0
 # A login renewal cut off halfway can log the account out (anthropics/claude-code#95822).
 EXIT_GRACE_S = 5.0
 FRESH = timedelta(minutes=5)
-STALE = timedelta(minutes=60)
 CLOCK_SLACK = timedelta(minutes=1)
 MIN_PERCENT_LEFT = 5
 MAX_PROBE_BYTES = 4 * 1024 * 1024
@@ -284,15 +283,12 @@ def _decide(
     ``unread`` says that a window which applies was reported without a readable number.
     """
     left = min((w.remaining_percent for w in relevant), default=None)
-    # Several windows can be equally low: work resumes only after the last of them resets.
+    # Show the latest estimate for tied windows. Only a new reading proves a refill.
     resets_at = max(
         (w.reset for w in relevant if w.remaining_percent == left and w.reset),
         key=datetime.fromisoformat,
         default=None,
     )
-    current = [
-        w for w in relevant if not w.reset or datetime.fromisoformat(w.reset) > now
-    ]
     age = None if read_at is None else max(timedelta(0), now - read_at)
     fresh = False
     verdict = EnvSmokeCanReview.UNKNOWN
@@ -300,20 +296,16 @@ def _decide(
         reason = "the age of the numbers is unknown"
     elif read_at - now > CLOCK_SLACK:
         reason = "the numbers are dated in the future"
-    elif age > STALE:
-        reason = "the numbers are over 60 minutes old"
-    elif blocked or any(w.remaining_percent <= 0 for w in current):
-        fresh = age <= FRESH
+    elif age > FRESH:
+        reason = "the numbers are over 5 minutes old"
+    elif blocked or left == 0:
+        fresh = True
         verdict = EnvSmokeCanReview.NO
         reason = blocked or "nothing left"
     elif unread:
         reason = "a window could not be read"
     elif left is None:
         reason = "no numbers for this login"
-    elif len(current) < len(relevant):
-        reason = "a window has reset since the reading"
-    elif age > FRESH:
-        reason = "the numbers are over 5 minutes old"
     else:
         # A small balance is a real measurement even if a review might not finish.
         fresh = True

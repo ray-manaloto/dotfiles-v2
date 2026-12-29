@@ -552,6 +552,14 @@ def test_resolve_tool_needs_a_trusted_mise(tmp_path, monkeypatch) -> None:
         rp._resolve_tool("gh")
 
 
+def test_the_tool_lookup_uses_the_callers_runner(tmp_path, monkeypatch) -> None:
+    good = _tool(tmp_path / ".local/share/mise/installs/gh/1/bin/gh")
+    _resolver_home(tmp_path, monkeypatch, lambda home: str(good))
+    run = FakeRun({"which gh": (0, f"{good}\n", "")})
+    rp.github_api("tok", run=run)
+    assert run.calls[0][-2:] == ["which", "gh"]
+
+
 def test_mint_token_runs_the_resolved_fnox_with_a_controlled_path() -> None:
     run = FakeRun({"lease create": (0, "export GH_TOKEN='tok'\n", "")})
     assert rp.mint_token("lease-x", run=run) == "tok"
@@ -565,7 +573,7 @@ def test_mint_token_runs_the_resolved_fnox_with_a_controlled_path() -> None:
 def _split_resolver(monkeypatch, missing: str | None = None) -> None:
     """Each tool in its own install dir, as in the real mise tree; `missing` fails like an untrusted answer."""
 
-    def resolve(name: str) -> str:
+    def resolve(name: str, **_) -> str:
         if name == missing:
             raise rp.Refused(
                 f"{name} resolves to '', outside the trusted install roots"
