@@ -82,16 +82,32 @@ for link in sorted(tracked_dir.iterdir()):
             print(f"WOULD UNTRACK ignored config: {link.name} -> {target}")
 PY
 
-# 0b. Report a Trash failure after the remaining cleanup steps have run.
+# 0b. Report a Trash/scratch retention failure after the remaining cleanup steps have run.
 trash_rc=0
-if [[ "$(uname -s)" != "Linux" ]]; then
-	echo "SKIP  Trash retention: only the freedesktop Trash on Linux is managed (macOS Trash is out of scope)"
-else
-	trash_mode=--dry-run
-	if [[ ${apply} == "true" ]]; then
-		trash_mode=--apply
+trash_mode=--dry-run
+if [[ ${apply} == "true" ]]; then
+	trash_mode=--apply
+fi
+python3 -I -B "${lib_dir}/trash_retention.py" "${trash_mode}" || trash_rc=$?
+if [[ -f "${home_dir}/.config/mise/config.toml" ]]; then
+	# shellcheck source=unix/home/.config/mise/lib/maintenance-containers.sh
+	source "${lib_dir}/maintenance-containers.sh"
+	prune_role="$(host_role host:prune)" || {
+		prune_role=""
+		((trash_rc)) || trash_rc=1
+	}
+	if [[ ${prune_role} == "pc" || ${prune_role} == "mac" ]]; then
+		run_guest_check() {
+			local cname="$1" timeout_s="$2"
+			local -a env_args=()
+			if [[ -n ${DOTFILES_TRASH_RETENTION_DAYS:-} ]]; then
+				env_args+=(-e "DOTFILES_TRASH_RETENTION_DAYS=${DOTFILES_TRASH_RETENTION_DAYS}")
+			fi
+			run_local_docker "${timeout_s}" exec "${env_args[@]}" "${cname}" \
+				python3 -I -B /home/dev/.config/mise/lib/trash_retention.py "${trash_mode}" </dev/null
+		}
+		run_container_checks host:prune "Trash and scratch retention (${trash_mode})" 600 "${prune_role}" || ((trash_rc)) || trash_rc=$?
 	fi
-	python3 -I -B "${lib_dir}/trash_retention.py" "${trash_mode}" || trash_rc=$?
 fi
 
 configs_failed=false

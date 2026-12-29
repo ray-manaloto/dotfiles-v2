@@ -9,9 +9,11 @@ codex_astra_model = "{{ read_json(path='../data/models.json')['codex']['astra'][
 codex_astra_effort = "{{ read_json(path='../data/models.json')['codex']['astra']['effort'] }}"
 
 [env]
-# Days a `pc:trash` entry stays in the Linux Trash before `host:prune --apply` removes it (owner, 2026-12-13:
-# "make configurable, default to 30 days"). The doctor check trash-retention fails at this plus 2 days.
-DOTFILES_TRASH_RETENTION_DAYS = "30"
+# Days an entry stays in the Trash (Linux freedesktop Trash, macOS ~/.Trash) and days unused scratch,
+# ~/.cache/gate-remote.* and container /tmp entries wait before `host:prune --apply` moves them to Trash
+# (owner D191 / #1348: "7 days everywhere", one configurable setting). The doctor check trash-retention
+# fails on Trash entries older than this plus 2 days.
+DOTFILES_TRASH_RETENTION_DAYS = "7"
 LAST30DAYS_CONFIG_DIR = "{{ vars.last30days_config_dir }}"
 LAST30DAYS_MEMORY_DIR = "{{ vars.last30days_memory_dir }}"
 # YouTube search and transcripts via local yt-dlp only, so an empty ScrapeCreators balance (HTTP 402)

@@ -1,0 +1,658 @@
+"""Hermetic unit tests for 7-day Trash, scratch, container /tmp and cache retention (#1348)."""
+
+from __future__ import annotations
+
+import fcntl
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "unix/home/.config/mise/lib/trash_retention.py"
+HOST_PRUNE = ROOT / "unix/home/.config/mise/tasks/host/prune"
+DAY = 86400
+
+
+@pytest.fixture
+def mod() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("trash_retention_disk", SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _age(path: Path, days: float) -> None:
+    ts = time.time() - days * DAY
+    os.utime(path, (ts, ts), follow_symlinks=False)
+
+
+def _age_tree(root: Path, days: float) -> None:
+    ts = time.time() - days * DAY
+    for dirpath, dirnames, filenames in os.walk(root, topdown=False, followlinks=False):
+        for name in filenames:
+            os.utime(os.path.join(dirpath, name), (ts, ts), follow_symlinks=False)
+        for name in dirnames:
+            os.utime(os.path.join(dirpath, name), (ts, ts), follow_symlinks=False)
+    os.utime(root, (ts, ts), follow_symlinks=False)
+
+
+def _run_cli(
+    home: Path,
+    *args: str,
+    env_extra: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(home),
+        "DOTFILES_TRASH_RETENTION_DAYS": "7",
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_STATE_HOME": str(home / ".local/state"),
+        "LEASE_STATE_DIR": str(home / ".local/state/dotfiles-v2/leases"),
+        "DOTFILES_REPOS_ROOT": str(home / "dev/github"),
+        "DOTFILES_V2_ROOT": str(home / "dev/nonexistent-v2"),
+        "DOTFILES_WORKTREE_ROOT": str(home / "dev/worktrees"),
+    }
+    if env_extra:
+        env.update(env_extra)
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(SCRIPT), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _git_init(repo: Path, *, commit: bool = True) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True
+    )
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+    if commit:
+        (repo / "f.txt").write_text("hello\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "f.txt"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True
+        )
+
+
+def _make_pushed_repo(tmp_path: Path, repo: Path) -> Path:
+    bare = tmp_path / f"remote-{repo.name}.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    _git_init(repo)
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "add", "origin", str(bare)], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "push", "-q", "-u", "origin", "main"], check=True
+    )
+    return bare
+
+
+def test_single_setting_lifecycle_scratch_to_trash_and_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    old = scratch / "old-dir"
+    old.mkdir(parents=True)
+    (old / "a.txt").write_text("x", encoding="utf-8")
+    _age_tree(old, 10)
+    fresh = scratch / "fresh-dir"
+    fresh.mkdir()
+    (fresh / "b.txt").write_text("y", encoding="utf-8")
+
+    # Apply moves old-dir to Trash with a fresh 7-day window; second apply keeps it in Trash.
+    res = _run_cli(home, "--apply", "--scratch-root", str(scratch))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "TRASHED scratch/old-dir -> Trash/files/" in res.stdout
+    assert not old.exists()
+    assert fresh.exists()
+    trash_files = list((home / ".local/share/Trash/files").iterdir())
+    assert len(trash_files) == 1
+    assert _run_cli(home, "--apply", "--scratch-root", str(scratch)).returncode == 0
+    assert trash_files[0].exists()
+
+    # Invalid retention days & pre-2023 clock fail closed.
+    bad = _run_cli(
+        home,
+        "--dry-run",
+        "--scratch-root",
+        str(scratch),
+        env_extra={"DOTFILES_TRASH_RETENTION_DAYS": "0"},
+    )
+    assert bad.returncode == 1 and "DOTFILES_TRASH_RETENTION_DAYS" in bad.stderr
+    monkeypatch.setattr(mod.time, "time", lambda: 1_600_000_000.0)
+    with pytest.raises(ValueError, match="November 2023"):
+        mod._check_clock()
+
+
+def test_deepest_newest_mtime_protects_active_tree(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    nested = scratch / "active/a/b/c"
+    nested.mkdir(parents=True)
+    (nested / "deep.txt").write_text("new", encoding="utf-8")
+    old_parent = scratch / "active"
+    # Age top-level and intermediate dirs, leave deep.txt fresh.
+    ts = time.time() - 15 * DAY
+    for p in (old_parent, scratch / "active/a", scratch / "active/a/b", nested):
+        os.utime(p, (ts, ts))
+    old_sibling = scratch / "stale"
+    old_sibling.mkdir()
+    (old_sibling / "f.txt").write_text("old", encoding="utf-8")
+    _age_tree(old_sibling, 10)
+
+    res = _run_cli(home, "--apply", "--scratch-root", str(scratch))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert old_parent.exists()
+    assert not old_sibling.exists()
+
+
+def test_protected_names_markers_keys_and_planning_untouched(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    scratch.mkdir(parents=True)
+    kept_dirs = [
+        "wt-rescue.noindex",
+        "work-lead",
+        "_backups",
+        "gate-slots",
+        "codex-backup-123",
+        "worktree-plan-archives-1",
+        "notes.bak",
+    ]
+    for name in kept_dirs:
+        d = scratch / name
+        d.mkdir()
+        (d / "x.txt").write_text("k", encoding="utf-8")
+        _age_tree(d, 20)
+    # Markers inside directories
+    for marker in (".keep", ".retain", "age.txt", "id_ed25519", "repo.bundle", "k.age"):
+        d = scratch / f"has-{marker.strip('.')}"
+        d.mkdir()
+        (d / marker).write_text("secret", encoding="utf-8")
+        _age_tree(d, 20)
+    # .planning must never be opened or traversed (0000 mode simulates unreadable contents).
+    with_plan = scratch / "with-plan"
+    plan_dir = with_plan / ".planning"
+    plan_dir.mkdir(parents=True)
+    secret_file = plan_dir / "task_plan.md"
+    secret_file.write_text("private", encoding="utf-8")
+    if os.geteuid() != 0:
+        plan_dir.chmod(0)
+    _age(with_plan, 20)
+    try:
+        res = _run_cli(home, "--apply", "--scratch-root", str(scratch))
+    finally:
+        if os.geteuid() != 0:
+            plan_dir.chmod(0o700)
+    assert res.returncode == 0, res.stdout + res.stderr
+    for d in scratch.iterdir():
+        assert d.exists(), f"should have kept {d.name}: {res.stdout}"
+    assert "KEEP scratch/with-plan (contains .planning)" in res.stdout
+
+
+def test_registered_worktree_and_ancestor_are_protected(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    repos = home / "dev/github/owner"
+    main_repo = repos / "proj"
+    _make_pushed_repo(tmp_path, main_repo)
+    scratch = home / "dev/tmp"
+    wt_dir = scratch / "outer/wt-clean"
+    wt_dir.parent.mkdir(parents=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(main_repo),
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wt/clean",
+            str(wt_dir),
+        ],
+        check=True,
+    )
+    _age_tree(wt_dir.parent, 20)
+    res = _run_cli(home, "--apply", "--scratch-root", str(scratch))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert wt_dir.exists()
+    assert "KEEP scratch/outer (registered git worktree)" in res.stdout
+
+
+def test_git_dirty_stashed_unpushed_nested_corrupt_vs_clean_pushed(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    # 1. Clean pushed -> trashed
+    clean = scratch / "clean-pushed"
+    _make_pushed_repo(tmp_path, clean)
+    # 2. Uncommitted change -> kept
+    dirty = scratch / "dirty"
+    _make_pushed_repo(tmp_path, dirty)
+    (dirty / "f.txt").write_text("changed\n", encoding="utf-8")
+    # 3. Stash present -> kept
+    stashed = scratch / "stashed"
+    _make_pushed_repo(tmp_path, stashed)
+    (stashed / "f.txt").write_text("wip\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(stashed), "stash", "push", "-q"], check=True)
+    # 4. Unpushed commit on branch -> kept
+    unpushed = scratch / "unpushed"
+    _make_pushed_repo(tmp_path, unpushed)
+    (unpushed / "g.txt").write_text("new\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(unpushed), "add", "g.txt"], check=True)
+    subprocess.run(
+        ["git", "-C", str(unpushed), "commit", "-q", "-m", "local"], check=True
+    )
+    # 5. Detached HEAD unpushed -> kept
+    detached = scratch / "detached"
+    _make_pushed_repo(tmp_path, detached)
+    subprocess.run(
+        ["git", "-C", str(detached), "checkout", "-q", "--detach"], check=True
+    )
+    (detached / "d.txt").write_text("det\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(detached), "add", "d.txt"], check=True)
+    subprocess.run(
+        ["git", "-C", str(detached), "commit", "-q", "-m", "det"], check=True
+    )
+    # 6. No remote -> kept
+    noremote = scratch / "noremote"
+    _git_init(noremote)
+    # 7. Nested dirty repo -> kept
+    nested_parent = scratch / "nested-parent"
+    _make_pushed_repo(tmp_path, nested_parent / "sub/repo")
+    (nested_parent / "sub/repo/untracked.txt").write_text("u", encoding="utf-8")
+    # 8. Corrupt .git file -> kept
+    corrupt = scratch / "corrupt"
+    corrupt.mkdir(parents=True)
+    (corrupt / ".git").write_text("garbage\n", encoding="utf-8")
+
+    for child in scratch.iterdir():
+        _age_tree(child, 15)
+
+    res = _run_cli(home, "--apply", "--scratch-root", str(scratch))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not clean.exists()
+    for kept in (dirty, stashed, unpushed, detached, noremote, nested_parent, corrupt):
+        assert kept.exists(), f"expected {kept.name} kept:\n{res.stdout}"
+
+
+def test_run_bounded_kills_entire_process_group_on_timeout(
+    tmp_path: Path, mod: ModuleType
+) -> None:
+    pid_file = tmp_path / "grandchild.pid"
+    cmd = [
+        "sh",
+        "-c",
+        f'sh -c "sleep 30" & echo $! > {pid_file}; wait',
+    ]
+    with pytest.raises(TimeoutError):
+        mod._run_bounded(cmd, timeout=0.4)
+    # Give kernel a moment to reap after SIGKILL.
+    time.sleep(0.1)
+    gc_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    with pytest.raises(ProcessLookupError):
+        os.kill(gc_pid, 0)
+
+
+def test_active_flock_process_and_lease_protect_entries(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    tmp_dir = tmp_path / "fake-tmp"
+    locked = tmp_dir / "gate-locked"
+    unlocked = tmp_dir / "gate-stale"
+    proc_dir = tmp_dir / "in-use-proc"
+    lease_target = tmp_dir / "in-use-lease"
+    for d in (locked, unlocked, proc_dir, lease_target):
+        d.mkdir(parents=True)
+        _age_tree(d, 15)
+
+    # Hold LOCK_SH on gate-locked (like tests/conftest.py).
+    lock_fd = os.open(locked, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(lock_fd, fcntl.LOCK_SH)
+    # Spawn a sleeper whose cwd is proc_dir and another whose cwd is the parent tmp_dir
+    # (a process sitting in /tmp must NOT falsely protect unrelated stale entries inside /tmp).
+    sleeper = subprocess.Popen(["sleep", "30"], cwd=str(proc_dir))
+    parent_sleeper = subprocess.Popen(["sleep", "30"], cwd=str(tmp_dir))
+    # Write a live lease referencing lease_target and a corrupt lease check separately.
+    lease_dir = home / ".local/state/dotfiles-v2/leases"
+    lease_dir.mkdir(parents=True)
+    lease_proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    started = subprocess.check_output(
+        ["ps", "-o", "lstart=", "-p", str(lease_proc.pid)], text=True
+    ).strip()
+    (lease_dir / "live.json").write_text(
+        json.dumps(
+            {
+                "id": "live-1",
+                "pgid": lease_proc.pid,
+                "started": started,
+                "cwd": str(lease_target),
+            }
+        ),
+        encoding="utf-8",
+    )
+    try:
+        res = _run_cli(
+            home, "--apply", "--tmp-dir", str(tmp_dir), "--lease-dir", str(lease_dir)
+        )
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+        sleeper.terminate()
+        sleeper.wait(timeout=5)
+        parent_sleeper.terminate()
+        parent_sleeper.wait(timeout=5)
+        lease_proc.terminate()
+        lease_proc.wait(timeout=5)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert locked.exists() and "held by active flock" in res.stdout
+    assert proc_dir.exists() and "in use by PID" in res.stdout
+    assert lease_target.exists() and "in use by active lease live-1" in res.stdout
+    assert not unlocked.exists() and "TRASHED tmp/gate-stale" in res.stdout
+
+    # Corrupt lease record fails closed (keeps entries).
+    unlocked2 = tmp_dir / "gate-stale-2"
+    unlocked2.mkdir()
+    _age_tree(unlocked2, 15)
+    (lease_dir / "broken.json").write_text("{not json", encoding="utf-8")
+    res2 = _run_cli(
+        home, "--apply", "--tmp-dir", str(tmp_dir), "--lease-dir", str(lease_dir)
+    )
+    assert res2.returncode == 0, res2.stdout + res2.stderr
+    assert unlocked2.exists() and "lease check failed" in res2.stdout
+
+
+def test_edge_trees_spaces_readonly_unreadable_symlink_mount_longname(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mod: ModuleType,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    outside = tmp_path / "outside-target"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("precious", encoding="utf-8")
+
+    # Spaces + symlink escaping scratch root
+    spaced = scratch / "my scratch dir"
+    spaced.mkdir(parents=True)
+    (spaced / "escape").symlink_to(outside)
+    # Read-only Go/Nix-style tree
+    ro = scratch / "readonly-mod"
+    (ro / "sub").mkdir(parents=True)
+    ro_file = ro / "sub/file.go"
+    ro_file.write_text("pkg", encoding="utf-8")
+    ro_file.chmod(0o444)
+    (ro / "sub").chmod(0o555)
+    # Very long name (>240 bytes)
+    long_name = "x" * 245
+    long_dir = scratch / long_name
+    long_dir.mkdir()
+    # Unreadable subdir (skipped on root)
+    unreadable = scratch / "unreadable"
+    (unreadable / "secret").mkdir(parents=True)
+    if os.geteuid() != 0:
+        (unreadable / "secret").chmod(0)
+
+    for p in (spaced, ro, long_dir, unreadable):
+        _age_tree(p, 15)
+    # Restore mtime check on unreadable? _age_tree handles own dirs; keep aged.
+    try:
+        res = _run_cli(home, "--apply", "--scratch-root", str(scratch))
+    finally:
+        if os.geteuid() != 0 and (unreadable / "secret").exists():
+            (unreadable / "secret").chmod(0o700)
+        if (ro / "sub").exists():
+            (ro / "sub").chmod(0o755)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not spaced.exists()
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "precious"
+    assert not ro.exists()
+    assert not long_dir.exists()
+    if os.geteuid() != 0:
+        assert unreadable.exists() and "unreadable subtree" in res.stdout
+
+    # Now age the read-only entry in Trash and confirm Linux Trash removes it cleanly.
+    trash_files = home / ".local/share/Trash/files"
+    for entry in trash_files.iterdir():
+        if entry.name.startswith("readonly-mod."):
+            ts = time.time() - 10 * DAY
+            old_stamp = mod._stamp_now(int(ts * 1_000_000_000))
+            new_name = f"readonly-mod.{old_stamp}"
+            old_info = home / ".local/share/Trash/info" / f"{entry.name}.trashinfo"
+            new_info = home / ".local/share/Trash/info" / f"{new_name}.trashinfo"
+            entry.rename(trash_files / new_name)
+            old_info.rename(new_info)
+            new_info.write_text(
+                "[Trash Info]\nPath=/x\nDeletionDate=2025-01-01T00:00:00\n",
+                encoding="utf-8",
+            )
+    res2 = _run_cli(home, "--apply", "--trash-only")
+    assert res2.returncode == 0, res2.stdout + res2.stderr
+    assert not any(e.name.startswith("readonly-mod.") for e in trash_files.iterdir())
+
+    # Mount boundary (mounted_at_or_under returns True) keeps entry.
+    mnt_dir = scratch / "has-mount"
+    mnt_dir.mkdir()
+    _age_tree(mnt_dir, 15)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
+    monkeypatch.setattr(mod, "mounted_at_or_under", lambda _n, _fd: True)
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        sr = mod.ScratchRetention(
+            stack,
+            home=str(home),
+            mode="dry-run",
+            scratch_root=str(scratch),
+            cache_dir=None,
+            tmp_dir=None,
+            lease_dir=str(home / "no-leases"),
+            repos_root=str(home / "no-repos"),
+        )
+        assert sr.run() == 0
+    captured = capsys.readouterr()
+    assert "KEEP scratch/has-mount (mount point inside or at entry)" in captured.out
+
+
+def test_macos_trash_stamp_mdls_post_verify_and_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "mac-home"
+    trash = home / ".Trash"
+    trash.mkdir(parents=True)
+    scratch = home / "dev/tmp"
+    scratch.mkdir(parents=True)
+
+    (trash / ".DS_Store").write_text("ds", encoding="utf-8")
+    old_ts = int((time.time() - 12 * DAY) * 1_000_000_000)
+    old_stamp_entry = trash / f"stamped.{mod._stamp_now(old_ts)}"
+    old_stamp_entry.write_text("bye", encoding="utf-8")
+    mdls_old = trash / "mdls-old"
+    mdls_old.write_text("old", encoding="utf-8")
+    undated = trash / "undated"
+    undated.write_text("keep", encoding="utf-8")
+    _age(undated, 30)  # st_mtime alone must never authorize deletion!
+
+    def fake_mdls(path: str) -> int | None:
+        if path.endswith("mdls-old"):
+            return int(time.time() - 12 * DAY)
+        return None
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
+    monkeypatch.setattr(mod, "_mac_date_added", fake_mdls)
+
+    # --check fails at days + 2 (9d)
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        tfd = mod.directory(stack, str(trash))
+        assert tfd is not None
+        assert mod.MacTrash(stack, tfd, str(trash), "check").run() == 1
+
+    # --apply removes stamped + mdls-old, keeps .DS_Store and undated.
+    with ExitStack() as stack:
+        tfd = mod.directory(stack, str(trash))
+        assert tfd is not None
+        assert mod.MacTrash(stack, tfd, str(trash), "apply").run() == 0
+    assert not old_stamp_entry.exists()
+    assert not mdls_old.exists()
+    assert (trash / ".DS_Store").exists()
+    assert undated.exists()
+
+    # Post-removal verification fails closed if an entry remains after unlink.
+    stuck = trash / f"stuck.{mod._stamp_now(old_ts)}"
+    stuck.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(mod.os, "unlink", lambda *_a, **_k: None)
+    with ExitStack() as stack:
+        tfd = mod.directory(stack, str(trash))
+        assert tfd is not None
+        assert mod.MacTrash(stack, tfd, str(trash), "apply").run() == 1
+    assert stuck.exists()
+
+
+def test_cache_gate_remote_and_container_tmp_guards(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    cache = home / ".cache"
+    old_gr = cache / "gate-remote.AbCd1234"
+    old_gr.mkdir(parents=True)
+    _age_tree(old_gr, 10)
+    other_cache = cache / "pip"
+    other_cache.mkdir(parents=True)
+    _age_tree(other_cache, 20)
+
+    tmp_dir = tmp_path / "tmp"
+    tmp_dir.mkdir()
+    fifo = tmp_dir / "old-pipe"
+    os.mkfifo(fifo)
+    _age(fifo, 20)
+
+    res = _run_cli(
+        home,
+        "--apply",
+        "--cache-dir",
+        str(cache),
+        "--tmp-dir",
+        str(tmp_dir),
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not old_gr.exists()
+    assert other_cache.exists()
+    assert fifo.exists()
+
+
+def test_dry_run_never_mutates_disk(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    old = scratch / "would-go"
+    old.mkdir(parents=True)
+    _age_tree(old, 15)
+    res = _run_cli(home, "--dry-run", "--scratch-root", str(scratch))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "WOULD TRASH scratch/would-go" in res.stdout
+    assert old.exists()
+    assert not (home / ".local/share/Trash").exists()
+
+
+def test_host_prune_dispatches_to_containers_and_runs_on_macos(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    (home / ".config/mise").mkdir(parents=True)
+    (home / ".config/mise/config.toml").write_text("", encoding="utf-8")
+    (home / ".config/dotfiles-v2").mkdir(parents=True)
+    (home / ".config/dotfiles-v2/pc-env.sh").write_text("", encoding="utf-8")
+    (home / ".local/share/mise").mkdir(parents=True)
+    (home / ".local/state/mise").mkdir(parents=True)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    calls = tmp_path / "docker.calls"
+
+    def stub(name: str, body: str) -> None:
+        p = bindir / name
+        p.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        p.chmod(0o755)
+
+    stub(
+        "mise",
+        'case " $* " in *" ls --installed "*|*" doctor "*) echo "{}";; esac\nexit 0\n',
+    )
+    stub(
+        "docker",
+        f"""printf '%s\\n' "$*" >> '{calls}'
+case " $* " in
+  *" ps --filter status=running "*)
+    printf 'dotfiles-v2|\\nproj-demo|demo\\nproj-demo-candidate-1|demo\\nproj-demo-failed-1|demo\\n'
+    ;;
+  *" inspect "*) echo true ;;
+  *) exit 0 ;;
+esac
+""",
+    )
+    sys_py_dir = str(Path(shutil.which("python3") or sys.executable).parent)
+    proc = subprocess.run(
+        ["bash", str(HOST_PRUNE)],
+        env={
+            "PATH": f"{bindir}:{sys_py_dir}:/usr/bin:/bin",
+            "HOME": str(home),
+            "MISE_DATA_DIR": str(home / ".local/share/mise"),
+            "MISE_STATE_DIR": str(home / ".local/state/mise"),
+            "DOTFILES_TRASH_RETENTION_DAYS": "7",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    # In this container host_role returns "container" (because /.dockerenv exists),
+    # so verify container dispatch directly via maintenance-containers.sh when role=pc.
+    assert "macOS Trash is out of scope" not in proc.stdout, proc.stdout
+    mc = ROOT / "unix/home/.config/mise/lib/maintenance-containers.sh"
+    harness = tmp_path / "mc-test.sh"
+    harness.write_text(
+        f"""set -euo pipefail
+source '{mc}'
+role=pc
+run_guest_check() {{
+  run_local_docker "$2" exec -e "DOTFILES_TRASH_RETENTION_DAYS=7" "$1" \\
+    python3 -I -B /home/dev/.config/mise/lib/trash_retention.py --dry-run </dev/null
+}}
+run_container_checks host:prune "Trash and scratch retention (--dry-run)" 600 pc
+""",
+        encoding="utf-8",
+    )
+    res = subprocess.run(
+        ["bash", str(harness)],
+        env={"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(home)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    logged = calls.read_text(encoding="utf-8")
+    assert "exec -e DOTFILES_TRASH_RETENTION_DAYS=7 dotfiles-v2 python3 -I -B" in logged
+    assert "exec -e DOTFILES_TRASH_RETENTION_DAYS=7 proj-demo python3 -I -B" in logged
+    assert "proj-demo-candidate-1" not in logged
+    assert "proj-demo-failed-1" not in logged
