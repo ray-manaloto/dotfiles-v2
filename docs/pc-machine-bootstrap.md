@@ -529,24 +529,27 @@ hides changes in them. In `~/.cache/gate-remote.*`, its own `head.bundle` and `*
 `results/result.txt` counts as pushed. If that line is missing or does not name `HEAD`, the copy stays.
 
 Where a `docker` command exists, each run reads the bind mount sources of all containers, running or stopped, and every
-local folder that the options of a volume name (a bind, or the layers of an overlay) from the machine's own engine (context
-`desktop-linux` on macOS, `default` on Linux) and from every other engine that listens on a local socket or a loopback
-port of a Docker context (also one in the folder `DOCKER_CONFIG` names) or of `DOCKER_HOST`. It asks again right before each move. An entry that is such a folder, holds one or lies
-inside one stays. On macOS, names that differ only in case or in how accents are stored count as the same folder. If
-Docker does not answer within 10 seconds per call or its answer cannot be read, every scratch entry stays and the run
-fails. That includes a Mac where Docker Desktop is stopped. A machine with only the `docker` command, such as the VM,
-goes on as if there were no Docker. For that, the context must not exist (on Linux its socket may be missing instead),
-`docker context ls` (also for `DOCKER_CONFIG`) must list only `default`, and `/var/run/docker.sock`, `~/.docker/run/docker.sock` and, on Linux,
-`/var/lib/docker` must not exist. A machine with one of these traces but no `docker` command keeps every
-scratch entry, and the run fails and names the trace. If Docker was uninstalled, remove what it left there.
+local folder that the options of a volume name (a bind, or the layers of an overlay). One rule decides which engines are
+asked: every engine this machine names must answer. An engine is named by a Docker context (also one in the folder
+`DOCKER_CONFIG` names), by `DOCKER_HOST` or by a socket where engines put theirs. If one does not answer within 10
+seconds per call, or its answer cannot be read, every scratch entry stays and the run fails with the reason, for example
+`OrbStack is installed but off` or a stopped Docker Desktop. The only exception is an engine whose program is no longer
+installed; a socket whose program cannot be told counts as installed. A `tcp` or `ssh` engine on another host is not
+asked. One on this machine (`localhost`, its own name, LAN or tailnet address) must answer, and a name that cannot be
+looked up keeps everything. An entry that is a mounted folder, holds one or lies inside one stays. On macOS, names that
+differ only in case or in how accents are stored count as the same folder.
+
+A machine without a `docker` command goes on as if there were no Docker only when nothing points at an engine:
+`DOCKER_HOST` and `DOCKER_CONTEXT` unset, no context, no engine socket and no engine data folder. Anything else keeps
+every scratch entry, and the run names it. If an engine was uninstalled, remove what it left there. A scratch root must be a
+folder named `tmp`, also behind a link, and may not be or contain `HOME`, `DOTFILES_REPOS_ROOT` or
+`DOTFILES_WORKTREE_ROOT`.
 
 An old entry stays if anything in its folders was added or removed in the last 7 days, for example by
 `mv build ~/.Trash/build`. On the Mac this also holds after a removal that stopped half way: the rest goes 7 days later.
 
 After each move the task looks once more for processes, leases, containers and new writes, by the same rules as before
 the move, and puts the entry back if a use began in between. If the old place is taken again by then, the entry stays in the Trash and the run fails.
-A scratch root must be a folder named `tmp`, also behind a link, and may not be or contain `HOME`,
-`DOTFILES_REPOS_ROOT` or `DOTFILES_WORKTREE_ROOT`.
 
 Before moving an expired Linux Trash entry into `Trash/.prune-staging/payload`, the task writes a recovery record in
 `Trash/.prune-staging/meta` with the selected object's identity, its record's identity and the deletion time.
