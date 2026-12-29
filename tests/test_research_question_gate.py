@@ -246,6 +246,13 @@ def test_routes_failed_with_reason_and_degraded_last30days(tmp_path: Path) -> No
     assert missing.returncode != 0
     assert "decisions" in missing.stderr and "github" in missing.stderr
 
+    out_of_order = _research()
+    out_of_order.append(out_of_order.pop(0))
+    reordered = _record(
+        tmp_path, "claude", "s-ord", "hook receipt validation", out_of_order
+    )
+    assert reordered.returncode != 0 and "first" in reordered.stderr.lower()
+
     todo = _record(
         tmp_path,
         "claude",
@@ -471,6 +478,9 @@ def test_concurrent_sessions_isolated_and_stats_windowed(tmp_path: Path) -> None
         )
     assert _stats(tmp_path, days=7)["refusals"] == 11
     assert _stats(tmp_path, days=30)["refusals"] == 12
+    with (tmp_path / "events.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write("[]\nnull\n")
+    assert _stats(tmp_path, days=0)["refusals"] == 12
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "agy"])
@@ -518,7 +528,6 @@ def test_self_failure_fails_open_and_non_question_passes(
     assert _allowed(harness, _cli(["--harness", harness], state, bash).stdout)
 
 
-# altitude-ok: executes the registered shell wrapper against a temporary HOME to verify fail-open logic
 @pytest.mark.parametrize(
     ("asset", "harness"),
     [(CLAUDE_DCG_HOOKS, "claude"), (CODEX_DCG_HOOKS, "codex")],
@@ -526,6 +535,7 @@ def test_self_failure_fails_open_and_non_question_passes(
 def test_shell_wrapper_fails_open_on_missing_or_crashing_hook(
     tmp_path: Path, asset: Path, harness: str
 ) -> None:
+    # altitude-ok: executes the registered shell wrapper against a temporary HOME to verify fail-open logic
     data = json.loads(asset.read_text(encoding="utf-8"))
     cmd = next(
         h["command"]
@@ -548,7 +558,9 @@ def test_shell_wrapper_fails_open_on_missing_or_crashing_hook(
     crash_home = tmp_path / "crash"
     crash_hook = crash_home / ".gemini/config/hooks/research-question-gate.py"
     crash_hook.parent.mkdir(parents=True, exist_ok=True)
-    crash_hook.write_text("import sys; sys.stdout.write('{bad'); sys.exit(1)\n")
+    crash_hook.write_text(
+        "import sys; sys.stderr.write('boom warn\\n'); sys.stdout.write('{bad'); sys.exit(1)\n"
+    )
     crashing = subprocess.run(
         ["/bin/sh", "-c", cmd],
         input=inp,
@@ -559,6 +571,7 @@ def test_shell_wrapper_fails_open_on_missing_or_crashing_hook(
         check=False,
     )
     assert crashing.returncode == 0 and json.loads(crashing.stdout) == {}
+    assert "boom warn" in crashing.stderr
 
 
 def test_privacy_rejects_secrets_home_paths_and_hosts_without_echo(
@@ -596,3 +609,38 @@ def test_privacy_rejects_secrets_home_paths_and_hosts_without_echo(
     )
     assert key_res.returncode != 0 and "privacy" in key_res.stderr.lower()
     assert fake_gh not in key_res.stderr and fake_home not in key_res.stderr
+
+    # F2: non-list options must refuse cleanly rather than crashing into fail-open.
+    bad_opts = json.dumps(
+        {
+            "session_id": "opts-1",
+            "tool_name": "AskUserQuestion",
+            "tool_input": {"questions": [{"question": "Pick one?", "options": 123}]},
+        }
+    )
+    opts_proc = _cli(["--harness", "claude"], tmp_path, bad_opts)
+    assert _denied("claude", opts_proc.stdout)[0] and opts_proc.stderr == ""
+
+    # F4: private session_id must not be echoed verbatim in refusal hints.
+    sid_proc = _cli(
+        ["--harness", "claude"], tmp_path, _payload("claude", fake_home, "Pick one?")
+    )
+    denied, reason = _denied("claude", sid_proc.stdout)
+    assert denied and fake_home not in reason and "<session-id>" in reason
+
+    # F5: unreadable --file must not echo the local path in stderr.
+    miss = _cli(
+        [
+            "--record",
+            "--harness",
+            "claude",
+            "--session",
+            "s-miss",
+            "--topic",
+            "privacy filter check",
+            "--file",
+            fake_home,
+        ],
+        tmp_path,
+    )
+    assert miss.returncode != 0 and fake_home not in miss.stderr

@@ -248,8 +248,8 @@ set -eu
 hook=unix/home/.gemini/config/hooks/research-question-gate.py
 test -x "$hook"
 jq -e '.["research-question-gate"].PreToolUse | length == 1 and .[0].matcher == "ask_question" and (.[0].hooks | length == 1) and .[0].hooks[0].command == "/usr/bin/python3 -I -B ./hooks/research-question-gate.py --harness agy"' unix/home/.gemini/config/hooks.json >/dev/null
-jq -e '[.hooks.PreToolUse[] | select(.hooks[].command | contains("research-question-gate.py"))] | length == 1 and .[0].matcher == "AskUserQuestion" and (.[0].hooks[0].command | contains("--harness claude"))' unix/home/.config/mise/assets/claude/dcg-hooks.json >/dev/null
-jq -e '[.hooks.PreToolUse[] | select(.hooks[].command | contains("research-question-gate.py"))] | length == 1 and .[0].matcher == "request_user_input|request_user_input_async" and (.[0].hooks[0].command | contains("--harness codex"))' unix/home/.config/mise/assets/codex/dcg-hooks.json >/dev/null
+jq -e '[.hooks.PreToolUse[] | select(.hooks[].command | contains("research-question-gate.py"))] | length == 1 and .[0].matcher == "AskUserQuestion" and (.[0].hooks | length == 1) and (.[0].hooks[0].command | contains("--harness claude"))' unix/home/.config/mise/assets/claude/dcg-hooks.json >/dev/null
+jq -e '[.hooks.PreToolUse[] | select(.hooks[].command | contains("research-question-gate.py"))] | length == 1 and .[0].matcher == "request_user_input|request_user_input_async" and (.[0].hooks | length == 1) and (.[0].hooks[0].command | contains("--harness codex"))' unix/home/.config/mise/assets/codex/dcg-hooks.json >/dev/null
 py=python3
 if [ -x /usr/bin/python3 ]; then py=/usr/bin/python3; fi  # macOS 3.9.6: what hooks run
 tmp=$(mktemp -d)

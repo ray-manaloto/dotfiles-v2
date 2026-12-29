@@ -46,7 +46,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/research-question-gate.py\"; [ -f \"$HOOK\" ] || { echo \"{}\"; exit 0; }; OUT=\"$(/usr/bin/python3 -I -B \"$HOOK\" --harness claude 2>/dev/null)\" && [ -n \"$OUT\" ] && printf \"%s\\n\" \"$OUT\" || echo \"{}\"'",
+            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/research-question-gate.py\"; [ -f \"$HOOK\" ] || { echo \"{}\"; exit 0; }; OUT=\"$(/usr/bin/python3 -I -B \"$HOOK\" --harness claude)\" && [ -n \"$OUT\" ] && printf \"%s\\n\" \"$OUT\" || echo \"{}\"'",
             "timeout": 10
           }
         ]

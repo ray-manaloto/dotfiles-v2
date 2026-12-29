@@ -73,7 +73,7 @@ PRIVACY_PATTERNS = (
     ("home_path", re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+")),
     (
         "private_hostname",
-        re.compile(r"\b(?:nzxth1desktop|[\w-]+\.(?:ts\.net|local|internal))\b", re.I),
+        re.compile(r"\b[\w-]+\.(?:ts\.net|local|internal)\b", re.I),
     ),
     (
         "secret_token",
@@ -225,7 +225,8 @@ def _extract_questions(args: Any) -> tuple[str, str]:
                 topics.append(item[key].strip())
         if isinstance(item.get("header"), str) and item["header"].strip():
             topics.append(item["header"].strip())
-        for opt in item.get("options") or ():
+        opts = item.get("options")
+        for opt in opts if isinstance(opts, list) else ():
             if isinstance(opt, str) and opt.strip():
                 topics.append(PROS_CONS_RE.split(opt, maxsplit=1)[0].strip())
             elif isinstance(opt, dict):
@@ -258,8 +259,8 @@ def _validate_research(research: Any) -> list[str]:
     if errs:
         return list(errs)
     problems = list(crg._research_problems(research))
-    if not any(e["route"] == "decisions" for e in research):
-        problems.insert(0, "missing Route 0 'decisions' (grep docs/decisions/ first)")
+    if not research or research[0].get("route") != "decisions":
+        problems.insert(0, "Route 0 'decisions' must be searched first")
     return problems
 
 
@@ -275,10 +276,15 @@ def _validate_exception(cat: str, topic: str, reason: str) -> list[str]:
 
 
 def _hint(harness: str, sid: str) -> str:
+    safe_sid = (
+        sid
+        if SAFE_SESSION_RE.fullmatch(sid) and not _privacy_errors(sid)
+        else "<session-id>"
+    )
     return (
-        f'Record research: `{HOOK_CMD} --record --harness {harness} --session {sid} --topic "<topic>" --file <receipt.json>`. '
+        f'Record research: `{HOOK_CMD} --record --harness {harness} --session {safe_sid} --topic "<topic>" --file <receipt.json>`. '
         f"Template: `{HOOK_CMD} --print-template`. "
-        f'Urgent exception: `{HOOK_CMD} --exception --harness {harness} --session {sid} --category <security|data-loss|owner-only> --topic "<topic>" --reason "<why>"`.'
+        f'Urgent exception: `{HOOK_CMD} --exception --harness {harness} --session {safe_sid} --category <security|data-loss|owner-only> --topic "<topic>" --reason "<why>"`.'
     )
 
 
@@ -443,7 +449,12 @@ def _cmd_save(args: argparse.Namespace, mode: str) -> int:
             )
             parsed = json.loads(raw)
         except (OSError, ValueError) as exc:
-            sys.stderr.write(f"error: cannot read receipt JSON: {exc}\n")
+            detail = (
+                (exc.strerror or type(exc).__name__)
+                if isinstance(exc, OSError)
+                else str(exc)
+            )
+            sys.stderr.write(f"error: cannot read receipt JSON: {detail}\n")
             return 1
         research = parsed.get("research") if isinstance(parsed, dict) else parsed
         errs = _privacy_errors(
@@ -496,7 +507,9 @@ def _cmd_stats(days: int, as_json: bool) -> int:
                 rec = json.loads(line)
             except ValueError:
                 continue
-            ts = _parse_ts(rec.get("timestamp")) if isinstance(rec, dict) else None
+            if not isinstance(rec, dict):
+                continue
+            ts = _parse_ts(rec.get("timestamp"))
             if days > 0 and (ts is None or ts < cutoff):
                 continue
             if isinstance(rec.get("harness"), str) and rec["harness"]:
