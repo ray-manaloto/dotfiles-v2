@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
 """Cross-harness PreToolUse guard requiring research before owner questions (#1706).
 
-Refuses Claude Code AskUserQuestion, Codex request_user_input /
-request_user_input_async, and Antigravity ask_question until the session holds
-an unconsumed, topic-matched research receipt (Route 0 ``decisions`` plus the
-routes from ``agy-code-review-guard.py``) or a single-use urgent exception
-(security, data-loss, owner-only) with a written reason.
-
-Allow emits ``{}`` in Claude/Codex so approval prompts stay untouched. Corrupt
-receipts are refused; hook self-failures fail open. Stdlib; Python 3.9.
+Refuses AskUserQuestion, request_user_input(_async), and ask_question until the
+session holds an unconsumed, topic-matched research receipt (Route 0 decisions
+plus agy-code-review-guard routes) or a single-use urgent exception. Allow emits
+{} in Claude/Codex. Corrupt receipts refuse; self-failures fail open. Py 3.9.
 """
 
 from __future__ import annotations
@@ -42,11 +38,11 @@ TOOLS = {
 }
 # fmt: off
 STOPWORDS = frozenset({
-    "and", "approach", "are", "can", "choice", "choices", "choose", "cons",
-    "continue", "default", "for", "from", "have", "how", "into", "not",
-    "option", "options", "our", "pick", "preferred", "proceed", "pros",
-    "recommended", "select", "should", "that", "the", "this", "use", "using",
-    "what", "when", "where", "which", "with", "would", "you", "your",
+    "and", "approach", "are", "can", "choice", "choices", "choose", "cons", "continue",
+    "default", "for", "from", "have", "how", "into", "not", "option", "options", "our",
+    "pick", "preferred", "proceed", "pros", "recommended", "select", "should", "that",
+    "the", "this", "use", "using", "what", "when", "where", "which", "with", "would",
+    "you", "your",
 })
 # fmt: on
 SAFE_SESSION_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
@@ -93,13 +89,8 @@ def _load(name: str, rel: str = "") -> Any:
     return _MODS[name]
 
 
-def _crg() -> Any:
-    return _load("agy-code-review-guard")
-
-
 def _state_dir() -> Path:
-    raw = os.environ.get("RESEARCH_GATE_STATE_DIR", "").strip()
-    if raw:
+    if raw := os.environ.get("RESEARCH_GATE_STATE_DIR", "").strip():
         return Path(os.path.expanduser(raw))
     xdg = os.environ.get("XDG_STATE_HOME", "").strip()
     base = Path(os.path.expanduser(xdg)) if xdg else Path.home() / ".local/state"
@@ -195,23 +186,17 @@ def _log_event(
         "harness": harness,
         "action": action,
         "reason_code": code,
+        **({"category": cat} if cat else {}),
+        **({"not_applicable_routes": na} if na > 0 else {}),
     }
-    if cat:
-        row["category"] = cat
-    if na > 0:
-        row["not_applicable_routes"] = na
     data = (json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
     try:
         with _lock(state / ".events.lock"):
-            fd = os.open(
-                str(state / "events.jsonl"),
-                os.O_CREAT | os.O_WRONLY | os.O_APPEND,
-                0o600,
-            )
-            try:
-                os.write(fd, data)
-            finally:
-                os.close(fd)
+            flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND
+            with os.fdopen(
+                os.open(str(state / "events.jsonl"), flags, 0o600), "wb"
+            ) as fh:
+                fh.write(data)
     except OSError:
         pass
 
@@ -243,13 +228,23 @@ def _privacy_errors(val: Any, field: str = "") -> list[str]:
 
 
 def _tokenize(text: str) -> set[str]:
-    return {
-        w[:-2]
-        if len(w) >= 5 and w.endswith("es")
-        else (w[:-1] if len(w) >= 4 and w.endswith("s") and not w.endswith("ss") else w)
-        for w in TOKEN_RE.findall(text.lower())
-        if len(w) >= 3 and w not in STOPWORDS
-    }
+    out = set()
+    for r in TOKEN_RE.findall(text.lower()):
+        if len(r) >= 5 and r.endswith("ies"):
+            w = r[:-3] + "y"
+        elif len(r) >= 5 and r.endswith(
+            ("shes", "sses", "xes", "zes", "tches", "nches", "oaches")
+        ):
+            w = r[:-2]
+        else:
+            w = (
+                r[:-1]
+                if len(r) >= 4 and r.endswith("s") and not r.endswith("ss")
+                else r
+            )
+        if len(w) >= 3 and w not in STOPWORDS and r not in STOPWORDS:
+            out.add(w)
+    return out
 
 
 def _strip_tradeoffs(text: str) -> str:
@@ -269,19 +264,26 @@ def _extract_questions(args: Any) -> list[tuple[str, str, str]]:
             for k in ("question", "prompt", "title", "header")
             if isinstance(item.get(k), str) and item[k].strip()
         ]
-        labels = []
+        labels, ident = [], list(head)
         opts = item.get("options")
         for opt in opts if isinstance(opts, list) else ():
+            is_d = isinstance(opt, dict)
             raw = (
                 [opt]
                 if isinstance(opt, str)
                 else [opt[k] for k in ("label", "text") if isinstance(opt.get(k), str)]
-                if isinstance(opt, dict)
+                if is_d
                 else []
             )
+            desc = opt.get("description") if is_d else None
             labels.extend(x for x in (_strip_tradeoffs(r) for r in raw) if x)
-        h, all_t = " ".join(head), " ".join(head + labels)
-        out.append((h, all_t, " | ".join(head + labels)))
+            ident.extend(
+                x.strip()
+                for x in raw + ([desc] if isinstance(desc, str) else [])
+                if x.strip()
+            )
+        h = " ".join(head)
+        out.append((h, " ".join(head + labels), " | ".join(ident)))
     return out or [("", "", "")]
 
 
@@ -292,7 +294,7 @@ def _topic_ok(topic: str, head: str, full: str) -> bool:
 
 
 def _validate_research(research: Any) -> list[str]:
-    crg = _crg()
+    crg = _load("agy-code-review-guard")
     todo = crg._research_todo_problems(research)
     if todo:
         return list(todo)
@@ -328,13 +330,16 @@ def _validate_exception(cat: str, topic: str, reason: str) -> list[str]:
 
 
 def _hint(harness: str, sid: str) -> str:
-    ok = SAFE_SESSION_RE.fullmatch(sid) and not _privacy_errors(sid)
-    s = sid if ok else "<session-id>"
-    base = f"{HOOK_CMD} --harness {harness} --session {s}"
+    s = (
+        sid
+        if SAFE_SESSION_RE.fullmatch(sid) and not _privacy_errors(sid)
+        else "<session-id>"
+    )
+    b = f"{HOOK_CMD} --harness {harness} --session {s}"
     return (
-        f'Record: `{base} --record --topic "<t>" --file <receipt.json>`. '
+        f'Record: `{b} --record --topic "<t>" --file <receipt.json>`. '
         f"Template: `{HOOK_CMD} --print-template`. "
-        f'Exception: `{base} --exception --category <security|data-loss|owner-only> --topic "<t>" --reason "<why>"`.'
+        f'Exception: `{b} --exception --category <security|data-loss|owner-only> --topic "<t>" --reason "<why>"`.'
     )
 
 
@@ -345,19 +350,23 @@ def _evaluate(
     q_hash = hashlib.sha256(
         " ".join(ident.lower().split()).encode("utf-8", errors="replace")
     ).hexdigest()
-    skey, hint = _session_key(sid), _hint(harness, sid)
+    skey = _session_key(sid)
     rpath = state / "sessions" / f"{harness}-{skey}.json"
+
+    def deny(m: str, c: str) -> tuple[bool, str, str, str | None, int]:
+        return False, f"{m} {_hint(harness, sid)}", c, None, 0
+
     with _lock(state / ".sessions.lock"):
         if not rpath.exists():
-            return False, f"no receipt. {hint}", "missing_receipt", None, 0
+            return deny("no receipt.", "missing_receipt")
         try:
             rec = json.loads(rpath.read_text("utf-8"))
         except (OSError, ValueError):
-            return False, f"corrupt receipt. {hint}", "corrupt_receipt", None, 0
-        mode = rec.get("mode") if isinstance(rec, dict) else None
-        topic = rec.get("topic") if isinstance(rec, dict) else None
+            return deny("corrupt receipt.", "corrupt_receipt")
+        is_d = isinstance(rec, dict)
+        mode, topic = (rec.get("mode"), rec.get("topic")) if is_d else (None, None)
         if (
-            not isinstance(rec, dict)
+            not is_d
             or rec.get("schema") != SCHEMA
             or rec.get("harness") != harness
             or rec.get("session_key") != skey
@@ -366,7 +375,7 @@ def _evaluate(
             or not isinstance(topic, str)
             or not topic.strip()
         ):
-            return False, f"invalid receipt. {hint}", "invalid_schema", None, 0
+            return deny("invalid receipt.", "invalid_schema")
         cat = str(rec.get("category") or "") if mode == "exception" else None
         errs = (
             _validate_research(rec.get("research"))
@@ -374,36 +383,28 @@ def _evaluate(
             else _validate_exception(cat or "", topic, str(rec.get("reason") or ""))
         )
         if errs:
-            code = "incomplete_research" if mode == "research" else "invalid_exception"
-            msg = f"{code.replace('_', ' ')} ({'; '.join(errs[:6])}). {hint}"
-            return False, msg, code, None, 0
+            c = "incomplete_research" if mode == "research" else "invalid_exception"
+            return deny(f"{c.replace('_', ' ')} ({'; '.join(errs[:6])}).", c)
         if not all(_topic_ok(topic, h, f or h) for h, f, _ in qs):
-            msg = f"receipt topic '{topic}' does not match all questions. {hint}"
-            return False, msg, "topic_mismatch", None, 0
-        na = (
-            sum(
-                1
-                for e in (rec.get("research") or ())
-                if isinstance(e, dict) and e.get("result") == "not-applicable"
-            )
-            if mode == "research"
-            else 0
+            return deny(f"topic '{topic}' mismatches questions.", "topic_mismatch")
+        res = rec.get("research") if mode == "research" else None
+        na = sum(
+            isinstance(e, dict) and e.get("result") == "not-applicable"
+            for e in (res or ())
         )
         if rec["consumed"]:
-            ts = _parse_ts(rec.get("consumed_at"))
-            r = rec.get("retry_count", 0)
-            elapsed = (datetime.now(timezone.utc) - ts).total_seconds() if ts else -1.0
+            ts, r = _parse_ts(rec.get("consumed_at")), rec.get("retry_count", 0)
+            dt = (datetime.now(timezone.utc) - ts).total_seconds() if ts else -1.0
+            ok_r = isinstance(r, int) and not isinstance(r, bool) and 0 <= r < 2
             if (
                 rec.get("consumed_question_sha256") == q_hash
-                and isinstance(r, int)
-                and not isinstance(r, bool)
-                and 0 <= r < 2
-                and 0.0 <= elapsed <= 120
+                and ok_r
+                and 0 <= dt <= 120
             ):
                 rec["retry_count"] = r + 1
                 _write_json(rpath, rec)
                 return True, "", "same_question_retry", cat, na
-            return False, f"receipt consumed. {hint}", "receipt_consumed", None, 0
+            return deny("receipt consumed.", "receipt_consumed")
         rec.update(
             consumed=True,
             consumed_at=datetime.now(timezone.utc).isoformat(),
@@ -540,10 +541,10 @@ def _cmd_stats(days: int, as_json: bool) -> int:
             ts = _parse_ts(rec.get("timestamp"))
             if days > 0 and (ts is None or ts < cutoff):
                 continue
-            if isinstance(rec.get("harness"), str) and rec["harness"]:
-                by_h[rec["harness"]] += 1
-            if isinstance(rec.get("reason_code"), str) and rec["reason_code"]:
-                by_r[rec["reason_code"]] += 1
+            if isinstance(h := rec.get("harness"), str) and h:
+                by_h[h] += 1
+            if isinstance(rc := rec.get("reason_code"), str) and rc:
+                by_r[rc] += 1
             v = rec.get("not_applicable_routes")
             if isinstance(v, int) and not isinstance(v, bool):
                 na += v
@@ -585,7 +586,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--days", type=int, default=7)
     args = p.parse_args(argv)
     if args.print_template:
-        routes = ("decisions", *_crg().STAGE1_RESEARCH_ROUTES)
+        routes = ("decisions", *_load("agy-code-review-guard").STAGE1_RESEARCH_ROUTES)
         tpl = [
             {"route": r, "query": "TODO", "result": "TODO", "note": ""} for r in routes
         ]

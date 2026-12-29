@@ -1037,3 +1037,50 @@ def test_policy_fixes_boilerplate_tradeoffs_stdin_ownership_and_counts(
     non_obj = _cli(["--harness", "claude"], na_state, "[]")
     assert _allowed("claude", non_obj.stdout) and non_obj.stderr.strip()
     assert _stats(na_state)["hook_errors"] == before_err + 1
+
+    # Fresh-review F1: changed option description or Pros: body must NOT pass as retry.
+    f1_state = tmp_path / "f1-state"
+    assert (
+        _record(
+            f1_state, "claude", "f1", "daemon cache eviction", _research()
+        ).returncode
+        == 0
+    )
+
+    def _q_desc(desc: str) -> str:
+        return json.dumps(
+            {
+                "session_id": "f1",
+                "tool_name": "AskUserQuestion",
+                "tool_input": {
+                    "questions": [
+                        {
+                            "question": "Cache eviction?",
+                            "options": [{"label": "LRU", "description": desc}],
+                        }
+                    ]
+                },
+            }
+        )
+
+    assert _allowed(
+        "claude", _cli(["--harness", "claude"], f1_state, _q_desc("Low memory")).stdout
+    )
+    assert _denied(
+        "claude", _cli(["--harness", "claude"], f1_state, _q_desc("High disk")).stdout
+    )[0]
+
+    # Fresh-review F2: inflected boilerplate filtered; routes/route and policies/policy match.
+    assert (
+        _record(
+            f1_state,
+            "claude",
+            "f2-bp",
+            "approaches picks selects defaults uses",
+            _research(),
+        ).returncode
+        != 0
+    )
+    assert mod._topic_ok("hook routes", "Which hook route?", "Which hook route?")
+    assert mod._topic_ok("cache policies", "Which cache policy?", "Which cache policy?")
+    assert mod._topic_ok("daemon caches", "Which daemon cache?", "Which daemon cache?")
