@@ -212,6 +212,24 @@ class Env:
         helper = self.root / "tasks/pr/land-dotfiles"
         helper.parent.mkdir(parents=True)
         helper.write_bytes((REPO / "tasks/pr/land-dotfiles").read_bytes())
+        # The names a printed doctor row may have (#1764): declared checks and pc:doctor's own rows.
+        declared = self.root / "mise/conf.d/doctor-fixture.toml"
+        declared.parent.mkdir(parents=True)
+        declared.write_text(
+            "".join(
+                f'[doctor.checks.{name}]\nrun = "true"\n'
+                for name in (
+                    "bootstrap-status",
+                    "bootstrap-plan",
+                    "git-index-locks",
+                    "mise-lock-integrity",
+                    "mise-prune-health",
+                )
+            )
+        )
+        rows = self.root / "tasks/pc/doctor"
+        rows.parent.mkdir(parents=True)
+        rows.write_bytes((REPO / "tasks/pc/doctor").read_bytes())
         (self.home / ".config").mkdir()
         (self.home / ".config/mise").symlink_to(self.root / "unix/home/.config/mise")
         self.set_pin("2026.12.0")
@@ -3591,6 +3609,32 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
         (name, "failed; second run: exit 1")
         for name in ("mise-prune-health", "git-index-locks")
     ]
+
+
+def test_a_word_from_a_printed_row_is_a_name_only_when_it_is_declared(lk: Env) -> None:
+    """#1764: a printed line shaped like a doctor row can hold a secret where the name goes."""
+    word = "sk" + "-proj-" + "a1" * 18
+    (lk.fake / "env-doctor-out-pc-ctr").write_text(
+        f"FAIL {word}: said\nERROR git-index-locks: timed out after 30s\n"
+        "FAIL  pc      mise doctor project failed\n",
+        encoding="utf-8",
+    )
+    (lk.fake / "env-doctor-out-vm").write_text(
+        f"FAIL  {word}  said\n", encoding="utf-8"
+    )
+    proc = lk.run("run", "--targets", "ctr-pc,vm")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    targets = lk.last()["targets"]
+    assert targets["ctr-pc"]["health"]["failed_checks"] == [
+        "unnamed check",
+        "git-index-locks",
+    ]
+    assert targets["vm"]["health"]["failed_checks"] == ["unnamed check"]
+    assert word not in json.dumps(lk.last())
+    assert word not in lk.run("status").stdout
+    # Nor is it asked for again with doctor:explain.
+    calls = [f.read_text(errors="replace") for f in lk.fake.iterdir() if f.is_file()]
+    assert not [c for c in calls if f"doctor:explain {word}" in c]
 
 
 def test_no_text_that_a_check_printed_reaches_the_receipt(lk: Env) -> None:
