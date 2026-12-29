@@ -31,7 +31,8 @@ _TAILNET_RE = re.compile(
     re.IGNORECASE,
 )
 # All that stands before the host of a URL, and its whole query.
-_URL_USER_RE = re.compile(r"(?<=://)[^/\s]+(?=@)")
+# A password may hold an unescaped `/` or `@`, so after `user:` everything up to the last `@` of the word goes.
+_URL_USER_RE = re.compile(r"(?<=://)(?:[^/\s:@]*:\S+|[^/\s]+)(?=@)")
 _URL_QUERY_RE = re.compile(r"(?<=://)([^\s?]*\?)\S+")
 _MORE_TOKENS_RE = re.compile(
     r"\bdp\.(?:ct|pt|sa|scim|audit)\.[A-Za-z0-9_.-]{4,}\b"

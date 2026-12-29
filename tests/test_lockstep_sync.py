@@ -3744,6 +3744,9 @@ def test_the_receipt_gets_no_private_detail(monkeypatch) -> None:
     for said, kept in {
         f"https://{word}@host/r": "https://<redacted>@host/r",
         f"https://u:p@{word}'@host/r": "https://<redacted>@host/r",
+        f"https://u:p@ss/{word}@host/r": "https://<redacted>@host/r",
+        f"https://u:ab/{word}@host/r": "https://<redacted>@host/r",
+        "https://host.example/@scope/pkg": "https://host.example/@scope/pkg",
         f"get https://host/r?token={word}&b=1 failed": "get https://host/r?<redacted> failed",
         "/srv/ann-lee/a /srv/ann-lee-2 /Users/bob/a /home/bob": "~/a ~-2 ~/a ~",
         "/x/-srv-ann-lee/a /x/-Users-bob/a -home-bob": "/x/-~/a /x/-~/a -~",
