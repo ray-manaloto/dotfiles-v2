@@ -30,7 +30,7 @@ _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"})
+DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc"})
 # Markdown that steers agents is behavior, not documentation: a change to it needs review.
 AGENT_INSTRUCTION_NAMES = frozenset(
     {
@@ -77,12 +77,6 @@ def _is_doc_path(path: str | Path) -> bool:
     ):
         return False
     dirs = [part.lower() for part in pp.parts[:-1]]
-    if name.endswith(".txt") and (
-        name == "cmakelists.txt"
-        or name.startswith(("requirements", "constraints"))
-        or any(part in ("requirements", "constraints") for part in dirs)
-    ):
-        return False
     if any(part in AGENT_INSTRUCTION_DIRS for part in dirs):
         return False
     # A skill lives in skills/<name>/...; a flat docs/skills/*.md page stays a doc.
@@ -4007,7 +4001,7 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
     checks.append("command_parsers_ok")
 
     assert _is_doc_path("docs/skills/a.md") and _is_doc_path("skills.md")
-    assert _is_doc_path("README.md") and _is_doc_path("notes.txt")
+    assert _is_doc_path("README.md") and not _is_doc_path("data.txt")
     assert not _is_doc_path("unix/home/.agents/AGENTS.md")
     assert not _is_doc_path("unix/home/.agents/skills/x/references/y.md")
     assert not _is_doc_path("Docs/SKILL.MD") and not _is_doc_path("a/../.claude/x.md")

@@ -677,6 +677,7 @@ def audit(tmp_path):
     "harness",
     [
         "claude",
+        ".local/share/claude/versions/2.1.100",
         "codex app-server",
         "agy",
         "opencode",
@@ -696,6 +697,13 @@ def test_upload_marker_is_refused_with_a_harness_at_pid_one(devices):
         parent=["1 /bin/sh", "0 /bin/claude"], **{_guard().OWNER_PUSH_ENV: "1"}
     )
     assert result.returncode and "agent harness" in result.stderr
+
+
+def test_upload_owner_in_pid_namespace_checks_init_and_ignores_waiver_text(devices):
+    marker = {_guard().OWNER_PUSH_ENV: "1"}
+    shell = "0 /bin/bash pr:ship --no-ai fix /bin/claude"
+    assert devices(parent=[shell, "0 /sbin/init"], **marker).returncode == 0
+    assert devices(parent=[shell, "0 /bin/codex"], **marker).returncode
 
 
 def test_upload_owner_needs_positive_marker_and_shipping_needs_waiver(
@@ -781,6 +789,8 @@ def test_upload_failed_review_is_not_a_quota_waiver(repo, tmp_path, devices):
 
 def test_upload_scope_uses_destination_and_updates(repo, upload):
     for url in (
+        "https://github.com/other/../ray-manaloto/./new-project",
+        "https://github.com/ray-manaloto/ambiguous/path",
         "https://github.com/RAY-MANALOTO/new-project",
         "https://www.github.com/ray-manaloto/new-project",
         "ssh://git@ssh.github.com:443/ray-manaloto/new-project.git",
@@ -793,6 +803,7 @@ def test_upload_scope_uses_destination_and_updates(repo, upload):
         assert "private@" not in result.stderr
     for url in (
         "https://github.com/ray-manaloto-2/project",
+        "https://github.com/ray-manaloto/../other/project",
         "ssh://git@example.invalid/ray-manaloto/project",
         "git@github.com.example:ray-manaloto/project",
         "file:///ray-manaloto/project",
@@ -835,11 +846,12 @@ def test_upload_docs_only_uses_the_pushed_tree_and_both_sides_of_renames(repo, u
         "constraints.txt",
         "requirements-dev.txt",
         "requirements/prod.txt",
+        "package-data.txt",
     ],
 )
 def test_upload_build_inputs_are_not_plain_docs(repo, upload, name):
     git(repo, "checkout", "-q", "-B", "wt/demo", "main")
-    edit(repo, 4, name="notes.txt")
+    edit(repo, 4, name="notes.rst")
     assert upload().returncode == 0
     edit(repo, 5, name=name)
     assert upload().returncode

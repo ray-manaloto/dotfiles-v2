@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import runpy
 import signal
@@ -52,9 +53,13 @@ def project(url: str) -> str:
         or (remote.hostname or "").rstrip(".") not in TRUSTED_HOSTS
     ):
         return ""
-    path = unquote(remote.path).strip("/").lower().removesuffix(".git")
-    match = re.fullmatch(r"ray-manaloto/+([a-z0-9_.-]+)", path)
-    return match[1] if match else ""
+    path = posixpath.normpath(unquote(remote.path, errors="strict")).lstrip("/")
+    match = re.fullmatch(
+        r"([a-z0-9-]+)/([a-z0-9_.-]+)", path.lower().removesuffix(".git")
+    )
+    if not match:
+        refuse("cannot identify the GitHub owner and repository")
+    return match[2] if match[1] == "ray-manaloto" else ""
 
 
 def git(*args: str) -> str:
@@ -67,7 +72,7 @@ def git(*args: str) -> str:
 def owner(common: Path, head: str, shipping: bool) -> None:
     from tasks.py.pc_update import agent_process
 
-    agent = agent_process("|".join(POLICY_HARNESSES))
+    agent = agent_process("|".join(POLICY_HARNESSES) + r"|claude/versions/[\d.]+")
     pid = os.getppid()
     while True:
         if pid < 1:
@@ -80,11 +85,13 @@ def owner(common: Path, head: str, shipping: bool) -> None:
         parent, args = row.split(None, 1)
         if not args.strip():
             refuse("cannot read owner process ancestry")
-        if agent.search(args):
+        # A waiver can name a harness. Its text is not the running command.
+        if agent.search(re.split(r" --no-ai[= ]", args, maxsplit=1)[0]):
             refuse("owner marker inside an agent harness")
         if pid == 1:
             break
-        pid = int(parent)
+        # docker exec can reach the PID namespace boundary before init.
+        pid = int(parent) or 1
     if shipping:
         waiver = json.loads(
             proof.no_ai_record(common, head).read_bytes(),

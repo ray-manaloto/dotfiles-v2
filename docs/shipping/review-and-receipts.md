@@ -306,7 +306,7 @@ The managed Git hook `review-pre-push` checks each outgoing branch at `github.co
 including new projects. It runs independently of hk, `HK=0`, shipkit and the choice of wrapper.
 It ignores other destinations, tag updates and deletions. It uses the plain-documentation exemption
 below only against `origin/main` and only for ordinary, non-executable files on both sides of the diff.
-Symlinks, gitlinks, `CMakeLists.txt` and pip requirements or constraints files need review.
+Symlinks, gitlinks and `.txt` files need review. Programs can read text files as build inputs or dependencies.
 The hook recognizes the managed GitHub host names and requires origin to name the destination project.
 On refusal, commit any pending changes and run this in the outgoing branch's worktree, including in a project container.
 
@@ -390,8 +390,8 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
   exact SHA carrying an unchanged `--review-report` that names it, and a passing Stage 2 receipt with at least one
   `--run` command. A layer can undo a parent's code change and appear empty against main.
   For ordinary main-targeting pushes, the guard exempts a branch whose
-  changed paths (against `merge-base origin/main`, renames listed on both sides) are all plain docs (`.md`, `.rst`, `.adoc`, `.txt`,
-  ...). Never agent instructions, which are reviewed: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `CODEX.md`, `GEMINI.md`, `SOUL.md`, `SKILL.md`, `copilot-instructions.md`, `*.instructions.md`, `*.prompt.md`, anything under `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.github/`, `.hermes/`, `.opencode/` or `.zcode/` at any depth, and anything in a `skills/<name>/` folder; paths are matched relative to the repo root), and the owner's own push with `DOTFILES_OWNER_PUSH=1 git push ...`. With no merge base the push is reviewed.
+  changed paths (against `merge-base origin/main`, renames listed on both sides) are all plain docs (`.md`, `.mdx`, `.markdown`,
+  `.rst`, `.adoc`). Agent instructions always need review. This covers `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `CODEX.md`, `GEMINI.md`, `SOUL.md`, `SKILL.md`, `copilot-instructions.md`, `*.instructions.md`, `*.prompt.md`, anything under `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.github/`, `.hermes/`, `.opencode/` or `.zcode/` at any depth, and anything in a `skills/<name>/` folder. Paths are matched relative to the repo root. The owner's own push is exempt with `DOTFILES_OWNER_PUSH=1 git push ...`. With no merge base the push is reviewed.
 - **dcg `custom.ship_protocol`** (`unix/home/.config/dcg/packs/ship-protocol.yaml`) stops agents in every harness from
   skipping push hooks (`--no-verify` and its abbreviations, `HK=0`/`HK_SKIP_*`, `-c`/`--config-env` for
   `core.hooksPath` or `hook.*` on a push, `GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS`, any non-read
