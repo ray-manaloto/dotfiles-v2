@@ -67,7 +67,7 @@ fzf = "0.77.0"
 "github:google-gemini/gemini-api-cli" = { version = "0.8.0", bin = "gemini-api" }
 "github:kenn-io/agentsview" = { version = "0.52.0", minimum_release_age = "0s" }
 "github:openai/openai-cli" = { version = "1.66.1", bin = "openai", asset_pattern = '{% raw %}openai_*_{{ os() }}_{{ arch(x64="amd64") }}.{{ os(macos="zip", linux="tar.gz") }}{% endraw %}' }
-"github:ray-manaloto/shipkit" = { version = "0.1.9", minimum_release_age = "0s" }
+"github:ray-manaloto/shipkit" = { version = "0.1.10", minimum_release_age = "0s" }
 # Antigravity statusLine renderer (D396, #1507): bare per-platform binaries. Invoking via a mise shim costs ~434 ms CPU /
 # ~1.1 s wall on pc (getting SIGKILLed mid-draw by agy), so postinstall links ~/.local/bin/cship to the direct binary.
 "github:stephenleo/cship" = { version = "3.0.0", rename_exe = "cship", asset_pattern = '{% raw %}cship-{% if os() == "macos" %}aarch64-apple-darwin{% elif arch() == "arm64" %}aarch64-unknown-linux-musl{% else %}x86_64-unknown-linux-musl{% endif %}{% endraw %}', postinstall = { when = "always", run = '''d="$HOME/.local/bin"; b="$MISE_TOOL_INSTALL_PATH/cship"; [ -x "$b" ] || { echo "cship binary not found under $MISE_TOOL_INSTALL_PATH" >&2; exit 1; }; mkdir -p "$d" && ln -sfn "$b" "$d/cship"''' } }

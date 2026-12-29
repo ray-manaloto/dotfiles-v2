@@ -13,8 +13,9 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 sys.path.insert(
@@ -29,11 +30,15 @@ FILTERS = Path(__file__).resolve().parent
 REPO = FILTERS.parents[1]
 SHOWN_FINDINGS = 5
 LISTING_TIMEOUT_S = 30
+SIGNAL_CHECK_S = 1
+LAUNCH_GRACE_S = 2
+REAP_TIMEOUT_S = 1
 # The command gave no verdict: that fails whatever the row's severity. An unexpected exit code is a verdict.
 NO_VERDICT = re.compile(
     r"(.*: )?(missing-tool|timeout-.*|empty-output|invalid-json|unrecognised-output)"
 )
-RUNNING: set[int] = set()
+RUNNING: set["Command"] = set()
+STOP_SIGNAL = 0
 
 
 def environment() -> str:
@@ -42,6 +47,49 @@ def environment() -> str:
     if (Path.home() / ".config/dotfiles-v2/vm-env.sh").is_file():
         return "vm"
     return "mac" if sys.platform == "darwin" else "pc"
+
+
+class Command(subprocess.Popen[bytes]):
+    """Expose the session leader to stop() as soon as Popen assigns its PID."""
+
+    starting = True
+
+    def __init__(self, argv: list[str], env: dict[str, str]) -> None:
+        # Register before checking for a stop, so neither side can miss the other.
+        RUNNING.add(self)
+        try:
+            if STOP_SIGNAL:
+                raise SystemExit(128 + STOP_SIGNAL)
+            super().__init__(
+                argv,
+                cwd=Path.home(),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            self.starting = False
+        finally:
+            if self.starting:  # The launch failed.
+                RUNNING.discard(self)
+            if STOP_SIGNAL:
+                stop(STOP_SIGNAL, None)
+
+    def output(self, timeout: float) -> bytes:
+        # A signal can arrive just before poll blocks. Python dispatches its
+        # handler on the main thread only when that thread gets control back.
+        if threading.current_thread() is not threading.main_thread():
+            return self.communicate(timeout=timeout)[0]
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                return self.communicate(timeout=min(timeout, SIGNAL_CHECK_S))[0]
+            except subprocess.TimeoutExpired:
+                # communicate resumes with the output it already collected.
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    raise
 
 
 def run(argv: list[str], timeout: float) -> tuple[int | None, str, str]:
@@ -53,26 +101,17 @@ def run(argv: list[str], timeout: float) -> tuple[int | None, str, str]:
     if environment() in ("container", "vm"):
         env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
     try:
-        proc = subprocess.Popen(
-            argv,
-            cwd=Path.home(),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        proc = Command(argv, env)
     except OSError:
         return None, "", "missing-tool"
-    RUNNING.add(proc.pid)
     try:
-        out, _ = proc.communicate(timeout=timeout)
+        out = proc.output(timeout)
     except subprocess.TimeoutExpired:
         kill_group(proc.pid)
         proc.wait()
         return None, "", f"timeout-{timeout:g}s"
     finally:
-        RUNNING.discard(proc.pid)
+        RUNNING.discard(proc)
     return proc.returncode, out.decode(errors="replace"), ""
 
 
@@ -84,9 +123,32 @@ def kill_group(pid: int) -> None:
 
 def stop(signum: int, _frame: object) -> None:
     """Each command has a session of its own, so a stopped runner must end them itself."""
-    for pid in list(RUNNING):
-        kill_group(pid)
-    os._exit(128 + signum)
+    global STOP_SIGNAL
+    if not STOP_SIGNAL:
+        # Only the first signal (on the main thread) arms the deadline. Neither
+        # repeated requests nor a stalled worker can keep postponing exit.
+        STOP_SIGNAL = signum
+        signal.signal(signal.SIGALRM, stop)
+        signal.alarm(LAUNCH_GRACE_S)
+    commands = list(RUNNING)
+    starting = any(proc.starting for proc in commands)
+    # A launch can still be inside Popen, with or without a PID.
+    pids = []
+    for proc in commands:
+        pid = getattr(proc, "pid", None)
+        if pid is not None and pid > 0:
+            kill_group(pid)
+            pids.append(pid)
+    if starting and signum != signal.SIGALRM:
+        return  # The handler may have interrupted Popen itself. Never wait for it here.
+    # Reap the leaders within one shared deadline. The handler can interrupt
+    # Popen.wait() while it holds its own lock, so don't re-enter it.
+    deadline = time.monotonic() + REAP_TIMEOUT_S
+    for pid in pids:
+        with contextlib.suppress(ChildProcessError):  # a worker may have reaped it
+            while os.waitpid(pid, os.WNOHANG)[0] == 0 and time.monotonic() < deadline:
+                time.sleep(0.01)
+    os._exit(128 + STOP_SIGNAL)
 
 
 def judge(expression: str, output: str, kind: str, repo: Path) -> tuple[list, str]:
@@ -228,12 +290,18 @@ def main() -> int:
     with ThreadPoolExecutor(6) as pool:
         # Each row is printed when it ends, so an outer time limit cannot hide the others.
         jobs = {pool.submit(check_row, r, REPO, here): r["id"] for r in active}
-        for job in as_completed(jobs):
-            passed, lines = job.result()
-            sys.stdout.write(f"{lines}\n")
-            sys.stdout.flush()
-            if not passed:
-                failed.append(jobs[job])
+        pending = set(jobs)
+        while pending:
+            # Let the main thread dispatch a stop that arrived just before the wait.
+            done, pending = wait(
+                pending, timeout=SIGNAL_CHECK_S, return_when=FIRST_COMPLETED
+            )
+            for job in done:
+                passed, lines = job.result()
+                sys.stdout.write(f"{lines}\n")
+                sys.stdout.flush()
+                if not passed:
+                    failed.append(jobs[job])
     if failed:
         sys.stderr.write(f"native-health: failed: {', '.join(failed)}\n")
     return 1 if failed else 0
