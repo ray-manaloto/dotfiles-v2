@@ -144,10 +144,10 @@ def test_pc_sync_reports_ok_only_when_the_host_is_fully_deployed(
 
 
 def test_pc_sync_fails_while_a_declared_dotfile_is_missing(env: dict[str, str]) -> None:
-    _set_dot(env, _entry("~/.config/fnox/land/host-shipkit.toml", "missing"))
+    _set_dot(env, _entry("~/.config/fnox/land/guest-proxy.toml", "missing"))
     res = _run(["bash", str(SYNC)], env)
     assert res.returncode == 1, res.stdout
-    assert "host-shipkit.toml=missing" in res.stderr
+    assert "guest-proxy.toml=missing" in res.stderr
 
 
 def test_pc_sync_fails_while_a_global_tool_is_missing(env: dict[str, str]) -> None:

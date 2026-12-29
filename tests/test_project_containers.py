@@ -624,12 +624,8 @@ def test_guest_lease_doctor_checks_the_pinned_reader(
             text=True,
         ).split()[-1]
 
-    for filename, expected in [("gh-token", "raw-only"), ("gh-token.env", "keyed")]:
-        wrapper.touch(mode=0o755)
-        wrapper.write_text(f'_as_file="${{_as_dir}}/{filename}"\n')
-        subprocess.run(
-            ["git", "add", str(wrapper), str(config)], cwd=tmp_path, check=True
-        )
+    def pin(*paths: Path) -> None:
+        subprocess.run(["git", "add", *paths], cwd=tmp_path, check=True)
         subprocess.run(
             [
                 "git",
@@ -648,6 +644,11 @@ def test_guest_lease_doctor_checks_the_pinned_reader(
             cwd=tmp_path,
             check=True,
         )
+
+    for filename, expected in [("gh-token", "raw-only"), ("gh-token.env", "keyed")]:
+        wrapper.touch(mode=0o755)
+        wrapper.write_text(f'_as_file="${{_as_dir}}/{filename}"\n')
+        pin(wrapper, config)
         assert inspect() == expected
     # Run the Tart command locally with a disposable HOME and credential files.
     state = home / ".local/state/agent-secrets/dotfiles-v2-macos"
@@ -692,6 +693,26 @@ exec "$@"
     profile.write_text("exit 0\n")
     assert [reader for _, reader in doctor["inspect_host"]("mac")] == ["unknown"]
     assert snapshot() == before
+
+    config.write_text('"github:ray-manaloto/shipkit" = { version = "0.1.9" }\n')
+    land = home / ".config/fnox/land"
+    land.mkdir(parents=True)
+    profiles = [land / name for name in ("guest-linux.toml", "guest-vm.toml")]
+    for guest in profiles:
+        guest.write_text(
+            'import = ["guest-proxy.toml"]\nfile = "/fixture/gh-token.env"\n'
+        )
+    proxy = land / "guest-proxy.toml"
+    rules = '[proxy]\negress = "strict"\n'
+    proxy.write_text(rules)
+    pin(config, *profiles, proxy)
+    assert inspect() == "keyed"
+    proxy.write_text("[proxy]\n")
+    assert inspect() == "unknown"
+    proxy.unlink()
+    assert inspect() == "unknown"
+    proxy.write_text(rules)
+    assert inspect() == "keyed"
 
     wrapper.chmod(0o644)
     assert inspect() == "unknown"
