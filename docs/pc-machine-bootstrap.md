@@ -517,8 +517,8 @@ entries including `/tmp/gate-*`). Preview removals with `mise run host:prune`. A
 date in the `.trashinfo` file (or macOS `kMDItemDateAdded`) and the timestamp in the entry name. Entries with no usable
 date or a different owner stay in place. Orphan records must also be older than the retention period by modification
 time. Unused scratch folders are moved to Trash only when their deepest entry mtime is older than the limit and no
-backup/protected name, `.planning`, key/bundle marker, registered worktree, dirty/unpushed Git repo, active flock,
-process or lease holds them.
+backup/protected name, `.planning`, `.keep`/`.retain` opt-out marker, key/bundle/`.env` marker, registered worktree,
+dirty/ignored/stashed/unpushed Git repo, active flock, Unix socket, process or lease holds them.
 
 Before moving an expired Linux Trash entry into `Trash/.prune-staging/payload`, the task writes a recovery record in
 `Trash/.prune-staging/meta` with the selected object's identity, its record's identity and the deletion time.

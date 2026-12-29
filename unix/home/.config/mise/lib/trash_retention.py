@@ -46,6 +46,8 @@ PROTECTED_SCRATCH_PATTERNS = (
     "agy-review-queue",
     "agentsview-rebuild",
     "research",
+    "fix-herdr",
+    "free-models",
     "lead-*",
     "plan-backup*",
     "_backups",
@@ -63,19 +65,61 @@ PROTECTED_SCRATCH_PATTERNS = (
     "*.key",
     "*.pem",
 )
-UNSAFE_GIT_CONFIG_KEY_RE = re.compile(
-    r"^\s*(?:"
-    r"fsmonitor|hookspath|pager|editor|sshcommand|askpass|attributesfile|worktree|"
-    r"helper|command|external|driver|textconv|clean|smudge|process|uploadpack|receivepack|"
-    r"alternate|path"
-    r")\s*=",
-    re.IGNORECASE,
+PROTECTED_DIR_NAMES = frozenset({".planning", "_backups"})
+PROTECTED_FILE_NAMES = frozenset(
+    {
+        ".keep",
+        ".retain",
+        "age.txt",
+        "id_ed25519",
+        "id_rsa",
+        "id_ecdsa",
+        ".env",
+        "mise.local.toml",
+        "credentials.json",
+        "auth.json",
+    }
 )
-UNSAFE_GIT_CONFIG_SECTION_RE = re.compile(
-    r"^\s*\[\s*(?:filter|alias|include|includeif|credential|gpg)\b",
-    re.IGNORECASE,
+PROTECTED_FILE_SUFFIXES = (".bundle", ".age", ".pem", ".key", ".p12", ".pfx")
+# Allowlist of safe Git config keys by section prefix (lower-case).
+SAFE_GIT_CONFIG_KEYS: dict[str, frozenset[str]] = {
+    "core": frozenset(
+        {
+            "repositoryformatversion",
+            "filemode",
+            "bare",
+            "logallrefupdates",
+            "ignorecase",
+            "precomposeunicode",
+            "symlinks",
+            "eol",
+            "autocrlf",
+            "safecrlf",
+            "commentchar",
+        }
+    ),
+    "remote": frozenset({"url", "fetch", "push", "mirror", "tagopt", "pushurl"}),
+    "branch": frozenset({"remote", "merge", "vscode-merge-base", "rebase"}),
+    "init": frozenset({"defaultbranch"}),
+    "fetch": frozenset({"prune", "prunetags"}),
+    "push": frozenset({"default", "autosetupremote"}),
+    "pull": frozenset({"rebase", "ff"}),
+    "pack": frozenset({"threads", "window", "depth", "compression"}),
+    "gc": frozenset({"auto"}),
+    "user": frozenset({"name", "email"}),
+}
+REBUILDABLE_IGNORED_DIRS = (
+    "node_modules/",
+    ".venv/",
+    "target/",
+    "__pycache__/",
+    ".pytest_cache/",
+    ".ruff_cache/",
+    ".mypy_cache/",
+    ".cache/",
 )
 SAFE_GIT_ARGS = (
+    "--no-optional-locks",
     "-c",
     "core.fsmonitor=false",
     "-c",
@@ -87,11 +131,6 @@ SAFE_GIT_ARGS = (
     "-c",
     "core.attributesFile=/dev/null",
 )
-PROTECTED_DIR_NAMES = frozenset({".planning", "_backups"})
-PROTECTED_FILE_NAMES = frozenset(
-    {".keep", ".retain", "age.txt", "id_ed25519", "id_rsa", "id_ecdsa"}
-)
-PROTECTED_FILE_SUFFIXES = (".bundle", ".age", ".pem", ".key", ".p12", ".pfx")
 CLEAN_GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
 
 
@@ -238,34 +277,43 @@ def _ensure_dir(stack: ExitStack, parent_fd: int, name: str, mode: int = 0o700) 
     return fd
 
 
-def _mac_date_added(path: str) -> int | None:
-    """Query macOS Spotlight kMDItemDateAdded via mdls; returns epoch seconds or None."""
+def _mac_date_added_result(path: str) -> tuple[int | None, str | None]:
+    """Query macOS Spotlight kMDItemDateAdded via mdls; returns (epoch_or_None, probe_error_or_None)."""
     try:
         proc = _run_bounded(
             ["mdls", "-raw", "-name", "kMDItemDateAdded", path], timeout=5.0
         )
-    except (OSError, TimeoutError):
-        return None
+    except (OSError, TimeoutError) as exc:
+        return None, f"mdls failed: {exc}"
     if proc.returncode != 0:
-        return None
+        detail = (proc.stderr or proc.stdout).strip()
+        return None, f"mdls exited {proc.returncode}: {detail or 'error'}"
     raw = proc.stdout.strip()
     if not raw or raw == "(null)":
-        return None
+        return None, None
     with suppress(ValueError, OverflowError, OSError):
         epoch = int(datetime.strptime(raw, "%Y-%m-%d %H:%M:%S %z").timestamp())
-        return epoch if epoch >= MIN_EPOCH else None
-    return None
+        return (epoch, None) if epoch >= MIN_EPOCH else (None, None)
+    return None, f"unparsable mdls date: {raw!r}"
 
 
-def _mac_deletion_epoch(name: str, path: str) -> int | None:
+def _mac_date_added(path: str) -> int | None:
+    """Compatibility helper returning epoch seconds or None."""
+    epoch, _err = _mac_date_added_result(path)
+    return epoch
+
+
+def _mac_deletion_epoch(name: str, path: str) -> tuple[int | None, str | None]:
     """Later trustworthy epoch from kMDItemDateAdded and STAMP suffix.
 
-    Require kMDItemDateAdded from mdls: a failed or empty mdls result returns None
-    so a creation-time suffix alone can never authorize deleting a newly trashed item.
+    Returns (epoch_or_None, probe_error_or_None). Requires kMDItemDateAdded so a
+    creation-time suffix alone can never authorize deleting a newly trashed item.
     """
-    added = _mac_date_added(path)
+    added, err = _mac_date_added_result(path)
+    if err is not None:
+        return None, err
     if added is None:
-        return None
+        return None, None
     times: list[int] = [added]
     suffix = STAMP.search(name)
     if suffix:
@@ -275,7 +323,7 @@ def _mac_deletion_epoch(name: str, path: str) -> int | None:
             )
             if val >= MIN_EPOCH:
                 times.append(val)
-    return max(times)
+    return max(times), None
 
 
 def _clean_git_env() -> dict[str, str]:
@@ -373,9 +421,11 @@ def _collect_worktrees(
     v2 = os.environ.get("DOTFILES_V2_ROOT", "")
     if v2 and os.path.lexists(os.path.join(v2, ".git")):
         roots.append(v2)
+    worktrees: set[str] = set()
+    errors: list[str] = []
     wt_root = os.environ.get("DOTFILES_WORKTREE_ROOT", "")
     if wt_root and os.path.isdir(wt_root) and repos_root is None:
-        with suppress(OSError):
+        try:
             for owner in os.scandir(wt_root):
                 if not owner.is_dir(follow_symlinks=False):
                     continue
@@ -384,6 +434,8 @@ def _collect_worktrees(
                         os.path.join(slug.path, ".git")
                     ):
                         roots.append(slug.path)
+        except OSError as exc:
+            errors.append(f"cannot scan worktree root {wt_root}: {exc}")
     # Deduplicate by resolved path.
     seen: set[str] = set()
     unique_roots: list[str] = []
@@ -393,8 +445,6 @@ def _collect_worktrees(
             seen.add(rp)
             unique_roots.append(r)
 
-    worktrees: set[str] = set()
-    errors: list[str] = []
     env = _clean_git_env()
     for repo in unique_roots:
         try:
@@ -430,10 +480,6 @@ def _collect_linux_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
     uid = os.getuid()
     self_pid = str(os.getpid())
     try:
-        self_mnt = os.readlink("/proc/self/ns/mnt")
-    except OSError:
-        self_mnt = None
-    try:
         entries = list(os.scandir("/proc"))
     except OSError as exc:
         return [], [f"cannot read /proc: {exc}"]
@@ -447,14 +493,6 @@ def _collect_linux_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
         try:
             if os.lstat(pid_dir).st_uid != uid:
                 continue
-            if self_mnt is not None:
-                try:
-                    if os.readlink(f"{pid_dir}/ns/mnt") != self_mnt:
-                        continue
-                except FileNotFoundError:
-                    continue
-                except PermissionError:
-                    pass
         except FileNotFoundError:
             continue
         except OSError:
@@ -509,17 +547,41 @@ def _collect_linux_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
     return refs, errors
 
 
+def _decode_lsof_path(raw: str) -> str:
+    """Decode \\xNN escapes emitted by lsof for non-ASCII paths (fail on invalid UTF-8)."""
+    if "\\x" not in raw:
+        return raw
+    out = bytearray()
+    i = 0
+    n = len(raw)
+    while i < n:
+        if raw[i] == "\\" and i + 3 < n and raw[i + 1] == "x":
+            hex_part = raw[i + 2 : i + 4]
+            try:
+                out.append(int(hex_part, 16))
+                i += 4
+                continue
+            except ValueError as exc:
+                raise ValueError(f"invalid lsof escape \\x{hex_part}") from exc
+        out.extend(raw[i].encode("utf-8"))
+        i += 1
+    return out.decode("utf-8")
+
+
 def _collect_mac_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
-    """Return ([(pid, abs_path_or_token), ...], errors) via lsof and ps -ww on macOS."""
+    """Return ([(pid, abs_path_or_token), ...], errors) via lsof (UTF-8) and ps -ww on macOS."""
     uid = str(os.getuid())
     self_pid = str(os.getpid())
     refs: list[tuple[str, str]] = []
     errors: list[str] = []
+    lsof_env = {**os.environ, "LC_ALL": os.environ.get("LC_ALL") or "en_US.UTF-8"}
     try:
         # Field selector for NUL-delimited pid and path names (split to keep typos quiet).
         lsof_fields = "-F0" + "p" + "n"
         lsof_proc = _run_bounded(
-            ["lsof", "-nP", "-a", "-u", uid, lsof_fields], timeout=30.0
+            ["lsof", "-nP", "-a", "-u", uid, lsof_fields],
+            timeout=30.0,
+            env=lsof_env,
         )
     except (OSError, TimeoutError) as exc:
         errors.append(f"lsof failed: {exc}")
@@ -537,9 +599,14 @@ def _collect_mac_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
                 if field.startswith("p"):
                     pid = field[1:]
                 elif field.startswith("n/") and pid and pid != self_pid:
-                    refs.append((pid, field[1:]))
+                    try:
+                        decoded = _decode_lsof_path(field[1:])
+                    except (UnicodeDecodeError, ValueError) as exc:
+                        errors.append(f"undecodable lsof path: {exc}")
+                        break
+                    refs.append((pid, decoded))
                     saw_lsof_path = True
-            if not saw_lsof_path:
+            if not saw_lsof_path and not errors:
                 errors.append("lsof returned no open process paths")
     try:
         ps_proc = _run_bounded(
@@ -669,7 +736,7 @@ def _collect_lease_paths(
 
 
 def _git_config_unsafe_reason(config_path: str) -> str | None:
-    """Return a keep reason if a repo's local config is unreadable or sets command/include keys."""
+    """Allowlist-validate a repo's local Git config; keep anything unreadable or outside allowlist."""
     try:
         with open(config_path, encoding="utf-8", errors="replace") as fh:
             content = fh.read(131072)
@@ -677,22 +744,42 @@ def _git_config_unsafe_reason(config_path: str) -> str | None:
         return f"unreadable git config ({exc})"
     if len(content) >= 131072:
         return "oversized git config"
+    section = ""
     for line in content.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith(("#", ";")):
             continue
-        if UNSAFE_GIT_CONFIG_SECTION_RE.match(stripped):
-            return f"git config defines executable/include section ({stripped})"
-        if UNSAFE_GIT_CONFIG_KEY_RE.match(stripped):
-            key = stripped.split("=", 1)[0].strip()
-            return f"git config defines executable/override key ({key})"
+        if stripped.startswith("["):
+            match = re.fullmatch(r'\[\s*([A-Za-z0-9-]+)(?:\s+"[^"]*")?\s*\]', stripped)
+            if not match:
+                return f"unrecognized git config section ({stripped})"
+            section = match.group(1).lower()
+            if section not in SAFE_GIT_CONFIG_KEYS:
+                return f"git config defines non-allowlisted section ({section})"
+            continue
+        if "=" not in stripped:
+            return f"git config defines valueless or unrecognized entry ({stripped})"
+        key = stripped.split("=", 1)[0].strip().lower()
+        allowed = SAFE_GIT_CONFIG_KEYS.get(section)
+        if not allowed or key not in allowed:
+            return f"git config defines non-allowlisted key ({section}.{key})"
     return None
+
+
+def _is_rebuildable_ignored_line(line: str) -> bool:
+    if not line.startswith("!! "):
+        return False
+    rel = line[3:].strip().strip('"')
+    return any(
+        rel == prefix.rstrip("/") or rel.startswith(prefix)
+        for prefix in REBUILDABLE_IGNORED_DIRS
+    )
 
 
 def _git_repo_reason(
     repo_path: str, git_entry: str, git_is_dir: bool, *, is_bare: bool = False
 ) -> str | None:
-    """Return a keep reason when *repo_path* is linked, unsafe, dirty, stashed, unpushed, or unreadable."""
+    """Return a keep reason when *repo_path* is linked, unsafe, dirty, ignored, stashed, unpushed, or unreadable."""
     git_dir = git_entry
     if not git_is_dir:
         try:
@@ -703,9 +790,17 @@ def _git_repo_reason(
         if not content.startswith("gitdir:"):
             return "unrecognized .git file"
         gitdir = content.removeprefix("gitdir:").strip()
-        if "/.git/worktrees/" in gitdir or "\\.git\\worktrees\\" in gitdir:
+        if "/worktrees/" in gitdir or "\\worktrees\\" in gitdir:
             return "linked git worktree"
         git_dir = gitdir if os.path.isabs(gitdir) else os.path.join(repo_path, gitdir)
+    for extra in ("config.worktree", "commondir"):
+        if os.path.lexists(os.path.join(git_dir, extra)):
+            return f"git repo has {extra}"
+    modules_dir = os.path.join(git_dir, "modules")
+    if os.path.lexists(modules_dir):
+        return "git repo has submodules"
+    if not is_bare and os.path.lexists(os.path.join(repo_path, ".gitmodules")):
+        return "git repo has .gitmodules"
     cfg_path = os.path.join(git_dir, "config")
     if os.path.lexists(cfg_path):
         unsafe = _git_config_unsafe_reason(cfg_path)
@@ -717,27 +812,47 @@ def _git_repo_reason(
         if is_bare
         else ["git", *SAFE_GIT_ARGS, "-C", repo_path]
     )
-    checks: list[tuple[list[str], str]] = []
     if not is_bare:
-        checks.extend(
-            [
-                (
-                    [
-                        *git_prefix,
-                        "status",
-                        "--porcelain=v1",
-                        "--untracked-files=normal",
-                    ],
-                    "uncommitted git work",
-                ),
-                ([*git_prefix, "stash", "list"], "git stash present"),
-            ]
-        )
-    checks.append(
+        try:
+            st_proc = _run_bounded(
+                [
+                    *git_prefix,
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=normal",
+                    "--ignored=matching",
+                    "--ignore-submodules=all",
+                ],
+                timeout=15.0,
+                env=env,
+            )
+        except (OSError, TimeoutError) as exc:
+            return f"git status failed ({exc})"
+        if st_proc.returncode != 0:
+            return f"git status exited {st_proc.returncode}"
+        for sline in st_proc.stdout.splitlines():
+            if not sline.strip():
+                continue
+            if sline.startswith("!! "):
+                if not _is_rebuildable_ignored_line(sline):
+                    return "git-ignored local file present"
+            else:
+                return "uncommitted git work"
+        try:
+            stash_proc = _run_bounded(
+                [*git_prefix, "stash", "list"], timeout=15.0, env=env
+            )
+        except (OSError, TimeoutError) as exc:
+            return f"git stash check failed ({exc})"
+        if stash_proc.returncode != 0:
+            return f"git stash check exited {stash_proc.returncode}"
+        if stash_proc.stdout.strip():
+            return "git stash present"
+    checks = (
         (
             [*git_prefix, "log", "--all", "--not", "--remotes", "--oneline", "-n", "1"],
             "unpushed git commit",
-        )
+        ),
     )
     for argv, reason in checks:
         try:
@@ -1207,18 +1322,28 @@ class MacTrash:
             if not shutil.rmtree.avoids_symlink_attacks:
                 raise ValueError("symlink-safe rmtree required")
             fcntl.flock(self.trash_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        saw_entries = 0
+        dated_entries = 0
         for name in sorted(os.listdir(self.trash_fd)):
             if name == ".DS_Store":
                 continue
+            saw_entries += 1
             try:
                 item = lookup(self.trash_fd, name)
                 if item is None:
                     continue
                 if item.st_uid != os.getuid():
                     raise Unusable("not owned by you")
-                epoch = _mac_deletion_epoch(name, os.path.join(self.trash_path, name))
+                epoch, probe_err = _mac_deletion_epoch(
+                    name, os.path.join(self.trash_path, name)
+                )
+                if probe_err is not None:
+                    fail(f"Trash/{name}: {probe_err}")
+                    self.failed = True
+                    continue
                 if epoch is None:
                     raise Unusable("no deletion date")
+                dated_entries += 1
                 if epoch >= self.cutoff:
                     continue
                 if self.mode == "check":
@@ -1236,6 +1361,9 @@ class MacTrash:
             except (OSError, ValueError) as exc:
                 fail(f"Trash/{name}: {exc}")
                 self.failed = True
+        if self.mode == "check" and saw_entries > 0 and dated_entries == 0:
+            fail("Trash contains entries but none could be dated via mdls")
+            self.failed = True
         return int(self.failed)
 
 
@@ -1424,9 +1552,26 @@ class ScratchRetention:
                     return newest, git_entries, f"contains {d}"
                 if d == ".git":
                     repo_dir = os.path.join(os.path.dirname(top_path), root)
-                    git_entries.append(
-                        (repo_dir, os.path.join(repo_dir, d), True, False)
-                    )
+                    git_path = os.path.join(repo_dir, d)
+                    for probe_rel in (
+                        "",
+                        "HEAD",
+                        "index",
+                        "FETCH_HEAD",
+                        "ORIG_HEAD",
+                        "refs",
+                        "logs",
+                    ):
+                        target = (
+                            git_path
+                            if not probe_rel
+                            else os.path.join(git_path, probe_rel)
+                        )
+                        with suppress(OSError):
+                            gst = os.lstat(target)
+                            if gst.st_mtime > newest:
+                                newest = gst.st_mtime
+                    git_entries.append((repo_dir, git_path, True, False))
                     dirs.remove(d)
                     continue
                 try:
@@ -1451,7 +1596,11 @@ class ScratchRetention:
                     newest = dst.st_mtime
             for f in files:
                 low = f.lower()
-                if f in PROTECTED_FILE_NAMES or low.endswith(PROTECTED_FILE_SUFFIXES):
+                if (
+                    f in PROTECTED_FILE_NAMES
+                    or low.startswith(".env.")
+                    or low.endswith(PROTECTED_FILE_SUFFIXES)
+                ):
                     return newest, git_entries, f"contains protected/backup file {f}"
                 if f == ".git":
                     repo_dir = os.path.join(os.path.dirname(top_path), root)
@@ -1606,10 +1755,13 @@ class ScratchRetention:
                     continue
                 raw_path = os.path.join(root_path, name)
                 real_path = os.path.realpath(raw_path)
+                if name in PROTECTED_DIR_NAMES:
+                    self._keep(label, name, f"contains {name}")
+                    continue
                 if label in ("scratch", "tmp") and _is_protected_scratch_name(name):
                     self._keep(label, name, "protected name/backup")
                     continue
-                if label == "scratch" and self._worktree_err:
+                if self._worktree_err:
                     self._keep(
                         label, name, f"worktree probe incomplete ({self._worktree_err})"
                     )
@@ -1640,8 +1792,10 @@ class ScratchRetention:
                     git_entries = []
                     if is_reg and label in ("scratch", "tmp"):
                         low = name.lower()
-                        if name in PROTECTED_FILE_NAMES or low.endswith(
-                            PROTECTED_FILE_SUFFIXES
+                        if (
+                            name in PROTECTED_FILE_NAMES
+                            or low.startswith(".env.")
+                            or low.endswith(PROTECTED_FILE_SUFFIXES)
                         ):
                             self._keep(label, name, "protected/backup file")
                             continue

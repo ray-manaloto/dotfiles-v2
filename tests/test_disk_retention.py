@@ -170,7 +170,10 @@ def test_protected_names_markers_keys_and_planning_untouched(tmp_path: Path) -> 
         "foreign-hook-removal",
         "agy-review-queue",
         "agentsview-rebuild",
+        "fix-herdr",
+        "free-models",
         "plan-backup-1",
+        ".planning",
         "_backups",
         "gate-slots",
         "codex-backup-123",
@@ -498,14 +501,14 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
     undated.write_text("keep", encoding="utf-8")
     _age(undated, 30)  # st_mtime alone must never authorize deletion!
 
-    def fake_mdls(path: str) -> int | None:
+    def fake_mdls_result(path: str) -> tuple[int | None, str | None]:
         if path.endswith("mdls-old"):
-            return int(time.time() - 12 * DAY)
-        return None
+            return int(time.time() - 12 * DAY), None
+        return None, None
 
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
-    monkeypatch.setattr(mod, "_mac_date_added", fake_mdls)
+    monkeypatch.setattr(mod, "_mac_date_added_result", fake_mdls_result)
 
     # --check fails at days + 2 (9d)
     from contextlib import ExitStack
@@ -542,6 +545,22 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
         assert tfd is not None
         assert mod.MacTrash(stack, tfd, str(trash), "apply").run() == 1
     assert stuck.exists()
+
+    # Probe failure (mdls error) fails --check even when no entry is expired.
+    monkeypatch.setattr(
+        mod, "_mac_date_added_result", lambda _p: (None, "mdls exited 1")
+    )
+    with ExitStack() as stack:
+        tfd = mod.directory(stack, str(trash))
+        assert tfd is not None
+        assert mod.MacTrash(stack, tfd, str(trash), "check").run() == 1
+
+    # Non-empty Trash where zero entries can be dated fails --check.
+    monkeypatch.setattr(mod, "_mac_date_added_result", lambda _p: (None, None))
+    with ExitStack() as stack:
+        tfd = mod.directory(stack, str(trash))
+        assert tfd is not None
+        assert mod.MacTrash(stack, tfd, str(trash), "check").run() == 1
 
 
 def test_cache_gate_remote_and_container_tmp_guards(
@@ -782,7 +801,7 @@ def test_prepush_review_regressions_lease_bare_tags_fsmonitor_socket_tmp_mac_toc
     assert wt_cmd_target.exists() and "in use by active lease real-1" in res.stdout
     assert bare.exists() and "unpushed git" in res.stdout
     assert tagged.exists() and "unpushed git" in res.stdout
-    assert unsafe.exists() and "executable/override key (fsmonitor)" in res.stdout
+    assert unsafe.exists() and "non-allowlisted key (core.fsmonitor)" in res.stdout
     assert not marker.exists(), "core.fsmonitor must never execute!"
     assert sock_dir.exists() and "contains Unix socket" in res.stdout
     assert tmp_bak.exists() and "protected name/backup" in res.stdout
@@ -837,3 +856,76 @@ def test_prepush_review_regressions_lease_bare_tags_fsmonitor_socket_tmp_mac_toc
         sr._scan_root("scratch", str(scratch))
     assert toctou.exists()
     capsys.readouterr()
+
+
+def test_round2_p1_hardening_allowlist_ignored_git_mtime_lsof_utf8_and_bare_worktree(
+    tmp_path: Path, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    scratch.mkdir(parents=True)
+
+    # 1. Non-allowlisted Git config section ([alias]) and config.worktree are refused without running git.
+    alias_repo = scratch / "alias-repo"
+    _make_pushed_repo(tmp_path, alias_repo)
+    subprocess.run(
+        ["git", "-C", str(alias_repo), "config", "alias.x", "!echo bad"], check=True
+    )
+    _age_tree(alias_repo, 15)
+
+    cw_repo = scratch / "cw-repo"
+    _make_pushed_repo(tmp_path, cw_repo)
+    (cw_repo / ".git/config.worktree").write_text("[core]\n", encoding="utf-8")
+    _age_tree(cw_repo, 15)
+
+    # 2. Git-ignored local file blocks removal; rebuildable node_modules/ alone does not.
+    ignored_repo = scratch / "ignored-local"
+    _make_pushed_repo(tmp_path, ignored_repo)
+    (ignored_repo / ".gitignore").write_text("local.dat\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(ignored_repo), "add", ".gitignore"], check=True)
+    subprocess.run(
+        ["git", "-C", str(ignored_repo), "commit", "-q", "-m", "ignore"], check=True
+    )
+    subprocess.run(["git", "-C", str(ignored_repo), "push", "-q"], check=True)
+    (ignored_repo / "local.dat").write_text("keep", encoding="utf-8")
+    _age_tree(ignored_repo, 15)
+
+    rebuild_repo = scratch / "rebuild-only"
+    _make_pushed_repo(tmp_path, rebuild_repo)
+    (rebuild_repo / ".gitignore").write_text("node_modules/\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(rebuild_repo), "add", ".gitignore"], check=True)
+    subprocess.run(
+        ["git", "-C", str(rebuild_repo), "commit", "-q", "-m", "ignore nm"], check=True
+    )
+    subprocess.run(["git", "-C", str(rebuild_repo), "push", "-q"], check=True)
+    (rebuild_repo / "node_modules/pkg").mkdir(parents=True)
+    (rebuild_repo / "node_modules/pkg/i.js").write_text("x", encoding="utf-8")
+    _age_tree(rebuild_repo, 15)
+
+    # 3. Fresh .git/index mtime protects otherwise old clone.
+    git_active = scratch / "git-active"
+    _make_pushed_repo(tmp_path, git_active)
+    _age_tree(git_active, 15)
+    os.utime(git_active / ".git/index", None)
+
+    # 4. Linked worktree of a bare repo (gitdir contains /worktrees/, not /.git/worktrees/).
+    bare_wt = scratch / "bare-wt"
+    bare_wt.mkdir()
+    (bare_wt / ".git").write_text(
+        "gitdir: /some/bare.git/worktrees/wt1\n", encoding="utf-8"
+    )
+    _age_tree(bare_wt, 15)
+
+    res = _run_cli(home, "--apply", "--scratch-root", str(scratch))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert alias_repo.exists() and "non-allowlisted section (alias)" in res.stdout
+    assert cw_repo.exists() and "git repo has config.worktree" in res.stdout
+    assert ignored_repo.exists() and "git-ignored local file present" in res.stdout
+    assert not rebuild_repo.exists()
+    assert git_active.exists()
+    assert bare_wt.exists() and "linked git worktree" in res.stdout
+
+    # 5. _decode_lsof_path handles UTF-8 \xNN escapes and fails on invalid bytes.
+    assert mod._decode_lsof_path("/tmp/caf\\xc3\\xa9") == "/tmp/café"
+    with pytest.raises(UnicodeDecodeError):
+        mod._decode_lsof_path("/tmp/bad\\xff")
