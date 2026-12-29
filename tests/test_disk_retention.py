@@ -2173,10 +2173,12 @@ def test_gate_remote_own_bundle_and_dependency_pems_do_not_keep_it(
             "head.bundle",
             "repo/.venv/lib/certifi/cacert.pem",
             "repo/node_modules/pkg/test.pem",
+            "repo/.venv/lib/openai/lib/.keep",
         ),
         cache / "gate-remote.BBBBBBBB": ("repo/server.pem",),
         cache / "gate-remote.CCCCCCCC": ("repo/head.bundle",),
         cache / "gate-remote.DDDDDDDD": ("repo/.venv/own.key",),
+        cache / "gate-remote.FFFFFFFF": ("repo/.keep",),
         home / "dev/tmp/gate-remote.EEEEEEEE": ("head.bundle",),
     }
     for folder, names in files.items():
@@ -2189,6 +2191,7 @@ def test_gate_remote_own_bundle_and_dependency_pems_do_not_keep_it(
     for kept in ("cache/gate-remote.BBBBBBBB", "cache/gate-remote.CCCCCCCC"):
         assert f"KEEP {kept} (contains protected/backup file" in res.stdout
     assert "KEEP cache/gate-remote.DDDDDDDD (contains protected" in res.stdout
+    assert "KEEP cache/gate-remote.FFFFFFFF (contains protected" in res.stdout
     assert "KEEP scratch/gate-remote.EEEEEEEE (contains protected" in res.stdout
 
     # Also not for other folders next to the gate copies.
@@ -2329,3 +2332,67 @@ def test_finished_gate_copy_goes_and_one_with_own_work_stays(
         assert f"KEEP cache/gate-remote.{name} ({reason}" in res.stdout, name
     assert "KEEP scratch/gate-remote.Finished (git-ignored local file" in res.stdout
     assert res.stdout.count("WOULD TRASH") == 1
+
+
+@pytest.mark.parametrize(
+    ("file", "change", "kept"),
+    [
+        ("entry/repo/node_modules/run/README.md", "link", False),
+        ("entry/repo/.venv/lib/pkg/mod.py", "link", False),
+        ("node_modules/run/README.md", "link", False),
+        ("entry/repo/node_modules/run/README.md", "one link", True),
+        ("entry/repo/.venv/lib/pkg/mod.py", "one link", True),
+        ("entry/repo/src/README.md", "link", True),
+        ("entry/repo/node_modules.bak/run/README.md", "link", True),
+        ("entry/repo/node_modules/run/README.md", "mtime", True),
+        ("entry/repo/.venv/lib/pkg/mod.py", "mtime", True),
+        ("entry/repo/node_modules/run/README.md", "new file", True),
+        ("entry/repo/node_modules/run/README.md", "new folder", True),
+    ],
+)
+def test_new_links_to_installed_packages_do_not_make_an_entry_recent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mod: ModuleType,
+    file: str,
+    change: str,
+    kept: bool,
+) -> None:
+    home = tmp_path / "home"
+    path = home / "dev/tmp" / file
+    entry = home / "dev/tmp" / Path(file).parts[0]
+    path.parent.mkdir(parents=True)
+    path.write_text("x", encoding="utf-8")
+    package_cache = tmp_path / "package-cache"
+    package_cache.mkdir()
+    os.link(path, package_cache / "first")
+    _age_tree(entry, 30)
+    built = max(p.lstat().st_ctime for p in (entry, *entry.rglob("*")))
+
+    # ctime can't be set: change the entry a moment later and put the limit between the two times.
+    time.sleep(0.1)
+    os.link(path, package_cache / "second")
+    if change == "one link":
+        shutil.rmtree(package_cache)
+    elif change == "mtime":
+        os.utime(path)
+    elif change == "new file":
+        (path.parent / "new").write_text("x", encoding="utf-8")
+    elif change == "new folder":
+        (path.parent / "new").mkdir()
+    changed = path.stat()
+    assert changed.st_ctime > built
+    assert (changed.st_nlink > 1) == (change != "one link")
+    limit = (built + changed.st_ctime) / 2
+    monkeypatch.setattr(sys.modules[__name__], "_REAL_TIME", lambda: limit + 7 * DAY)
+
+    def would_go(offset: float) -> bool:
+        monkeypatch.setattr(mod, "_collect_mac_proc_paths", lambda: ([], []))
+        monkeypatch.setattr(mod, "_collect_linux_proc_paths", lambda: ([], []))
+        res = _run_inproc(mod, monkeypatch, home, "--dry-run", now_offset_days=offset)
+        assert res.returncode == 0, res.stdout + res.stderr
+        return f"WOULD TRASH scratch/{entry.name} " in res.stdout
+
+    assert would_go(0) is not kept
+    # Only the date kept it.
+    assert would_go(1)

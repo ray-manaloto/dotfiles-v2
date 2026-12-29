@@ -2132,7 +2132,9 @@ class ScratchRetention:
                 low = f.lower()
                 rebuilt = gate_copy and (
                     (root == name and f == "head.bundle")
-                    or (low.endswith(".pem") and DEPS_DIR.search(root))
+                    or (
+                        (f == ".keep" or low.endswith(".pem")) and DEPS_DIR.search(root)
+                    )
                 )
                 if not rebuilt and (
                     f in PROTECTED_FILE_NAMES
@@ -2164,7 +2166,13 @@ class ScratchRetention:
                         git_entries,
                         f"in use by active lease {self._lease_inodes[f_key]}",
                     )
-                newest = max(newest, _entry_recent(fst))
+                # Each install links package cache files again, which renews ctime in every old copy.
+                shared = (
+                    stat.S_ISREG(fst.st_mode)
+                    and fst.st_nlink > 1
+                    and DEPS_DIR.search(f"/{root}")
+                )
+                newest = max(newest, fst.st_mtime if shared else _entry_recent(fst))
         if unreadable:
             return newest, git_entries, f"unreadable subtree ({unreadable[0].strerror})"
         return newest, git_entries, None

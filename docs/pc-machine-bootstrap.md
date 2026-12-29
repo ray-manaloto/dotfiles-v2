@@ -519,9 +519,11 @@ date or a different owner stay in place. Orphan records must also be older than 
 time. Unused scratch folders are moved to Trash only when their deepest entry mtime is older than the limit and no
 backup/protected name, `.planning`, `.keep`/`.retain` opt-out marker, key/bundle/`.env` marker, registered worktree,
 dirty/ignored/stashed/unpushed Git repo, active flock, Unix socket, process, lease or Docker container holds them.
+The later of mtime and ctime counts, but for a hard-linked file below `.venv` or `node_modules` only its mtime, because
+each new installation from the package cache renews the ctime in all old copies.
 A Git repo with files marked `assume-unchanged` or `skip-worktree` (also a sparse checkout) stays, because `git status`
-hides changes in them. In `~/.cache/gate-remote.*`, its own `head.bundle` and `*.pem` files inside `.venv` or
-`node_modules` do not count as markers. In its `repo`, ignored folders that can be rebuilt (such as `.venv` or
+hides changes in them. In `~/.cache/gate-remote.*`, its own `head.bundle` and `*.pem` or `.keep` files inside
+`.venv` or `node_modules` do not count as markers. In its `repo`, ignored folders that can be rebuilt (such as `.venv` or
 `__pycache__`) may lie at any depth, and the commit named by `head=` in `results/result.txt` counts as pushed. If that
 line is missing or does not name `HEAD`, the copy stays.
 
