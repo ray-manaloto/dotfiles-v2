@@ -21,6 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from tasks_py_loader import load_module
 
 from dotfiles_py.generated.lockstep_receipt_schema import LockstepReceipt
 
@@ -53,11 +54,21 @@ if [ "$task" = gate:slot ]; then
 fi
 key=""
 case "$task" in
-  pc:sync|pc:up) key=pc ;;
+  pc:sync|pc:up)
+    key=pc
+    if [ -e "$FAKE_DIR/health-started" ] && [ ! -e "$FAKE_DIR/health-ended" ]; then
+      touch "$FAKE_DIR/overlap"
+    fi ;;
   vm:sync|vm:up) key=vm ;;
   container:sync|container:up)
     if [ "$1" = --target ]; then key="ctr-$2"; elif [ "$1" = --project ]; then key="proj-${2#*/}"; fi ;;
   env:doctor)
+    if [ "$2" = pc-host ] && [ -f "$FAKE_DIR/pause-health" ] && [ ! -e "$FAKE_DIR/health-started" ]; then
+      trap 'touch "$FAKE_DIR/health-ended"; exit 143' TERM
+      touch "$FAKE_DIR/health-started"
+      while [ -f "$FAKE_DIR/pause-health" ]; do sleep 0.05; done
+      touch "$FAKE_DIR/health-ended"
+    fi
     if [ -e "$FAKE_DIR/drift-$2" ] && (set -C && : >"$FAKE_DIR/drifted-$2") 2>/dev/null; then
       echo "FAIL  $2  drift: checkout is main@abc1234, origin/main is def5678; run it"
       exit 1
@@ -174,7 +185,7 @@ class Env:
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
         for name, body in {
-            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
+            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; while [ -e "$FAKE_DIR/pause-guests" ]; do sleep 0.05; done; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
             + "1" * 64
             + '}}|false" ;; *"image rm"*) exit "${FAKE_RM_RC:-0}" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
@@ -1417,22 +1428,53 @@ def test_a_failed_push_run_with_no_named_job_still_fails_the_sync(lk: Env) -> No
     assert lk.last()["status"] == "skipped" and not lk.calls()
 
 
-def test_the_verdict_rereads_the_push_run_and_fails_on_a_shared_job(lk: Env) -> None:
+def test_the_verdict_rereads_the_push_run_and_fails_on_a_shared_job(
+    lk: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     sha = git(lk.root, "rev-parse", "origin/main")
+    sr = load_module("sync_red")
+    monkeypatch.setenv("XDG_STATE_HOME", str(lk.state))
+    monkeypatch.setattr(sr.sync_watch, "remote_sha", lambda *_: sha)
     (lk.fake / "ci-state").write_text("red")
     (lk.fake / "jobs").write_text("Bootstrap Convergence|failure\n")
-    proc = lk.run(
-        "run",
+    (lk.fake / "pause-health").touch()
+    proc = _popen_run(
+        lk,
         "--sha",
         sha,
         "--ci-gate",
         "verified: merge_group ci run 9 concluded success",
     )
+    try:
+        assert _wait_for_rollout(lk)["status"] == "failed"
+        assert not sr.gate("", "")[0]
+    finally:
+        (lk.fake / "pause-health").unlink(missing_ok=True)
+        proc.communicate(timeout=30)
     assert proc.returncode != 0
     assert (
         lk.last()["status"] == "failed"
         and "Bootstrap Convergence failure" in lk.last()["error"]
     )
+
+
+def test_a_push_job_that_fails_during_health_fails_the_receipt(lk: Env) -> None:
+    sha = git(lk.root, "rev-parse", "origin/main")
+    (lk.fake / "ci-state").write_text("running")
+    (lk.fake / "pause-health").touch()
+    gate = "verified: merge_group ci run 9 concluded success"
+    proc = _popen_run(lk, "--sha", sha, "--ci-gate", gate)
+    try:
+        assert _wait_for_rollout(lk)["status"] == "ok"
+        (lk.fake / "jobs").write_text("Bootstrap Convergence|failure\n")
+        (lk.fake / "ci-state").write_text("red")
+    finally:
+        (lk.fake / "pause-health").unlink(missing_ok=True)
+        proc.communicate(timeout=60)
+    assert proc.returncode != 0
+    assert lk.last()["status"] == "failed"
+    assert "Bootstrap Convergence failure" in lk.last()["error"]
+    assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
 
 
 @pytest.mark.parametrize("mg", ["failure", "cancelled", "othersha", "none", "error"])
@@ -1838,6 +1880,32 @@ def test_a_non_finite_step_timeout_falls_back_to_the_default(
     with (tmp_path / "log").open("w") as log:
         assert mod.run_step(["true"], log, tmp_path) == 0
     assert seen and seen[0] == float(mod.STEP_TIMEOUT_S)
+
+
+@pytest.mark.parametrize("step", ["run_step", "rerun_check"])
+def test_stopping_health_during_spawn_reaps_the_new_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    import signal
+
+    mod = _load_lockstep()
+    signals = []
+    previous = signal.getsignal(signal.SIGTERM)
+
+    def spawning(*args, **kwargs):
+        # The doctor already has its own session but Popen has not returned its pid yet.
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler) and handler != previous
+        handler(signal.SIGTERM, None)
+        return types.SimpleNamespace(pid=123, wait=lambda **_: 0)
+
+    monkeypatch.setattr(mod.subprocess, "Popen", spawning)
+    monkeypatch.setattr(mod, "_pgid_alive", lambda _: False)
+    monkeypatch.setattr(mod.os, "killpg", lambda pid, sig: signals.append((pid, sig)))
+    with (tmp_path / "log").open("w") as log, pytest.raises(SystemExit) as stopped:
+        getattr(mod, step)(["doctor"], log, tmp_path)
+    assert stopped.value.code == 143 and signals[-1] == (123, signal.SIGKILL)
+    assert signal.getsignal(signal.SIGTERM) == previous
 
 
 @pytest.mark.parametrize(
@@ -2466,6 +2534,35 @@ def test_a_drift_only_failure_is_retried_once_at_the_re_resolved_tip(lk: Env) ->
     assert list((lk.state / "dotfiles-v2/lockstep/runs").glob("*/pc.first.log"))
 
 
+@pytest.mark.parametrize("target", ["mac", "pc"])
+@pytest.mark.parametrize("landed", [False, True])
+def test_a_drift_retry_at_a_new_tip_never_proves_the_old_sha(
+    lk: Env, target: str, landed: bool
+) -> None:
+    sha = git(lk.root, "rev-parse", "HEAD")
+    new = git(lk.root, "commit-tree", "HEAD^{tree}", "-p", sha, "-m", "landed")
+    (lk.fake / f"drift-{target}-host").touch()
+    (lk.fake / "pause-health").touch()
+    proc = _popen_run(lk, "--sha", sha)
+    try:
+        assert _wait_for_rollout(lk)["status"] == "ok"
+        git(lk.root, "update-ref", "refs/remotes/origin/main", new)
+        if landed:  # pr:finish fast-forwards the checkout during health
+            git(lk.root, "update-ref", "HEAD", new)
+    finally:
+        (lk.fake / "pause-health").unlink(missing_ok=True)
+        out, err = proc.communicate(timeout=60)
+    assert proc.returncode == 0, out + err
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    assert receipt["targets"][target]["retried"].startswith("drift:"), err
+    moved = landed or target == "mac"  # the mac retry moves the checkout itself
+    assert git(lk.root, "rev-parse", "HEAD") == (new if moved else sha)
+    assert receipt["status"] == "synced-unverified"
+    assert receipt["sha"] == sha and receipt["synced_sha"] == new
+    assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
+
+
 def test_a_drift_retry_that_fails_rollout_keeps_the_first_rollout(lk: Env) -> None:
     """Drift is health-only: a retry that fails rollout never turns a rollout-green target red."""
     git(lk.root, "commit", "-q", "--allow-empty", "-m", "landed mid-sync")
@@ -2937,6 +3034,114 @@ def test_status_prints_running_line_only_while_lock_held(lk: Env) -> None:
         assert token in live
     (state / "runner.json").unlink()
     assert "RUNNING:" not in lk.run("status").stdout
+
+
+def _wait_for_rollout(lk: Env) -> dict:
+    _wait_for(lk.fake / "health-started")
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if row := lk.last("runner").get("rollout"):
+            LockstepReceipt.model_validate(row)
+            return row
+        time.sleep(0.05)
+    raise AssertionError("the dispatcher waited for the paused doctor")
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_rollout_during_health_is_live_only_until_completion_or_stop(
+    lk: Env, monkeypatch: pytest.MonkeyPatch, interrupt: bool
+) -> None:
+    sr = load_module("sync_red")
+    monkeypatch.setenv("XDG_STATE_HOME", str(lk.state))
+    sha = git(lk.root, "rev-parse", "origin/main")
+    monkeypatch.setattr(sr.sync_watch, "remote_sha", lambda *_: sha)
+    lk.env["FAKE_PROJ"] = "proj-alpha"
+    # An unfinished push run (the completed case) holds merges back until health ends.
+    (lk.fake / "ci-state").write_text("success" if interrupt else "running")
+    (lk.fake / "pause-health").touch()
+    gate = f"verified: merge_group ci run 9 concluded success at {sha[:12]}"
+    proc = _popen_run(lk, "--sha", sha, "--ci-gate", gate)
+    try:
+        row = _wait_for_rollout(lk)
+        assert row["sha"] == sha and row["targets"]["proj-alpha"]["status"] == "ok"
+        assert "health" not in row["targets"]["pc"]
+        allowed, why = sr.gate("", "")
+        assert (
+            allowed is interrupt and ("push CI was not proven" in why) is not interrupt
+        )
+        status = lk.run("status").stdout
+        assert "rollout done, health still running" in status
+        assert interrupt or ("WARNING" in status and "not finished" in status)
+        assert not (sr.lockstep_sync.state_dir() / "last-success.json").exists()
+        meta = lk.last("runner")
+        if interrupt:
+            proc.terminate()
+        else:
+            # A repeat with the same CI evidence must leave the pending health check alone.
+            assert lk.run("trigger", "--sha", sha).returncode == 0
+            with pytest.raises(subprocess.TimeoutExpired):
+                proc.communicate(timeout=1.5)
+            (lk.fake / "pause-health").unlink()
+        out, err = proc.communicate(timeout=30)
+        assert proc.returncode == (143 if interrupt else 0), out + err
+    finally:
+        (lk.fake / "pause-health").unlink(missing_ok=True)
+        if proc.poll() is None:
+            proc.terminate()
+            proc.communicate(timeout=30)
+    if interrupt:
+        assert not (sr.lockstep_sync.state_dir() / "last.json").exists()
+        # SIGKILL can leave the atomic snapshot behind, even as another runner takes the lock.
+        sr.lockstep_sync.write_json(sr.lockstep_sync.runner_meta_path(), meta)
+        with _held_lock(sr.lockstep_sync.state_dir() / "runner.lock"):
+            assert not sr.gate("", "")[0]
+            assert "rollout done" not in lk.run("status").stdout
+    else:
+        lk.idle()
+        final = lk.last("last-success")
+        assert final["run_id"] == row["run_id"] and _syncs(lk) == 1
+        assert final["targets"]["pc"]["health"]["status"] == "ok"
+    assert "health still running" not in lk.run("status").stdout
+    assert sr.gate("", "")[0] is not interrupt
+
+
+def test_new_land_finishes_running_checks_and_starts_no_further_one(lk: Env) -> None:
+    """A killed client would leave its doctor running in the guest (a stale `inflight-` file here)."""
+    guests = ["proj-a", "proj-b", "proj-c"]
+    lk.env.update(FAKE_PROJ=",".join(guests), FAKE_DOCTOR_HOLD="0")
+    sha = git(lk.root, "rev-parse", "origin/main")
+    pauses = [lk.fake / "pause-health", lk.fake / "pause-guests"]
+    for pause in pauses:
+        pause.touch()
+    try:
+        assert lk.run("trigger", "--sha", sha).returncode == 0
+        row = _wait_for_rollout(lk)
+        assert lk.run("run", "--targets", "pc").returncode == 75
+        git(lk.root, "commit", "-qm", "another land", "--allow-empty")
+        new = git(lk.root, "rev-parse", "HEAD")
+        git(lk.root, "update-ref", "refs/remotes/origin/main", new)
+        assert lk.run("trigger", "--sha", new).returncode == 0
+        run_dir = lk.state / "dotfiles-v2/lockstep/runs" / row["run_id"]
+        _wait_for(run_dir / ".stop-health")
+        assert _syncs(lk) == 1 and not (lk.fake / "health-ended").exists()
+    finally:
+        for pause in pauses:
+            pause.unlink(missing_ok=True)
+    lk.idle()
+    assert (lk.fake / "health-ended").exists() and not (lk.fake / "overlap").exists()
+    old = lk.last(f"receipts/{row['run_id']}")
+    LockstepReceipt.model_validate(old)
+    assert old["status"] == "ok"
+    assert old["targets"]["pc"]["health"]["status"] == "ok"
+    health = [old["targets"][name]["health"] for name in guests]
+    stopped = [h for h in health if h["status"] != "ok"]
+    assert [h["failed_steps"] for h in stopped] == [
+        ["stopped for a pending sync before mise doctor project"]
+    ]
+    assert stopped[0]["rc"] == 75
+    counts = [int(n) for n in (lk.fake / "doctor-concurrency").read_text().split()]
+    assert len(counts) == 5 and max(counts) == 2, counts
+    assert _syncs(lk) == 2 and lk.last("last-success")["sha"] == new
 
 
 def test_sigterm_to_runner_cleans_runner_json_and_stops_child(lk: Env) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -120,6 +121,212 @@ def _running_state(tmp_path, last):
     return state
 
 
+def _during_health() -> dict:
+    sha = "a" * 40
+    targets = {**BASE_OK, "vm": "held", "proj-alpha": "ok"}
+    row = receipt(f"1-{sha[:12]}", "ok", 2, **targets)
+    row.update(started_unix_ns=1, held=["vm"])
+    row["ci_gate"] = f"verified: merge_group ci run 1 concluded success at {sha[:12]}"
+    for target in row["targets"].values():
+        if target["status"] == "ok":
+            target.update(rc=0, rollout={"status": "ok", "rc": 0, "failed_steps": []})
+    return {
+        "pid": os.getpid(),
+        "sha": sha,
+        "run_id": row["run_id"],
+        "targets": list(targets),
+        "rollout": row,
+    }
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ok",
+        "missing",
+        "project",
+        "absent-verdict",
+        "failed-step",
+        "failed-code",
+        "corrupt-history",
+        "red",
+        "old",
+        "targeted",
+        "other-run",
+        "other-ref",
+        "discovery-error",
+        "unverified",
+        "switched",
+    ],
+)
+def test_active_rollout_must_prove_this_run_and_the_live_main(
+    tmp_path, monkeypatch, case
+):
+    state = seed(tmp_path, receipt("prior", "ok", 0, **BASE_OK))
+    meta = _during_health()
+    row = meta["rollout"]
+    if case == "missing":
+        del row["targets"]["pc"]
+    elif case == "project":
+        del row["targets"]["proj-alpha"]
+    elif case == "absent-verdict":
+        del row["targets"]["proj-alpha"]["rollout"]
+    elif case == "failed-step":
+        row["targets"]["pc"]["rollout"]["failed_steps"] = ["pc:sync"]
+    elif case == "failed-code":
+        row["targets"]["pc"]["rollout"]["rc"] = 1
+    elif case == "corrupt-history":
+        (state / "last.json").write_text("{")
+    elif case == "red":
+        row["status"] = "failed"
+        row["targets"]["pc"].update(status="failed", rollout={"status": "failed"})
+    elif case == "old":
+        monkeypatch.setattr(sr.sync_watch, "remote_sha", lambda *_: "a" * 39 + "b")
+    elif case == "targeted":
+        row["explicit_targets"] = True
+    elif case == "other-run":
+        meta["run_id"] = "different"
+    elif case == "other-ref":
+        row["ref"] = "other"
+    elif case == "discovery-error":
+        row["error"] = "could not list guests"
+    elif case == "unverified":
+        row["synced_sha"] = "c" * 40
+    elif case == "switched":
+
+        def new_runner(*_):
+            (state / "runner.json").write_text(json.dumps({"sha": row["sha"]}))
+            return row["sha"]
+
+        monkeypatch.setattr(sr.sync_watch, "remote_sha", new_runner)
+    (state / "runner.json").write_text(json.dumps(meta))
+    allowed, detail = sr.gate("", "", state, True)
+    assert allowed is (case == "ok"), detail
+    if allowed:
+        assert row["run_id"] in detail and "held: vm" in detail
+    if case == "red":
+        assert row["run_id"] in detail and "pc" in detail
+
+
+@pytest.mark.parametrize(
+    ("run", "jobs", "allowed"),
+    [
+        ({"status": "completed", "conclusion": "success"}, [], True),
+        ({"status": "completed", "conclusion": "failure"}, ["export"], True),
+        ({"status": "in_progress", "conclusion": None}, [], False),
+        ({"status": "in_progress", "conclusion": None}, ["export"], False),
+        ({"status": "in_progress", "conclusion": None}, None, False),
+        ({}, [], False),
+        (None, [], False),
+    ],
+    ids=[
+        "green",
+        "export-failed",
+        "going",
+        "going-export-failed",
+        "jobs-unreadable",
+        "not-visible",
+        "unreadable",
+    ],
+)
+def test_a_live_rollout_waits_for_health_while_the_push_run_can_still_fail(
+    tmp_path, monkeypatch, run, jobs, allowed
+):
+    ls = sr.lockstep_sync
+    sha = "a" * 40
+    rows = [{"name": n, "conclusion": "success"} for n in ls.CI_IMAGE_GATE_OTHER_NEEDS]
+    if jobs:
+        rows.append({"name": ls.CI_EXPORT_JOB_NAMES[0], "conclusion": "failure"})
+    listed = [{"id": 7, "head_sha": sha, **run}] if run else []
+
+    def gh(root, path):
+        if "/jobs" in path:
+            return None if jobs is None else {"jobs": rows}
+        return None if run is None else {"workflow_runs": listed}
+
+    monkeypatch.setattr(ls, "_gh_json", gh)
+    blocking, warnings = ls.push_run_report(tmp_path, sha, "main")
+    assert not blocking
+    meta = _during_health()
+    gate = meta["rollout"]["ci_gate"]
+    meta["rollout"]["ci_gate"] = " ".join([gate, *warnings])
+    state = seed(tmp_path)
+    (state / "runner.json").write_text(json.dumps(meta))
+    ok, line = sr.gate("", "", state, True)
+    assert ok is allowed, line
+    assert allowed or "push CI was not proven" in line
+
+    # The finished receipt keeps the owner's ruling (D155): these are warnings, not blockers.
+    (state / "last.json").write_text(json.dumps(meta["rollout"]))
+    assert sr.gate("", "", state, False)[0]
+
+
+@pytest.mark.parametrize(
+    ("gate", "allowed"),
+    [
+        ("verified: ci run 5 concluded success at " + "a" * 12, True),
+        ("verified: ci run 5 concluded success at " + "b" * 12, False),
+        ("not-checked (manual run)", False),
+        ("bypassed (DOTFILES_LOCKSTEP_REQUIRE_CI=0): main CI was NOT checked", False),
+        (None, False),
+    ],
+    ids=["push-run", "other-commit", "by-hand", "bypassed", "missing"],
+)
+def test_a_live_rollout_needs_a_ci_result_for_this_commit(tmp_path, gate, allowed):
+    meta = _during_health()
+    meta["rollout"]["ci_gate"] = gate
+    state = seed(tmp_path)
+    (state / "runner.json").write_text(json.dumps(meta))
+    ok, line = sr.gate("", "", state, True)
+    assert ok is allowed, line
+    assert allowed or "push CI was not proven" in line
+
+    # A finished run passes without it, as before.
+    (state / "last.json").write_text(json.dumps(meta["rollout"]))
+    assert sr.gate("", "", state, False)[0]
+
+
+@pytest.mark.parametrize("read", [1, 2])
+def test_a_run_that_ends_red_during_the_read_hides_an_older_success(
+    tmp_path, monkeypatch, read
+):
+    state = seed(tmp_path, receipt("prior", "ok", 0, **BASE_OK))
+    meta = _during_health()
+    (state / "runner.json").write_text(json.dumps(meta))
+    red = {**meta["rollout"], "status": "failed", "error": "shared push job failed"}
+    active, reads, latest = [True], [], sr._latest
+
+    def ends_after_the_read(path):
+        row = latest(path)
+        reads.append(row)
+        if len(reads) == read:
+            (state / "last.json").write_text(json.dumps(red))
+            active[0] = False
+        return row
+
+    monkeypatch.setattr(sr, "_latest", ends_after_the_read)
+    monkeypatch.setattr(sr.lockstep_sync, "runner_active", lambda: active[0])
+    v = sr.verdict(state)
+    assert (v["kind"], v.get("run_id")) == ("red", red["run_id"])
+
+
+def test_only_the_doctor_can_warn_on_a_missing_live_verdict(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(sr.lockstep_sync, "guest_signal", lambda: "")
+    monkeypatch.setattr(sr.lockstep_sync, "pc_without_history", lambda: False)
+    monkeypatch.setattr(sr.lockstep_sync, "runner_active", lambda: True)
+    assert sr.main([]) == 1
+    assert sr.main(["--doctor"]) == 0
+    meta = _during_health()
+    sr.lockstep_sync.write_json(sr.lockstep_sync.runner_meta_path(), meta)
+    assert sr.main([]) == 0
+    meta["rollout"]["explicit_targets"] = True
+    sr.lockstep_sync.write_json(sr.lockstep_sync.runner_meta_path(), meta)
+    assert sr.main([]) == 1
+
+
 def test_a_running_sync_refuses_without_the_override_whatever_the_last_receipt_says(
     tmp_path,
 ):
@@ -145,6 +352,27 @@ def test_the_override_passes_a_running_sync_only_for_the_red_run_it_names(tmp_pa
     assert not ok and "is not the red run" in line
     ok, line = sr.gate("r1", "too short", state, True)
     assert not ok and "--red-sync-reason needs" in line
+
+
+@pytest.mark.parametrize("prior", [None, "ok", "failed"])
+def test_an_active_red_rollout_cannot_supply_the_override_id(tmp_path, prior):
+    state = seed(tmp_path)
+    if prior:
+        last = receipt("finished", prior, 0, **{**BASE_OK, "pc": prior})
+        (state / "last.json").write_text(json.dumps(last))
+    meta = _during_health()
+    live = meta["rollout"]
+    live.update(status="failed", error="shared push job failed")
+    (state / "runner.json").write_text(json.dumps(meta))
+
+    allowed, detail = sr.gate("", "", state, True)
+    assert not allowed and live["run_id"] in detail and "--red-sync-run" not in detail
+    assert not sr.gate(live["run_id"], REASON, state, True)[0]
+    assert sr.gate("finished", REASON, state, True)[0] is (prior == "failed")
+
+    # The runner can still hold the lock for advisory work after publication.
+    (state / "last.json").write_text(json.dumps(live))
+    assert sr.gate(live["run_id"], REASON, state, True)[0]
 
 
 def test_the_override_does_not_pass_a_running_sync_after_a_green_verdict_or_no_receipt(

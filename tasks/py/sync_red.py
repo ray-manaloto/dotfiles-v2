@@ -99,50 +99,114 @@ def _current_holds() -> str:
     return f"held: {', '.join(sorted(held)) or 'none'}"
 
 
-def _running(state: Path) -> dict:
+def _running(state: Path, detail: str = "") -> dict:
     meta = lockstep_sync.read_json(state / "runner.json") or {}
     sha = str(meta.get("sha") or "unknown")
+    summary = f"lock-step sync running at {sha[:12]} ({_current_holds()})"
+    if not detail:
+        detail = "Wait for a full rollout verdict (`mise run sync:all --status`), then re-run pr:finish"
     return {
         "kind": "running",
         "sha": sha,
-        "detail": f"lock-step sync running at {sha[:12]} ({_current_holds()}). Wait for it to finish (`mise run sync:all --status`), then re-run pr:finish",
+        "summary": summary,
+        "detail": f"{summary}. {detail}",
     }
 
 
-def verdict(state: Path | None = None, running: bool | None = None) -> dict:
+def _candidate(
+    state: Path, running: bool | None, doctor: bool
+) -> tuple[dict | None, bool]:
+    """An active runner can only prove its own rollout, never a previous success."""
+    active = lockstep_sync.runner_active() if running is None else running
+    if active and (doctor or not lockstep_sync.runner_rollout(state)):
+        return None, True
+    # Preserve the damaged-history refusal. The runner can change while reading the archive.
+    finished = _latest(state)
+    if running is None:
+        was_active, active = active, lockstep_sync.runner_active()
+        if was_active and not active:
+            finished = _latest(state)  # it ended after the read above
+    if not active:
+        return finished, False
+    live = lockstep_sync.runner_rollout(state)
+    if (
+        doctor
+        or not live
+        or live.get("ref") != "main"
+        or live.get("explicit_targets", False) is not False
+    ):
+        return None, True
+    if live["status"] == "ok":
+        # Historical receipts can predate the split. Every live success has both rollout verdicts.
+        for target in live["targets"].values():
+            if target.get("status") == "held":
+                if "held" not in live or "rollout" in target:
+                    return None, True
+                continue
+            rollout = target.get("rollout")
+            if (
+                not isinstance(rollout, dict)
+                or rollout.get("rc") != 0
+                or rollout.get("failed_steps") != []
+                or target.get("rc") != 0
+                or target.get("error")
+            ):
+                return None, True
+    return live, True
+
+
+def _push_run_open(row: dict) -> bool:
+    """A push job can still fail during health, or nobody looked (a run by hand, a bypassed gate).
+
+    Only the image cache export warnings are advisory."""
+    if not sync_watch.covered_sha(row, require_ci=True):
+        return True
+    warnings = str(row.get("ci_gate") or "").split("WARNING: ")[1:]
+    return any(not w.rstrip().endswith("advisory)") for w in warnings)
+
+
+def verdict(
+    state: Path | None = None, running: bool | None = None, *, doctor: bool = False
+) -> dict:
     """Read the caller's origin. The sanctioned task itself runs from a git-free export."""
     state = state or lockstep_sync.state_dir(False)
     try:
-        if running or (running is None and lockstep_sync.runner_active()):
-            return _running(state)
-    except lockstep_sync.RunnerStateUnknown as exc:
-        return {
-            "kind": "unreadable",
-            "detail": f"{lockstep_sync.runner_unknown_line(exc)} ({_current_holds()})",
-        }
-    try:
-        row = _latest(state)
+        row, active = _candidate(state, running, doctor)
         head = None
         if row and row["status"] == "ok":
             try:
                 head = sync_watch.remote_sha(Path.cwd(), "main")
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 head = None
-            # A sync can start and finish while ls-remote is in flight.
-            row = _latest(state)
-        if running is None and lockstep_sync.runner_active():
-            return _running(state)
+            # A run can end, die or be replaced while ls-remote is in flight.
+            row, active = _candidate(state, running, doctor)
+    except lockstep_sync.RunnerStateUnknown as exc:
+        return {
+            "kind": "unreadable",
+            "detail": f"{lockstep_sync.runner_unknown_line(exc)} ({_current_holds()})",
+        }
     except (ValueError, OSError) as exc:
         return {
             "kind": "unreadable",
             "detail": f"cannot read lock-step receipts ({exc}, {_current_holds()})",
         }
     if row is None:
+        if active:
+            return _running(state)
         return {
             "kind": "not-proven",
             "detail": f"NOT PROVEN: no full sync of main recorded here ({_current_holds()}), {FULL_SYNC}",
         }
-    return _result(row, head)
+    result = _result(row, head)
+    if active and result["kind"] != "pass":
+        # Show the failure, but only a finished receipt can name the red run for a D155 override.
+        return _running(state, result["detail"])
+    if active and _push_run_open(row):
+        return _running(
+            state,
+            "Main's push CI was not proven at the rollout verdict. Wait for the health checks to end, then re-run pr:finish",
+        )
+    return result
 
 
 def _result(row: dict, head: str | None) -> dict:
@@ -228,9 +292,8 @@ def gate(
 ) -> tuple[bool, str]:
     """(allowed, line to print). The lead flag passes only for exactly the current red run and a real reason.
 
-    A running sync blocks a merge unless the lead passes the override AND the last finished verdict
-    is the red run it names: then the merge may land while the recovery sync runs, because lands
-    coalesce into one more sync at the latest main (docs/shipping/lockstep-sync.md)."""
+    A full green rollout at the current tip passes even during health. Otherwise an active
+    sync can only be overridden by naming the last finished red run."""
     v = verdict(state, running)
     if v["kind"] == "pass":
         return True, f"lock-step sync: {v['detail']}"
@@ -243,7 +306,7 @@ def gate(
         )  # the last finished verdict, ignoring the running sync
         if finished["kind"] != "red":
             return False, refusal(v)
-        note = f" ({v['detail'].split('. Wait for it')[0]})"
+        note = f" ({v['summary']})"
         v = finished
     if v["kind"] == "red" and run:
         if run != v["run_id"]:
@@ -335,7 +398,7 @@ def main(argv: list[str]) -> int:
             f"sync-red: not applicable (guest: {lockstep_sync.GUEST_OWNER_LINE})\n"
         )
         return 0
-    v = verdict()
+    v = verdict(doctor=doctor)
     if doctor and v["kind"] == "not-proven":
         # ready:table probes hosts that have never published a sync. Only the
         # doctor can skip them. sync:red and pr:finish still require proof.
@@ -352,12 +415,12 @@ def main(argv: list[str]) -> int:
             outcome = f"not sent: {type(exc).__name__}"
         if outcome.startswith("not sent"):
             sys.stderr.write(f"sync-red: owner notice {outcome}\n")
-    if v["kind"] in {"red", "unreadable", "not-proven"}:
-        sys.stderr.write(f"sync-red: FAIL {refusal(v)}\n")
-        return 1
-    if v["kind"] == "running":
+    if v["kind"] == "running" and doctor:
         sys.stdout.write(f"sync-red: WARN {refusal(v)}\n")
         return 0
+    if v["kind"] != "pass":
+        sys.stderr.write(f"sync-red: FAIL {refusal(v)}\n")
+        return 1
     if "--quiet" not in argv:
         sys.stdout.write(f"sync-red: {v['kind']}: {v['detail']}\n")
     return 0
