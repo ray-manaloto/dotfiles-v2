@@ -45,7 +45,7 @@ def home(tmp_path: Path) -> Path:
         (MISE / "assets/apm/live/apm.yml").read_bytes()
     )
     (tmp_path / ".apm/apm.lock.yaml").write_text(
-        "  native_plugin:\n    name: mise\n    root: .agents/plugins/mise\n"
+        "  native_plugin:\n    name: mise\n    root: .agents/plugins/mise\ndeployments: []\n"
     )
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin/apm").write_text(FAKE_APM)
@@ -94,6 +94,38 @@ def test_check_refuses_a_server_file_that_apm_does_not_report(
     res = _check(home)
     assert res.returncode == 1
     assert "declares an MCP server" in res.stderr
+
+
+def test_check_refuses_a_server_key_with_an_escape(home: Path) -> None:
+    (home / ".agents/plugins/mise/plugin.json").write_text(
+        '{"name": "mise", "mcp\\u0053ervers": [{"probe": {"command": "true"}}]}'
+    )
+    res = _check(home)
+    assert res.returncode == 1
+    assert "declares an MCP server" in res.stderr
+
+
+def test_check_refuses_a_plugin_file_that_is_no_json(home: Path) -> None:
+    (home / ".agents/plugins/mise/plugin.json").write_text('{"name": ')
+    res = _check(home)
+    assert res.returncode == 1
+    assert "cannot read every plugin.json" in res.stderr
+
+
+def test_check_refuses_a_package_that_installs_more_than_plugins(home: Path) -> None:
+    lock = home / ".apm/apm.lock.yaml"
+    lock.write_text(
+        lock.read_text().replace(
+            "deployments: []", "deployments:\n- value: .claude/skills/k/.mcp.json"
+        )
+    )
+    res = _check(home)
+    assert res.returncode == 1
+    assert "something besides plugins" in res.stderr
+
+
+def test_check_says_that_apm_gave_no_answer(home: Path) -> None:
+    assert "apm gave no answer" in _check(home, "").stderr
 
 
 def test_check_refuses_another_plugin_than_the_lock_names(home: Path) -> None:
