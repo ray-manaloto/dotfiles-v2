@@ -4442,6 +4442,51 @@ def test_pr_ship_binds_to_the_reship_validated_head(tmp_path, expect) -> None:
         assert "READY" not in proc.stdout
 
 
+def _ship_from_dotfiles_v2(tmp_path, env) -> None:
+    """The sandbox as dotfiles-v2: only the push still goes to the local origin, and its prerequisites hold."""
+    url = "https://github.com/ray-manaloto/dotfiles-v2.git"
+    for args in (
+        ["remote", "set-url", "--push", "origin", str(tmp_path / "origin.git")],
+        ["remote", "set-url", "origin", url],
+        ["update-ref", "refs/remotes/origin/main", "HEAD"],
+    ):
+        subprocess.run(["git", *args], cwd=env["_WORK"], check=True)
+    mise = tmp_path / "bin/mise"
+    mise.write_text(
+        f'#!/bin/sh\ncase "$*" in *" deps uv "*) exit 0 ;; esac\nexec "{shutil.which("mise")}" "$@"\n'
+    )
+    mise.chmod(0o755)
+
+
+@pytest.mark.parametrize(
+    ("allowed", "conclusion", "expected"),
+    [
+        (True, "skipped", "READY #7"),
+        (True, "neutral", "READY #7"),
+        (True, "failure", "RED"),
+        (False, "skipped", "RED"),
+    ],
+)
+def test_pr_ship_follows_the_skip_setting_of_another_project(
+    tmp_path, allowed, conclusion, expected
+):
+    cmd, env = _pr_ship_sandbox(
+        tmp_path, f"CI\tcompleted\tsuccess\nReview bot\tcompleted\t{conclusion}\n"
+    )
+    env["FAKE_GH_EMPTY_RULES"] = "1"  # no required checks
+    work = Path(env["_WORK"])
+    setting = f"[ship]\nallow_skipped_checks = {str(allowed).lower()}\n"
+    (work / ".shipkit.toml").write_text(setting)
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for args in (["add", ".shipkit.toml"], [*who, "commit", "-q", "-m", "settings"]):
+        subprocess.run(["git", *args], cwd=work, env=env, check=True)
+    proc = subprocess.run(
+        cmd, cwd=work, env=env, capture_output=True, text=True, timeout=120
+    )
+    assert expected in proc.stdout + proc.stderr, proc.stdout + proc.stderr
+    assert proc.returncode == (1 if expected == "RED" else 0)
+
+
 @pytest.mark.parametrize(
     ("lint", "bootstrap", "changes", "docs_only", "expected"),
     [
@@ -4456,6 +4501,7 @@ def test_pr_ship_docs_only_skips(
     tmp_path, lint, bootstrap, changes, docs_only, expected
 ):
     cmd, env = _pr_ship_sandbox(tmp_path, "")
+    _ship_from_dotfiles_v2(tmp_path, env)
     head = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=env["_WORK"], text=True
     ).strip()
