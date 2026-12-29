@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
+from urllib.parse import unquote
 
 import pytest
 
@@ -199,6 +201,41 @@ def _make_pushed_repo(tmp_path: Path, repo: Path) -> Path:
     return bare
 
 
+def _trash_places(home: Path) -> tuple[Path, Path]:
+    """Where this machine's Trash keeps the items and their records."""
+    if sys.platform == "darwin":
+        return home / ".Trash", home / ".local/state/dotfiles-v2/mac-trash-info"
+    return home / ".local/share/Trash/files", home / ".local/share/Trash/info"
+
+
+def _recorded_source(info: Path, entry: Path) -> str:
+    """The path the Trash record of *entry* gives for putting it back."""
+    if sys.platform == "darwin":
+        record = json.loads((info / f"{entry.name}.json").read_text(encoding="utf-8"))
+        st = entry.lstat()
+        assert record["name"] == entry.name
+        assert record["identity"] == f"{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}"
+        return os.path.realpath(record["source"])
+    text = (info / f"{entry.name}.trashinfo").read_text(encoding="utf-8")
+    found = re.search(r"^Path=(.*)$", text, re.MULTILINE)
+    assert found is not None
+    return os.path.realpath(unquote(found[1]))
+
+
+class _OnAnotherDevice:
+    """A stat result as a mounted volume would give it: the same entry on another device."""
+
+    def __init__(self, st: os.stat_result) -> None:
+        self._st = st
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._st, name)
+
+    @property
+    def st_dev(self) -> int:
+        return self._st.st_dev + 1
+
+
 def test_single_setting_lifecycle_scratch_to_trash_and_fail_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
 ) -> None:
@@ -219,10 +256,12 @@ def test_single_setting_lifecycle_scratch_to_trash_and_fail_closed(
     # Apply moves old-dir to Trash with a fresh 7-day window; second apply keeps it in Trash.
     res = _run_inproc(mod, monkeypatch, home, "--apply", "--scratch-root", str(scratch))
     assert res.returncode == 0, res.stdout + res.stderr
-    assert "TRASHED scratch/old-dir -> Trash/files/" in res.stdout
+    trash, info = _trash_places(home)
+    shown = "Trash/" if sys.platform == "darwin" else "Trash/files/"
+    assert f"TRASHED scratch/old-dir -> {shown}old-dir." in res.stdout
     assert not old.exists()
     assert fresh.exists()
-    trash_files = list((home / ".local/share/Trash/files").iterdir())
+    trash_files = list(trash.iterdir())
     assert len(trash_files) == 1
     assert (
         _run_inproc(
@@ -231,6 +270,13 @@ def test_single_setting_lifecycle_scratch_to_trash_and_fail_closed(
         == 0
     )
     assert trash_files[0].exists()
+
+    # Nothing else was touched, and the record puts the item back with its content.
+    assert [entry.name for entry in scratch.iterdir()] == ["fresh-dir"]
+    assert fresh_file.read_text(encoding="utf-8") == "y"
+    assert _recorded_source(info, trash_files[0]) == os.path.realpath(old)
+    trash_files[0].rename(old)
+    assert (old / "a.txt").read_text(encoding="utf-8") == "x"
 
     # Invalid retention days & pre-2023 clock fail closed.
     bad = _run_cli(
@@ -584,33 +630,66 @@ def test_edge_trees_spaces_readonly_unreadable_symlink_mount_longname(
     if os.geteuid() != 0:
         assert unreadable.exists() and "unreadable subtree" in res.stdout
 
-    # Now age the read-only entry in Trash and confirm Linux Trash removes it cleanly.
-    trash_files = home / ".local/share/Trash/files"
-    for entry in trash_files.iterdir():
+    # Each moved tree is in the Trash under a record that names where it came from.
+    trash_files, info = _trash_places(home)
+    moved = {_recorded_source(info, entry): entry for entry in trash_files.iterdir()}
+    assert set(moved) == {os.path.realpath(p) for p in (spaced, ro, long_dir)}
+    assert (moved[os.path.realpath(ro)] / "sub/file.go").read_text("utf-8") == "pkg"
+    put_back = moved[os.path.realpath(spaced)]
+    put_back.rename(spaced)
+    assert (spaced / "escape").is_symlink() and (spaced / "escape").resolve() == (
+        outside.resolve()
+    )
+    spaced.rename(put_back)
+
+    # Now age the read-only entry in Trash and confirm the Trash removes it cleanly.
+    for entry in list(trash_files.iterdir()):
         if entry.name.startswith("readonly-mod."):
             ts = time.time() - 10 * DAY
             old_stamp = mod._stamp_now(int(ts * 1_000_000_000))
             new_name = f"readonly-mod.{old_stamp}"
-            old_info = home / ".local/share/Trash/info" / f"{entry.name}.trashinfo"
-            new_info = home / ".local/share/Trash/info" / f"{new_name}.trashinfo"
+            if sys.platform == "darwin":
+                old_info = info / f"{entry.name}.json"
+                new_info = info / f"{new_name}.json"
+                record = json.loads(old_info.read_text(encoding="utf-8"))
+                record |= {"name": new_name, "deleted_epoch": int(ts)}
+            else:
+                old_info = info / f"{entry.name}.trashinfo"
+                new_info = info / f"{new_name}.trashinfo"
             entry.rename(trash_files / new_name)
             old_info.rename(new_info)
             new_info.write_text(
-                "[Trash Info]\nPath=/x\nDeletionDate=2025-01-01T00:00:00\n",
+                json.dumps(record)
+                if sys.platform == "darwin"
+                else "[Trash Info]\nPath=/x\nDeletionDate=2025-01-01T00:00:00\n",
                 encoding="utf-8",
             )
     res2 = _run_cli(home, "--apply", "--trash-only")
     assert res2.returncode == 0, res2.stdout + res2.stderr
     assert not any(e.name.startswith("readonly-mod.") for e in trash_files.iterdir())
+    assert all(moved[os.path.realpath(p)].exists() for p in (spaced, long_dir))
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "precious"
 
-    # Mount boundary (mounted_at_or_under returns True) keeps entry.
+    # A mount inside an entry keeps it: Linux reads the mount table, macOS sees another device.
     mnt_dir = scratch / "has-mount"
-    mnt_dir.mkdir()
+    (mnt_dir / "volume").mkdir(parents=True)
     _age_tree(mnt_dir, 15)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
     monkeypatch.setattr(mod.time, "time", lambda: _REAL_TIME() + 15 * DAY)
-    monkeypatch.setattr(mod, "mounted_at_or_under", lambda _n, _fd: True)
+    if sys.platform == "darwin":
+        volume = (mnt_dir / "volume").stat().st_ino
+        real_fstat = os.fstat
+
+        def fstat(fd: int) -> object:
+            st = real_fstat(fd)
+            return _OnAnotherDevice(st) if st.st_ino == volume else st
+
+        monkeypatch.setattr(mod.os, "fstat", fstat)
+        reason = "crosses filesystem boundary"
+    else:
+        monkeypatch.setattr(mod, "mounted_at_or_under", lambda _n, _fd: True)
+        reason = "mount point inside or at entry"
     from contextlib import ExitStack
 
     with ExitStack() as stack:
@@ -626,7 +705,8 @@ def test_edge_trees_spaces_readonly_unreadable_symlink_mount_longname(
         )
         assert sr.run() == 0
     captured = capsys.readouterr()
-    assert "KEEP scratch/has-mount (mount point inside or at entry)" in captured.out
+    assert f"KEEP scratch/has-mount ({reason})" in captured.out
+    assert (mnt_dir / "volume").is_dir()
 
 
 def test_macos_trash_stamp_mdls_post_verify_and_check(
@@ -1111,7 +1191,10 @@ def test_prepush_review_regressions_lease_bare_tags_fsmonitor_socket_tmp_mac_toc
     sock_dir = tmp_dir / "tmux-1000"
     sock_dir.mkdir()
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.bind(str(sock_dir / "default"))
+    # A socket address holds about 100 bytes, less than a deep temp path: bind by name alone.
+    with monkeypatch.context() as inside:
+        inside.chdir(sock_dir)
+        sock.bind("default")
     _age_tree(sock_dir, 15)
     tmp_bak = tmp_dir / "foreign-hook-removal"
     tmp_bak.mkdir()
