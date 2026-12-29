@@ -86,12 +86,6 @@
     },
     {
       "file": "~/.claude/settings.json",
-      "path": ["extraKnownMarketplaces", "dotfiles"],
-      "layer": "G32-3",
-      "reason": "The declared `dotfiles` marketplace is directory-sourced from a sunset clone on the Mac host; G32-3 moves it to the declared github source. No other declared marketplace may differ from reviewer-plugins.json."
-    },
-    {
-      "file": "~/.claude/settings.json",
       "path": ["pluginConfigs"],
       "layer": "G32-3",
       "reason": "Per-plugin option blocks (side-notes, you-should-know-forward, next-steps, code-modernization) that belong with the plugin and mod set G32-3 declares."

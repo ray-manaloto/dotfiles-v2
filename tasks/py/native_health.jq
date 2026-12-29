@@ -15,22 +15,46 @@ def claude_marketplaces:
   | [$declared[0].claude.marketplaces | keys[] as $n
     | {name: $n, path: ([$rows[] | select(.name == $n) | .installLocation][0])}];
 
-def skill_file: (.file // "?") | split("/")[-2:] | join("/");
+def skill_file: (if (.file | type) == "string" then .file else "?" end) | split("/")[-2:] | join("/");
 
 # Findings sit in .manifest, in .contents[] (one entry per skill) and in .directory.findings.
-def claude_validate:
-  [.manifest.errors[]?, (.contents[]? | skill_file as $file | .errors[]? | .path = "\($file): \(.path // "file")")] as $errors
-  | [.directory.findings[]?] as $directory
-  | [$directory[] | select(.blocking == true or .severity == "error")] as $blocking
-  | when((.success | type) != "boolean" or ([(.manifest, .contents[]?) | objects | .errors | type] | any(. != "array"))
-      or ([$directory[] | .severity | IN("error", "warning", "note", "info")] | all | not); "unrecognised-output")
-    + [$errors[] | "\(.path // "file")=" + (if (.message // "" | test("is reserved|reads as one of Anthropic's own")) then "reserved-name" else "error" end)]
-    + [$blocking[] | "\(.code // .title // "directory")=error"]
-    + when(.success == false and ([$errors[], $directory[], ((.manifest, .contents[]?) | .warnings[]?), .advice[]?] | length) == 0; "unexplained-failure");
+def claude_result_object:
+  (type == "object")
+  and (if has("file") and .file != null then (.file | type) == "string" else true end)
+  and ((.errors | type) == "array")
+  and ([.errors[] | type == "object"] | all)
+  and (if has("warnings") and .warnings != null then
+      ((.warnings | type) == "array") and ([.warnings[] | type == "object"] | all)
+    else true end);
+
+def claude_report($allow_null_manifest; $own_warnings):
+  if (type != "object")
+    or ((.success | type) != "boolean")
+    or (has("manifest") | not)
+    or (if .manifest == null then ($allow_null_manifest | not) else (.manifest | claude_result_object | not) end)
+    or ((.contents | type) != "array")
+    or ([.contents[] | claude_result_object] | all | not)
+    or (if has("advice") and .advice != null then (.advice | type) != "array" else false end)
+    or (if has("directory") and .directory != null then
+        (.directory | type) != "object"
+        or (.directory.findings | type) != "array"
+        or ([.directory.findings[] | (type == "object") and (.severity | IN("error", "warning", "note", "info"))] | all | not)
+      else false end)
+  then ["unrecognised-output"]
+  else
+    [.manifest.errors[]?, (.contents[] | skill_file as $file | .errors[] | .path = "\($file): \(.path // "file")")] as $errors
+    | [.directory.findings[]?] as $directory
+    | [$directory[] | select(.blocking == true or .severity == "error")] as $blocking
+    | [$errors[] | "\(.path // "file")=" + (if ((.message | type) == "string" and (.message | test("is reserved|reads as one of Anthropic's own"))) then "reserved-name" else "error" end)]
+      + [$blocking[] | "\(.code // .title // "directory")=error"]
+      + when(.success == false and ([$errors[], $directory[], ((.manifest, .contents[]) | objects | .warnings[]?), .advice[]?] | length) == 0; "unexplained-failure")
+      + (if $own_warnings then [.contents[] | skill_file as $file | .warnings[]? | "\($file): \(.path // "file")=warning"] else [] end)
+  end;
+
+def claude_validate: claude_report(false; false);
 
 # Our own skills: broken frontmatter is only a warning to Claude, but the skill is then unusable.
-def claude_skills:
-  claude_validate + [.contents[]? | skill_file as $file | .warnings[]? | "\($file): \(.path)=warning"];
+def claude_skills: claude_report(true; true);
 
 # A capped rollout scan is only incomplete; a scan that counted a mismatch is a real one.
 def codex_scan_capped:

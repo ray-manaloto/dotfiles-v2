@@ -16,6 +16,8 @@ on:
     # Hourly (owner ruling 2026-12-19); the gate job skips hours that are not a multiple of MISE_UPGRADE_EVERY_HOURS.
     # Every scheduled run on the 1st (UTC) also runs the monthly groups; mise keeps their pull request current.
     - cron: '7 * * * *'
+  repository_dispatch:
+    types: [hourly-mise-upgrade]
   workflow_dispatch:
     inputs:
       group:
@@ -34,7 +36,8 @@ permissions: {}
 # and drops an older pending one, which the next hourly run covers (the monthly groups run with every scheduled run
 # on the 1st). A pending owner dispatch can be replaced the same way: dispatch it again.
 concurrency:
-  group: ${{ github.workflow }}
+  # Rejected repository events must not replace a pending upgrade. 358133101 is ray-manaloto-agents[bot].
+  group: ${{ github.event_name == 'repository_dispatch' && github.event.sender.id != 358133101 && 'ignored-hourly-mise-upgrade' || github.workflow }}
   cancel-in-progress: false
 
 defaults:
@@ -43,10 +46,12 @@ defaults:
 
 jobs:
   # The cadence: repository variable MISE_UPGRADE_EVERY_HOURS (default 1) runs the hourly schedule only in UTC
-  # hours that are a multiple of it (hour 0 always is). Dispatch always runs.
+  # hours that are a multiple of it (hour 0 always is). Only manual dispatch bypasses the cadence.
   gate:
     name: Cadence
-    if: ${{ github.repository == 'ray-manaloto/dotfiles-v2' && github.ref == 'refs/heads/main' }}
+    if: >-
+      ${{ github.repository == 'ray-manaloto/dotfiles-v2' && github.ref == 'refs/heads/main' &&
+          (github.event_name != 'repository_dispatch' || github.event.sender.id == 358133101) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
@@ -63,7 +68,7 @@ jobs:
             exit 1
           fi
           due=true
-          if [[ "${GITHUB_EVENT_NAME}" == schedule ]] && (( 10#$(date -u +%H) % EVERY != 0 )); then
+          if [[ "${GITHUB_EVENT_NAME}" != workflow_dispatch ]] && (( 10#$(date -u +%H) % EVERY != 0 )); then
             due=false
           fi
           echo "every ${EVERY}h: due=${due}"
@@ -76,10 +81,9 @@ jobs:
     runs-on: ubuntu-26.04
     # The llvm group relocks about 1 GB of release artifacts per platform.
     timeout-minutes: 90
-    # The App ray-manaloto-mise-upgrade (installed on dotfiles-v2 only) trusts this job through its workload-federation
-    # policy mise-upgrade-main: this repository, this workflow file, branch main, events schedule and
-    # workflow_dispatch, environment claim mise-upgrade (deployment branches limited to main). A change to any of
-    # these needs the same change in that policy, or the token exchange fails.
+    # Both workload-federation policies for ray-manaloto-mise-upgrade require this repository, workflow file,
+    # main and the mise-upgrade environment. mise-upgrade-main covers schedule and workflow_dispatch.
+    # repository_dispatch needs separate trust restricted to ray-manaloto-agents[bot] (docs/mise-services.md).
     environment: mise-upgrade
     permissions:
       contents: read
@@ -127,7 +131,7 @@ jobs:
       - name: Set up mise
         uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.12.19
+          version: 2026.12.21
           min_version: 2026.12.19
           cache: false
           install: false
@@ -247,7 +251,7 @@ jobs:
             exec mise upgrade --pr --pr-rebase "${REBASE}"
           fi
           rc=0
-          if [[ "${GITHUB_EVENT_NAME}" == schedule ]]; then
+          if [[ "${GITHUB_EVENT_NAME}" != workflow_dispatch ]]; then
             gh pr list --state open --limit 100 --json number,headRefName,author,isCrossRepository,body \
               --jq '.[] | select(.headRefName | startswith("mise/upgrade-")) | select(.isCrossRepository | not)
                     | select(.author.login == env.APP_LOGIN) | [.number, (.body | @base64)] | @tsv' > "${RUNNER_TEMP}/prs.tsv"
@@ -266,8 +270,6 @@ jobs:
                 mise upgrade --pr --pr-rebase "${number}" </dev/null || rc=1
               fi
             done < "${RUNNER_TEMP}/prs.tsv"
-          fi
-          if [[ "${GITHUB_EVENT_NAME}" == schedule ]]; then
             mapfile -t groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups scheduled "${RUNNER_TEMP}/heads.tsv")
             if [[ "$(date -u +%d)" == 01 ]]; then
               mapfile -t -O "${#groups[@]}" groups < <(python3 -I -B tasks/py/mise_upgrade_policy.py groups monthly "${RUNNER_TEMP}/heads.tsv")
@@ -278,7 +280,7 @@ jobs:
             [[ -n "${listed}" ]] || exit "${rc}"
             mapfile -t groups <<< "${listed}"
           fi
-          [[ "${#groups[@]}" -gt 0 ]]
+          [[ "${#groups[@]}" -gt 0 ]] || exit 1
           mise upgrade --pr "${groups[@]}" || rc=1
           exit "${rc}"
 

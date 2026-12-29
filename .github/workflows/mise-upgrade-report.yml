@@ -15,7 +15,8 @@ permissions: {}
 
 # The latest state wins: a newer report replaces a pending one.
 concurrency:
-  group: ${{ github.workflow }}
+  # A rejected hourly event still completes a workflow run. Keep it out of the report queue too.
+  group: ${{ github.event.workflow_run.event == 'repository_dispatch' && github.event.workflow_run.actor.id != 358133101 && 'ignored-hourly-report' || github.workflow }}
   cancel-in-progress: false
 
 defaults:
@@ -26,7 +27,10 @@ jobs:
   report-failures:
     name: Report failed checks
     # CI on main also matches the branch filter (needed for mise-upgrade's runs); only its upgrade-branch runs count.
-    if: ${{ github.repository == 'ray-manaloto/dotfiles-v2' && (github.event.workflow_run.name == 'mise-upgrade' || startsWith(github.event.workflow_run.head_branch, 'mise/upgrade-')) }}
+    if: >-
+      ${{ github.repository == 'ray-manaloto/dotfiles-v2' &&
+          (github.event.workflow_run.event != 'repository_dispatch' || github.event.workflow_run.actor.id == 358133101) &&
+          (github.event.workflow_run.name == 'mise-upgrade' || startsWith(github.event.workflow_run.head_branch, 'mise/upgrade-')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:

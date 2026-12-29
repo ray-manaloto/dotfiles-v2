@@ -705,8 +705,18 @@ def record_review(
 
     clean_proposal_ids = [pid.strip() for pid in (proposal_ids or ()) if pid.strip()]
 
-    if outcome in (ReviewVerdict.PROPOSED, ReviewVerdict.APPLIED) and (
-        survivor_count < 1 and not clean_proposal_ids
+    # The ship gate cannot match a bare count to proposals, so every counted survivor is named here.
+    ids_match = (
+        survivor_count == len(set(clean_proposal_ids)) == len(clean_proposal_ids)
+    )
+    if (
+        outcome is not ReviewVerdict.NO_NEW_PROPOSALS
+        and survivor_count > 0
+        and not ids_match
+    ) or (
+        outcome in (ReviewVerdict.PROPOSED, ReviewVerdict.APPLIED)
+        and survivor_count < 1
+        and not clean_proposal_ids
     ):
         ts, ns = now_ns_pair()
         return LearnResponse(
@@ -718,8 +728,9 @@ def record_review(
                 LearnErrorEntry(
                     code=LearnErrorCode.ERR_INVALID_INPUT,
                     message=(
-                        f"{outcome.value} review requires survivor_count >= 1 or non-empty proposal_ids; "
-                        "use no_new_proposals for 0-survivor reviews."
+                        f"{outcome.value} review requires survivor_count >= 1 or non-empty proposal_ids, and "
+                        "--survivor-count N needs exactly N distinct --proposal-id values (learn:propose prints "
+                        "each ID). If nothing survived, use --outcome no_new_proposals --survivor-count 0."
                     ),
                 )
             ],

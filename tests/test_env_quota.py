@@ -58,6 +58,110 @@ def test_one_crashing_probe_leaves_the_other_readings(monkeypatch, tmp_path):
     assert opencode.probe_ok and len(response.errors) == 1
 
 
+def _codex_meter(monkeypatch, limits, config_reply, *, config_first=False):
+    def rpc(args, messages, accept):
+        requests = {m["method"]: m for m in messages}
+        assert set(requests) == {
+            "initialize",
+            "initialized",
+            "account/rateLimits/read",
+            "config/read",
+        }
+        assert requests["config/read"]["params"] == {"includeLayers": False}
+        replies = [
+            {
+                "id": requests["account/rateLimits/read"]["id"],
+                "result": {"rateLimitsByLimitId": limits},
+            },
+            {"id": requests["config/read"]["id"], **config_reply},
+        ]
+        if config_first:
+            replies.reverse()
+        assert not accept({"method": "notification"})
+        assert not accept(replies[0])
+        assert accept(replies[1])
+        return replies[1]
+
+    monkeypatch.setattr(cli.quota, "rpc", rpc)
+    monkeypatch.setattr(cli, "read_credits", lambda now: [])
+    return cli.collect([cli.EnvSmokeHarness.CODEX])
+
+
+@pytest.mark.parametrize("config_first", [False, True])
+@pytest.mark.parametrize(
+    "session_left, smoke_left, shared_left, expected",
+    [(0, 90, 80, 0), (90, 0, 80, 80), (65, 90, 0, 0), (35, 90, 80, 35)],
+)
+def test_codex_meter_uses_the_session_and_shared_limits(
+    monkeypatch, config_first, session_left, smoke_left, shared_left, expected
+):
+    def bucket(model, left):
+        return {"normalModelSlug": model, "primary": {"usedPercent": 100 - left}}
+
+    limits = {
+        "codex": bucket(None, shared_left),
+        "session": bucket("configured-model", session_left),
+        "smoke": bucket(cli.quota.CODEX_SMOKE_MODEL, smoke_left),
+        "unrelated": bucket("other", 0),
+    }
+    config = {"result": {"config": {"model": "configured-model"}}}
+    response = _codex_meter(monkeypatch, limits, config, config_first=config_first)
+    result = response.readings[0].quota
+    assert result.model == "configured-model" and result.percent_left == expected
+    assert result.can_review.value == ("yes" if expected else "no")
+
+
+# The limits still count when only the settings reply is late, missing or too large.
+@pytest.mark.parametrize("error", ["sent no supported result", "response too large"])
+@pytest.mark.parametrize("limits_first", [True, False])
+@pytest.mark.parametrize("shared_used, expected", [(100, "no"), (20, "yes")])
+def test_codex_limits_count_without_a_settings_reply(
+    monkeypatch, error, limits_first, shared_used, expected
+):
+    limits = {"codex": {"primary": {"usedPercent": shared_used}}}
+
+    def rpc(args, messages, accept):
+        reply = {"id": 2, "result": {"rateLimitsByLimitId": limits}}
+        if any(m.get("method") == "config/read" for m in messages):
+            if limits_first:  # otherwise the client gave up before reading them
+                assert not accept(reply)
+            raise ValueError(f"meter {error}")
+        assert accept(reply)
+        return reply
+
+    monkeypatch.setattr(cli.quota, "rpc", rpc)
+    monkeypatch.setattr(cli, "read_credits", lambda now: [])
+    result = cli.collect([cli.EnvSmokeHarness.CODEX]).readings[0].quota
+    assert result.model is None
+    assert result.can_review.value == expected
+
+
+# A second limit counts whether or not it names its model.
+@pytest.mark.parametrize("extra", [{"normalModelSlug": "some-model"}, {}, None])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"error": {"message": "unrelated settings detail"}},
+        {"result": {"config": {"model": " "}}},
+        {"result": {"config": {"model": None}}},
+        {"result": {"config": ["unrelated settings detail"]}},
+    ],
+)
+def test_codex_unreadable_model_only_prevents_a_model_specific_choice(
+    monkeypatch, extra, reply
+):
+    split = extra is not None
+    limits = {"codex": {"primary": {"usedPercent": 20}}}
+    if split:
+        limits["extra"] = {**extra, "primary": {"usedPercent": 100}}
+    response = _codex_meter(monkeypatch, limits, reply)
+    result = response.readings[0].quota
+    assert result.model is None
+    assert result.can_review.value == ("unknown" if split else "yes")
+    assert result.fresh is not split
+    assert "unrelated settings detail" not in response.model_dump_json()
+
+
 NOW = datetime(2031, 1, 5, 12, tzinfo=UTC)
 
 
@@ -172,7 +276,8 @@ def test_doctor_host_snapshot_before_parallel_targets(tmp_path, smoke):
         {
             "harness": name,
             "quota": {
-                "may_try": name not in ("claude", "zcode"),
+                # codex here is the session model; env:smoke pins another and gates it itself.
+                "may_try": name not in ("claude", "codex", "zcode"),
                 "resets_at": "next-week" if name == "claude" else None,
             },
         }
@@ -231,6 +336,7 @@ check_pc_host() { check_container pc-host; }
             for target in ("mac", "pc", "vm", "mac-host", "pc-host")
         )
         assert lines[-1] == "run env:smoke --harness agy,codex,hermes,opencode"
+        assert "SKIP_QUOTA(codex" not in result.stdout
     else:
         assert sorted(lines) == [
             "mac-host:::",

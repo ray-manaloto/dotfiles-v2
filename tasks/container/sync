@@ -90,11 +90,14 @@ check_runtime() {
 }
 
 bootstrap_phase2() {
-	local expect_sha="$1" cid="$2" rollback
+	local expect_sha="$1" cid="$2" rollback permit=""
 	shift 2
 	local -a dcmd=("$@")
 	local -a exec_args=(exec)
-	if [[ ${floor_only:-false} == true ]]; then exec_args+=(-i); fi
+	if [[ ${floor_only:-false} == true ]]; then
+		exec_args+=(-i)
+		if [[ -n ${project_repo} ]]; then permit="${preflight_permit:?}"; fi
+	fi
 	rollback="$(cat "${root}/tasks/lib/container-mise-rollback.sh")" || return 1
 	# shellcheck disable=SC2016
 	"${dcmd[@]}" "${exec_args[@]}" -w /workspace "${cid}" /bin/bash -euo pipefail -c '
@@ -153,6 +156,9 @@ bootstrap_phase2() {
 		}
 		# mise-floor-guard:end
 		if [[ "$5" == true ]]; then
+			# Claim the single-use file for this attempt. A late exec
+			# cannot update the guest after the client has reclaimed it.
+			if [[ -n ${7:-} ]]; then unlink -- "$7" || exit 1; fi
 			# The preflight can update mise and apt. A lost transport must keep the lock.
 			echo "${6:-none} $$ $(ps -o pgid= -p $$ | tr -d " ")" >/tmp/.dotfiles-v2-sync-bootstrap.pid
 			mise_floor_guard mise /dev/stdin "" self-update
@@ -202,16 +208,35 @@ bootstrap_phase2() {
 				echo "container:sync: WARN could not link ~/.config/agents/private-patterns.txt (doctor agent-private-patterns)" >&2
 		fi
 		mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4" self-update
+		# files: the declared system files and folders of the selected commit, which an older image lacks (#1606).
+		# A commit without the link script also declares home folders without an owner, which mise would create as root.
+		bootstrap_parts=dotfiles,tools,task
+		if [ -f /workspace/tasks/lib/link-mise-fallback.sh ]; then
+			bootstrap_parts="files,${bootstrap_parts}"
+			# The apply prints only a count, so name each change first.
+			if preview="$(timeout -k 5 60 mise -E container,linux bootstrap --from "$1" --from-dir /workspace \
+				--config-dir unix/home/.config/mise --only files --dry-run --yes </dev/null 2>&1)"; then
+				grep "would " <<<"${preview}" || true
+			else
+				printf "%s\n" "${preview}" "container:sync: WARN could not list the system file changes" >&2
+			fi
+		fi
 		bootstrap_rc=0
 		MISE_LOCKED=1 /bin/bash -c "$3" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
 			--from "$1" \
 			--from-dir /workspace \
 			--config-dir unix/home/.config/mise \
-			--only dotfiles,tools,task \
+			--only "${bootstrap_parts}" \
 			--force-dotfiles --yes || bootstrap_rc=$?
+		# A guest from an older image still has an empty folder where ~/.local/share/mise is now a link (#1606).
+		# Also after a failed bootstrap: its dotfiles part may already have named a program below that folder.
+		if [ -f /workspace/tasks/lib/link-mise-fallback.sh ]; then
+			/bin/sh /workspace/tasks/lib/link-mise-fallback.sh ||
+				echo "container:sync: WARN could not repair ~/.local/share/mise (doctor mise-fallback-dir)" >&2
+		fi
 		# host:trust writes Claude folder trust only under a trust root. New images list /project in
-		# the ENV and profile.d; /etc/profile.d is rendered only at image build, so an older-image
-		# guest still lacks it: append /project here (both host:trust calls below) so sync grants it on every image.
+		# the ENV and profile.d; the ENV of an older image still lacks it: append /project here
+		# (both host:trust calls below) so sync grants it on every image.
 		case ":${MISE_TRUSTED_CONFIG_PATHS:-}:" in
 		*:/project:*) ;;
 		*) MISE_TRUSTED_CONFIG_PATHS="${MISE_TRUSTED_CONFIG_PATHS:+${MISE_TRUSTED_CONFIG_PATHS}:}/project" ;;
@@ -244,7 +269,7 @@ bootstrap_phase2() {
 		# Trust managed pinned plugin hooks and the repo-declared user hooks (D37, D103) so codex-hook-trust passes.
 		mise -E container,linux -C "${HOME}" run -q codex:hook-trust --repair --managed-plugins-only </dev/null ||
 			echo "WARN  codex:hook-trust --repair --managed-plugins-only failed in the guest; run it by hand (docs/codex-hook-trust.md)" >&2
-	' bash "${repo_url}" "${expect_sha}" "${rollback}" "--target ${target} --host ${host}${project_repo:+ --project ${project_repo}}" "${floor_only:-false}" "${project_lock_owner:-none}"
+	' bash "${repo_url}" "${expect_sha}" "${rollback}" "--target ${target} --host ${host}${project_repo:+ --project ${project_repo}}" "${floor_only:-false}" "${project_lock_owner:-none}" "${permit}"
 }
 
 slug_repo="ray-manaloto/dotfiles-v2"
@@ -260,6 +285,7 @@ if [[ -n ${sha} && ! ${sha} =~ ^[0-9a-f]{40}$ ]]; then
 	echo "container:sync: invalid --sha '${sha}' (want 40 lowercase hex)" >&2
 	exit 64
 fi
+
 # The same function runs on the Docker host for both targets. Resolve a moving
 # ref once, and compare its policy blob before changing the mounted checkout.
 # A 4th argument `resolve` prints the selected revision and leaves the checkout alone; `show` prints only that
@@ -268,19 +294,34 @@ checkout_workspace() {
 	local ref="$1" requested_sha="$2" policy_blob="$3" mode="${4:-apply}"
 	local dir="${HOME}/dev/containers/dotfiles-v2" revision target_blob
 	local tip tracking="refs/remotes/origin/${ref}"
-	git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin "+refs/heads/${ref}:${tracking}" || return 1
-	tip="$(git -C "${dir}" show-ref --hash --verify "${tracking}")" || return 1
-	if [[ -n ${requested_sha} ]] && ! git -C "${dir}" merge-base --is-ancestor "${requested_sha}" "${tip}"; then
-		echo "container:sync: refusing, ${requested_sha} is not on origin/${ref}" >&2
-		return 3
+	local -a query=(timeout --foreground -k 5 30 git -C "${dir}")
+	# The pinned revision is already present after resolve. Keep show read-only.
+	if [[ ${mode} != show ]]; then
+		git -C "${dir}" -c core.hooksPath=/dev/null fetch -q origin "+refs/heads/${ref}:${tracking}" || return 1
 	fi
-	revision="$(git -C "${dir}" rev-parse --verify "${requested_sha:-${tip}}^{commit}")" || return 1
-	if ! target_blob="$(git -C "${dir}" rev-parse --verify "${revision}:docker/ubuntu/host-equivalent.jq")" || [[ ${target_blob} != "${policy_blob}" ]]; then
-		echo "container:sync: selected revision ${revision} has a different or missing guest runtime policy; run sync from that revision" >&2
+	tip="$("${query[@]}" show-ref --hash --verify "${tracking}")" || return 1
+	if [[ -n ${requested_sha} ]]; then
+		"${query[@]}" merge-base --is-ancestor "${requested_sha}" "${tip}" || {
+			case $? in 124 | 137)
+				echo "container:sync: ancestry check timed out" >&2
+				return 1
+				;;
+			esac
+			echo "container:sync: refusing, ${requested_sha} is not on origin/${ref}" >&2
+			return 3
+		}
+	fi
+	revision="$("${query[@]}" rev-parse --verify "${requested_sha:-${tip}}^{commit}")" || return 1
+	target_blob="$("${query[@]}" rev-parse --verify "${revision}:docker/ubuntu/host-equivalent.jq")" && [[ ${target_blob} =~ ^[0-9a-f]{40}$ ]] || {
+		echo "container:sync: could not read host-equivalent.jq at ${revision} (rc=$?)" >&2
+		return 1
+	}
+	if [[ ${target_blob} != "${policy_blob}" ]]; then
+		echo "container:sync: selected revision ${revision} has a different guest runtime policy; run sync from that revision" >&2
 		return 1
 	fi
 	if [[ ${mode} == show ]]; then
-		git -C "${dir}" show "${revision}:unix/home/.config/mise/config.toml" || return 1
+		"${query[@]}" show "${revision}:unix/home/.config/mise/config.toml" || return 1
 		return 0
 	fi
 	[[ ${mode} == resolve ]] || shared_checkout "${dir}" "${ref}" "${revision}" "${tip}" || return 1
@@ -299,8 +340,10 @@ workspace_op() {
 	if [[ ${target} == mac ]]; then
 		checkout_workspace "$@"
 	else
+		local -a limit=("${project_workspace_git_limit[@]}")
+		if [[ ${4:-} == show ]]; then limit=("${project_workspace_control[@]}"); fi
 		printf '%s\n' "$(declare -f shared_checkout checkout_workspace)" 'checkout_workspace "$@"' |
-			ssh -o BatchMode=yes "${host}" "bash -se -- '$1' '$2' '$3' '${4:-apply}'"
+			"${limit[@]}" ssh -o BatchMode=yes "${host}" "bash -se -- '$1' '$2' '$3' '${4:-apply}'"
 	fi
 }
 
@@ -309,24 +352,28 @@ workspace_op() {
 # Moving the checkout first left a newer floor under an older guest when a later step failed.
 bootstrap_default_guest() {
 	local revision head_sha cid rc=0
-	revision="$(workspace_op "${ref}" "${sha}" "${policy_blob}" resolve | tail -n1)"
+	local -a inspect=(sync_retry read "${project_workspace_control[@]}" "$@")
+	revision="$(sync_retry fetch workspace_op "${ref}" "${sha}" "${policy_blob}" resolve | tail -n1)"
 	[[ ${revision} =~ ^[0-9a-f]{40}$ ]] || {
 		echo "container:sync: could not determine the selected revision" >&2
 		return 1
 	}
-	cid="$("$@" container inspect --format '{{.Id}}' "${name}")" || return 1
-	check_runtime "${cid}" "$@" || return $?
+	cid="$("${inspect[@]}" container inspect --format '{{.Id}}' "${name}")" || return 1
+	check_runtime "${cid}" "${inspect[@]}" || return $?
 	# The compiler cache lives on the guest's own build volume (project guests get the same check
 	# from require_persistent_mounts). Mount drift needs a rebuild, like runtime drift (exit 5).
 	local build_volume
-	build_volume="$("$@" container inspect --format '{{range .Mounts}}{{if and .RW (eq .Type "volume") (eq .Destination "/build")}}{{.Name}}{{end}}{{end}}' "${cid}")" || return 1
+	build_volume="$("${inspect[@]}" container inspect --format '{{range .Mounts}}{{if and .RW (eq .Type "volume") (eq .Destination "/build")}}{{.Name}}{{end}}{{end}}' "${cid}")" || return 1
 	if [[ ${build_volume} != "${name}-build" ]]; then
 		echo "container:sync: /build is not the writable ${name}-build volume" >&2
 		echo "run mise run container:up --target ${target} --host ${host}" >&2
 		return 5
 	fi
-	workspace_op "${ref}" "${revision}" "${policy_blob}" show |
-		floor_only=true bootstrap_phase2 "${revision}" "${cid}" "$@" || rc=$?
+	sync_retry read workspace_op "${ref}" "${revision}" "${policy_blob}" show >"${policy_copy_dir}/candidate.toml" || {
+		echo "container:sync: could not read candidate config.toml at ${revision}" >&2
+		return 1
+	}
+	floor_only=true bootstrap_phase2 "${revision}" "${cid}" "$@" <"${policy_copy_dir}/candidate.toml" || rc=$?
 	if ((rc)); then
 		echo "container:sync: guest mise preflight for ${revision} failed (rc=${rc}); /workspace was not moved" >&2
 		if ((rc == 5)); then echo "run mise run container:up --target ${target} --host ${host}" >&2; fi
@@ -349,7 +396,7 @@ require_workspace_origin() {
 	if [[ -n ${project_workspace_helper:-} ]]; then
 		# One docker exec instead of two (runs while the guest is paused too).
 		# shellcheck disable=SC2016
-		"${project_workspace_git_limit[@]}" "${pc_docker[@]}" exec -w /workspace "${project_workspace_helper}" /bin/bash -euo pipefail -c '
+		"${read_docker[@]}" exec -w /workspace "${project_workspace_helper}" /bin/bash -euo pipefail -c '
 			top="$(git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false rev-parse --show-toplevel)" &&
 				origin="$(git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false config --local --get-all remote.origin.url)" &&
 				[[ ${top} == /workspace && ${origin} == "$1" ]]
@@ -374,6 +421,52 @@ sync_step_log() {
 	sync_step_start="${now}"
 }
 
+project_preflight() {
+	local rc attempt prefix preflight_permit err="${policy_copy_dir}/preflight.err"
+	local -a control=("${project_workspace_control[@]}" "${pc_docker[@]}")
+	# Finish the read before starting a guest command that can update mise and apt.
+	project_read show "${workspace_sha}:unix/home/.config/mise/config.toml" >"${policy_copy_dir}/candidate.toml" || {
+		rc=$?
+		echo "container:sync: could not read candidate config.toml at ${workspace_sha} (rc=${rc})" >&2
+		return "${rc}"
+	}
+	for attempt in 1 2; do
+		prefix="/tmp/.dotfiles-v2-preflight-${project_lock_owner:?}-${attempt}."
+		preflight_permit="$(sync_retry mktemp "${control[@]}" exec "${guest_id}" mktemp "${prefix}XXXXXXXX")" || return 1
+		[[ ${preflight_permit} =~ ^"${prefix}"[[:alnum:]]{8}$ ]] || {
+			echo "container:sync: invalid preflight file returned by ${guest_id}" >&2
+			return 1
+		}
+		bootstrap_pending=true
+		bootstrap_in_flight=true
+		rc=0
+		floor_only=true bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}" \
+			<"${policy_copy_dir}/candidate.toml" 2>"${err}" || rc=$?
+		cat "${err}" >&2
+		if ((rc == 0 || rc == 5)); then
+			bootstrap_pending=false
+			bootstrap_in_flight=false
+			return "${rc}"
+		fi
+		# A missing PID file proves nothing. Only a successful unlink fences a
+		# delayed exec and proves the guest never reached its first write.
+		if ! "${control[@]}" exec "${guest_id}" unlink -- "${preflight_permit}" 2>/dev/null; then
+			if ssh_dropped "${rc}" "${err}"; then
+				echo "container:sync: SSH connection lost during preflight; guest state unknown, not retrying" >&2
+			fi
+			return "${rc}"
+		fi
+		bootstrap_pending=false
+		bootstrap_in_flight=false
+		if ((attempt == 2)) || ! ssh_dropped "${rc}" "${err}"; then
+			echo "container:sync: could not start preflight in ${guest_id} (rc=${rc})" >&2
+			return "${rc}"
+		fi
+		echo "container:sync: SSH connection dropped before preflight started; retrying once" >&2
+		sleep "1.$((RANDOM % 1000))"
+	done
+}
+
 sync_project() {
 	# Project sync has no --allow-drift override.
 	local usage_allow_drift=false
@@ -382,7 +475,8 @@ sync_project() {
 	source "${root}/tasks/lib/pc-docker.sh"
 	# shellcheck source=tasks/lib/project-lock.sh
 	source "${root}/tasks/lib/project-lock.sh"
-	take_project_lock
+	local -a read_docker=(sync_retry read "${project_workspace_control[@]}" "${pc_docker[@]}")
+	take_project_lock_with_docker "${read_docker[@]}"
 	sync_step_log lock
 	paused=false
 	pause_requested=false
@@ -400,28 +494,29 @@ sync_project() {
 	trap 'cancel_project_sync 130' INT
 	trap 'cancel_project_sync 143' TERM
 	local identity status remote_home volume fetched blob
-	identity="$("${pc_docker[@]}" container inspect --format '{{.Id}}|{{.Image}}|{{.State.Status}}' "${name}")"
+	identity="$("${read_docker[@]}" container inspect --format '{{.Id}}|{{.Image}}|{{.State.Status}}' "${name}")"
 	IFS='|' read -r guest_id rollback_image status <<<"${identity}"
 	if [[ ! ${guest_id} =~ ^[0-9a-f]{64}$ || ! ${rollback_image} =~ ^sha256:[0-9a-f]{64}$ || ${status} != running ]]; then
 		echo "container:sync: expected a running ${name}" >&2
 		return 1
 	fi
-	require_project_owner "${guest_id}" "${pc_docker[@]}"
-	rollback_image="$(project_helper_image "${rollback_image}" "${project_workspace_control[@]}" "${pc_docker[@]}")" || return 1
-	check_runtime "${guest_id}" "${pc_docker[@]}"
-	remote_home="$(ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"
+	require_project_owner "${guest_id}" "${read_docker[@]}"
+	rollback_image="$(project_helper_image "${rollback_image}" "${read_docker[@]}")" || return 1
+	check_runtime "${guest_id}" "${read_docker[@]}"
+	# shellcheck disable=SC2016 # Expand HOME on the Docker host.
+	remote_home="$(sync_retry read "${project_workspace_control[@]}" ssh -o BatchMode=yes "${host}" 'printf "%s" "$HOME"')"
 	[[ ${remote_home} == /* ]]
 	guest_extra_mounts="$(guest_state_render "${remote_home}" | jq -c .binds)"
 	[[ -n ${guest_extra_mounts} ]]
 	cp "${policy_dir}/persistent-mounts.jq" "${policy_copy_dir}/persistent-mounts.jq"
-	require_persistent_mounts "${policy_copy_dir}" "${remote_home}/.local/state/agent-secrets/${name}" "" false "${pc_docker[@]}"
+	require_persistent_mounts "${policy_copy_dir}" "${remote_home}/.local/state/agent-secrets/${name}" "" false "${read_docker[@]}"
 	for volume in "${project_volumes[@]}"; do
-		require_project_volume "${name}-${volume}" "${pc_docker[@]}"
+		require_project_volume "${name}-${volume}" "${read_docker[@]}"
 	done
-	check_project_checkout "${pc_docker[@]}"
+	check_project_checkout "${read_docker[@]}"
 	# mise bootstrap compares git config --get in the guest with --from literally.
 	local bootstrap_origin
-	bootstrap_origin="$("${pc_docker[@]}" exec -w /workspace "${guest_id}" git config --get remote.origin.url)" &&
+	bootstrap_origin="$("${read_docker[@]}" exec -w /workspace "${guest_id}" git config --get remote.origin.url)" &&
 		[[ ${bootstrap_origin} == "${repo_url}" ]] || {
 			echo "container:sync: guest /workspace origin differs from the bootstrap URL or could not be read" >&2
 			return 1
@@ -445,22 +540,24 @@ sync_project() {
 		echo "container:sync: WARN could not update refs/remotes/origin/${ref} in the guest; dev-root-literals compares with the old ref" >&2
 	}
 	fetch_done=true
-	fetched="$(project_workspace_git rev-parse --verify "${fetch_ref}^{commit}")"
-	workspace_sha="$(project_workspace_git rev-parse --verify "${sha:-${fetched}}^{commit}")"
-	project_workspace_git merge-base --is-ancestor "${workspace_sha}" "${fetched}" || {
+	fetched="$(project_read rev-parse --verify "${fetch_ref}^{commit}")"
+	workspace_sha="$(project_read rev-parse --verify "${sha:-${fetched}}^{commit}")"
+	project_read merge-base --is-ancestor "${workspace_sha}" "${fetched}" || {
 		case $? in 124 | 137) return 124 ;; esac
 		echo "container:sync: cannot verify ${workspace_sha} is on ${ref}" >&2
 		return 1
 	}
-	local policy expected git_rc
+	local policy expected
 	for policy in host-equivalent.jq persistent-mounts.jq; do
 		expected="$(git hash-object -- "${policy_copy_dir}/${policy}")"
-		blob="$(project_workspace_git rev-parse --verify "${workspace_sha}:docker/ubuntu/${policy}")" || {
-			case $? in 124 | 137) return 124 ;; esac
-			blob=""
+		blob="$(project_read rev-parse --verify "${workspace_sha}:docker/ubuntu/${policy}")" && [[ ${blob} =~ ^[0-9a-f]{40}$ ]] || {
+			local read_rc=$?
+			echo "container:sync: could not read ${policy} at ${workspace_sha} (rc=${read_rc})" >&2
+			case ${read_rc} in 124 | 137) return 124 ;; esac
+			return 1
 		}
 		if [[ ${blob} != "${expected}" ]]; then
-			echo "container:sync: selected revision has a different or missing ${policy}; inspect its policy and preserve existing data before rebuilding" >&2
+			echo "container:sync: selected revision has a different ${policy}; inspect its policy and preserve existing data before rebuilding" >&2
 			project_rebuild_help "${workspace_sha}"
 			return 1
 		fi
@@ -468,23 +565,8 @@ sync_project() {
 	sync_step_log fetch-and-verify
 	# Check the candidate config with the live guest's mise before changing its checkout.
 	local rc=0
-	# The preflight may update mise and apt: keep the lock until its shell is known to have exited.
-	# A preflight whose shell never started leaves no record, so the lock is retained (fail-safe, like the main phase); the retained-lock message names the lock to release.
-	bootstrap_pending=true
-	bootstrap_in_flight=true
-	project_workspace_git show "${workspace_sha}:unix/home/.config/mise/config.toml" |
-		floor_only=true bootstrap_phase2 "${workspace_sha}" "${guest_id}" "${pc_docker[@]}" || {
-			# A downstream preflight failure can hide the Git client's timeout.
-			rc=$? git_rc=${PIPESTATUS[0]}
-			case ${git_rc} in 124 | 137) return 124 ;; esac
-		}
-	if ((rc == 0 || rc == 5)); then
-		# The guest shell ran to its own exit: nothing is left running in the guest.
-		bootstrap_pending=false
-		bootstrap_in_flight=false
-	fi
+	project_preflight || rc=$?
 	if ((rc)); then
-		echo "container:sync: candidate ${ref} at ${workspace_sha} failed mise preflight" >&2
 		if ((rc == 5)); then
 			project_rebuild_help "${workspace_sha}"
 		fi
@@ -573,15 +655,16 @@ cancel_project_sync() {
 
 finish_project_sync() {
 	local rc=$? can_resume=true state probe_out helper_was_dead=false git_locks=""
-	# The client timed out. Do not turn that into a successful teardown on a second try.
+	local paused_read=false
+	if [[ ${paused} == true && ${checkout_started} == false ]]; then paused_read=true; fi
 	if ((rc == 124)) && [[ -n ${project_workspace_helper} || -n ${project_workspace_helper_name} ]]; then
 		echo "container:sync: workspace helper request timed out" >&2
-		cancel_project_sync "${rc}"
+		[[ ${paused_read} == true ]] || cancel_project_sync "${rc}"
 	fi
 	project_lock_quiesce # recovery below must not be interrupted by the lock monitor
-	# Before checkout starts (and once fetch has finished), the helper has no background writer:
-	# clean up fetch_ref inside it so a pre-checkout failure needs no second container.
-	if [[ -n ${fetch_ref} && -n ${project_workspace_helper} && ${fetch_done} == true && ${checkout_started} != true && ${rc} != 137 ]]; then
+	# A paused origin, safety or snapshot read may still be running. Drain and remove
+	# its helper below before cleaning fetch_ref in a one-shot container or resuming.
+	if [[ ${paused_read} == false && -n ${fetch_ref} && -n ${project_workspace_helper} && ${fetch_done} == true && ${checkout_started} != true && ${rc} != 137 ]]; then
 		if project_workspace_git update-ref -d "${fetch_ref}"; then
 			fetch_ref=""
 		elif [[ $? == 124 || $? == 137 ]]; then
@@ -645,8 +728,9 @@ finish_project_sync() {
 					rc=1
 				fi
 			else
+				local start_rc=$?
 				echo "container:sync: could not start rollback helper; leaving ${guest_id} paused for recovery" >&2
-				stop_project_workspace_helper || true
+				((start_rc == 124)) || stop_project_workspace_helper || true
 				can_resume=false
 				rc=1
 			fi
