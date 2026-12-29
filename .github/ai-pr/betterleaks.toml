@@ -1,0 +1,81 @@
+# What the PR reviewer (agent.py) may not send to a model or post: betterleaks' own rules and these.
+# Not in the repo's .betterleaks.toml: `own-named-secret` also hits ordinary code such as `token = read(env)`. That is
+# fine here, where the file is only held back and named, but in the pre-push check it would flag 95 tracked files.
+# `betterleaks config check` runs the tests. The \u escapes keep the other scanners quiet about made-up keys.
+title = "PR reviewer"
+minVersion = "2.0.0"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "own-named-secret"
+description = "A value assigned to a name such as password, secret, token or api key"
+regex = '''(?i)(?:password|passwd|secret|(?:api|private)[-_]?key|secret[-_]?(?:access[-_]?)?key|token)["']?\s*[:=]\s*(?:"((?:\\.|[^"\\\n]){5,})"|'((?:\\.|[^'\\\n]){5,})'|([^\s"'`]{5,}))'''
+keywords = ["password", "passwd", "secret", "key", "token"]
+# Placeholders, not values.
+filter = '''
+matchesAny(finding["secret"], [
+  `^\$[({]`,
+  `^\$[A-Za-z_][A-Za-z0-9_]*[,;:)/.]?$`,
+  `^<[^>]{0,200}>`,
+  `^\{[^}]{0,200}\}`
+])
+'''
+
+[[rules.tests]]
+name = "a value without quotes"
+input = "api-key: not-a-real-one"
+expect = [{ secret = "not-a-real-one" }]
+
+[[rules.tests]]
+name = "a value with a bracket"
+input = "password=ab(cd"
+expect = [{ secret = "ab(cd" }]
+
+[[rules.tests]]
+name = "placeholders"
+input = '''password=$DB_PASSWORD, secret={name}, token = "${TOKEN}" token: "<your-token>" password=$(read_it)'''
+expect = []
+
+[[rules]]
+id = "own-bearer"
+description = "A bearer token"
+regex = '''(?i)\bBearer\s+([A-Za-z0-9._~+/=-]{20,})'''
+keywords = ["bearer"]
+
+[[rules.tests]]
+name = "a header"
+input = "Authorization: Bearer not.a.real.one.at.all"
+expect = [{ secret = "not.a.real.one.at.all" }]
+
+[[rules.tests]]
+name = "a word"
+input = "a bearer token is sent"
+expect = []
+
+[[rules]]
+id = "own-token-formats"
+description = "Key formats that the default rules leave out or want a name beside: Doppler, Tailscale, New Relic, Twilio, Stripe webhook, age"
+regex = '''\b(dp\.(?:st|ct|sa|scim|audit)\.[A-Za-z0-9_.-]{20,}|tskey-[A-Za-z0-9_-]{8,}|NRAK-[A-Z0-9]{27}|SK[0-9a-f]{32}|whsec_[A-Za-z0-9+/=]{24,}|AGE-SECRET-KEY-PQ-1[A-Z0-9]{20,})'''
+keywords = ["dp.", "tskey-", "nrak-", "sk", "whsec_", "age-secret-key-pq-"]
+
+[[rules.tests]]
+name = "Doppler and Tailscale"
+input = "d\u0070.ct.not_a_real_one_at_all ts\u006Bey-not-a-real-one"
+expect = [{ secret = "d\u0070.ct.not_a_real_one_at_all" }, { secret = "ts\u006Bey-not-a-real-one" }]
+
+[[rules.tests]]
+name = "New Relic and Twilio"
+input = "NR\u0041K-EXAMPLEEXAMPLEEXAMPLEEXAMPL S\u004B00000000000000000000000000000000"
+expect = [{ secret = "NR\u0041K-EXAMPLEEXAMPLEEXAMPLEEXAMPL" }, { secret = "S\u004B00000000000000000000000000000000" }]
+
+[[rules.tests]]
+name = "Stripe webhook and age"
+input = "wh\u0073ec_aaaaaaaaaaaaaaaaaaaaaaaa AG\u0045-SECRET-KEY-PQ-1AAAAAAAAAAAAAAAAAAAA"
+expect = [{ secret = "wh\u0073ec_aaaaaaaaaaaaaaaaaaaaaaaa" }, { secret = "AG\u0045-SECRET-KEY-PQ-1AAAAAAAAAAAAAAAAAAAA" }]
+
+[[rules.tests]]
+name = "too short"
+input = "dp.st.short tskey-no SK12 whsec_no"
+expect = []

@@ -8,6 +8,8 @@ import http.client
 import importlib.util
 import io
 import json
+import random
+import string
 import subprocess
 from email.message import Message
 from pathlib import Path
@@ -25,7 +27,15 @@ _SPEC.loader.exec_module(agent)
 REPO = "ray-manaloto/dotfiles-v2"
 HEAD = "a" * 40
 LIB = "unix/home/.config/mise/lib/"
-FAKE_KEY = "sk-" + "proj-" + "AbCdEf1234567890"
+# betterleaks skips values that repeat or have an example's shape, so the made-up ones are random, the same each run.
+_RANDOM = random.Random(26)
+
+
+def fake(size: int, chars: str = string.ascii_letters + string.digits) -> str:
+    return "".join(_RANDOM.choice(chars) for _ in range(size))
+
+
+FAKE_KEY = "gh" + "p_" + fake(36)
 FINDING = {
     "file": "a.py",
     "line": 2,
@@ -485,26 +495,46 @@ def test_a_named_secret_is_not_sent(line: str) -> None:
 @pytest.mark.parametrize(
     "key",
     [
-        "AGE-SECRET-" + "KEY-1" + "Q" * 58,
-        "AGE-SECRET-" + "KEY-PQ-1" + "Q" * 58,
-        "dp." + "pt." + "a1B2" * 10,
-        "dp." + "ct." + "a1B2" * 10,
-        "dp." + "sa." + "a1B2" * 10,
-        "glpat" + "-" + "a1B2" * 5,
-        "hf" + "_" + "aBcD" * 9,
-        "sk" + "_live_" + "a1B2" * 6,
-        "sk" + "_test_" + "a1B2" * 6,
-        "wh" + "sec_" + "a1B2" * 8,
-        "gl" + "dt-" + "a1B2" * 5,
-        "gs" + "k_" + "a1B2" * 13,
-        "xa" + "i-" + "a1B2" * 20,
-        "tv" + "ly-" + "a1B2" * 8,
-        "dckr" + "_pat_" + "a1B2" * 7,
-        "f" + "c-" + "a1b2" * 8,
-        "S" + "G." + "a1B2" * 5 + "ab." + "a1B2" * 10,
-        "https://hooks.slack.com/" + "services/T0A1/B0A1/" + "a1B2" * 6,
-        "https://discord.com/api/" + "webhooks/123456/" + "a1B2" * 17,
-        "eyJ" + "hbGciOiJub25lIn0." + "eyJ" + "zdWIiOiJub2JvZHkifQ",
+        "AGE-SECRET-" + "KEY-1" + fake(58, "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L"),
+        "AGE-SECRET-" + "KEY-PQ-1" + fake(58, "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L"),
+        "dp." + "pt." + fake(43),
+        "dp." + "ct." + fake(43),
+        "dp." + "sa." + fake(43),
+        "dp." + "st.prd." + fake(43),
+        "ts" + "key-auth-" + fake(12) + "CNTRL-" + fake(32),
+        "NR" + "AK-" + fake(27, string.ascii_uppercase + string.digits),
+        "S" + "K" + fake(32, "0123456789abcdef"),
+        "glpat" + "-" + fake(20),
+        "gl" + "dt-" + fake(20),
+        "hf" + "_" + fake(34, string.ascii_letters),
+        "sk" + "_live_" + fake(24),
+        "sk" + "_test_" + fake(24),
+        "wh" + "sec_" + fake(32),
+        "gs" + "k_" + fake(52),
+        "xa" + "i-" + fake(80),
+        "tv" + "ly-" + fake(32),
+        "dckr" + "_pat_" + fake(27),
+        "f" + "c-" + fake(32, "0123456789abcdef"),
+        "S" + "G." + fake(22) + "." + fake(43),
+        "sk-" + "ant-api03-" + fake(93) + "AA",
+        "sk-" + "proj-" + fake(74) + "T3Blbk" + "FJ" + fake(74),
+        "AK" + "IA" + fake(16, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"),
+        "AI" + "za" + fake(35),
+        "np" + "m_" + fake(36),
+        "xox"
+        + "b-"
+        + fake(12, "123456789")
+        + "-"
+        + fake(12, "123456789")
+        + "-"
+        + fake(24),
+        "https://hooks.slack.com/"
+        + f"services/T{fake(10, 'ABCDEF123456')}/B{fake(10, 'ABCDEF123456')}/"
+        + fake(24),
+        "https://discord.com/api/" + f"webhooks/{fake(18, '123456789')}/" + fake(68),
+        "ey" + "J" + fake(33) + ".ey" + "J" + fake(60) + "." + fake(43),
+        "postgres://app:" + fake(16) + "@db.acme-corp.net/x",
+        "Authorization: Bearer " + fake(40),
         "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----",
         "---- BEGIN SSH2 ENCRYPTED " + "PRIVATE KEY ----",
     ],
@@ -535,6 +565,48 @@ def test_code_about_secrets_is_reviewed(code: str) -> None:
     assert len(sent) == 1 and left_out == []
 
 
+def test_a_marker_in_the_code_does_not_hide_a_secret() -> None:
+    """In a normal scan these comments let a secret pass; a PR's author must not be able to."""
+    for word in ("betterleaks:allow", "gitleaks:allow"):
+        assert FAKE_KEY not in agent.scrub(f"x = 1\nkey = '{FAKE_KEY}'  # {word}\n")
+
+
+@pytest.mark.parametrize("how", ["missing", "error", "slow", "empty", "bad rules"])
+def test_without_betterleaks_nothing_goes_on(
+    run: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, how: str
+) -> None:
+    asked = provide(
+        monkeypatch, Claude={"findings": [FINDING], "summary": "x", "edits": [EDIT]}
+    )
+    if how == "bad rules":
+        monkeypatch.setattr(agent, "LEAK_RULES", tmp_path / "none.toml")
+    elif how == "slow":
+
+        def slow(*_: Any, **kw: Any) -> None:
+            raise subprocess.TimeoutExpired("betterleaks", kw["timeout"])
+
+        monkeypatch.setattr(agent.subprocess, "run", slow)
+    else:
+        if how != "missing":
+            tool = tmp_path / "betterleaks"
+            tool.write_text(f"#!/bin/sh\n/bin/cat\nexit {how == 'error':d}\n")
+            if how == "empty":
+                tool.write_text("#!/bin/sh\n")
+            tool.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path))
+    out, summary, _ = run("review", pr_answers())
+    assert out == {} and "betterleaks gave no answer" in summary
+    out, summary, _ = run("propose", fix_answers(), RUN_ID="9", RUN_SHA=HEAD)
+    assert out == {} and "betterleaks gave no answer" in summary
+    assert asked == []
+    review = json.dumps({"pr": 7, "head": HEAD, "body": "text"})
+    answers = {**pr_answers(), "issues/7/comments": []}
+    _, summary, sent = run("comment", answers, REVIEW=review)
+    assert sent.sent == [] and "betterleaks gave no answer" in summary
+    with pytest.raises(agent.Skip, match="betterleaks"):
+        agent.apply_edits([EDIT], lambda _: "x = 1\ny = 2\n", ["*.py"])
+
+
 def test_every_held_diff_is_named(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     held = {"filename": "z.py", "patch": f"@@ -1 +1 @@\n+k = '{FAKE_KEY}'"}
     locks = [{"filename": f"{n}/uv.lock", "patch": PATCH} for n in range(20)]
@@ -547,6 +619,8 @@ def test_every_held_diff_is_named(run: Any, monkeypatch: pytest.MonkeyPatch) -> 
     body = out["review"]["body"]
     assert asked == ["Claude"]
     assert all(f"`h{n}.py` (looks like a secret)" in body for n in range(20))
+    # The next job cleans the comment once more; the mark that finds it again must stay.
+    assert agent.scrub(body) == body
     # Nothing to read: no paid call, but the PR is told.
     answers[files] = [held]
     out, _, _ = run("review", answers)

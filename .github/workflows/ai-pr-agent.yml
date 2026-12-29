@@ -54,6 +54,28 @@ jobs:
           sparse-checkout: |
             .github/ai-pr
             tasks/py
+            unix/home/.config/mise
+      # The engine sends, posts and commits nothing without betterleaks, so a failed install is no red check.
+      - &mise
+        name: Set up mise
+        continue-on-error: true
+        uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: 2026.12.21
+          min_version: 2026.12.19
+          cache: false
+          install: false
+          env: false
+          add_shims_to_path: false
+      - &betterleaks
+        name: Install locked betterleaks
+        continue-on-error: true
+        env:
+          MISE_CONFIG_DIR: ${{ github.workspace }}/engine/unix/home/.config/mise
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/engine
+        run: |
+          MISE_YES=1 MISE_LOCKED=1 MISE_HTTP_RETRIES=12 mise -C "${MISE_CONFIG_DIR}" install --locked betterleaks
+          dirname "$(mise -C "${MISE_CONFIG_DIR}" which betterleaks)" >> "${GITHUB_PATH}"
       - id: run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,6 +101,8 @@ jobs:
       pull-requests: write # the one review comment
     steps:
       - *engine
+      - *mise
+      - *betterleaks
       - env:
           GH_TOKEN: ${{ github.token }}
           REVIEW: ${{ needs.review.outputs.review }}
@@ -100,6 +124,8 @@ jobs:
     outputs: {fix: '${{ steps.run.outputs.fix }}'}
     steps:
       - *engine
+      - *mise
+      - *betterleaks
       - id: run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -132,6 +158,8 @@ jobs:
     outputs: {result: '${{ steps.test.outcome }}'}
     steps:
       - *engine
+      - *mise
+      - *betterleaks
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: '${{ fromJSON(needs.propose.outputs.fix).head }}', path: pr, persist-credentials: false}
       - id: test
@@ -157,6 +185,8 @@ jobs:
       contents: read
     steps:
       - *engine
+      - *mise
+      - *betterleaks
       - id: app
         continue-on-error: true # without the App's key the fix is dropped quietly
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0

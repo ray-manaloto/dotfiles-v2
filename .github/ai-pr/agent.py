@@ -1,6 +1,6 @@
 """Advisory PR reviewer and fixer on plan credit (D343): Claude first, OpenAI second or as stand-in.
 
-Stdlib only, plus the `gh` CLI of the runner. The provider that answers is used; every other outcome (no credit, at
+Stdlib only, plus `gh` and `betterleaks`, which finds the secrets that no model or comment may get. The provider that answers is used; every other outcome (no credit, at
 the spend limit, not set up, down) counts as "not available" and the next provider is asked. Nothing here blocks a
 merge or turns a check red: a `Skip` writes its reason to the step summary and exits 0. Money is limited by each
 provider's own monthly spend limit (docs/api-credits.md), not here.
@@ -68,26 +68,7 @@ HELD = ("(looks like a secret)", "(may hold a key)")
 KEY_FILES = (".pem", ".key", ".p12", ".pfx", ".kdbx", ".tfstate", ".age")
 # The end of a private key's first line: OpenSSL, OpenSSH, PGP and SSH2 write it differently.
 KEY_MARK = r"PRIVATE KEY(?: BLOCK)? ?----"
-SECRET_RE = re.compile(
-    r"----[- ](?:BEGIN|END) [A-Z0-9 ]*"
-    + KEY_MARK
-    + r"|\b(?:sk-(?:proj-|svcacct-)?|sk-ant-|gh[pousr]_|github_pat_|A[KS]IA|xox[baprs]-|npm_|AIza)[A-Za-z0-9_-]{12,}"
-    r"|\b(?:AGE-SECRET-KEY-|gl(?:pat|dt|rt|cbt|ptt)-|pypi-AgE|xapp-|GOCSPX-|[rs]k_(?:live|test)_|whsec_|eyJ[\w-]{8,400}\.eyJ"
-    r"|gsk_|xai-|tvly-|dckr_[a-z]{3}_|SG\.[\w-]{16,64}\.)[A-Za-z0-9_-]{12,}"
-    r"|\b(?:hf_[A-Za-z0-9]{30,}|fc-[0-9a-f]{32})"
-    r"|(?:hooks\.slack\.com/services|discord(?:app)?\.com/api/webhooks)/[\w/-]{12,}"
-    r"|\btskey-[A-Za-z0-9_-]{4,}"
-    r"|\bdp\.(?:st|ct|pt|sa|scim|audit)\.[A-Za-z0-9_.-]{4,}"
-    r"|\bBearer\s+(?!\$|\{|<)[A-Za-z0-9._~+/=-]{20,}"
-    r"|://[^/\s:@]{1,64}:[^/\s@]{8,}@"
-    # The name may end a longer one, as in DB_PASSWORD or dbPassword. In quotes every character up to the closing quote
-    # counts, spaces too, except in a placeholder such as "${TOKEN}". Without quotes the value ends at a space. A call
-    # such as `token = read(env)` looks like a password with a bracket, so it counts as one.
-    r"|(?:password|passwd|secret|(?:api|private)[-_]?key|secret[-_]?(?:access[-_]?)?key|token)"
-    r'["\']?\s*[:=]\s*(?:(?P<q>["\'])(?!\$?\{[^"\'\n]*\}(?P=q)|<[^"\'\n]*>(?P=q)|\$\()(?:\\.|(?!(?P=q))[^\n\\]){5,}'
-    r"|(?!\$[({]|\$[a-z_]\w*(?:[\s\"'`,;:)/.]|$)|<[^>\n]{0,200}>|\{[^}\n]{0,200}\})[^\s\"'`]{5,})",
-    re.IGNORECASE,
-)
+LEAK_RULES = Path(__file__).with_name("betterleaks.toml")
 ACCOUNT_RE = re.compile(
     r"\b(?:sk|org|proj|user|key|req|fdrl|svac|wrkspc)[-_][\w*.-]+", re.IGNORECASE
 )
@@ -245,6 +226,26 @@ def file_text(repo: str, path: str, ref: str) -> str:
         raise Skip(f"{path} is not a readable text file.") from exc
 
 
+def scrub(text: str) -> str:
+    """The text with `[secret]` for each secret in it. Without an answer from betterleaks nothing may go on."""
+    cmd = ["betterleaks", "redact", "--whole", "--log-level", "error"]
+    try:
+        clean = subprocess.run(
+            [*cmd, "--replacement", "[secret]", "--config", str(LEAK_RULES)],
+            input=text.encode(),
+            capture_output=True,
+            check=True,
+            timeout=60,
+            env={"PATH": os.environ.get("PATH", "")},  # none of the job's credentials
+        ).stdout.decode()
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise Skip(f"betterleaks gave no answer ({type(exc).__name__}).") from exc
+    if text and not clean:
+        raise Skip("betterleaks gave no answer (empty).")
+    # It knows a private key only as a whole; a diff or a log may show a part.
+    return "[secret]" if re.search(KEY_MARK, clean) else clean
+
+
 # ---------------------------------------------------------------- providers
 
 
@@ -260,7 +261,7 @@ def _why(status: int, raw: bytes) -> str:
         text = f"{err.get('code') or err.get('type') or ''}: {err.get('message') or ''}"
     except (ValueError, KeyError, TypeError, AttributeError):
         text = ""
-    text = ACCOUNT_RE.sub("[id]", SECRET_RE.sub("[secret]", " ".join(text.split())))
+    text = ACCOUNT_RE.sub("[id]", scrub(" ".join(text.split())))
     return f"HTTP {status} {text[:200]}".strip()
 
 
@@ -456,16 +457,14 @@ def output(name: str, value: Any) -> None:
         fh.write(f"{name}={line}\n")
 
 
-def unreadable(path: str, patch: str) -> str:
-    """Why a file is not sent to a model, or an empty string."""
+def unreadable(path: str) -> str:
+    """Why a file with this name is not sent to a model, or an empty string."""
     name = path.rsplit("/", 1)[-1].lower()
     if name in LOCK_FILES:
         return "lock file"
-    if name.endswith(KEY_FILES) or name.startswith(".env"):
-        return "may hold a key"
-    if not patch:
-        return "GitHub shows no diff"
-    return "looks like a secret" if SECRET_RE.search(patch) else ""
+    return (
+        "may hold a key" if name.endswith(KEY_FILES) or name.startswith(".env") else ""
+    )
 
 
 def annotate(patch: str) -> tuple[str, set[int]]:
@@ -506,11 +505,15 @@ def pick_patches(
         path, patch = f["filename"], f.get("patch") or ""
         # By the old name too: a rename must not hide what a key file held.
         old = f.get("previous_filename") or path
-        why = unreadable(path, patch) or unreadable(old, patch)
+        why = unreadable(path) or unreadable(old)
         text, changed = annotate(patch)
         size = len(text.encode())
+        if not why and not patch:
+            why = "GitHub shows no diff"
         if not why and used + size > limit:
             why = f"over the limit of {limit // 1000} KB"
+        if not why and scrub(patch) != patch:
+            why = "looks like a secret"
         if why:
             left_out.append(f"`{path}` ({why})")
             continue
@@ -522,8 +525,7 @@ def pick_patches(
 
 def plain(text: Any, size: int = 400) -> str:
     """Model text for a public comment: one line, no mentions, no HTML, nothing that looks like a secret."""
-    clean = " ".join(str(text).split())
-    clean = SECRET_RE.sub("[secret]", clean)[:size]
+    clean = scrub(" ".join(str(text).split()))[:size]
     return clean.replace("<", "&lt;").replace("@", "@\u200b")
 
 
@@ -642,7 +644,7 @@ def comment(env: Any) -> None:
         raise Skip("the PR has a newer commit; its own review follows.")
     thread = f"repos/{repo}/issues/{pr['number']}/comments"
     old = next((c["id"] for c in gh_all(thread) if is_review(c)), None)
-    body = {"body": got["body"]}
+    body = {"body": scrub(got["body"])}
     if old:
         gh("-X", "PATCH", f"repos/{repo}/issues/comments/{old}", data=body)
     else:
@@ -680,7 +682,7 @@ def apply_edits(
         cur = new[path] if path in new else read(path)
         if not old or cur.count(old) != 1:
             raise Skip(f"the proposed fix does not match {path} exactly once.")
-        if SECRET_RE.search(text):
+        if scrub(text) != text:
             raise Skip("the proposed fix contains something that looks like a secret.")
         new[path] = cur.replace(old, text)
     if not new:
@@ -705,9 +707,7 @@ def failure_report(env: Any, repo: str) -> str:
     if re.search(KEY_MARK, log):
         raise Skip("the log contains a private key.")
     # To the end of the line: what follows a secret may belong to it.
-    log = re.sub(
-        rf"(?:{SECRET_RE.pattern})[^\n]*", "[secret]", log, flags=re.IGNORECASE
-    )
+    log = re.sub(r"\[secret\][^\n]*", "[secret]", scrub(log))
     return f"Failed check: {job['name']}\n{log[-12_000:]}"
 
 
@@ -766,7 +766,7 @@ def propose(env: Any) -> None:
         if f["status"] in ("added", "modified") and may_fix(f["filename"], allowed):
             text = file_text(repo, f["filename"], head)
             used += len(text.encode())
-            if used <= MAX_FIX_BYTES and not SECRET_RE.search(text):
+            if used <= MAX_FIX_BYTES and scrub(text) == text:
                 files[f["filename"]] = text
     if not files:
         raise Skip("the PR changes no file that the fixer may change.")

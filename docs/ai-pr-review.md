@@ -11,10 +11,13 @@ updates it after each push, and never blocks a merge.
   answers there is no comment. The same goes for a `REVIEW.md` that exists but cannot be read. The reason is in the
   summary of the workflow run.
 - **Limits:** 200 KB of diff per PR, risky files first. The comment names what was not read (up to 200
-  files), and counts findings that it leaves out. A file with something that looks like a password or a key is not
-  sent. A call such as `token = read(env)` looks the same, so it counts too. The monthly
+  files), and counts findings that it leaves out. The monthly
   limit is set at the provider: the spend limit of the Anthropic workspace `github-reviews`, and the hard limit
   of the OpenAI project.
+- **Secrets:** betterleaks looks for them, with its own rules and those in `.github/ai-pr/betterleaks.toml`. A file
+  with a hit is not sent, a CI log loses the rest of the line, a log with a private key is not sent at all, and the
+  comment shows `[secret]`. A call such as `token = read(env)` looks like a password, so it counts too. If betterleaks
+  is missing or fails, nothing is sent, posted or committed, and the summary of the run says so.
 - **Fixer:** after a failed `Lint and gates` or Python test job of a ready PR, or on `/ai-fix` or `/ai-fix F1`, it proposes a small change,
   checks it in a job without secrets, and commits it through the `ray-manaloto-autofix` App. That check is quick and
   static; whether a failed test passes now shows only in the CI run of the new commit. At most two commits per PR,
