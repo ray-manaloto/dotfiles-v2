@@ -49,14 +49,18 @@ def api(tmp_path, monkeypatch):
     config = tmp_path / "targets.json"
     config.write_text(json.dumps({"$schema": "test", "workflows": [TARGET]}))
     monkeypatch.setattr(hourly, "TARGETS", config)
-    monkeypatch.setattr(hourly, "time", SimpleNamespace(sleep=lambda seconds: None))
+    monkeypatch.setattr(
+        hourly,
+        "time",
+        SimpleNamespace(sleep=lambda seconds: None, monotonic=lambda: 0.0),
+    )
     monkeypatch.setattr(
         hourly,
         "datetime",
         SimpleNamespace(now=lambda tz: NOW, fromisoformat=datetime.fromisoformat),
     )
     monkeypatch.setattr(
-        hourly.ref_publish, "_resolve_tool", lambda name: f"/fake/{name}"
+        hourly.ref_publish, "_resolve_tool", lambda name, **_: f"/fake/{name}"
     )
     monkeypatch.setenv("GH_DEBUG", "api")
 
@@ -300,3 +304,59 @@ def test_refuse_inputs_bad_declarations_and_caller_supplied_targets(api):
         assert hourly.run(check=False) == 1
     assert hourly.main(["--scheduled", "other.yml"]) == 2
     assert not api.leases
+
+
+def test_a_stalled_call_fails_its_repository_and_the_next_one_is_still_tried(
+    api, monkeypatch, capsys
+):
+    second = {**TARGET, "repository": "ray-manaloto/second"}
+    monkeypatch.setattr(hourly, "targets", lambda: [TARGET, second])
+    fake = hourly.ref_publish.subprocess.run
+
+    def stall_first(cmd, **kwargs):
+        if cmd[0] == "/fake/gh" and cmd[4].startswith("repos/ray-manaloto/demo/"):
+            limit = kwargs.get("timeout")
+            assert limit, "a call without a time limit hangs until the unit is killed"
+            raise subprocess.TimeoutExpired(cmd, limit)
+        return fake(cmd, **kwargs)
+
+    monkeypatch.setattr(hourly.ref_publish.subprocess, "run", stall_first)
+    assert hourly.run(check=False) == 1
+    out, err = capsys.readouterr()
+    assert "demo/build.yml: could not read workflow starts" in err
+    assert "/fake/" not in out + err
+    assert "second/build.yml: started" in out
+
+
+@pytest.mark.parametrize(("check", "allowed"), [(False, 270), (True, 80)])
+def test_every_call_gets_what_is_left_of_its_repository_share(
+    api, monkeypatch, check, allowed
+):
+    second = {**TARGET, "repository": "ray-manaloto/second"}
+    monkeypatch.setattr(hourly, "targets", lambda: [TARGET, second])
+    clock = SimpleNamespace(now=1000.0)
+
+    def sleep(seconds):
+        clock.now += seconds
+
+    monkeypatch.setattr(
+        hourly, "time", SimpleNamespace(sleep=sleep, monotonic=lambda: clock.now)
+    )
+    fake = hourly.ref_publish.subprocess.run
+    limits = []
+
+    def slow(cmd, **kwargs):
+        limit = kwargs.get("timeout")
+        assert limit and 0 < limit <= 30
+        limits.append(limit)
+        clock.now += min(limit, 29)
+        if limit < 29:
+            raise subprocess.TimeoutExpired(cmd, limit)
+        return fake(cmd, **kwargs)
+
+    monkeypatch.setattr(hourly.ref_publish.subprocess, "run", slow)
+    api.after = []
+    assert hourly.run(check=check) == 1
+    assert clock.now - 1000 <= allowed
+    assert api.leases == ["gh-demo", "gh-second"]
+    assert min(limits) < 30

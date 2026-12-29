@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -22,6 +23,24 @@ TARGETS = ref_publish.REPO_ROOT / "unix/home/.config/mise/assets/hourly-dispatch
 TIMER = "dev.mise.hourly-dispatch-timer.timer"
 CGROUP = Path("/proc/self/cgroup")
 AGENTS_ID = 358133101  # ray-manaloto-agents[bot], the sender allowed by both receivers
+# All repositories together stay below the unit's `timeout 5m` and pc:doctor's `timeout 90s`.
+CALL_SECONDS, RUN_SECONDS, CHECK_SECONDS = 30, 260, 75
+
+
+def limited(seconds: float) -> ref_publish.Runner:
+    """A runner that gives each call what is left of one repository's time."""
+    deadline = time.monotonic() + seconds
+
+    def call(cmd, **kwargs):
+        left = min(CALL_SECONDS, deadline - time.monotonic())
+        try:
+            if left > 0:
+                return ref_publish._run(cmd, timeout=left, **kwargs)
+        except subprocess.TimeoutExpired:
+            pass  # its text holds the command, so it goes no further
+        raise ref_publish.Refused("out of time")
+
+    return call
 
 
 def targets() -> list[dict[str, str]]:
@@ -55,8 +74,9 @@ def process(
     path = f"{root}/actions/workflows/{workflow}/runs?branch={ref}"
     step = "get the repository lease"
     try:
-        token = ref_publish.mint_token(f"gh-{repository.split('/')[1]}")
-        api = ref_publish.github_api(token)
+        bounded = limited((CHECK_SECONDS if check else RUN_SECONDS) / len(targets()))
+        token = ref_publish.mint_token(f"gh-{repository.split('/')[1]}", run=bounded)
+        api = ref_publish.github_api(token, run=bounded)
 
         def runs(query: str) -> Iterator[dict]:
             return recent_runs(
