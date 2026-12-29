@@ -178,10 +178,9 @@ mise's record of a config, because `mise prune` would then uninstall that tree's
 `lib/project_wrappers.py`; a clone from an organization of the owner counts as someone else's.
 `host:prune` also drops mise's records of configs in scratch folders (`~/dev/tmp`, `/tmp`, `/dev/shm`, `$TMPDIR` and
 `~/.cache/gate-remote.*`), here and after every land (`--staging-only`), because `mise doctor` and `mise prune` read each
-one. A copy is recorded again when mise runs there. One that declares a tool or wrapper which the global config lacks
-keeps its record, and so does a file that is not TOML, such as `.tool-versions`. A daily prune may remove a version that
-only a scratch copy pins; `mise install` there brings it back. The row `tracked-configs` fails above 8,000 records and
-names the biggest folders (#1563).
+one. A copy is recorded again when mise runs there. One that declares a tool, version or wrapper which the global
+config lacks keeps its record, and so does a file that is not TOML, such as `.tool-versions`, or that cannot be read.
+The row `tracked-configs` fails above 8,000 records and names the biggest folders (#1563).
 `host:prune` collects every failed step (`mise prune --configs`, cache prune, reshim) and exits
 non-zero at the end instead of aborting the later sections. It fails closed when the native prune
 probe or its reference check is blocked, so the schedule surfaces the break instead of skipping it;

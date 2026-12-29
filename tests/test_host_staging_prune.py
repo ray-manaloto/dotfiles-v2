@@ -1258,7 +1258,7 @@ def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
 
 def test_host_prune_untracks_scratch_copies_and_nothing_else(tmp_path: Path) -> None:
     """A scratch copy loses only its record, and keeps it while it declares a tool or wrapper of its own (#1563)."""
-    home, tracked = tmp_path / "home", tmp_path / "state/tracked-configs"
+    home, tracked = tmp_path / "home", tmp_path / "xdg/mise/tracked-configs"
     tracked.mkdir(parents=True)
     (home / ".config/mise").mkdir(parents=True)
     (home / "retired").mkdir()
@@ -1269,11 +1269,14 @@ def test_host_prune_untracks_scratch_copies_and_nothing_else(tmp_path: Path) -> 
         '[tools]\njq = "1"\n[wrappers.gh]\ncommand = "gh"\n'
     )
     for name, place, text in (
-        ("copy", "dev/tmp/a", '[tools]\njq = "2"\n[wrappers.gh]\ncommand = "x"\n'),
+        ("copy", "dev/tmp/a", '[tools]\njq = "1"\n[wrappers.gh]\ncommand = "x"\n'),
         ("probe", "dev/tmp/b", ""),
         ("gate", ".cache/gate-remote.x", ""),
         ("ignored", "retired/r", '[tools]\nown = "1"\n'),
         ("own-tool", "dev/tmp/c", '[tools]\n"vfox:x/y" = "1"\n'),
+        ("own-version", "dev/tmp/e", '[tools]\njq = "2"\n'),
+        ("broken", "dev/tmp/f", "[tools\n"),
+        ("no-table", "dev/tmp/g", "tools = 1\n"),
         ("own-wrapper", "dev/tmp/d", '[wrappers.cargo]\ncommand = "cargo"\n'),
         ("project", "dev/github/p", ""),
         ("near", "dev/tmpfiles", ""),
@@ -1294,7 +1297,16 @@ def test_host_prune_untracks_scratch_copies_and_nothing_else(tmp_path: Path) -> 
         (
             "true",
             "UNTRACKED",
-            ["near", "not-toml", "own-tool", "own-wrapper", "project"],
+            [
+                "broken",
+                "near",
+                "no-table",
+                "not-toml",
+                "own-tool",
+                "own-version",
+                "own-wrapper",
+                "project",
+            ],
         ),
     ):
         done = subprocess.run(
@@ -1303,7 +1315,7 @@ def test_host_prune_untracks_scratch_copies_and_nothing_else(tmp_path: Path) -> 
                 "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
                 "HOME": str(home),
                 "MISE_DATA_DIR": str(tmp_path / "data"),
-                "MISE_STATE_DIR": str(tmp_path / "state"),
+                "XDG_STATE_HOME": str(tmp_path / "xdg"),
                 "usage_apply": apply,
                 "usage_staging_only": "true",
             },
