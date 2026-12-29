@@ -18,6 +18,7 @@ HC = HOME / ".local/bin/hc"
 BIN = "herdr-resume"
 RECOVERY_SECONDS = 120
 PAID = ["mise", "run", "--global", "--raw", "--quiet", "opencode:paid"]
+GUEST_MISE = ["/usr/local/bin/mise", "exec", "--no-deps", "--"]
 RESUME = {
     "claude": "--resume",
     "codex": "resume",
@@ -99,10 +100,62 @@ def options(tool, args):
             raise ValueError("unsupported launch option")
 
 
+def can_activate(cwd=None):
+    # Check the same checkout before handing the terminal to mise. A client
+    # exit after exec must never trigger a second launch.
+    try:
+        sp.run(
+            [GUEST_MISE[0], "config", "ls", "--json"],
+            cwd=cwd,
+            stdin=sp.DEVNULL,
+            stdout=sp.DEVNULL,
+            stderr=sp.DEVNULL,
+            timeout=10,
+            check=True,
+        )
+    except (OSError, sp.SubprocessError):
+        return False
+    return True
+
+
+def guest_command(args, cid=None, cwd=None, deadline=None):
+    if args[0] == "opencode":
+        return args
+    if cid is None:
+        ready = can_activate()
+    else:
+        # An older guest hook only recognizes a bare client after a title
+        # change. Ask the guest itself before adding the prefix to hc's argv.
+        try:
+            ready = (
+                capture(
+                    *docker(cid, BIN, "can-activate", cwd),
+                    timeout=remaining(deadline, 15),
+                )
+                == "ready"
+            )
+        except (OSError, sp.SubprocessError):
+            ready = False
+    if ready:
+        return [*GUEST_MISE, *args]
+    sys.stderr.write(
+        "Herdr: guest or mise config not ready, keeping the original launch\n"
+    )
+    return args
+
+
+def client_argv(argv):
+    # The original hc command survives exec and a later rewrite of the process title.
+    n = len(GUEST_MISE)
+    return argv[n:] if len(argv) > n and argv[:n] == GUEST_MISE else argv
+
+
 def launch(args):
     # The paid launcher supplies authentication only when it reconnects.
     if args[0] == "opencode" and "--server" in args:
         return [*PAID, "--session", args[-1]]
+    if os.environ.get("container") == "docker":  # noqa: SIM112 - systemd uses lowercase
+        return guest_command(args)
     return args
 
 
@@ -168,14 +221,15 @@ def hook(tool, event):
     if not row["keep"] or not resume or current["pid"] != row["pid"]:
         return
     fg = current.get("foreground") or current
-    program, *args = fg["argv"]
+    program, *args = client_argv(fg["argv"])
     if Path(program).name != tool:
         return
     # A direct client may rewrite its process title. Trust its original launch.
-    if Path(row["argv"][0]).name == tool:
+    original = client_argv(row["argv"])
+    if Path(original[0]).name == tool:
         if fg["pid"] != row["pid"]:
             return
-        args = row["argv"][1:]
+        args = original[1:]
     else:
         # Herdr records the shell's argv on recovery, too. Keep the launch
         # options saved by rearm() or the first hook across client title changes.
@@ -265,8 +319,7 @@ def guest(container, cwd, tool, *args):
         "--cwd",
         cwd,
         "--",
-        tool,
-        *args,
+        *guest_command([tool, *args], cid, cwd, deadline),
     ]
     while True:
         if running(cid, deadline):
@@ -337,7 +390,7 @@ def check(target=None, expected=None):
         row = rows[address]
         agent = item.get("agent")
         tool = NAMES.get(agent, agent)
-        argv = row.get("argv") or [""]
+        argv = client_argv(row.get("argv") or [""])
         if tool not in RESUME:
             tool = Path(argv[0]).name
             if tool == BIN and len(argv) > 2:
@@ -359,6 +412,10 @@ def check(target=None, expected=None):
 if __name__ == "__main__":
     mode, *args = sys.argv[1:] or [""]
     try:
+        if mode == "can-activate":
+            if can_activate(args[0]):
+                sys.stdout.write("ready\n")
+            sys.exit(0)
         if mode == "check":
             sys.exit(check(*args))
         if mode == "exec" and args[0] in RESUME:
