@@ -3588,7 +3588,8 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
     housekeeping, why = reasons.pop()
     assert housekeeping == "image housekeeping"
     assert why.startswith("prune build cache: ") and "sync:all: " not in why
-    assert "/unix/home/.config/mise/assets/fleet-registry.json" in why
+    # No leading slash: the reason is cut at 300, and a long temp folder (macOS) pushes the full path past that.
+    assert "unix/home/.config/mise/assets/fleet-registry.json" in why
     assert reasons == [
         (
             "mise-prune-health",
