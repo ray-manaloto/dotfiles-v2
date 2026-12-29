@@ -1274,7 +1274,9 @@ def test_host_prune_untracks_scratch_copies_and_nothing_else(tmp_path: Path) -> 
         ("gate", ".cache/gate-remote.x", ""),
         ("ignored", "retired/r", '[tools]\nown = "1"\n'),
         ("own-tool", "dev/tmp/c", '[tools]\n"vfox:x/y" = "1"\n'),
+        ("temp", "../temp/x", ""),
         ("own-version", "dev/tmp/e", '[tools]\njq = "2"\n'),
+        ("other-host", "dev/tmp/h", '[tools]\njq = "3"\n'),
         ("broken", "dev/tmp/f", "[tools\n"),
         ("no-table", "dev/tmp/g", "tools = 1\n"),
         ("own-wrapper", "dev/tmp/d", '[wrappers.cargo]\ncommand = "cargo"\n'),
@@ -1285,11 +1287,13 @@ def test_host_prune_untracks_scratch_copies_and_nothing_else(tmp_path: Path) -> 
         config.parent.mkdir(parents=True)
         config.write_text(text)
         (tracked / name).symlink_to(config)
-    (home / "dev/tmp/a/.tool-versions").write_text("jq 2\n")
-    (tracked / "not-toml").symlink_to(home / "dev/tmp/a/.tool-versions")
+    (home / ".config/mise/config.pc.toml").write_text('[tools]\njq = "3"\n')
+    for name, file in (("not-toml", ".tool-versions"), ("rust", "rust-toolchain.toml")):
+        (home / "dev/tmp/a" / file).write_text("")
+        (tracked / name).symlink_to(home / "dev/tmp/a" / file)
     (home / "declared.toml").write_text("")
-    (home / "dev/tmp/linked.toml").symlink_to(home / "declared.toml")
-    (tracked / "linked").symlink_to(home / "dev/tmp/linked.toml")
+    (home / "dev/tmp/mise.toml").symlink_to(home / "declared.toml")
+    (tracked / "linked").symlink_to(home / "dev/tmp/mise.toml")
     everything = sorted(p.name for p in tracked.iterdir())
 
     for apply, said, left in (
@@ -1302,10 +1306,12 @@ def test_host_prune_untracks_scratch_copies_and_nothing_else(tmp_path: Path) -> 
                 "near",
                 "no-table",
                 "not-toml",
+                "other-host",
                 "own-tool",
                 "own-version",
                 "own-wrapper",
                 "project",
+                "rust",
             ],
         ),
     ):
@@ -1316,6 +1322,7 @@ def test_host_prune_untracks_scratch_copies_and_nothing_else(tmp_path: Path) -> 
                 "HOME": str(home),
                 "MISE_DATA_DIR": str(tmp_path / "data"),
                 "XDG_STATE_HOME": str(tmp_path / "xdg"),
+                "TMPDIR": str(tmp_path / "temp"),
                 "usage_apply": apply,
                 "usage_staging_only": "true",
             },
