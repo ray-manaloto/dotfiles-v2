@@ -117,6 +117,33 @@ def test_commits_plan_apply_and_refuse_two_different_pins():
         )
 
 
+def test_marketplace_coverage_finds_unmanaged_and_retired_pins(tmp_path, monkeypatch):
+    site = prov.MARKETPLACES
+    path = tmp_path / site
+    path.parent.mkdir(parents=True)
+    sites = [(site, "org/pinned", "main")]
+    monkeypatch.setitem(prov.COMMIT_SITES, "codex-marketplaces", sites)
+    sources = {"first": f"org/pinned@{'a' * 40}", "second": "org/floating"}
+    data = {
+        "codex": {"marketplaces": sources},
+        "claude": {"marketplaces": {"other": "org/other@tag"}},
+    }
+    path.write_text(json.dumps(data))
+    assert prov.marketplace_pin_errors(tmp_path) == []
+    sources["second"] += "@" + "b" * 40
+    path.write_text(json.dumps(data))
+    assert prov.marketplace_pin_errors(tmp_path) == [
+        "second: no updater for pinned Codex marketplace"
+    ]
+    sites.append((site, "org/floating", "master"))
+    assert prov.marketplace_pin_errors(tmp_path) == []
+    del sources["first"]
+    path.write_text(json.dumps(data))
+    assert prov.marketplace_pin_errors(tmp_path) == [
+        "org/pinned: no Codex marketplace pin for updater"
+    ]
+
+
 def test_marketplace_pins_match_only_the_named_repo():
     path = "unix/home/.config/mise/assets/reviewer-plugins.json"
     text = json.dumps(
