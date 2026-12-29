@@ -44,7 +44,7 @@ ship_help="$("${shipkit_bin}" pr ship --help </dev/null 2>/dev/null || true)"
 	exit 1
 }
 
-args=(--allow-docs-only-skips "Lint, Gates, and Tests" --allow-docs-only-skips "Bootstrap Convergence")
+args=()
 base_args=()
 if [[ -n ${usage_base:-} ]]; then
 	base_args=(--base "${usage_base}")
@@ -107,6 +107,8 @@ fi
 # even with --skip-local-gates because the remote gate prepared a separate clone.
 origin="$(git remote get-url origin | tr '[:upper:]' '[:lower:]')"
 if [[ ${origin} =~ ^(https://([^/@]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)ray-manaloto/dotfiles-v2(\.git)?/?$ ]]; then
+	# Only this repository has these two checks. Elsewhere the flag would switch off the project's own allow_skipped_checks (#1738).
+	args+=(--allow-docs-only-skips "Lint, Gates, and Tests" --allow-docs-only-skips "Bootstrap Convergence")
 	# Only this probe needs the caller's mise config and Python pin.
 	env -u MISE_IGNORED_CONFIG_PATHS -u MISE_TRUSTED_CONFIG_PATHS -u UV_PYTHON \
 		timeout -k 5 60 mise -C "${PWD}" deps uv --explain </dev/null >/dev/null || {
