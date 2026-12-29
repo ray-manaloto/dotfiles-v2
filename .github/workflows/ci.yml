@@ -199,7 +199,7 @@ jobs:
         run: |
           actual="$(git rev-parse HEAD)"
           echo "Testing ${actual} (expected ${EXPECTED_SHA})"
-          [[ "${actual}" == "${EXPECTED_SHA}" ]]
+          [[ "${actual}" == "${EXPECTED_SHA}" ]] || exit 1
           printf 'proof=%s-%s-%s\n' "${actual}" "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}" >> "${GITHUB_OUTPUT}"
 
       - &ci-mise

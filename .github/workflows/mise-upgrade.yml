@@ -278,7 +278,7 @@ jobs:
             [[ -n "${listed}" ]] || exit "${rc}"
             mapfile -t groups <<< "${listed}"
           fi
-          [[ "${#groups[@]}" -gt 0 ]]
+          [[ "${#groups[@]}" -gt 0 ]] || exit 1
           mise upgrade --pr "${groups[@]}" || rc=1
           exit "${rc}"
 
