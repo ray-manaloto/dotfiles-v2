@@ -41,6 +41,10 @@ def _prompt_cycle(
     mise = bindir / "mise"
     mise.write_text(FAKE_MISE, encoding="utf-8")
     mise.chmod(mise.stat().st_mode | stat.S_IXUSR)
+    # The real compinit reads every completion file when HOME has no dump: 87 s on a loaded host. PATH does not need it.
+    stubs = tmp_path / "zsh-functions"
+    stubs.mkdir()
+    (stubs / "compinit").write_text(":\n", encoding="utf-8")
     env = {
         "HOME": str(home),
         "TERM": "dumb",
@@ -61,7 +65,8 @@ def _prompt_cycle(
             "-i",
             "-c",
             # /etc/zshenv (read even with -f) may rewrite PATH on a guest; pin the inherited PATH here.
-            f"typeset -U path; export PATH={shlex.quote(env['PATH'])}; source {shlex.quote(os.fspath(ZSHRC_D))}; "
+            f"typeset -U path; export PATH={shlex.quote(env['PATH'])}; fpath=({shlex.quote(os.fspath(stubs))} $fpath); "
+            f"source {shlex.quote(os.fspath(ZSHRC_D))}; "
             'print -r -- "HOOKS ${precmd_functions[*]}"; print -r -- $PATH; '
             f"{reorder}"
             'for _f in $precmd_functions; do $_f; done; print -r -- "RUNS $FAKE_MISE_HOOK_RUNS"; print -r -- "PRECMD $PATH"',
