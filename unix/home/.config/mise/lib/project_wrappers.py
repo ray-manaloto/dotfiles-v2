@@ -23,15 +23,16 @@ from pathlib import Path
 PROJECT_OWNER = "ray-manaloto"
 _OWNED_ORIGIN = re.compile(
     # Matched against shown_origin(), which drops userinfo (git@, tokens), so the forms carry no user part.
-    rf"^(?:https://github\.com/|github\.com:|ssh://github\.com/){PROJECT_OWNER}/[^/]+?(?:\.git)?/?$",
+    rf"^(?:https://(?:www\.)?github\.com/|github\.com:|(?:git\+)?ssh://github\.com/){PROJECT_OWNER}/[^/]+?(?:\.git)?/?$",
     re.IGNORECASE,
 )
-# Any other origin (a path, file://, a host of ours over ssh) may be a copy of our own checkout.
-_FORGE_ORIGIN = re.compile(
-    r"^(?:(?:https?|ssh|git)://)?(?:github\.com|gitlab\.com|codeberg\.org)[/:]",
+# Any other remote (a path, file://, a host of ours over ssh, an ssh alias) may be a copy of our own checkout.
+_FORGE_URL = re.compile(
+    r"^(?:(?:https?|git|(?:git\+)?ssh)://)?(?:www\.|ssh\.|altssh\.)?(?:github\.com|gitlab\.com|codeberg\.org)"
+    r"(?::\d+(?=/))?[/:](?P<account>[^/]+)/",
     re.IGNORECASE,
 )
-# Every GitHub account of the owner; keep it in step with owner_re in tasks/host/trust.
+# Every GitHub account of the owner, in lower case; keep it in step with owner_re in tasks/host/trust.
 _OWNER_ACCOUNTS = (PROJECT_OWNER, "sortakool")
 OWNED, NOT_OWNED, UNKNOWN = "owned", "not-owned", "unknown"
 
@@ -98,11 +99,26 @@ def shown_origin(url: str | None) -> str:
     return (scheme + sep if sep else "") + url.rsplit("@", 1)[-1]
 
 
-def is_foreign_remote(origin: str | None) -> bool:
-    """True when *origin* surely is someone else's repository: on a public forge, no account of ours in it."""
+def _is_someone_elses(url: str) -> bool:
+    """True when *url* surely is someone else's repository: on a public forge, under no account of ours."""
     # Without the login name: it says nothing about whose repository it is.
-    url = shown_origin(origin).lower()
-    return bool(_FORGE_ORIGIN.match(url)) and not any(a in url for a in _OWNER_ACCOUNTS)
+    match = _FORGE_URL.match(shown_origin(url))
+    return match is not None and match["account"].lower() not in _OWNER_ACCOUNTS
+
+
+def is_foreign_checkout(config: Path) -> bool:
+    """True when the checkout holding *config* has an origin and every remote of it is surely someone else's.
+
+    A fork of ours as a second remote means that somebody works there. Anything undecided is False.
+    """
+    # --null: `key LF value NUL`, so a space in a remote's name cannot move the URL.
+    proc = _git(config, "config", "--null", "--get-regexp", r"^remote\..*\.(push)?url$")
+    if proc is None or proc.returncode != 0:
+        return False
+    remotes = [entry.partition("\n")[::2] for entry in proc.stdout.split("\0") if entry]
+    return any(key == "remote.origin.url" for key, _ in remotes) and all(
+        _is_someone_elses(url) for _, url in remotes
+    )
 
 
 def config_wrappers(config: Path) -> set[str]:

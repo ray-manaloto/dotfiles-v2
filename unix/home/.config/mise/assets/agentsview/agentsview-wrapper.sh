@@ -8,7 +8,7 @@ if [[ ! -x ${bin} ]]; then
 	# mise makes the link after the global postinstall hook, so on a first install bootstrap:skills gets here.
 	found="$(mise -C "${HOME}" which --tool github:kenn-io/agentsview agentsview 2>/dev/null || true)"
 	if [[ ! -x ${found} || ${found} == */command-wrappers/* || ${found} == */.local/bin/* ]]; then
-		echo "agentsview-wrapper: ${bin} is missing (run: mise -C ~ install github:kenn-io/agentsview)" >&2
+		echo "agentsview-wrapper: ${bin} is missing (with mise on PATH run: mise -C ~ install github:kenn-io/agentsview)" >&2
 		exit 127
 	fi
 	bin="${found}"
