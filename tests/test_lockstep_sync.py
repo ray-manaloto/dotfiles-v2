@@ -219,8 +219,6 @@ class Env:
             "".join(
                 f'[doctor.checks.{name}]\nrun = "true"\n'
                 for name in (
-                    "bootstrap-status",
-                    "bootstrap-plan",
                     "git-index-locks",
                     "mise-lock-integrity",
                     "mise-prune-health",
@@ -3546,6 +3544,9 @@ def test_a_red_guest_doctor_is_health_only_and_its_checks_are_rerun_into_the_log
 def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
     """#1233: env:doctor targets name the doctor rows that failed inside the step, not only `env:doctor`."""
     # The 5a704a8 sync's shapes: pc-host wraps pc:doctor (indented rows), pc-ctr prints mise doctor text.
+    stack = lk.root / "tasks/py/pc_stack_doctor.py"
+    stack.parent.mkdir(parents=True)
+    stack.write_bytes((REPO / "tasks/py/pc_stack_doctor.py").read_bytes())
     (lk.fake / "env-doctor-out-pc-host").write_text(
         "PASS  pc-host  drift: checkout is main@5a704a8 (origin/main), clean\n"
         "FAIL  pc-host  pc:doctor failed; failure and trailing lines follow\n"
@@ -3635,6 +3636,23 @@ def test_a_word_from_a_printed_row_is_a_name_only_when_it_is_declared(lk: Env) -
     # Nor is it asked for again with doctor:explain.
     calls = [f.read_text(errors="replace") for f in lk.fake.iterdir() if f.is_file()]
     assert not [c for c in calls if f"doctor:explain {word}" in c]
+
+
+def test_every_kind_of_pc_doctor_row_name_is_known() -> None:
+    """#1764: pc:doctor's rows come from three files; a name the reading misses shows as `unnamed check`."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_names", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    assert {
+        "mise-shim",
+        "bootstrap-status",
+        "cooling",
+        "apt-cache-route",
+        "dev.mise.hourly-dispatch-timer.timer",
+    } <= ls.declared_checks(REPO)
 
 
 def test_no_text_that_a_check_printed_reaches_the_receipt(lk: Env) -> None:

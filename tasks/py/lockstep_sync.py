@@ -993,14 +993,21 @@ _UNNAMED = "unnamed check"
 _ENV_DOCTOR_LABELS = frozenset(
     {*TARGETS, "mac-host", "pc-host", "mac-ctr", "pc-ctr", "host"}
 )
-# Where this repo declares doctor checks; pc:doctor's row names are literals in its script.
+# Where this repo declares doctor checks.
 _DOCTOR_CONFIGS = (
     "mise.toml",
-    "mise/conf.d/*.toml",
-    "unix/home/.config/mise/config*.toml",
-    "unix/home/.config/mise/conf.d/*.toml",
+    "mise/**/*.toml",
+    "unix/home/.config/mise/**/*.toml",
 )
-_PC_DOCTOR_ROW = re.compile(r"printf 'FAIL  ([a-z][\w-]*): ")
+# pc:doctor's rows are not declared checks: each file that prints some, and how their names stand in it.
+_PC_DOCTOR_ROWS = (
+    ("tasks/pc/doctor", r"printf 'FAIL  ([a-z][\w-]*): "),
+    (
+        "tasks/py/pc_stack_doctor.py",
+        r'\(\s*"([a-z][\w-]*)",\s*(?:lambda\b|[a-z_]+\s*,?\s*\))',
+    ),
+    ("tasks/py/hourly_dispatch.py", r'(?m)^TIMER = "([\w.-]+)"'),
+)
 
 
 def declared_checks(root: Path) -> set[str]:
@@ -1013,9 +1020,9 @@ def declared_checks(root: Path) -> set[str]:
                 names.update(config.get("doctor", {}).get("checks", {}))
             except (OSError, ValueError, AttributeError, TypeError):
                 continue
-    with contextlib.suppress(OSError, ValueError):
-        script = (root / "tasks/pc/doctor").read_text(encoding="utf-8")
-        names.update(_PC_DOCTOR_ROW.findall(script))
+    for rel, row in _PC_DOCTOR_ROWS:
+        with contextlib.suppress(OSError, ValueError):
+            names.update(re.findall(row, (root / rel).read_text(encoding="utf-8")))
     return names
 
 
