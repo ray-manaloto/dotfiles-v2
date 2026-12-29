@@ -95,6 +95,9 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
 - **Cadence.** The workflow requests an hourly run (cron `7 * * * *`, owner ruling 2026-12-19,
   "i want the dependency update to run hourly (make configurable)"). The repository variable
   `MISE_UPGRADE_EVERY_HOURS` (default `1`) controls how often it runs. The
+  [pc timer](../mise-services.md#hourly-github-workflows) sends `hourly-mise-upgrade` when a run is due.
+  That event follows the schedule's cadence, rebase boxes, groups and auto-merge policy. Only manual dispatch
+  bypasses the cadence and takes inputs. The
   `gate` job runs the groups only in UTC hours that are a multiple of it. `codex-marketplaces` runs with every scheduled
   run on the 1st of the month (UTC). "scheduled" in the table above means every run the gate lets
   through. All runs share one concurrency queue, so only one run at a time moves branches and decides auto-merge;
@@ -116,7 +119,8 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   the job's OIDC token), so the pull requests it opens start CI. The App is `ray-manaloto-mise-upgrade`, installed
   on this repository only; its client ID is the repository variable `MISE_UPGRADE_APP_CLIENT_ID`. Its
   workload-federation policy `mise-upgrade-main` trusts only this workflow file on `main`, for schedule and
-  dispatch runs, in the `mise-upgrade` environment (deployment branches: `main`). The token requests contents,
+  `workflow_dispatch` runs, in the `mise-upgrade` environment (deployment branches: `main`). The timer needs
+  separate trust for `repository_dispatch` with the same constraints and the agents App actor. The token requests contents,
   pull requests and Workflows write: the `actions`, `docker` and `mise` groups edit `.github/workflows/*`. A
   permission the installation lacks fails token creation (HTTP 422), and with it every group.
 - **mise version.** The mise-action step sets `version` (moved by the `mise` group) and `min_version` (the

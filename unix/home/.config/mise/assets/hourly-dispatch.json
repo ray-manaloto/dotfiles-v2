@@ -1,0 +1,7 @@
+{
+  "$schema": "../../../../../schemas/hourly-dispatch.schema.json",
+  "workflows": [
+    { "repository": "ray-manaloto/skills", "workflow": "catalog-bump.yml", "ref": "main" },
+    { "repository": "ray-manaloto/dotfiles-v2", "workflow": "mise-upgrade.yml", "ref": "main" }
+  ]
+}
