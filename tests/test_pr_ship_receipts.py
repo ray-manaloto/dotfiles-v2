@@ -738,7 +738,8 @@ def test_learning_preflight_uses_the_target_branch(repo, monkeypatch):
         proof.require_gate_review(repo.work, "main")
     stamp = int(repo.git("log", "-1", "--format=%ct")) * 1_000_000_000
     seed_learn(repo.env, repo.work, timestamp_unix_ns=stamp)
-    proof.require_gate_review(repo.work, "main")
+    for base in ("main", "origin/main", "refs/remotes/origin/main"):
+        proof.require_gate_review(repo.work, base)
     repo.git("update-ref", "refs/remotes/origin/wt/parent", "HEAD")
     with pytest.raises(ValueError, match="need a commit"):
         proof.require_gate_review(repo.work, "wt/parent")

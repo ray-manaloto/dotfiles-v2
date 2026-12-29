@@ -309,6 +309,7 @@ def require_gate_review(root: Path, base: str) -> None:
         raise ValueError("cannot identify the shipping worktree")
     if _no_ai_waiver(Path(common), head):
         return
+    base = base.removeprefix("refs/remotes/").removeprefix("origin/")
     ref = f"refs/remotes/origin/{base}"
     rc, dates = _git(root, "log", "--format=%ct", f"{ref}..{head}", "--")
     if rc or not dates:

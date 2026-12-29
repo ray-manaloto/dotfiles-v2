@@ -4354,7 +4354,16 @@ esac
     state = tmp_path / "xdg-state" / "agy-learn"
     state.mkdir(parents=True)
     (state / "reviews.jsonl").write_text(
-        '{"plan_id":"demo","review_id":"rev-demo","outcome":"no_new_proposals","timestamp_unix_ns":1}\n'
+        json.dumps(
+            {
+                "plan_id": "demo",
+                "plan_key": str(work / ".planning/demo/task_plan.md"),
+                "review_id": "rev-demo",
+                "outcome": "no_new_proposals",
+                "timestamp_unix_ns": 1,
+            }
+        )
+        + "\n"
     )
     env = {
         # Drop the caller's usage_* flags: under `mise run pr:ship` the outer run's --body-file and
