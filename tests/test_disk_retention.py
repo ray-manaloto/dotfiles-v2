@@ -2215,6 +2215,66 @@ esac
     assert f"KEEP scratch/old ({reason})" in res.stdout
 
 
+@pytest.mark.parametrize("use", ["process", "lease path", "lease inode"])
+@pytest.mark.parametrize("kind", ["folder", "file"])
+def test_a_use_that_ends_before_docker_answers_keeps_the_entry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mod: ModuleType,
+    kind: str,
+    use: str,
+) -> None:
+    home = tmp_path / "home"
+    old = home / "dev/tmp/old"
+    leased = old / "inner" if kind == "folder" else old
+    leased.parent.mkdir(parents=True)
+    leased.mkdir() if kind == "folder" else leased.touch()
+    st = leased.stat()
+    where = (
+        {"cwd": str(old)}
+        if use == "lease path"
+        else {"worktrees": [f"{st.st_dev}:{st.st_ino}"]}
+    )
+    record = home / ".local/state/dotfiles-v2/leases/brief.json"
+    record.parent.mkdir(parents=True)
+    procs: list[tuple[str, str]] = []
+    events: list[str] = []
+    git_reason = mod.ScratchRetention._git_reason
+
+    # Git is the last of the first checks: the use starts after it and ends while Docker answers.
+    def git_then_start(self, *args):
+        got = git_reason(self, *args)
+        if not events:
+            events.append("start")
+            if use == "process":
+                procs.append(("4242", str(old)))
+            else:
+                record.write_text(
+                    json.dumps({"id": "brief", "pgid": os.getpgrp(), **where})
+                )
+        return got
+
+    def end_then_answer() -> tuple[set[str], None]:
+        if events:
+            events.append("end")
+            procs.clear()
+            record.unlink(missing_ok=True)
+        return set(), None
+
+    monkeypatch.setattr(mod.ScratchRetention, "_git_reason", git_then_start)
+    monkeypatch.setattr(mod, "_collect_docker_binds", end_then_answer)
+    monkeypatch.setattr(mod, "_collect_mac_proc_paths", lambda: (list(procs), []))
+    monkeypatch.setattr(mod, "_collect_linux_proc_paths", lambda: (list(procs), []))
+    monkeypatch.setattr(
+        mod, "_mac_date_added_batch", lambda ps: ({p: None for p in ps}, None)
+    )
+    res = _run_inproc(mod, monkeypatch, home, "--apply")
+    assert events and old.exists(), f"{events}\n{res.stdout}{res.stderr}"
+    assert res.returncode == 0, res.stdout + res.stderr
+    user = "PID 4242" if use == "process" else "active lease brief"
+    assert f"KEEP scratch/old (in use by {user})" in res.stdout
+
+
 def test_scratch_is_cleaned_with_only_the_docker_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
 ) -> None:

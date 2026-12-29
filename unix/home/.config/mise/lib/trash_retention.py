@@ -2336,6 +2336,13 @@ class ScratchRetention:
         if parent_fd is None:
             return
         uid = os.getuid()
+
+        def fresh_use(raw: str, real: str) -> str | None:
+            self._refresh_runtime_context()
+            return self._active_proc_reason(raw, real) or self._active_lease_reason(
+                raw, real
+            )
+
         for name in sorted(os.listdir(parent_fd)):
             if label == "cache" and not GATE_REMOTE_RE.fullmatch(name):
                 continue
@@ -2430,7 +2437,13 @@ class ScratchRetention:
                         f"WOULD TRASH {label}/{name} (unused for {age_days}d, limit {self.days}d)\n"
                     )
                     continue
-                # Look again right before moving: tree, flock, Git, Docker, and last processes and leases.
+                # Look again right before moving: processes and leases, tree, flock, Git, Docker, and
+                # processes and leases once more. The first read sees a user that writes behind the walk
+                # and ends before the last read; the last read sees one that started since the first.
+                use_reason = fresh_use(raw_path, real_path)
+                if use_reason:
+                    self._keep(label, name, use_reason)
+                    continue
                 if is_dir:
                     fresh_newest, fresh_git, fresh_reason = self._scan_dir_tree(
                         parent_fd, name, item, raw_path
@@ -2447,20 +2460,22 @@ class ScratchRetention:
                     if git_keep:
                         self._keep(label, name, git_keep)
                         continue
+                elif item_key in self._lease_inodes:  # no walk looks for a file's inode
+                    self._keep(
+                        label,
+                        name,
+                        f"in use by active lease {self._lease_inodes[item_key]}",
+                    )
+                    continue
                 self._refresh_docker()
                 docker_reason = self._docker_reason(raw_path, real_path)
                 if docker_reason:
                     self._keep(label, name, docker_reason)
                     continue
                 walked_inodes = self._lease_inodes
-                self._refresh_runtime_context()
-                proc_reason = self._active_proc_reason(raw_path, real_path)
-                if proc_reason:
-                    self._keep(label, name, proc_reason)
-                    continue
-                lease_reason = self._active_lease_reason(raw_path, real_path)
-                if lease_reason:
-                    self._keep(label, name, lease_reason)
+                use_reason = fresh_use(raw_path, real_path)
+                if use_reason:
+                    self._keep(label, name, use_reason)
                     continue
                 # The walk knew only the older leases; a newer inode may lie anywhere in this tree.
                 if self._lease_inodes.keys() - walked_inodes.keys():
