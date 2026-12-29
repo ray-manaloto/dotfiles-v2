@@ -864,6 +864,7 @@ def test_a_log_with_a_private_key_is_not_sent(
         ({}, {"RUN_ACTOR": ""}, "not trusted"),
         ({}, {"REQUIRED_CHECKS": "Other"}, "no check"),
         ({}, {"FIX_FILES": "app/*.py"}, "no file"),
+        ({"text": f"x = 1\ny = 2\nk = '{FAKE_KEY}'\n"}, {}, "no file"),
         ({"draft": True}, {}, "draft"),
         ({}, {"RUN_ID": "", "COMMENT_BODY": "/ai-fixup"}, "the command is"),
         ({}, {"RUN_ID": "", "COMMENT_BODY": "/ai-fix F1"}, "no such finding"),

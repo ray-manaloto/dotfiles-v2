@@ -59,6 +59,7 @@ jobs:
       - &mise
         name: Set up mise
         continue-on-error: true
+        timeout-minutes: 2
         uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           version: 2026.12.21
@@ -70,11 +71,13 @@ jobs:
       - &betterleaks
         name: Install locked betterleaks
         continue-on-error: true
+        timeout-minutes: 2
         env:
           MISE_CONFIG_DIR: ${{ github.workspace }}/engine/unix/home/.config/mise
           MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/engine
+        # Without hooks: the config's postinstall hook would install every global tool.
         run: |
-          MISE_YES=1 MISE_LOCKED=1 MISE_HTTP_RETRIES=12 mise -C "${MISE_CONFIG_DIR}" install --locked betterleaks
+          MISE_YES=1 MISE_LOCKED=1 MISE_NO_HOOKS=1 MISE_HTTP_RETRIES=12 mise -C "${MISE_CONFIG_DIR}" install --locked betterleaks
           dirname "$(mise -C "${MISE_CONFIG_DIR}" which betterleaks)" >> "${GITHUB_PATH}"
       - id: run
         env:
