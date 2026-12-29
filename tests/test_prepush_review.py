@@ -699,11 +699,18 @@ def test_upload_marker_is_refused_with_a_harness_at_pid_one(devices):
     assert result.returncode and "agent harness" in result.stderr
 
 
-def test_upload_owner_in_pid_namespace_checks_init_and_ignores_waiver_text(devices):
+def test_upload_owner_in_pid_namespace_requires_the_sanctioned_waiver(repo, devices):
     marker = {_guard().OWNER_PUSH_ENV: "1"}
+    shipping = {_guard().SHIP_PUSH_ENV: "1"}
     shell = "0 /bin/bash pr:ship --no-ai fix /bin/claude"
-    assert devices(parent=[shell, "0 /sbin/init"], **marker).returncode == 0
-    assert devices(parent=[shell, "0 /bin/codex"], **marker).returncode
+    assert devices(parent=shell, **marker).returncode
+    assert devices(parent=shell, **marker, **shipping).returncode
+    head = git(repo, "rev-parse", "HEAD")
+    waiver = repo / f".git/prepush-review/no-ai-{head}.json"
+    waiver.parent.mkdir()
+    waiver.write_text(json.dumps({"commit": head, "reason": "fix /bin/claude"}))
+    assert devices(parent=shell, **marker, **shipping).returncode == 0
+    assert devices(parent=[shell, "0 /bin/codex"], **marker, **shipping).returncode
 
 
 def test_upload_owner_needs_positive_marker_and_shipping_needs_waiver(
@@ -1217,6 +1224,17 @@ def test_legacy_interpreter_refuses_an_ambiguous_base(monkeypatch, text):
     monkeypatch.setitem(sys.modules, "tomllib", None)
     with pytest.raises(ValueError, match="base_branch"):
         pr.configured_base(text)
+
+
+def test_legacy_interpreter_ignores_base_key_in_values_and_comments(monkeypatch):
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    text = (
+        '[ship]\nrequired_checks = [\n  "base_branch = production",\n]\n'
+        'base_branch = "stable" # base_branch\n'
+        '[hooks]\nship_gates = "check-base_branch"\n'
+    )
+    assert pr.configured_base(text) == "stable"
+    assert pr.configured_base("[ship]\nrequired_checks = [] # base_branch") == "main"
 
 
 # --- the PR comment ---

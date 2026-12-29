@@ -98,8 +98,11 @@ def owner(common: Path, head: str, shipping: bool) -> None:
             refuse("owner marker inside an agent harness")
         if pid == 1:
             break
-        # docker exec can reach the PID namespace boundary before init.
-        pid = int(parent) or 1
+        pid = int(parent)
+        # A namespace hides the caller of docker exec. Require both the
+        # sanctioned waiver below and a check of the container's init.
+        if pid == 0 and shipping:
+            pid = 1
     if shipping:
         waiver = json.loads(
             proof.no_ai_record(common, head).read_bytes(),

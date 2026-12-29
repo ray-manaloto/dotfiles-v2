@@ -369,7 +369,9 @@ The owner's direct push requires the explicit `DOTFILES_OWNER_PUSH=1` marker. Th
 and must also supply the record above. The dcg rule `ship-marker-forgery` rejects agent commands that set the marker.
 Git refuses the marker when a known agent is in the process ancestry or the ancestry is unreadable. This check cannot
 identify a renamed harness or an unrelated process running as the same user. It checks the six managed
-harnesses through PID 1, including Hermes and the OpenCode service.
+harnesses through PID 1, including Hermes and the OpenCode service. When a container hides the caller's
+parent, the marker alone is insufficient. The sanctioned command must also supply the commit waiver,
+and the hook checks the container's PID 1.
 
 The hook logs both exceptions locally with time, project, commit and reason. Count accepted branch updates with
 `cut -f4 ~/.local/state/dotfiles-v2/review-exceptions.tsv | sort | uniq -c`. Delivery can still fail later.
