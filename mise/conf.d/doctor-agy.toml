@@ -156,7 +156,9 @@ for name, mise_env, host_name, want_place in cases:
     cfg_dir = case_home / ".config/mise"
     cfg_dir.mkdir(parents=True)
     (cfg_dir / "config.toml").write_text(
-        f'[dotfiles]\n"~/cship.toml" = {{ source = "{tera_src}", mode = "template", permissions = "0600" }}\n',
+        '[dotfiles]\n"~/cship.toml" = { '
+        f'source = "{tera_src}", mode = "template", permissions = "0600"'
+        ' }\n',
         encoding="utf-8",
     )
     renv = {
