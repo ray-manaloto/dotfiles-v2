@@ -180,10 +180,16 @@ def check(repo: str, ref: str, head: str, local: bytes) -> str:
     with reading(f"{base} on the destination"):
         served = server_branch(sys.argv[2], base)
     if not served:
-        refuse(
-            f"the destination has no {base} branch to review against. A new repository gets its main when it is "
-            "created (gh repo create ... --add-readme); then push a branch made from it as usual. "
-            "If the project's base branch has another name, set [ship] base_branch in .shipkit.toml"
+        # Not refuse(): a review can't help here.
+        if shipping and base != "main":
+            sys.exit(
+                f"review-pre-push: the base branch {base} no longer exists on the destination. "
+                "Rebase the branch onto the current base and ship it against that base."
+            )
+        sys.exit(
+            f"review-pre-push: the destination has no {base} branch to review against. If the repository is empty, "
+            f"create a first commit on its {base} on GitHub, run `git fetch origin`, and rebase the branch onto "
+            f"origin/{base}. If the base branch has another name, set [ship] base_branch in .shipkit.toml and commit it."
         )
     rc, tracked = proof._git(Path.cwd(), "rev-parse", "--verify", target + "^{commit}")
     if rc or served != tracked:

@@ -311,9 +311,9 @@ A stacked layer pushed without `pr:ship` is therefore checked with its parents a
 to review there, so it ships with `pr:ship --base wt/<parent>`.
 The hook asks the destination for the base branch (`git ls-remote`, as the leak scan does) and refuses until `git fetch origin` when
 `origin/<base>` differs from it or the destination cannot be read: a stale or locally moved tracking ref must not shrink the reviewed diff.
-It also refuses when the destination has no such branch. A new repository gets its `main` when it is created
-(`gh repo create ... --add-readme`); then push a branch made from it as usual. If the project's base branch has another name,
-set `[ship] base_branch` in `.shipkit.toml`.
+It also refuses when the destination has no such branch. If the repository is empty, create a first commit on its `main` on GitHub,
+run `git fetch origin`, and rebase the branch onto `origin/main`. If the base branch has another name, set `[ship] base_branch` in
+`.shipkit.toml` and commit it. If the base of a `pr:ship --base` no longer exists there, rebase the branch and ship it against the current base.
 Symlinks, gitlinks and `.txt` files need review. Programs can read text files as build inputs or dependencies.
 The hook recognizes the managed GitHub host names and requires origin to name the destination project.
 It uses the target selected by `pr:ship`. Without that selection it reads `.shipkit.toml` from
@@ -349,6 +349,8 @@ on the PR with `fixed` and the commit or a reason it does not apply. Include eve
 - **Only a blocker stops the push, once** (exit 3); for now only one from Claude. Fix and commit, or run the same `pr:ship` with `--blocker-answer '<why it is wrong>'`.
   The review of a fix does not stop the push again. After an answer only a new blocker stops, once too: one with another file or title
   than the answered ones, so the same blocker in other words needs an answer again. A blank answer is none. Uncommitted changes to tracked files also exit 3.
+  All detached worktrees share one receipt, so on a detached HEAD every unanswered blocker stops, also one in the review of a fix. An answer
+  there counts only for commits that contain the answered one.
 - **When the step breaks** the wrapper still checks for an unanswered blocker (`prepush_review.py --open-blocker`).
   The managed hook still requires proof. It refuses on unreadable evidence and times out after 30 seconds.
 - **The PR says it:** one comment per commit, updated by later runs, with who reviewed, which AIs did not and why, the blocker with its

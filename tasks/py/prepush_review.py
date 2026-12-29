@@ -605,7 +605,8 @@ def report(rnd: dict, path: Path) -> int:
     if rnd["findings"]:
         say(
             f"{WHO}: STOPPED by {len(rnd['findings'])} blocker(s): fix and commit, or say why it is wrong with "
-            "`pr:ship --blocker-answer '<why>'`. The review of a fix does not stop the push again.",
+            "`pr:ship --blocker-answer '<why>'`. The review of a fix does not stop the push again, "
+            "except on a detached HEAD.",
             err=True,
         )
         return 3
@@ -681,7 +682,11 @@ def main(argv: list[str] | None = None) -> int:
     if rnd is None and rounds and base == "main":
         # The same PR diff after a clean merge of main keeps its review.
         rnd = proof.prior_review(root, head, rounds, base) or rnd
-    reviewed = [r for r in rounds if r["status"] == "reviewed"]
+    mine = rounds
+    if branch == "detached":  # one receipt for all worktrees: only this history counts
+        trees = git(root, "log", "--format=%T", f"{merge_base}..{head}").split()
+        mine = [r for r in rounds if r["tree"] in trees]
+    reviewed = [r for r in mine if r["status"] == "reviewed"]
     if args.comment:
         # main may have moved since the review, and the key with it.
         rnd = rnd or next((r for r in rounds[::-1] if r["tree"] == tree), None)
@@ -744,7 +749,7 @@ def main(argv: list[str] | None = None) -> int:
         # Which blocker it is: not its line, which moves with every edit. One in other words stops once more.
         known = {
             (f["priority"], f["file"], f["title"]): f.get("answered") or r["answer"]
-            for r in rounds
+            for r in mine
             if r.get("answer")
             for f in r["open_findings"]
             if f["title"] != WITHHELD
@@ -755,8 +760,8 @@ def main(argv: list[str] | None = None) -> int:
                 f["answered"] = answer
             else:
                 blockers.append(f)
-        # The review of a fix does not stop the push again.
-        if blockers and not (last and last["findings"]):
+        # The review of a fix does not stop the push again, except on a detached HEAD.
+        if blockers and (branch == "detached" or not (last and last["findings"])):
             rnd.update(stopped=True, findings=blockers, recheck=key)
         # An unsuccessful refresh must say why, without losing the prior review or
         # presenting its findings as new blockers under the updated rules.

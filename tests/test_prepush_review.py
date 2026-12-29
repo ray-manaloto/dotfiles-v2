@@ -875,9 +875,25 @@ def test_upload_to_a_destination_without_the_base_says_how_to_get_one(
         git(repo, "update-ref", "-d", "refs/remotes/origin/main")
     empty = upload(mirror=False)  # nothing was ever pushed to this destination
     assert empty.returncode and "the destination has no main branch" in empty.stderr
-    assert "gh repo create" in empty.stderr and "--add-readme" in empty.stderr
-    assert "[ship] base_branch in .shipkit.toml" in empty.stderr
-    assert "git fetch origin" not in empty.stderr
+    assert "create a first commit on its main on GitHub" in empty.stderr
+    assert "`git fetch origin`" in empty.stderr and "onto origin/main" in empty.stderr
+    assert "[ship] base_branch in .shipkit.toml and commit it" in empty.stderr
+    assert "pr:review-prepush" not in empty.stderr  # a review cannot help here
+    ship = {_guard().SHIP_PUSH_ENV: "1", "DOTFILES_PR_BASE": "main"}
+    shipped = upload(mirror=False, **ship).stderr
+    assert shipped.splitlines()[-1] == empty.stderr.splitlines()[-1]
+
+
+def test_upload_for_a_shipped_base_that_is_gone_says_to_rebase(repo, upload):
+    git(repo, "update-ref", "refs/remotes/origin/wt/parent", "HEAD")
+    edit(repo, 3)
+    ship = {_guard().SHIP_PUSH_ENV: "1", "DOTFILES_PR_BASE": "wt/parent"}
+    gone = upload(mirror=False, **ship)
+    assert gone.returncode
+    assert "wt/parent no longer exists on the destination" in gone.stderr
+    assert "Rebase the branch" in gone.stderr and "current base" in gone.stderr
+    for other in ("pr:review-prepush", ".shipkit.toml", "first commit"):
+        assert other not in gone.stderr
 
 
 def test_upload_finds_the_review_under_the_local_branch_name(repo, tmp_path, upload):
@@ -921,6 +937,110 @@ def test_upload_of_head_finds_the_review_of_the_checkout(
     newer = git(repo, "rev-parse", "HEAD")
     stale = upload(lines=f"HEAD {newer} refs/heads/x {zero}\n")
     assert stale.returncode and "no pre-push review receipt" in stale.stderr
+
+
+LEAK = {"findings": [[0, "Leaks a key", 1]]}
+
+
+def head_line(repo: Path) -> str:
+    """What `git push origin HEAD:refs/heads/x` gives the hook."""
+    return f"HEAD {git(repo, 'rev-parse', 'HEAD')} refs/heads/x {'0' * 40}\n"
+
+
+@pytest.fixture
+def detached(repo, tmp_path):
+    """Two unrelated detached commits: in another worktree of the repository, or one after the other in the same one."""
+
+    def make(worktrees: int) -> Path:
+        if worktrees == 1:
+            git(repo, "checkout", "-q", "--detach")
+            return repo
+        other = tmp_path / "other"
+        git(repo, "worktree", "add", "-q", "--detach", str(other), "main")
+        edit(other, 7, name="b.py")
+        git(repo, "checkout", "-q", "--detach")
+        return other
+
+    return make
+
+
+def unrelated(repo: Path) -> None:
+    git(repo, "checkout", "-q", "--detach", "main")
+    edit(repo, 9, name="c.py")
+
+
+@pytest.mark.parametrize("worktrees", [2, 1])
+def test_upload_a_blocker_on_an_unrelated_detached_commit_stops_too(
+    repo, tmp_path, upload, detached, worktrees
+):
+    args = install(tmp_path, codex=[P0, LEAK])
+    first = detached(worktrees)
+    assert run(first, *args) == 3
+    if worktrees == 1:
+        unrelated(repo)
+    assert run(repo, *args) == 3
+    assert [f["title"] for f in last(repo)["findings"]] == ["Leaks a key"]
+    result = upload(lines=head_line(repo))
+    assert result.returncode and "open P0/P1" in result.stderr
+    assert run(repo, *args, "--answer=A test key") == 0
+    result = upload(lines=head_line(repo))
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("on_branch", [False, True])
+def test_upload_the_review_of_a_fix_stops_again_only_on_a_detached_head(
+    repo, tmp_path, upload, on_branch
+):
+    if not on_branch:
+        git(repo, "checkout", "-q", "--detach")
+    args = install(tmp_path, codex=[P0, LEAK])
+    assert run(repo, *args) == 3
+    edit(repo, 3)
+    assert run(repo, *args) == (0 if on_branch else 3)
+    assert bool(upload(lines=head_line(repo)).returncode) != on_branch
+    if on_branch:
+        return
+    assert run(repo, *args, "--answer=A test key") == 0
+    edit(repo, 4)  # the same blocker, in a commit made from the answered one
+    assert run(repo, *args) == 0
+    assert last(repo)["open_findings"][0]["answered"] == "A test key"
+    assert upload(lines=head_line(repo)).returncode == 0
+
+
+@pytest.mark.parametrize("worktrees", [2, 1])
+def test_an_answer_on_a_detached_head_is_not_for_an_unrelated_commit(
+    repo, tmp_path, upload, capsys, detached, worktrees
+):
+    args = install(tmp_path, codex=[P0, {}, P0])
+    first = detached(worktrees)
+    assert run(first, *args) == 3
+    stopped, line = git(first, "rev-parse", "HEAD"), head_line(first)
+    if worktrees == 1:
+        unrelated(repo)
+    # The commit that was not stopped has nothing to answer.
+    assert run(repo, *args, "--answer=Not for the other one") == 0
+    assert "no blocker to answer" in capsys.readouterr().err
+    git(repo, "checkout", "-q", "--detach", stopped)
+    assert "open P0/P1" in upload(lines=line).stderr
+    # Its own answer does not reach the same words about an unrelated commit.
+    assert run(repo, *args, "--answer=It is meant") == 0
+    assert upload(lines=line).returncode == 0
+    git(repo, "checkout", "-q", "--detach", "main")
+    edit(repo, 11, name="d.py")
+    assert run(repo, *args) == 3
+    assert "open P0/P1" in upload(lines=head_line(repo)).stderr
+
+
+def test_an_open_blocker_on_a_detached_head_survives_an_unrelated_review(
+    repo, tmp_path, detached
+):
+    args = install(tmp_path, codex=[P0, {}])
+    first = detached(2)
+    assert run(first, *args) == 3
+    edit(first, 8, name="b.py")  # the fix is not reviewed yet
+    assert run(repo, *args) == 0
+    assert run(repo, "--open-blocker") == 0
+    assert run(first, "--open-blocker") == 3
 
 
 def test_upload_docs_only_uses_the_pushed_tree_and_both_sides_of_renames(repo, upload):
