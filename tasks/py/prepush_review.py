@@ -547,21 +547,29 @@ def validate_round(rnd: dict) -> None:
             reviewed = True
     if reviewed != (rnd["status"] == "reviewed"):
         raise ValueError
-    comment(
-        rnd, rnd, "", []
-    )  # Every finding and its disposition must still be readable.
+    # Every finding and its disposition must still be readable.
+    comment(rnd, rnd, "", [])
 
 
-def load_rounds(path: Path) -> list[dict]:
+def load_rounds(path: Path, branch: str, guard: dict) -> list[dict]:
     """Earlier rounds. A damaged receipt, or one of the two-reviewer version, only costs a new review."""
     try:
-        rounds = json.loads(path.read_text(encoding="utf-8"))["rounds"]
+        rounds = guard["read_prepush_rounds"](path, branch)
         rounds = [r for r in rounds if "passes" in r]
         for r in rounds:  # one that lacks a field fails here, not later
-            _ = [r[k] for k in ("key", "tree", "stopped", "recheck", "findings")]
+            guard["_prepush_blockers"](r)
+            if r.get("partial") or not isinstance(r["recheck"], str):
+                raise ValueError
             validate_round(r)
         return rounds
-    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+    except (
+        OSError,
+        ValueError,
+        LookupError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+    ):
         return []
 
 
@@ -643,12 +651,15 @@ def main(argv: list[str] | None = None) -> int:
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     digest = hashlib.sha256(branch.encode()).hexdigest()[:12]
     path = Path(common) / "prepush-review" / f"{digest}.json"
-    rounds = load_rounds(path)
+    rounds = []
+    if path.is_file():
+        proof = runpy.run_path(str(TASKS / "py/pr_ship_receipts.py"))
+        guard = runpy.run_path(str(TASKS.parent / proof["GUARD_REL"]))
+        rounds = load_rounds(path, branch, guard)
     merge_base = git(root, "merge-base", base_sha, head) if base_sha else ""
     key = f"{tree}:{merge_base or 'none'}"
     rnd = next((r for r in rounds[::-1] if r["key"] == key), None)
     if (rnd is None or rnd["status"] != "reviewed") and rounds and base == "main":
-        proof = runpy.run_path(str(TASKS / "py/pr_ship_receipts.py"))
         # The same PR diff after a clean merge of main keeps its review.
         rnd = proof["prior_review"](root, head, rounds, base) or rnd
     reviewed = [r for r in rounds if r["status"] == "reviewed"]

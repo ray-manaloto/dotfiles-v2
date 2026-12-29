@@ -856,6 +856,30 @@ def test_upload_corrupt_proof_requires_fresh_review(repo, tmp_path, upload):
     assert len(calls(tmp_path, X)) == 4
 
 
+@pytest.mark.parametrize("damage", ["branch", "unknown", "duplicate", "tree"])
+def test_upload_recovery_command_replaces_invalid_receipt(
+    repo, tmp_path, upload, damage
+):
+    args = install(tmp_path)
+    assert run(repo, *args) == 0
+    path = next((repo / ".git/prepush-review").glob("*.json"))
+    data = json.loads(path.read_text())
+    if damage == "branch":
+        data["branch"] = "wt/other"
+    elif damage == "unknown":
+        data["rounds_unknown"] = True
+    elif damage == "tree":
+        data["rounds"][0]["tree"] = "b" * 40
+    text = json.dumps(data)
+    if damage == "duplicate":
+        text = '{"branch": "wt/other", ' + text[1:]
+    path.write_text(text)
+    assert upload().returncode
+    assert run(repo, *args) == 0
+    assert upload().returncode == 0
+    assert len(calls(tmp_path, X)) == 2
+
+
 def test_upload_upper_layer_uses_the_parent_base(repo, tmp_path, upload):
     git(repo, "update-ref", "refs/remotes/origin/wt/parent", "HEAD")
     edit(repo, 3)

@@ -2395,6 +2395,29 @@ def _restored_at_cap(common_dir: Path, base: str, head: str, tree: str) -> bool:
     return False
 
 
+def read_prepush_rounds(path: Path, branch: str) -> list:
+    """The reviewer must not reuse a receipt that the push guard cannot read."""
+    data = json.loads(
+        path.read_text(encoding="utf-8"),
+        object_pairs_hook=_strict_json_object,
+        parse_constant=_reject_json_constant,
+    )
+    rounds = data["rounds"]
+    if (
+        data["branch"] != branch
+        or data["rounds_unknown"] is not False
+        or not isinstance(rounds, list)
+    ):
+        raise ValueError
+    for entry in rounds:
+        if (
+            not re.fullmatch(r"[0-9a-f]{40}:(?:[0-9a-f]{40}|none)", entry["key"])
+            or entry["tree"] != entry["key"][:40]
+        ):
+            raise ValueError
+    return rounds
+
+
 def _prepush_review_round(
     root: Path, head: str, tree: str, rounds: list, target: tuple[str, str] | None
 ) -> dict | None:
@@ -2442,18 +2465,7 @@ def _prepush_review_problems(
         missing += " after the review step. Commit and run `pr:ship` again"
     refused = f"the pre-push review of tree {tree_sha[:7]} is not clean"
     try:
-        data = json.loads(
-            path.read_text(encoding="utf-8"),
-            object_pairs_hook=_strict_json_object,
-            parse_constant=_reject_json_constant,
-        )
-        rounds = data["rounds"]
-        if (
-            data["branch"] != branch
-            or data["rounds_unknown"] is not False
-            or not isinstance(rounds, list)
-        ):
-            raise ValueError
+        rounds = read_prepush_rounds(path, branch)
         source = tree_sha
         if root is not None:
             chosen = _prepush_review_round(root, head, tree_sha, rounds, target)
@@ -2466,10 +2478,6 @@ def _prepush_review_problems(
         matched = False
         for index, entry in enumerate(rounds, 1):
             tree, base = entry["key"].split(":")
-            if tree != entry["tree"] or not re.fullmatch(
-                r"[0-9a-f]{40}:(?:[0-9a-f]{40}|none)", entry["key"]
-            ):
-                raise ValueError
             findings = _prepush_blockers(entry)
             # Reuse qualifies a review, never an exemption. Inspect every
             # record for both trees, even if a later base has a clean review.
