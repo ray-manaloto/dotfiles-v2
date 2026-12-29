@@ -119,6 +119,7 @@ REBUILDABLE_IGNORED_DIRS = (
     ".mypy_cache/",
     ".cache/",
 )
+GATE_IGNORED_DIRS = (*REBUILDABLE_IGNORED_DIRS, ".rumdl_cache/", ".ryl_cache/")
 SAFE_GIT_ARGS = (
     "--no-optional-locks",
     "-c",
@@ -451,7 +452,9 @@ def _cmdline_references_path(token: str, target: str) -> bool:
     # The split loses a path that itself holds a space or another separator: search the whole text.
     path = re.escape(target.rstrip("/") or "/")
     edge = r"""\s'"`;&|()<>:,"""
-    return re.search(rf"(?<![^{edge}=]){path}(?![^{edge}/])", token) is not None
+    whole = re.compile(rf"(?<![^{edge}=]){path}(?![^{edge}/])")
+    # A shell command may write a space as `\ `.
+    return any(whole.search(t) for t in (token, re.sub(r"\\(.)", r"\1", token)))
 
 
 def _is_protected_scratch_name(name: str) -> bool:
@@ -869,8 +872,66 @@ def _collect_lease_paths(
     return refs, inodes, errors
 
 
+def _is_missing(path: str) -> bool:
+    """False for a dangling link; a permission error is raised, os.path.exists would hide it."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _only_docker_command(context: str, env: dict[str, str]) -> bool:
+    """True when this machine has the `docker` command but no trace of an engine."""
+    host = "{{.Endpoints.docker.Host}}"
+    argv = ["docker", "context", "inspect", context, "--format", host]
+    ctx = _run_bounded(argv, timeout=10.0, env=env)
+    # Docker's config file can name another context that is missing: ours must be the one.
+    if not (ctx.returncode and f'"{context}": context not found' in ctx.stderr):
+        sock = re.fullmatch(r"unix://(/.+)\n", ctx.stdout)
+        if sys.platform != "linux" or ctx.returncode or not sock:
+            return False
+        if not _is_missing(sock[1]):
+            return False
+    names = _run_bounded(["docker", "context", "ls", "-q"], timeout=10.0, env=env)
+    return (
+        names.returncode == 0
+        and names.stdout.split() == ["default"]
+        and _is_missing("/var/run/docker.sock")
+        and (sys.platform != "linux" or _is_missing("/var/lib/docker"))
+    )
+
+
+def _docker_inspect(
+    docker: list[str],
+    kind: str,
+    ls: list[str],
+    name: str,
+    show: str,
+    env: dict[str, str],
+) -> list[str] | None:
+    """Return the output lines of `inspect` for everything that *ls* lists, None if the list fails."""
+    for _attempt in range(2):  # one that ends after the list makes `inspect` fail
+        listed = _run_bounded([*docker, *ls], timeout=10.0, env=env)
+        if listed.returncode != 0:
+            return None
+        ids = listed.stdout.split()
+        if not all(re.fullmatch(name, i) for i in ids):
+            raise ValueError(f"unusable {kind} list")
+        lines: list[str] = []
+        for n in range(0, len(ids), 100):
+            argv = [*docker, kind, "inspect", "--format", show, *ids[n : n + 100]]
+            answer = _run_bounded(argv, timeout=10.0, env=env)
+            if answer.returncode != 0:
+                break
+            lines += filter(None, answer.stdout.split("\n"))
+        else:
+            return lines
+    raise ValueError(f"docker {kind} inspect failed twice")
+
+
 def _collect_docker_binds() -> tuple[set[str], str | None]:
-    """Return (bind mount sources of all containers of this machine's engine, probe error)."""
+    """Return (folders that containers or volumes of this machine's engine mount, probe error)."""
     if shutil.which("docker") is None:
         return set(), None
     # As in maintenance-containers.sh: DOCKER_HOST or DOCKER_CONTEXT may name another machine.
@@ -880,30 +941,29 @@ def _collect_docker_binds() -> tuple[set[str], str | None]:
     show = '{{range .Mounts}}{{if eq .Type "bind"}}{{json .Source | println}}{{end}}{{end}}'
     binds: set[str] = set()
     try:
-        ps = _run_bounded([*docker, "ps", "-aq", "--no-trunc"], timeout=10.0, env=env)
-        if ps.returncode != 0:  # no engine at all, or one that does not answer?
-            host = "{{.Endpoints.docker.Host}}"
-            argv = ["docker", "context", "inspect", context, "--format", host]
-            ctx = _run_bounded(argv, timeout=10.0, env=env)
-            # Docker's config file can name another context that is missing: ours must be the one.
-            if ctx.returncode and f'"{context}": context not found' in ctx.stderr:
+        ls = ["ps", "-aq", "--no-trunc"]
+        mounts = _docker_inspect(docker, "container", ls, "[0-9a-f]{64}", show, env)
+        if mounts is None:  # no engine at all, or one that does not answer?
+            if _only_docker_command(context, env):
                 return binds, None
-            sock = re.fullmatch(r"unix://(/.+)\n", ctx.stdout)
-            if sys.platform == "linux" and ctx.returncode == 0 and sock:
-                try:
-                    os.lstat(sock[1])  # os.path.exists hides a permission error
-                except FileNotFoundError:
-                    return binds, None
-        ids = ps.stdout.split()
-        if ps.returncode != 0 or not all(re.fullmatch("[0-9a-f]{64}", i) for i in ids):
-            raise ValueError(f"unusable container list (exit {ps.returncode})")
-        if not ids:
-            return binds, None
-        argv = [*docker, "container", "inspect", "--format", show, *ids]
-        mounts = _run_bounded(argv, timeout=10.0, env=env)
-        if mounts.returncode != 0:
-            raise ValueError(f"docker container inspect exited {mounts.returncode}")
-        for source in map(json.loads, filter(None, mounts.stdout.split("\n"))):
+            raise ValueError("docker ps failed")
+        sources = [json.loads(line) for line in mounts]
+        ls = ["volume", "ls", "-q"]
+        volumes = _docker_inspect(
+            docker, "volume", ls, "[^-].*", "{{json .Options}}", env
+        )
+        if volumes is None:
+            raise ValueError("docker volume ls failed")
+        for options in map(json.loads, volumes):
+            if not isinstance(options, dict | None):
+                raise ValueError("unreadable volume options")
+            opts = options or {}
+            is_bind = {"bind", "rbind"} & set(
+                str(opts.get("o")).split(",")
+            ) or opts.get("type") == "none"
+            if is_bind and str(opts.get("device")).startswith("/"):
+                sources.append(opts["device"])
+        for source in sources:
             if not isinstance(source, str) or not source.startswith("/"):
                 raise ValueError("unreadable mount source")
             # Docker Desktop may name a folder of the Mac below /host_mnt.
@@ -947,20 +1007,41 @@ def _git_config_unsafe_reason(config_path: str) -> str | None:
     return None
 
 
-def _is_rebuildable_ignored_line(line: str) -> bool:
+def _is_rebuildable_ignored_line(line: str, is_gate: bool = False) -> bool:
     if not line.startswith("!! "):
         return False
     rel = line[3:].strip().strip('"')
     return any(
         rel == prefix.rstrip("/") or rel.startswith(prefix)
         for prefix in REBUILDABLE_IGNORED_DIRS
-    )
+    ) or (is_gate and any(f"/{name}" in f"/{rel}" for name in GATE_IGNORED_DIRS))
+
+
+def _gate_head(repo_path: str, git_prefix: list[str], env: dict[str, str]) -> str:
+    """Commit that the gate checked in *repo_path*, "" unless its result names exactly HEAD."""
+    result = os.path.join(os.path.dirname(repo_path), "results", "result.txt")
+    try:
+        with open(result, encoding="utf-8", errors="replace") as fh:
+            heads = re.findall(r"^head=(.*)$", fh.read(131072), re.MULTILINE)
+        head = _run_bounded([*git_prefix, "rev-parse", "HEAD"], timeout=15.0, env=env)
+    except OSError:
+        return ""
+    usable = head.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}\n", head.stdout)
+    return heads[0] if usable and heads == [head.stdout.strip()] else ""
 
 
 def _git_repo_reason(
-    repo_path: str, git_entry: str, git_is_dir: bool, *, is_bare: bool = False
+    repo_path: str,
+    git_entry: str,
+    git_is_dir: bool,
+    *,
+    is_bare: bool = False,
+    is_gate: bool = False,
 ) -> str | None:
-    """Return a keep reason when *repo_path* is linked, unsafe, dirty, ignored, stashed, unpushed, or unreadable."""
+    """Return a keep reason when *repo_path* is linked, unsafe, dirty, ignored, stashed, unpushed, or unreadable.
+
+    With *is_gate* it is the checkout of a finished gate copy: the commit it checked counts as pushed.
+    """
     git_dir = git_entry
     if not git_is_dir:
         try:
@@ -1001,6 +1082,9 @@ def _git_repo_reason(
         if is_bare
         else ["git", *SAFE_GIT_ARGS, "-C", repo_path]
     )
+    gate_head = [_gate_head(repo_path, git_prefix, env)] if is_gate else []
+    if gate_head == [""]:
+        return "no usable head= line in the gate result"
     if not is_bare:
         try:
             st_proc = _run_bounded(
@@ -1023,7 +1107,7 @@ def _git_repo_reason(
             if not sline.strip():
                 continue
             if sline.startswith("!! "):
-                if not _is_rebuildable_ignored_line(sline):
+                if not _is_rebuildable_ignored_line(sline, is_gate):
                     return "git-ignored local file present"
             else:
                 return "uncommitted git work"
@@ -1057,6 +1141,7 @@ def _git_repo_reason(
                 "--reflog",
                 "--not",
                 "--remotes",
+                *gate_head,
                 "--oneline",
                 "-n",
                 "1",
@@ -1090,6 +1175,7 @@ def _git_repo_reason(
                     "HEAD",
                     "--not",
                     "--remotes",
+                    *gate_head,
                     "--oneline",
                     "-n",
                     "1",
@@ -1765,10 +1851,13 @@ class MacTrash:
                     self.failed = True
                     continue
                 if epoch is None:
-                    # An item put here by hand has no record. One that no longer fits is an error.
+                    # An item put here by hand has no record. One that no longer fits is an error,
+                    # and so is a missing one where the name has this script's own stamp.
                     record = os.path.join(self.info_dir or "/", f"{name}.json")
-                    if self.mode == "check" and os.path.lexists(record):
-                        raise ValueError("no deletion date and an unusable record")
+                    if self.mode == "check" and (
+                        STAMP.search(name) or os.path.lexists(record)
+                    ):
+                        raise ValueError("no deletion date and no usable record")
                     raise Unusable("no deletion date")
                 if epoch >= self.cutoff:
                     continue
@@ -1833,6 +1922,12 @@ class ScratchRetention:
         sys.stdout.write(f"KEEP {label}/{name} ({reason})\n")
 
     def _refresh_runtime_context(self) -> None:
+        self._docker_binds, self._docker_err = _collect_docker_binds()
+        if self._docker_err:
+            self.failed = True
+            sys.stderr.write(
+                f"WARN trash-retention: Docker probe failed: {self._docker_err}\n"
+            )
         if sys.platform == "darwin":
             prefs, perrs = _collect_mac_proc_paths()
         else:
@@ -1862,12 +1957,6 @@ class ScratchRetention:
             self.failed = True
             sys.stderr.write(
                 f"WARN trash-retention: worktree probe incomplete: {self._worktree_err}\n"
-            )
-        self._docker_binds, self._docker_err = _collect_docker_binds()
-        if self._docker_err:
-            self.failed = True
-            sys.stderr.write(
-                f"WARN trash-retention: Docker probe failed: {self._docker_err}\n"
             )
         self._refresh_runtime_context()
 
@@ -1972,7 +2061,7 @@ class ScratchRetention:
                 git_entries,
                 f"in use by active lease {self._lease_inodes[top_key]}",
             )
-        gate_copy = top_path == os.path.join(self.cache_dir or "", name)
+        gate_copy = self._is_gate_copy(top_path)
         for root, dirs, files, dirfd in os.fwalk(
             name, dir_fd=parent_fd, follow_symlinks=False, onerror=unreadable.append
         ):
@@ -2079,6 +2168,28 @@ class ScratchRetention:
         if unreadable:
             return newest, git_entries, f"unreadable subtree ({unreadable[0].strerror})"
         return newest, git_entries, None
+
+    def _is_gate_copy(self, path: str) -> bool:
+        name = os.path.basename(path)
+        return (
+            path == os.path.join(self.cache_dir or "", name)
+            and GATE_REMOTE_RE.fullmatch(name) is not None
+        )
+
+    def _git_reason(
+        self, raw_path: str, git_entries: list[tuple[str, str, bool, bool]]
+    ) -> str | None:
+        gate_repo = (
+            os.path.join(raw_path, "repo") if self._is_gate_copy(raw_path) else None
+        )
+        for repo_dir, git_entry, git_is_dir, is_bare in git_entries:
+            is_gate = repo_dir == gate_repo and git_is_dir and not is_bare
+            reason = _git_repo_reason(
+                repo_dir, git_entry, git_is_dir, is_bare=is_bare, is_gate=is_gate
+            )
+            if reason:
+                return reason
+        return None
 
     def _flock_held(self, parent_fd: int, name: str) -> bool:
         try:
@@ -2297,13 +2408,7 @@ class ScratchRetention:
                 if lease_reason:
                     self._keep(label, name, lease_reason)
                     continue
-                git_keep = None
-                for repo_dir, git_entry, git_is_dir, is_bare in git_entries:
-                    git_keep = _git_repo_reason(
-                        repo_dir, git_entry, git_is_dir, is_bare=is_bare
-                    )
-                    if git_keep:
-                        break
+                git_keep = self._git_reason(raw_path, git_entries)
                 if git_keep:
                     self._keep(label, name, git_keep)
                     continue
@@ -2313,7 +2418,7 @@ class ScratchRetention:
                         f"WOULD TRASH {label}/{name} (unused for {age_days}d, limit {self.days}d)\n"
                     )
                     continue
-                # Re-check live processes, leases, flock and deepest mtime right before moving.
+                # Re-check Docker, live processes, leases, flock and deepest mtime right before moving.
                 self._refresh_runtime_context()
                 if is_dir:
                     fresh_newest, fresh_git, fresh_reason = self._scan_dir_tree(
@@ -2327,16 +2432,14 @@ class ScratchRetention:
                     if self._flock_held(parent_fd, name):
                         self._keep(label, name, "held by active flock")
                         continue
-                    git_keep = None
-                    for repo_dir, git_entry, git_is_dir, is_bare in fresh_git:
-                        git_keep = _git_repo_reason(
-                            repo_dir, git_entry, git_is_dir, is_bare=is_bare
-                        )
-                        if git_keep:
-                            break
+                    git_keep = self._git_reason(raw_path, fresh_git)
                     if git_keep:
                         self._keep(label, name, git_keep)
                         continue
+                docker_reason = self._docker_reason(raw_path, real_path)
+                if docker_reason:
+                    self._keep(label, name, docker_reason)
+                    continue
                 proc_reason = self._active_proc_reason(raw_path, real_path)
                 if proc_reason:
                     self._keep(label, name, proc_reason)

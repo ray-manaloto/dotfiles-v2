@@ -521,14 +521,18 @@ backup/protected name, `.planning`, `.keep`/`.retain` opt-out marker, key/bundle
 dirty/ignored/stashed/unpushed Git repo, active flock, Unix socket, process, lease or Docker container holds them.
 A Git repo with files marked `assume-unchanged` or `skip-worktree` (also a sparse checkout) stays, because `git status`
 hides changes in them. In `~/.cache/gate-remote.*`, its own `head.bundle` and `*.pem` files inside `.venv` or
-`node_modules` do not count as markers.
+`node_modules` do not count as markers. In its `repo`, ignored folders that can be rebuilt (such as `.venv` or
+`__pycache__`) may lie at any depth, and the commit named by `head=` in `results/result.txt` counts as pushed. If that
+line is missing or does not name `HEAD`, the copy stays.
 
-Where a `docker` command exists, each run reads the bind mount sources of all containers, running or stopped, from the
-machine's own engine (context `desktop-linux` on macOS, `default` on Linux). An entry that is such a source, holds one or
-lies inside one stays. If Docker does not answer within 10 seconds per call or its answer cannot be read, every scratch
-entry stays and the run fails. That includes a Mac where Docker Desktop is stopped. A machine with only the `docker`
-command, such as the VM, goes on as if there were no Docker: that context does not exist or, on Linux, its socket is
-missing. A scratch root that is or contains `HOME`, `DOTFILES_REPOS_ROOT` or `DOTFILES_WORKTREE_ROOT` is refused.
+Where a `docker` command exists, each run reads the bind mount sources of all containers, running or stopped, and the
+folders that volumes bind (option `device`) from the machine's own engine (context `desktop-linux` on macOS, `default`
+on Linux). It asks again right before each move. An entry that is such a folder, holds one or lies inside one stays. If
+Docker does not answer within 10 seconds per call or its answer cannot be read, every scratch entry stays and the run
+fails. That includes a Mac where Docker Desktop is stopped. A machine with only the `docker` command, such as the VM,
+goes on as if there were no Docker. For that, the context must not exist (on Linux its socket may be missing instead),
+`docker context ls` must list only `default`, and `/var/run/docker.sock` and, on Linux, `/var/lib/docker` must not
+exist. A scratch root that is or contains `HOME`, `DOTFILES_REPOS_ROOT` or `DOTFILES_WORKTREE_ROOT` is refused.
 
 Before moving an expired Linux Trash entry into `Trash/.prune-staging/payload`, the task writes a recovery record in
 `Trash/.prune-staging/meta` with the selected object's identity, its record's identity and the deletion time.
@@ -537,7 +541,8 @@ A later run retries an interrupted removal only with a matching recovery record.
 The `trash-retention` doctor check uses the same scanner without writing. It fails on unfinished staging (Linux), an
 unsafe layout or clock, inspection errors, or a live Trash entry more than two days past retention. An entry without a
 deletion date, such as one put into the Trash by hand, is named in a warning and does not fail the check. On macOS it
-does fail when the retention script's own record for that entry exists but no longer fits.
+does fail when the retention script's own record for that entry no longer fits, or is gone although the name carries the
+script's time stamp.
 
 Quote the path. If your shell expands `~` to the local home, the
 task maps it back to the remote home. Add `--dry-run` to preview the move.
