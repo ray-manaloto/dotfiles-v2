@@ -35,14 +35,35 @@ def _stub_docker(bindir: Path, body: str) -> str:
 
 
 @pytest.fixture(autouse=True, scope="module")
-def _engine_without_containers(
+def _failing_docker_in_tool_dirs(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[None]:
-    """No test asks the real Docker engine of the machine that runs it."""
-    path = _stub_docker(tmp_path_factory.mktemp("docker"), "exit 0\n")
+    """Stand in for a Mac: the shared fixture puts a folder with a `docker` first on PATH before every test."""
+    import conftest
+
+    bindir = tmp_path_factory.mktemp("tool-dir")
+    _stub_docker(bindir, "echo real docker >&2; exit 1\n")
     with pytest.MonkeyPatch.context() as mp:
-        mp.setenv("PATH", path)
+        mp.setattr(
+            conftest, "_REAL_TOOL_DIRS", [str(bindir), *conftest._REAL_TOOL_DIRS]
+        )
         yield
+
+
+@pytest.fixture(autouse=True)
+def _engine_without_containers(
+    _isolated_home: None,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No test asks the real Docker engine of the machine that runs it.
+
+    `_isolated_home` puts the real tool folders first on PATH before every test, so this must run after it.
+    """
+    body = (
+        'case "$*" in *"context inspect "*) echo unix:///var/run/docker.sock ;; esac\n'
+    )
+    monkeypatch.setenv("PATH", _stub_docker(tmp_path_factory.mktemp("docker"), body))
 
 
 @pytest.fixture
@@ -1687,6 +1708,129 @@ def test_docker_without_a_readable_answer_keeps_every_entry(
     assert "KEEP scratch/old (Docker check failed (" in res.stdout
     assert "WARN trash-retention: Docker probe failed: " in res.stderr
     assert "private" not in res.stdout + res.stderr
+
+
+def test_fake_docker_wins_over_the_tool_dirs() -> None:
+    ps = subprocess.run(["docker", "ps"], capture_output=True, text=True, check=False)
+    assert (ps.returncode, ps.stdout, ps.stderr) == (0, "", "")
+    ask = ["docker", "context", "inspect", "default"]
+    assert subprocess.check_output(ask, text=True).startswith("unix:///")
+    # The failing one is really there, right behind it.
+    others = os.environ["PATH"].split(os.pathsep)[1:]
+    behind = shutil.which("docker", path=os.pathsep.join(others))
+    assert behind and "real docker" in Path(behind).read_text(encoding="utf-8")
+
+
+_NOT_FOUND = "context not found: open /h/.docker/contexts/meta/x/meta.json: no such file or directory"
+
+
+@pytest.mark.parametrize(
+    ("platform", "host", "error", "engine"),
+    [
+        # The command alone, as measured on the macOS VM.
+        ("darwin", "", f'context "desktop-linux": {_NOT_FOUND}', False),
+        ("linux", "unix://{tmp}/missing.sock", "", False),
+        ("linux", "unix://{tmp}/missing/docker.sock", "", False),
+        # Docker Desktop is stopped: its containers still have mounts.
+        ("darwin", "unix://{tmp}/missing.sock", "", True),
+        # An engine that is there but does not answer.
+        ("linux", "unix://{tmp}/docker.sock", "", True),
+        ("linux", "unix://{tmp}/dangling.sock", "", True),
+        # A folder that may not be read does not show that the socket is missing.
+        ("linux", "unix://{tmp}/locked/docker.sock", "", True),
+        # Answers that name no local path.
+        ("linux", "tcp://127.0.0.1:2375", "", True),
+        ("linux", "unix://", "", True),
+        ("linux", "unix://missing.sock", "", True),
+        ("linux", "", "", True),
+        # Other errors, also one about another context that Docker's config file names.
+        ("darwin", "", 'context "desktop-linux": permission denied', True),
+        ("darwin", "", f'context "elsewhere": {_NOT_FOUND}', True),
+        ("linux", "unix://{tmp}/missing.sock", "broken", True),
+        # The words count only together with a failure.
+        (
+            "darwin",
+            "unix://{tmp}/missing.sock",
+            f'exit 0 context "desktop-linux": {_NOT_FOUND}',
+            True,
+        ),
+        ("darwin", "timeout", "", True),
+    ],
+)
+def test_docker_command_without_an_engine_counts_as_no_docker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mod: ModuleType,
+    platform: str,
+    host: str,
+    error: str,
+    engine: bool,
+) -> None:
+    (tmp_path / "docker.sock").touch()
+    (tmp_path / "dangling.sock").symlink_to(tmp_path / "gone")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "docker.sock").touch()
+    if "locked" in host and os.geteuid() == 0:
+        pytest.skip("root reads every folder")
+    code = 1 if error and not error.startswith("exit 0") else 0
+    calls = tmp_path / "docker.calls"
+    path = _stub_docker(
+        tmp_path / "bin",
+        f"""printf '%s\\n' "host=${{DOCKER_HOST-unset}} $*" >> '{calls}'
+case "$*" in
+  "context inspect "*)
+    echo '{host.format(tmp=tmp_path)}'
+    echo '{error}' >&2
+    exit {code} ;;
+esac
+echo 'Cannot connect to the Docker daemon' >&2
+exit 1
+""",
+    )
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.setenv("DOCKER_HOST", "ssh://elsewhere")
+    monkeypatch.setattr(sys, "platform", platform)
+    if host == "timeout":
+        real_run = mod._run_bounded
+
+        def no_context_answer(argv, **kw):
+            if "context" in argv:
+                raise TimeoutError(f"command timed out: {argv[0]}")
+            return real_run(argv, **kw)
+
+        monkeypatch.setattr(mod, "_run_bounded", no_context_answer)
+    locked.chmod(0)
+    try:
+        binds, problem = mod._collect_docker_binds()
+    finally:
+        locked.chmod(0o700)
+    assert binds == set()
+    assert bool(problem) is engine, problem
+    context = "desktop-linux" if platform == "darwin" else "default"
+    asked = [c for c in calls.read_text().splitlines() if " context inspect " in c]
+    if host != "timeout":
+        assert asked == [
+            f"host=unset context inspect {context} --format {{{{.Endpoints.docker.Host}}}}"
+        ]
+
+
+def test_scratch_is_cleaned_with_only_the_docker_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    (home / "dev/tmp/old").mkdir(parents=True)
+    answer = (
+        f"echo 'context \"desktop-linux\": {_NOT_FOUND}' >&2; exit 1"
+        if sys.platform == "darwin"
+        else f"echo 'unix://{tmp_path}/missing.sock'; exit 0"
+    )
+    body = f'case "$*" in "context inspect "*) {answer} ;; esac\nexit 1\n'
+    path = _stub_docker(tmp_path / "bin", body)
+    res = _dry_run(mod, monkeypatch, home, env_extra={"PATH": path})
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "WOULD TRASH scratch/old " in res.stdout
+    assert "Docker" not in res.stdout + res.stderr
 
 
 def test_macos_command_line_finds_paths_with_spaces(

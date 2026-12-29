@@ -881,6 +881,19 @@ def _collect_docker_binds() -> tuple[set[str], str | None]:
     binds: set[str] = set()
     try:
         ps = _run_bounded([*docker, "ps", "-aq", "--no-trunc"], timeout=10.0, env=env)
+        if ps.returncode != 0:  # no engine at all, or one that does not answer?
+            host = "{{.Endpoints.docker.Host}}"
+            argv = ["docker", "context", "inspect", context, "--format", host]
+            ctx = _run_bounded(argv, timeout=10.0, env=env)
+            # Docker's config file can name another context that is missing: ours must be the one.
+            if ctx.returncode and f'"{context}": context not found' in ctx.stderr:
+                return binds, None
+            sock = re.fullmatch(r"unix://(/.+)\n", ctx.stdout)
+            if sys.platform == "linux" and ctx.returncode == 0 and sock:
+                try:
+                    os.lstat(sock[1])  # os.path.exists hides a permission error
+                except FileNotFoundError:
+                    return binds, None
         ids = ps.stdout.split()
         if ps.returncode != 0 or not all(re.fullmatch("[0-9a-f]{64}", i) for i in ids):
             raise ValueError(f"unusable container list (exit {ps.returncode})")

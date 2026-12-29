@@ -526,8 +526,9 @@ hides changes in them. In `~/.cache/gate-remote.*`, its own `head.bundle` and `*
 Where a `docker` command exists, each run reads the bind mount sources of all containers, running or stopped, from the
 machine's own engine (context `desktop-linux` on macOS, `default` on Linux). An entry that is such a source, holds one or
 lies inside one stays. If Docker does not answer within 10 seconds per call or its answer cannot be read, every scratch
-entry stays and the run fails. That includes a Mac where Docker Desktop is stopped and a VM with only the `docker`
-command. A scratch root that is or contains `HOME`, `DOTFILES_REPOS_ROOT` or `DOTFILES_WORKTREE_ROOT` is refused.
+entry stays and the run fails. That includes a Mac where Docker Desktop is stopped. A machine with only the `docker`
+command, such as the VM, goes on as if there were no Docker: that context does not exist or, on Linux, its socket is
+missing. A scratch root that is or contains `HOME`, `DOTFILES_REPOS_ROOT` or `DOTFILES_WORKTREE_ROOT` is refused.
 
 Before moving an expired Linux Trash entry into `Trash/.prune-staging/payload`, the task writes a recovery record in
 `Trash/.prune-staging/meta` with the selected object's identity, its record's identity and the deletion time.
