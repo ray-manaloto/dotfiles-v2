@@ -137,7 +137,16 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         + List("**/*.yml", "**/*.yaml")
         + lockfileExcludes
   }
+  // Keep the preset's read-only check. In fix mode hk can also apply a
+  // check_diff patch, which silently renamed a shell variable (#1116).
   ["typos"] = (typosStep) {
+    fix = null
+    check_diff = null
+    tests =
+      typosStep.tests
+        .toMap()
+        .filter((name, _) -> !name.startsWith("fix ") && !name.startsWith("diff "))
+        .toMapping()
     exclude =
       (typosStep.exclude ?? List())
         + lockfileExcludes
