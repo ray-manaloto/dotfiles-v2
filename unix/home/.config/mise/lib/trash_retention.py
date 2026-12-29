@@ -964,7 +964,17 @@ def _git_repo_reason(
             return "git stash present"
     checks = (
         (
-            [*git_prefix, "log", "--all", "--not", "--remotes", "--oneline", "-n", "1"],
+            [
+                *git_prefix,
+                "log",
+                "--all",
+                "--reflog",
+                "--not",
+                "--remotes",
+                "--oneline",
+                "-n",
+                "1",
+            ],
             "unpushed git commit",
         ),
     )
@@ -1553,6 +1563,8 @@ class MacTrash:
         if self.info_fd is None:
             return None
         rec_name = f"{name}.json"
+        if len(os.fsencode(rec_name)) > MAX_NAME_BYTES:
+            return None
         rec_item = lookup(self.info_fd, rec_name)
         if rec_item is None:
             return None
@@ -1583,8 +1595,10 @@ class MacTrash:
         if lookup(self.trash_fd, name) is not None:
             raise ValueError("entry still present in Trash after removal")
         if self.info_fd is not None:
-            with suppress(FileNotFoundError):
-                os.unlink(f"{name}.json", dir_fd=self.info_fd)
+            rec_name = f"{name}.json"
+            if len(os.fsencode(rec_name)) <= MAX_NAME_BYTES:
+                with suppress(FileNotFoundError):
+                    os.unlink(rec_name, dir_fd=self.info_fd)
         after_free = _free_bytes(self.trash_fd)
         freed_note = ""
         if before_free is not None and after_free is not None:

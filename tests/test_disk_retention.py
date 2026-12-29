@@ -1391,3 +1391,32 @@ def test_stage1_hardening_proc_bare_refs_config_redact_shell_cmd_lease_symlink_m
     with pytest.raises(OSError) as exc_info:
         mod._move_noreplace_any(0, "a", 0, "b")
     assert exc_info.value.errno == errno.ENOTSUP
+
+    # 7. Reflog-only unpushed commit is kept by _git_repo_reason.
+    reflog_repo = tmp_path / "reflog-only"
+    _make_pushed_repo(tmp_path, reflog_repo)
+    (reflog_repo / "r.txt").write_text("lost?\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(reflog_repo), "add", "r.txt"], check=True)
+    subprocess.run(
+        ["git", "-C", str(reflog_repo), "commit", "-q", "-m", "reset me"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(reflog_repo), "reset", "-q", "--hard", "origin/main"],
+        check=True,
+    )
+    assert (
+        mod._git_repo_reason(str(reflog_repo), str(reflog_repo / ".git"), True)
+        == "unpushed git commit"
+    )
+
+    # 8. Oversized macOS Trash entry name (>250 bytes) skips .json sidecar without ENAMETOOLONG.
+    fake_trash = tmp_path / "mt"
+    fake_info = tmp_path / "mi"
+    fake_trash.mkdir()
+    fake_info.mkdir()
+    monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
+    with contextlib.ExitStack() as stack:
+        tfd = mod.directory(stack, str(fake_trash))
+        assert tfd is not None
+        mt = mod.MacTrash(stack, tfd, str(fake_trash), "check", info_dir=str(fake_info))
+        assert mt._sidecar_epoch("a" * 253, fake_trash.stat()) is None
