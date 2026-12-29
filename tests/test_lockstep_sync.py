@@ -174,7 +174,7 @@ class Env:
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
         for name, body in {
-            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
+            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "shell: sh -c"; cat "$FAKE_DIR/explain" 2>/dev/null || echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
             + "1" * 64
             + '}}|false" ;; *"image rm"*) exit "${FAKE_RM_RC:-0}" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
@@ -640,6 +640,10 @@ def test_mac_cleanup_failure_still_syncs_and_verifies(lk: Env) -> None:
     assert result["rollout"] == {"status": "ok", "rc": 0, "failed_steps": []}
     assert result["health"]["status"] == "failed"
     assert result["health"]["failed_steps"] == ["image housekeeping"]
+    assert [
+        (r["check"], r["message"].split("; log ")[0])
+        for r in result["health"]["reasons"]
+    ] == [("image housekeeping", "prune build cache: exit 9")]
     assert [(step["name"], step["rc"]) for step in result["steps"]] == [
         ("up", 0),
         ("prune build cache", 9),
@@ -3500,6 +3504,14 @@ def test_a_red_guest_doctor_is_health_only_and_its_checks_are_rerun_into_the_log
         "rc": 1,
         "failed_steps": ["mise doctor project"],
         "failed_checks": ["host-hygiene"],
+        "reasons": [
+            {
+                "check": "host-hygiene",
+                "message": "exit 1; second run: exit 1; log "
+                + alpha["health"]["reasons"][0]["message"].rsplit("; log ", 1)[1],
+                "at": alpha["health"]["reasons"][0]["at"],
+            }
+        ],
     }
     log = Path(alpha["log"]).read_text(encoding="utf-8")
     assert "failed checks: host-hygiene" in log
@@ -3510,6 +3522,7 @@ def test_a_red_guest_doctor_is_health_only_and_its_checks_are_rerun_into_the_log
     assert "proj-alpha  rollout=ok health=FAILED (host-hygiene)" in proc.stdout
     status = lk.run("status")
     assert "rollout=ok health=FAILED (host-hygiene)" in status.stdout
+    assert "      host-hygiene: exit 1; second run: exit 1; log " in status.stdout
 
 
 def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
@@ -3520,6 +3533,9 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
         "FAIL  pc-host  pc:doctor failed; failure and trailing lines follow\n"
         "        FAIL  bootstrap-status: pc resources differ: file:/etc/smartd.conf (update)\n"
         "        FAIL  bootstrap-plan: pc resources differ: file:/etc/smartd.conf (update)\n"
+        "        FAIL  mise-shim: a has no installed tool\n"
+        "        FAIL  mise-shim: b has no installed tool\n"
+        "              official linux 1 -> 2\n"
         "        FAIL  pc:doctor (pc)\n"
         "FAIL  pc-host  reviewer plugins: x is missing\n",
         encoding="utf-8",
@@ -3541,19 +3557,151 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
     assert targets["pc"]["health"]["failed_checks"] == [
         "bootstrap-status",
         "bootstrap-plan",
-        "pc-host: reviewer plugins: x is missing",
+        "mise-shim",
+        "pc-host",
+    ]
+    # pc:doctor rows have no doctor:explain: the log has their messages.
+    assert [
+        (r["check"], r["message"].split("; log ")[0])
+        for r in targets["pc"]["health"]["reasons"]
+    ] == [
+        (name, "failed")
+        for name in ("bootstrap-status", "bootstrap-plan", "mise-shim", "pc-host")
     ]
     assert targets["ctr-pc"]["health"]["failed_checks"] == [
         "mise-prune-health",
         "git-index-locks",
     ]
     # No nested row in the output: the wrapper row itself is the name, never a bare `env:doctor`.
-    assert targets["vm"]["health"]["failed_checks"] == [
-        "vm: mise doctor project failed"
-    ]
+    assert targets["vm"]["health"]["failed_checks"] == ["vm"]
     assert "health=FAILED (mise-prune-health, git-index-locks)" in proc.stdout
     log = Path(targets["ctr-pc"]["log"]).read_text(encoding="utf-8")
     assert "env:doctor failed; failed rows: mise-prune-health, git-index-locks" in log
+    # #1654: a container's checks get a second run too.
+    # The fixture's pc has no fleet registry, so its image housekeeping fails as well.
+    reasons = [
+        (r["check"], r["message"].split("; log ")[0])
+        for r in targets["ctr-pc"]["health"]["reasons"]
+    ]
+    assert reasons.pop() == (
+        "image housekeeping",
+        "prune build cache: could not run",
+    )
+    assert reasons == [
+        (name, "failed; second run: exit 1")
+        for name in ("mise-prune-health", "git-index-locks")
+    ]
+
+
+def test_no_text_that_a_check_printed_reaches_the_receipt(lk: Env) -> None:
+    """#1654: a failed check's output can hold a secret in any shape, so the receipt and `--status` take none of it:
+    not mise's message, not a row of env:doctor and not a line of the second run. The leaf log keeps all of it."""
+    word = "a1" * 18
+    secrets = [
+        "FOO_SEC" + "RET=" + word + "1",
+        '"access_tok' + 'en": "' + word + '2"',
+        "bob:" + word + "3@host.example",
+        "\\nnpm" + "_" + word + "4",
+        "Bear" + "er " + word + "5",
+        "https://u:x/" + word + "6@host",
+        word + "7",
+    ]
+    said = " ".join(secrets)
+    (lk.fake / "explain").write_text(f"FAIL  x: {said}\n")
+    (lk.fake / "env-doctor-out-vm").write_text(f"FAIL  vm      drift {said}\n")
+    (lk.fake / "env-doctor-out-pc-ctr").write_text(f"error: {said}\n")
+    report = lk.tmp / "report.json"
+    checks = [{"name": "host-hygiene", "status": "fail", "message": said}]
+    report.write_text(json.dumps({"checks": checks}))
+    proc = lk.run(
+        "run",
+        "--targets",
+        "ctr-pc,vm,proj-alpha",
+        FAKE_EXEC_RC="1",
+        FAKE_DOCTOR_JSON=str(report),
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    # The terminal output of `run` echoes the leaf logs, as before; the receipt and `--status` are what is kept.
+    shown = json.dumps(receipt) + lk.run("status").stdout
+    assert not [n for n in range(1, 8) if f"{word}{n}" in shown]
+    logs = "".join(
+        Path(t["log"]).read_text(encoding="utf-8") for t in receipt["targets"].values()
+    )
+    assert all(f"{word}{n}" in logs for n in range(1, 8))
+    reasons = receipt["targets"]["proj-alpha"]["health"]["reasons"]
+    place = Path(receipt["targets"]["proj-alpha"]["log"]).name
+    assert [(r["check"], r["message"].split("; log ")[0]) for r in reasons] == [
+        ("host-hygiene", "failed; second run: exit 1")
+    ]
+    name, line = reasons[0]["message"].rsplit("/", 1)[1].split(":")
+    assert name == place and int(line) > 1
+
+
+@pytest.mark.parametrize(
+    ("script", "outcome"),
+    [
+        ("echo 'shell: sh -c'; echo cause; exit 3", "second run: exit 3"),
+        ("echo 'shell: sh -c'", "passed on a second run"),
+        ("echo 'shell: sh -c'; sleep 9", "second run: time limit (2s)"),
+        (
+            "echo 'mise ERROR mise run timed out after 9s'; exit 1",
+            "second run: time limit (2s)",
+        ),
+        ("echo 'doctor:explain: unknown check'; exit 2", "no second run: exit 2"),
+    ],
+)
+def test_a_second_run_ends_in_a_fixed_outcome(tmp_path: Path, script, outcome) -> None:
+    import importlib.util
+    import io
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_outcome", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    log = io.StringIO()
+    timeout = 2 if "sleep" in script or "mise ERROR" in script else 20
+    code = ls.rerun_check(["bash", "-c", script], log, tmp_path, timeout=timeout)
+    assert ls.rerun_outcome(code, log.getvalue(), 2) == outcome
+
+
+@pytest.mark.parametrize("target", ["ctr-pc", "ctr-mac", "proj-alpha", "vm"])
+def test_a_second_run_is_limited_inside_the_guest(
+    tmp_path: Path, monkeypatch, target: str
+) -> None:
+    """Killing the local client leaves the command running in the guest, so the limit travels with it. Fake clients
+    run it here: the guest's `mise` gets the limit, below `timeout`, in the environment of the guest's doctor."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_limit", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    home = tmp_path / "home"
+    guest_bin = home / ".local/share/mise/shims"
+    for folder in (guest_bin, home / "dev/dotfiles-v2", tmp_path / "bin"):
+        folder.mkdir(parents=True)
+    for path, body in {
+        guest_bin / "mise": 'echo "$(ps -o comm= -p $PPID)|$MISE_ENV|$*"',
+        tmp_path
+        / "bin/docker": 'while [ "$1" != exec ]; do shift; done; shift 4; exec "$@"',
+        tmp_path / "bin/tart": 'shift 2; exec "$@"',
+    }.items():
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("MISE_ENV", "image")
+    path = [str(tmp_path / "bin"), os.environ["PATH"]]
+    if target != "vm":  # the VM's command has to find its shims by itself
+        path.insert(0, str(guest_bin))
+    monkeypatch.setenv("PATH", ":".join(path))
+    argv = ls.target_plan(target, REPO, "main")["explain"]("some-check", 7)
+    proc = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+    parent, mise_env, args = proc.stdout.strip().split("|")
+    assert parent.endswith("timeout"), proc.stderr
+    assert args == "run -q --timeout 7s doctor:explain some-check"
+    assert mise_env == ("vm" if target == "vm" else "image")
 
 
 def test_a_failed_rollout_verify_fails_the_rollout_and_skips_health(lk: Env) -> None:

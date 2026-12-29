@@ -64,7 +64,7 @@ for bin in "$mise_data"/installs/*/*/{bin/,*/bin/,*/,.mise-bins/,node_modules/.b
 done
 for shim in "$mise_data"/shims/*(N@); do
 	if [[ ${shim:A:t} == mise && ${shim:t} != mise && -z ${installed_bins[${shim:t}]-} ]]; then
-		printf 'FAIL  mise shim: %s has no installed tool (run mise reshim --force)\n' "${shim:t}" >&2
+		printf 'FAIL  mise-shim: %s has no installed tool (run mise reshim --force)\n' "${shim:t}" >&2
 		result=1
 	fi
 done
