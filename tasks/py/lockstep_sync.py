@@ -65,6 +65,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -986,19 +987,58 @@ _DOCTOR_ROW = re.compile(r"^\s*(?:FAIL|ERROR)\s+([A-Za-z0-9][\w.-]*):\s")
 _ENV_DOCTOR_ROW = re.compile(r"^FAIL {2}(\S+) +(\S.*)$")
 # env:doctor rows that only wrap a nested doctor, whose own rows are named instead.
 _DOCTOR_WRAPPER = re.compile(r"^(?:mise doctor project|pc:doctor) failed")
+# A printed word is a name only when it is one of these (#1764): a row's word can be anything, also a secret.
+_UNNAMED = "unnamed check"
+# env:doctor's own rows: the targets it takes, and `host` for the smoke run.
+_ENV_DOCTOR_LABELS = frozenset(
+    {*TARGETS, "mac-host", "pc-host", "mac-ctr", "pc-ctr", "host"}
+)
+# Where this repo declares doctor checks.
+_DOCTOR_CONFIGS = (
+    "mise.toml",
+    "mise/**/*.toml",
+    "unix/home/.config/mise/**/*.toml",
+)
+# pc:doctor's rows are not declared checks: each file that prints some, and how their names stand in it.
+_PC_DOCTOR_ROWS = (
+    ("tasks/pc/doctor", r"printf 'FAIL  ([a-z][\w-]*): "),
+    (
+        "tasks/py/pc_stack_doctor.py",
+        r'\(\s*"([a-z][\w-]*)",\s*(?:lambda\b|[a-z_]+\s*,?\s*\))',
+    ),
+    ("tasks/py/hourly_dispatch.py", r'(?m)^TIMER = "([\w.-]+)"'),
+)
 
 
-def env_doctor_failed_rows(text: str) -> list[str]:
+def declared_checks(root: Path) -> set[str]:
+    """Each `[doctor.checks.*]` name of this repo and each pc:doctor row name; a file that cannot be read adds none."""
+    names: set[str] = set()
+    for pattern in _DOCTOR_CONFIGS:
+        for path in root.glob(pattern):
+            try:
+                config = tomllib.loads(path.read_text(encoding="utf-8"))
+                names.update(config.get("doctor", {}).get("checks", {}))
+            except (OSError, ValueError, AttributeError, TypeError):
+                continue
+    for rel, row in _PC_DOCTOR_ROWS:
+        with contextlib.suppress(OSError, ValueError):
+            names.update(re.findall(row, (root / rel).read_text(encoding="utf-8")))
+    return names
+
+
+def env_doctor_failed_rows(text: str, declared: set[str]) -> list[str]:
     """What failed in one env:doctor step's output, in order: each nested doctor row by name, and the target of each
-    env:doctor row of its own unless it only wraps a nested doctor whose rows were named. Never a row's message."""
+    env:doctor row of its own unless it only wraps a nested doctor whose rows were named. A word that is neither a
+    declared check nor a target is `unnamed check`. Never a row's message."""
     names: list[str] = []
     own: list[str] = []
     wrappers: list[str] = []
     for line in text.splitlines():
         if m := _DOCTOR_ROW.match(line):
-            names.append(m.group(1))
+            names.append(m.group(1) if m.group(1) in declared else _UNNAMED)
         elif m := _ENV_DOCTOR_ROW.match(line):
-            (wrappers if _DOCTOR_WRAPPER.match(m.group(2)) else own).append(m.group(1))
+            label = m.group(1) if m.group(1) in _ENV_DOCTOR_LABELS else _UNNAMED
+            (wrappers if _DOCTOR_WRAPPER.match(m.group(2)) else own).append(label)
     found = names + own if names else own + wrappers
     return list(dict.fromkeys(found))
 
@@ -1701,7 +1741,8 @@ def cmd_target(args: argparse.Namespace) -> int:
                         failed_at = ns_stamp()
                         health_failed.append(label)
                         text = log_since(start)
-                        rows = env_doctor_failed_rows(text)
+                        declared = declared_checks(root)
+                        rows = env_doctor_failed_rows(text, declared)
                         failed_checks.extend(rows)
                         log.write(
                             f"sync:all: {label} failed; failed rows: {', '.join(rows) or 'none named in its output'}\n"
@@ -1709,7 +1750,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                         checks = {
                             m.group(1): "failed"
                             for m in map(_DOCTOR_ROW.match, text.splitlines())
-                            if m
+                            if m and m.group(1) in declared
                         }
                         # The Mac and pc ran their checks a second time above.
                         keep_reasons(
