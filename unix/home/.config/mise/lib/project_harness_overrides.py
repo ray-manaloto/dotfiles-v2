@@ -108,7 +108,7 @@ class Findings:
         )
 
     def add(self, rel: str, rule: str, detail: str, warn: bool = False) -> None:
-        detail = redact(detail)  # last line of defence for every diagnostic
+        detail = _redact(detail)  # last line of defence for every diagnostic
         text = f"{PREFIX}: {rel}: {rule}: {detail}; fix with `${{EDITOR:-vi}} {rel}`"
         (self.warnings if warn else self.lines).append(text)
 
@@ -208,7 +208,7 @@ def load_file(path: Path, kind: str) -> Any:
     return json.loads(raw)
 
 
-def redact(text: str) -> str:
+def _redact(text: str) -> str:
     """Replace credential-shaped substrings so a pasted secret never reaches output."""
     for pat in _TOKEN_SHAPES:
         text = pat.sub("<redacted>", text)

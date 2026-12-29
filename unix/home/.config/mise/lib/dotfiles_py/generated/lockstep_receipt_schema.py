@@ -93,7 +93,7 @@ class LockstepCheckReason(BaseModel):
     """
     message: StrictStr
     """
-    Without home folders, tailnet names and known token shapes. The message of mise (exit status or time limit), then the line of one second run that names the failure, or that it passed, timed out or never ran.
+    Fixed outcomes (exit code, time limit, passed on a second run, no readable report) and the place in the leaf log as `log <file>:<line>`. Never text that a check printed.
     """
     at: StrictStr
     """
@@ -131,7 +131,7 @@ class LockstepVerdict(BaseModel):
     """
     failed_checks: list[StrictStr] | None = None
     """
-    Health only: the `mise doctor project` checks that failed (their output is re-run into the leaf log), or for an `env:doctor` step the doctor rows its output names as failed (`<target>: <message>` for a row of its own).
+    Health only: the `mise doctor project` checks that failed (their output is re-run into the leaf log), or for an `env:doctor` step the doctor rows its output names as failed, else the targets of its own rows. Names only, never a row's message.
     """
     reasons: list[LockstepCheckReason] | None = None
     """

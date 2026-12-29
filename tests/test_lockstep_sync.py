@@ -174,7 +174,7 @@ class Env:
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
         for name, body in {
-            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "shell: sh -c"; echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
+            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "shell: sh -c"; cat "$FAKE_DIR/explain" 2>/dev/null || echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
             + "1" * 64
             + '}}|false" ;; *"image rm"*) exit "${FAKE_RM_RC:-0}" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
@@ -640,9 +640,10 @@ def test_mac_cleanup_failure_still_syncs_and_verifies(lk: Env) -> None:
     assert result["rollout"] == {"status": "ok", "rc": 0, "failed_steps": []}
     assert result["health"]["status"] == "failed"
     assert result["health"]["failed_steps"] == ["image housekeeping"]
-    assert [(r["check"], r["message"]) for r in result["health"]["reasons"]] == [
-        ("image housekeeping", "prune build cache: exit 9")
-    ]
+    assert [
+        (r["check"], r["message"].split("; log ")[0])
+        for r in result["health"]["reasons"]
+    ] == [("image housekeeping", "prune build cache: exit 9")]
     assert [(step["name"], step["rc"]) for step in result["steps"]] == [
         ("up", 0),
         ("prune build cache", 9),
@@ -3506,7 +3507,8 @@ def test_a_red_guest_doctor_is_health_only_and_its_checks_are_rerun_into_the_log
         "reasons": [
             {
                 "check": "host-hygiene",
-                "message": "Command exited with exit status: 1; second run: FAIL  explained: the check output",
+                "message": "exit 1; second run: exit 1; log "
+                + alpha["health"]["reasons"][0]["message"].rsplit("; log ", 1)[1],
                 "at": alpha["health"]["reasons"][0]["at"],
             }
         ],
@@ -3520,10 +3522,7 @@ def test_a_red_guest_doctor_is_health_only_and_its_checks_are_rerun_into_the_log
     assert "proj-alpha  rollout=ok health=FAILED (host-hygiene)" in proc.stdout
     status = lk.run("status")
     assert "rollout=ok health=FAILED (host-hygiene)" in status.stdout
-    assert (
-        "      host-hygiene: Command exited with exit status: 1; second run: FAIL  explained: the check output\n"
-        in status.stdout
-    )
+    assert "      host-hygiene: exit 1; second run: exit 1; log " in status.stdout
 
 
 def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
@@ -3559,297 +3558,112 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
         "bootstrap-status",
         "bootstrap-plan",
         "mise-shim",
-        "pc-host: reviewer plugins: x is missing",
+        "pc-host",
     ]
-    # pc:doctor rows carry their message themselves and have no doctor:explain.
-    drift = "pc resources differ: file:/etc/smartd.conf (update)"
-    assert [(r["check"], r["message"]) for r in targets["pc"]["health"]["reasons"]] == [
-        ("bootstrap-status", drift),
-        ("bootstrap-plan", drift),
-        ("mise-shim", "a has no installed tool; b has no installed tool"),
-        ("pc-host", "reviewer plugins: x is missing"),
+    # pc:doctor rows have no doctor:explain: the log has their messages.
+    assert [
+        (r["check"], r["message"].split("; log ")[0])
+        for r in targets["pc"]["health"]["reasons"]
+    ] == [
+        (name, "failed")
+        for name in ("bootstrap-status", "bootstrap-plan", "mise-shim", "pc-host")
     ]
     assert targets["ctr-pc"]["health"]["failed_checks"] == [
         "mise-prune-health",
         "git-index-locks",
     ]
     # No nested row in the output: the wrapper row itself is the name, never a bare `env:doctor`.
-    assert targets["vm"]["health"]["failed_checks"] == [
-        "vm: mise doctor project failed"
-    ]
+    assert targets["vm"]["health"]["failed_checks"] == ["vm"]
     assert "health=FAILED (mise-prune-health, git-index-locks)" in proc.stdout
     log = Path(targets["ctr-pc"]["log"]).read_text(encoding="utf-8")
     assert "env:doctor failed; failed rows: mise-prune-health, git-index-locks" in log
-    # #1654: a container's checks get a second run too, and the reason names a time limit as such.
+    # #1654: a container's checks get a second run too.
     # The fixture's pc has no fleet registry, so its image housekeeping fails as well.
     reasons = [
-        (r["check"], r["message"]) for r in targets["ctr-pc"]["health"]["reasons"]
+        (r["check"], r["message"].split("; log ")[0])
+        for r in targets["ctr-pc"]["health"]["reasons"]
     ]
-    housekeeping, why = reasons.pop()
-    assert housekeeping == "image housekeeping"
-    assert why.startswith("prune build cache: ") and "sync:all: " not in why
-    # No leading slash: the reason is cut at 300, and a long temp folder (macOS) pushes the full path past that.
-    assert "unix/home/.config/mise/assets/fleet-registry.json" in why
+    assert reasons.pop() == (
+        "image housekeeping",
+        "prune build cache: could not run",
+    )
     assert reasons == [
-        (
-            "mise-prune-health",
-            "Command exited with exit status: 1; second run: FAIL  explained: the check output",
-        ),
-        (
-            "git-index-locks",
-            "timed out after 30s; second run: FAIL  explained: the check output",
-        ),
+        (name, "failed; second run: exit 1")
+        for name in ("mise-prune-health", "git-index-locks")
     ]
 
 
-@pytest.mark.parametrize(
-    ("script", "reason"),
-    [
-        (
-            "echo 'shell: sh -c'; echo; echo cause; echo more; exit 3",
-            "second run: cause",
-        ),
-        ("echo 'shell: sh -c'; echo cause", "passed on a second run"),
-        (
-            "echo 'shell: sh -c'; echo '[doctor:explain] ERROR task failed'; exit 3",
-            "second run: exit 3",
-        ),
-        # native-health's shape, and mise's header of a nested task.
-        (
-            "echo 'shell: sh -c'; echo '----  a: not here'; echo 'PASS  b: 1'; echo 'FAIL  c: old'; exit 1",
-            "second run: FAIL  c: old",
-        ),
-        (
-            "echo 'shell: sh -c'; echo '[gh:login-check] $ gh auth'; echo cause; exit 1",
-            "second run: cause",
-        ),
-        (
-            "echo 'shell: sh -c'; echo stuck; sleep 9",
-            "second run timed out after 2s: stuck",
-        ),
-        # uv's shape (uv-env-integrity), and a Python check that crashes.
-        (
-            "echo 'shell: sh -c'; echo 'Resolved 83 packages'; echo 'error: outdated'; exit 1",
-            "second run: error: outdated",
-        ),
-        (
-            "echo 'shell: sh -c'; echo start; python3 -c '{}[1]'; echo '[x] ERROR task failed'; exit 1",
-            "second run: KeyError: 1",
-        ),
-        (
-            "echo 'shell: sh -c'; echo 'Checked 9 packages in 1ms'; echo 'Found 2 incompatibilities'; exit 1",
-            "second run: Found 2 incompatibilities",
-        ),
-        # The time limit in the target, and a nested one that the check only reports.
-        (
-            "echo 'shell: sh -c'; echo stuck; echo '[x] ERROR sh exited with non-zero status: killed by SIGTERM'; "
-            "echo 'mise ERROR mise run timed out after 9s'; echo 'mise ERROR Version: 1'; exit 1",
-            "second run timed out after 9s: stuck",
-        ),
-        (
-            "echo 'doctor:explain x (from y)'; echo 'mise ERROR mise run timed out after 9s'; exit 1",
-            "no second run: timed out after 9s",
-        ),
-        (
-            "echo 'shell: sh -c'; echo 'FAIL  nested'; echo 'mise ERROR mise run timed out after 9s'; echo end; exit 1",
-            "second run: FAIL  nested",
-        ),
-        (
-            "echo 'doctor:explain x (from y)'; echo 'mise WARN old'; python3 -c '{}[1]'; exit 1",
-            "no second run: KeyError: 1",
-        ),
-        (
-            "echo 'shell: sh -c'; echo stuck; exit 124",
-            "second run timed out (exit 124): stuck",
-        ),
-        (
-            "echo 'shell: sh -c'; echo big; exit 137",
-            "second run timed out or was killed (exit 137): big",
-        ),
-        # The check itself never ran.
-        (
-            "echo \"doctor:explain: unknown check 'x'\"; echo other-check; exit 2",
-            "no second run: doctor:explain: unknown check 'x'",
-        ),
-    ],
-)
-def test_a_second_run_is_summed_up_in_one_line(tmp_path: Path, script, reason) -> None:
-    import importlib.util
-    import io
-
-    spec = importlib.util.spec_from_file_location("lockstep_sync_reason", LOCKSTEP)
-    assert spec and spec.loader
-    ls = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(ls)
-    log = io.StringIO()
-    timeout = 2 if "sleep" in script else 20
-    ls.rerun_check(["bash", "-c", script], log, tmp_path, timeout=timeout)
-    assert ls.rerun_reason(log.getvalue()) == reason
-
-
-@pytest.mark.parametrize(
-    ("said", "reason"),
-    [
-        # host/prune on the Mac reports its errors as SKIP rows below its MODE line.
-        (
-            "MODE: APPLY (x)\nSKIP  staging-dir prune: lsof failed",
-            "exit 1: SKIP  staging-dir prune: lsof failed",
-        ),
-        # Python writes its buffered output after the traceback.
-        (
-            "Traceback (most recent call last):\n  File x\n    failed = 1\nOSError: no\nKEEP  a",
-            "exit 1: OSError: no",
-        ),
-        ("note: a ignored\ncheck: b is old", "exit 1: check: b is old"),
-        ("WARNING x: restart\n{\nx UNTRUSTED: y", "exit 1: x UNTRUSTED: y"),
-        (
-            "$ mise run x\nssh: refused\nFAIL  pc:doctor (pc)\n[x] ERROR task failed",
-            "exit 1: ssh: refused",
-        ),
-        (
-            "half\nsync:all: step timed out and was killed",
-            "step timed out and was killed",
-        ),
-        ("PASS  a: fine\n[x] $ run\n[x] ERROR task failed", "exit 1"),
-    ],
-)
-def test_a_failed_health_step_is_summed_up_in_one_line(said: str, reason: str) -> None:
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("lockstep_sync_step", LOCKSTEP)
-    assert spec and spec.loader
-    ls = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(ls)
-    assert ls.step_reason(said, 1) == reason
-
-
-def test_the_receipt_gets_no_private_detail(monkeypatch) -> None:
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("lockstep_sync_redact", LOCKSTEP)
-    assert spec and spec.loader
-    ls = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(ls)
-    monkeypatch.setenv("HOME", "/srv/ann-lee")
+def test_no_text_that_a_check_printed_reaches_the_receipt(lk: Env) -> None:
+    """#1654: a failed check's output can hold a secret in any shape, so the receipt and `--status` take none of it:
+    not mise's message, not a row of env:doctor and not a line of the second run. The leaf log keeps all of it."""
     word = "a1" * 18
-    shapes = (
-        "gh" + "p_",
-        "tskey" + "-auth-",
-        "dp" + ".st.",
-        "dp" + ".pt.",
-        "AI" + "za",
-    )
-    for shape in shapes:
-        assert ls.redact(f"x {shape}{word} y") == "x <redacted> y"
-    # D524: an address that holds `@`, `?` or `#` can hold a secret anywhere after `://`, so all of it goes.
-    for said in (
-        f"https://{word}@host/r",
-        f"https://u:p@{word}'@host/r",
-        f"https://u:p@ss/{word}@host/r",
-        f"https://u:ab/{word}@host/r",
-        f"https://host:8080/r?user=ann@example.com&sig={word}",
-        "https://u:" + "pw@host/cb?email=a@b.com&co" + f"de={word}",
-        f"https://u:a/b?{word}@host/r",
-        f"https://u:a#{word}@host/r",
-        f"https://host/r?sig={word}",
-        f"https://host/r#access_token={word}",
-        f"https://u:a@b@{word}@host",
-        f"see <https://u:x/{word}@host/r>, then go on",
-        f"'postgres://u:{word}/x@db/n'",
-    ):
-        assert word not in ls.redact(said), said
-    # D528: the address rule runs last, or it takes `Bearer` or `Basic` with the address and the token stays.
-    bearer, basic = "Bear" + "er ", "Bas" + "ic "
-    for said in (
-        '{"u":"https://h/@s/p","h":"Authorization:' + bearer + word + '"}',
-        "https://h/@s/p,Authorization:" + bearer + word,
-        "https://h/@s/p,Authorization:" + basic + word,
-        "https://h/r?x=1,Authorization:" + bearer + word,
-    ):
-        assert word not in ls.redact(said), said
-    for said, kept in {
-        f"get https://host/r?token={word}&b=1 failed": "get https://<redacted> failed",
-        "https://host.example/@scope/pkg": "https://<redacted>",
-        "https://github.com/o/r/pull/12 failed": "https://github.com/o/r/pull/12 failed",
-        "https://host:8080/healthz: 503": "https://host:8080/healthz: 503",
-        "/srv/ann-lee/a /srv/ann-lee-2 /Users/bob/a /home/bob": "~/a ~-2 ~/a ~",
-        "/x/-srv-ann-lee/a /x/-Users-bob/a -home-bob": "/x/-~/a /x/-~/a -~",
-        "/x/unix/home/.config/a": "/x/unix/home/.config/a",
-        "on tail1"
-        + ".ts"
-        + ".net, 100."
-        + "64.1.2": "on <tailnet-host>, <tailnet-host>",
-        "Command exited with exit status: 1": "Command exited with exit status: 1",
-    }.items():
-        assert ls.redact(said) == kept
-    # Whatever breaks the redactor, the reason is withheld and the rollout's result survives.
-    monkeypatch.setitem(sys.modules, "project_harness_overrides", None)
-    assert ls.redact("/home/bob").startswith("reason withheld: ")
-
-
-def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
-    """#1654: also a row of env:doctor itself, a step without any row and a doctor without a report say why, and no
-    home folder or token of any machine reaches the receipt."""
-    shapes = ("gh" + "p_", "tskey" + "-auth-", "dp" + ".st.", "dp" + ".pt.")
-    tokens = " ".join(shape + "a1" * 18 for shape in shapes)
-    state = (
-        "Tailscale state='Stopped' host='' in /Users/someone/.local/state " + "x" * 60
-    )
-    (lk.fake / "env-doctor-out-vm").write_text(f"FAIL  vm      {state}\n")
-    with (lk.fake / "env-doctor-out-vm").open("a") as out:
-        out.write("{'errors': ['x']}\nFAIL  vm      guest verification failed\n")
-    (lk.fake / "env-doctor-out-pc-ctr").write_text(
-        f"N/A   pc      not here\nerror: /home/someone/a refused {tokens} https://{'a1' * 9}@x/-Users-b-c\n"
-    )
-    (lk.fake / "env-doctor-out-mac-ctr").write_text(
-        "PASS  mac     drift: none\n"
-        "mise ERROR cannot read /home/dev/x on tail1" + ".ts" + ".net\n"
-        "FAIL  mac     mise doctor project failed\n"
-    )
-    broken = lk.tmp / "broken.json"
-    broken.write_text("error: no config in /home/dev/y\n")
+    secrets = [
+        "FOO_SEC" + "RET=" + word + "1",
+        '"access_tok' + 'en": "' + word + '2"',
+        "bob:" + word + "3@host.example",
+        "\\nnpm" + "_" + word + "4",
+        "Bear" + "er " + word + "5",
+        "https://u:x/" + word + "6@host",
+        word + "7",
+    ]
+    said = " ".join(secrets)
+    (lk.fake / "explain").write_text(f"FAIL  x: {said}\n")
+    (lk.fake / "env-doctor-out-vm").write_text(f"FAIL  vm      drift {said}\n")
+    (lk.fake / "env-doctor-out-pc-ctr").write_text(f"error: {said}\n")
+    report = lk.tmp / "report.json"
+    checks = [{"name": "host-hygiene", "status": "fail", "message": said}]
+    report.write_text(json.dumps({"checks": checks}))
     proc = lk.run(
         "run",
         "--targets",
-        "ctr-pc,ctr-mac,vm,proj-alpha",
+        "ctr-pc,vm,proj-alpha",
         FAKE_EXEC_RC="1",
-        FAKE_DOCTOR_JSON=str(broken),
+        FAKE_DOCTOR_JSON=str(report),
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     receipt = lk.last()
     LockstepReceipt.model_validate(receipt)
-    assert {
-        name: [
-            (r["check"], r["message"])
-            for r in target["health"]["reasons"]
-            if r["check"] != "image housekeeping"
-        ]
-        for name, target in receipt["targets"].items()
-    } == {
-        "vm": [
-            ("vm", state.replace("/Users/someone", "~")),
-            ("vm", "guest verification failed; {'errors': ['x']}"),
-        ],
-        "ctr-pc": [
-            (
-                "env:doctor",
-                "exit 1: error: ~/a refused <redacted> <redacted> <redacted> <redacted> https://<redacted>",
-            )
-        ],
-        "ctr-mac": [
-            (
-                "mac",
-                "mise doctor project failed; mise ERROR cannot read ~/x on <tailnet-host>",
-            ),
-        ],
-        "proj-alpha": [
-            (
-                "mise doctor project",
-                "no readable JSON report; exit 1: error: no config in ~/y",
-            )
-        ],
-    }
-    assert "      vm: Tailscale state='Stopped'" in lk.run("status").stdout
+    # The terminal output of `run` echoes the leaf logs, as before; the receipt and `--status` are what is kept.
+    shown = json.dumps(receipt) + lk.run("status").stdout
+    assert not [n for n in range(1, 8) if f"{word}{n}" in shown]
+    logs = "".join(
+        Path(t["log"]).read_text(encoding="utf-8") for t in receipt["targets"].values()
+    )
+    assert all(f"{word}{n}" in logs for n in range(1, 8))
+    reasons = receipt["targets"]["proj-alpha"]["health"]["reasons"]
+    place = Path(receipt["targets"]["proj-alpha"]["log"]).name
+    assert [(r["check"], r["message"].split("; log ")[0]) for r in reasons] == [
+        ("host-hygiene", "failed; second run: exit 1")
+    ]
+    name, line = reasons[0]["message"].rsplit("/", 1)[1].split(":")
+    assert name == place and int(line) > 1
+
+
+@pytest.mark.parametrize(
+    ("script", "outcome"),
+    [
+        ("echo 'shell: sh -c'; echo cause; exit 3", "second run: exit 3"),
+        ("echo 'shell: sh -c'", "passed on a second run"),
+        ("echo 'shell: sh -c'; sleep 9", "second run: time limit (2s)"),
+        (
+            "echo 'mise ERROR mise run timed out after 9s'; exit 1",
+            "second run: time limit (2s)",
+        ),
+        ("echo 'doctor:explain: unknown check'; exit 2", "no second run: exit 2"),
+    ],
+)
+def test_a_second_run_ends_in_a_fixed_outcome(tmp_path: Path, script, outcome) -> None:
+    import importlib.util
+    import io
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_outcome", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    log = io.StringIO()
+    timeout = 2 if "sleep" in script or "mise ERROR" in script else 20
+    code = ls.rerun_check(["bash", "-c", script], log, tmp_path, timeout=timeout)
+    assert ls.rerun_outcome(code, log.getvalue(), 2) == outcome
 
 
 @pytest.mark.parametrize("target", ["ctr-pc", "ctr-mac", "proj-alpha", "vm"])
@@ -3888,25 +3702,6 @@ def test_a_second_run_is_limited_inside_the_guest(
     assert parent.endswith("timeout"), proc.stderr
     assert args == "run -q --timeout 7s doctor:explain some-check"
     assert mise_env == ("vm" if target == "vm" else "image")
-
-
-def test_a_doctor_that_fails_without_a_failed_check_keeps_its_errors(lk: Env) -> None:
-    report = lk.tmp / "errors.json"
-    checks = [{"name": "fine", "status": "pass"}]
-    report.write_text(json.dumps({"errors": ["no lockfile"], "checks": checks}))
-    proc = lk.run(
-        "run",
-        "--targets",
-        "proj-alpha",
-        FAKE_EXEC_RC="1",
-        FAKE_DOCTOR_JSON=str(report),
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    (reason,) = lk.last()["targets"]["proj-alpha"]["health"]["reasons"]
-    assert (reason["check"], reason["message"]) == (
-        "mise doctor project",
-        "exit 1: no lockfile",
-    )
 
 
 def test_a_failed_rollout_verify_fails_the_rollout_and_skips_health(lk: Env) -> None:

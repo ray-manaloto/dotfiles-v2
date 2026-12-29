@@ -985,14 +985,12 @@ _DOCTOR_ROW = re.compile(r"^\s*(?:FAIL|ERROR)\s+([A-Za-z0-9][\w.-]*):\s")
 # env:doctor's own row: `FAIL  <target>  <message>`, unindented.
 _ENV_DOCTOR_ROW = re.compile(r"^FAIL {2}(\S+) +(\S.*)$")
 # env:doctor rows that only wrap a nested doctor, whose own rows are named instead.
-_DOCTOR_WRAPPER = re.compile(
-    r"^(?:mise doctor project|pc:doctor|(?:guest|Claude Code / .*) verification) failed"
-)
+_DOCTOR_WRAPPER = re.compile(r"^(?:mise doctor project|pc:doctor) failed")
 
 
 def env_doctor_failed_rows(text: str) -> list[str]:
-    """What failed in one env:doctor step's output, in order: each nested doctor row by name, and each env:doctor
-    row of its own (`<target>: <message>`) unless it only wraps a nested doctor whose rows were named."""
+    """What failed in one env:doctor step's output, in order: each nested doctor row by name, and the target of each
+    env:doctor row of its own unless it only wraps a nested doctor whose rows were named. Never a row's message."""
     names: list[str] = []
     own: list[str] = []
     wrappers: list[str] = []
@@ -1000,166 +998,38 @@ def env_doctor_failed_rows(text: str) -> list[str]:
         if m := _DOCTOR_ROW.match(line):
             names.append(m.group(1))
         elif m := _ENV_DOCTOR_ROW.match(line):
-            message = m.group(2)
-            row = f"{m.group(1)}: {message if len(message) <= 80 else message[:77] + '...'}"
-            (wrappers if _DOCTOR_WRAPPER.match(m.group(2)) else own).append(row)
+            (wrappers if _DOCTOR_WRAPPER.match(m.group(2)) else own).append(m.group(1))
     found = names + own if names else own + wrappers
     return list(dict.fromkeys(found))
 
 
-def env_doctor_own_messages(text: str) -> list[tuple[str, str]]:
-    """Target and whole message of each env:doctor row that no nested doctor row explains."""
-    rows = [m.groups() for m in map(_ENV_DOCTOR_ROW.match, text.splitlines()) if m]
-    own = [(target, said) for target, said in rows if not _DOCTOR_WRAPPER.match(said)]
-    if env_doctor_messages(text):
-        return own
-    # A nested doctor that failed without naming a check: what it printed is the only clue.
-    rest = "\n".join(
-        line for line in text.splitlines() if not _ENV_DOCTOR_ROW.match(line)
-    )
-    why = why_failed(output_lines(rest))
-    return own + [
-        (target, f"{said}; {why}" if why else said)
-        for target, said in rows
-        if _DOCTOR_WRAPPER.match(said)
-    ]
+# No text that a check, a doctor or an exception printed goes into the receipt: it can hold a secret in any shape.
+# A reason is made of the outcomes below and the place in the leaf log, which keeps the output (folder mode 0700).
+_MISE_TIMEOUT = re.compile(r"mise ERROR mise run timed out after ")
 
 
-def env_doctor_messages(text: str) -> dict[str, str]:
-    """Message of each nested doctor row in one env:doctor step's output.
-
-    mise prints it on the next line, indented; a pc:doctor row carries it itself, and one check
-    can have several (a row for each stale shim).
-    """
-    lines = text.splitlines()
-    messages: dict[str, list[str]] = {}
-    for line, below in zip(lines, [*lines[1:], ""], strict=True):
-        if m := _DOCTOR_ROW.match(line):
-            # env:doctor indents the pc:doctor rows.
-            by_mise = not line[0].isspace() and below[:1].isspace()
-            message = below if by_mise else line.split(":", 1)[1]
-            said = messages.setdefault(m.group(1), [])
-            if (message := message.strip() or "no message") not in said:
-                said.append(message)
-    return {check: "; ".join(said) for check, said in messages.items()}
+def step_outcome(code: int) -> str:
+    return "step time limit" if code == 124 else f"exit {code}"
 
 
-# Lines of a check's output that never say why it failed: rows that are fine, notes, uv's progress, and mise's header
-# of a nested task.
-_NOT_A_REASON = re.compile(
-    r"(?:mise )?(?:PASS|OK|SKIP|INFO|WARN(?:ING)?|N/A|KEEP)\b|(?:note|MODE): |----|[][{}(),]+$|\[[^\]]+\] \$ |"
-    r"(?:Resolved|Checked|Audited) \d+ packages?\b"
-)
-
-# The last lines of mise, pc:doctor and env:doctor only repeat that something failed.
-_CLOSING = re.compile(
-    r"\[[^\]]+\] ERROR task failed$|mise ERROR (?:Version: |Run with --verbose)|"
-    r"FAIL  pc:doctor \(|env:doctor: \d+ "
-)
-
-# A line that names the failure, also `error: ...` (uv) and `Failed ...`.
-_FAILURE = re.compile(r"(?:fail|failed|failure|error)\b", re.IGNORECASE)
+def doctor_outcome(message: str) -> str:
+    """mise's message for a failed check, cut down to an exit code or its time limit."""
+    if m := re.search(r"exit status: (\d{1,3})\b", message):
+        return f"exit {m.group(1)}"
+    return "time limit" if "timed out" in message else "failed"
 
 
-# mise's own error lines, and the one it ends a run with that hit `--timeout`.
-_MISE_ERROR = re.compile(r"(?:mise|\[[^\]]+\]) ERROR ")
-_MISE_TIMEOUT = re.compile(r"mise ERROR mise run (timed out after \S+)")
-
-# What run_step writes below a step that it stopped or could not start.
-_STEP_ENDED = re.compile(r"sync:all: (step timed out .*|cannot start step: .*)")
-
-
-def why_failed(lines: list[str]) -> str:
-    """The line of a check's output (with its indentation) that says why it failed, or an empty string."""
-    said: list[str] = []
-    crash = depth = None
-    for raw in lines:
-        line = raw.strip()
-        if not line or _CLOSING.match(line):
-            continue
-        said.append(line)
-        indent = len(raw) - len(raw.lstrip())
-        if line.startswith("Traceback ("):
-            crash, depth = None, indent
-        elif depth is not None and indent <= depth:  # the exception ends its traceback
-            crash, depth = line, None
-    if crash:
-        return crash
-    failed = [line for line in said if _FAILURE.match(line)]
-    other = [line for line in said if not _NOT_A_REASON.match(line)]
-    skipped = [line for line in said if line.startswith("SKIP")]
-    return next(iter(failed or other or skipped), "")
-
-
-def output_lines(text: str) -> list[str]:
-    """What one step printed, without the command line that run_step writes above it."""
-    lines = [line.rstrip() for line in text.splitlines()]
-    return [line for line in lines if line and not line.startswith("$ ")]
-
-
-def step_reason(text: str, code: int) -> str:
-    """Why a health step failed that named no check: what run_step says about it, or its exit code and output."""
-    lines = output_lines(text)
-    if lines and (ended := _STEP_ENDED.match(lines[-1])):
-        return ended.group(1)
-    why = why_failed(lines)
-    return f"exit {code}" + (f": {why}" if why else "")
-
-
-def redact(text: str) -> str:
-    """No home folder, of this machine or a target, no tailnet name and no known token goes into the receipt."""
-    # Imported here: only a failed check needs it, and the land-time `trigger` must not depend on it.
-    lib = str(HERE.parents[2] / "unix/home/.config/mise/lib")
-    if lib not in sys.path:
-        sys.path.append(lib)
-    try:
-        from privacy_patterns import redact as redact_private
-
-        home = str(Path.home())
-        # Written with dashes, a name that has one itself is only known here.
-        text = redact_private(text.replace(home.replace("/", "-"), "-~"))
-        return text.replace(home, "~")  # last: it can be the start of another user's
-    except Exception:  # a reason is never worth the rollout's result
-        return "reason withheld: privacy_patterns.py cannot be used, see the log"
-
-
-def rerun_reason(text: str) -> str:
-    """What one second run (the `rerun| ` lines of rerun_check) says about a failed check, in one line."""
-    lines = [
-        line.removeprefix("rerun| ").rstrip()
-        for line in text.splitlines()
-        if line.startswith("rerun| ")
-    ]
-    if not lines:
-        return "no second run"
-    end = lines.pop()
-    if end.startswith("exit 0"):
+def rerun_outcome(code: int, text: str, limit: int) -> str:
+    """What one second run (the `rerun| ` lines of rerun_check) came to."""
+    if code == 0:
         return "passed on a second run"
-    # The target's own time limit: mise names it in the block of errors that it prints last.
-    tail = len(lines)
-    while tail and _MISE_ERROR.match(lines[tail - 1]):
-        tail -= 1
-    if hit := next(filter(None, map(_MISE_TIMEOUT.match, lines[tail:])), None):
-        end, lines = hit.group(1), lines[:tail]
-    elif end == "exit 124":  # the outer `timeout` of explain_argv, or one in the check
-        end = f"timed out ({end})"
-    elif end == "exit 137":  # its SIGKILL, or one for lack of memory
-        end = f"timed out or was killed ({end})"
-    # doctor:explain prints the command and then `shell: ...` before the check's own output.
-    head = next((i for i, line in enumerate(lines) if line.startswith("shell: ")), 0)
-    if (
-        not head
-    ):  # the check itself never ran: the target is away, or it does not know the check
-        said = [
-            line for line in lines[1:] if " (from " not in line
-        ]  # not explain's header
-        why = "" if end.startswith("timed out") else why_failed(said)
-        return f"no second run: {why or end}"
-    own = [line for line in lines[head + 1 :] if not line.startswith("doctor:explain ")]
-    why = why_failed(own)
-    if end.startswith("timed out"):
-        return f"second run {end}" + (f": {why}" if why else "")
-    return f"second run: {why or end}"
+    lines = [line.removeprefix("rerun| ") for line in text.splitlines()]
+    if code == 124 or any(map(_MISE_TIMEOUT.match, lines)):
+        return f"second run: time limit ({limit}s)"
+    # doctor:explain prints `shell: ...` before the check's own output; without it the check never ran.
+    if not any(line.startswith("shell: ") for line in lines):
+        return f"no second run: exit {code}"
+    return f"second run: exit {code}"
 
 
 def rerun_check(
@@ -1458,7 +1328,7 @@ def cmd_target(args: argparse.Namespace) -> int:
     steps: list[dict] = []
     up_ran = False
     cleanup_rc = 0
-    cleanup_reason = cleanup_at = ""
+    cleanup_reason = cleanup_at = cleanup_place = ""
     swap_deferred = False
     rc = 0
     rollout_details: dict[str, Any] = {}
@@ -1474,6 +1344,14 @@ def cmd_target(args: argparse.Namespace) -> int:
             with log_path.open("rb") as fh:
                 fh.seek(start)
                 return fh.read().decode("utf-8", "replace")
+
+        def log_place(start: int) -> str:
+            """`<leaf log>:<line>` of the output that begins at this offset."""
+            log.flush()
+            with log_path.open("rb") as fh:
+                line = fh.read(start).count(b"\n") + 1
+            shown = str(log_path).replace(str(Path.home()), "~", 1)
+            return f"{shown}:{line}"
 
         def step(label: str, argv: list[str]) -> int:
             t0 = time.monotonic()
@@ -1513,21 +1391,20 @@ def cmd_target(args: argparse.Namespace) -> int:
             cleanup_start = log_size()
 
             def fail(label: str) -> int:
-                nonlocal cleanup_reason, cleanup_at
+                nonlocal cleanup_reason, cleanup_at, cleanup_place
                 steps.append({"name": label, "rc": 1, "seconds": 0})
                 cleanup_at = ns_stamp()
-                said = output_lines(log_since(cleanup_start))[-1:]  # logged just before
-                cleanup_reason = ": ".join(
-                    [label, *(line.removeprefix("sync:all: ") for line in said)]
-                )
+                cleanup_reason = f"{label}: could not run"
+                cleanup_place = log_place(cleanup_start)
                 return 1
 
             def cleanup_step(label: str, argv: list[str]) -> int:
-                nonlocal cleanup_reason, cleanup_at
+                nonlocal cleanup_reason, cleanup_at, cleanup_place
                 start = log_size()
                 if code := step(label, argv):
                     cleanup_at = ns_stamp()
-                    cleanup_reason = f"{label}: {step_reason(log_since(start), code)}"
+                    cleanup_reason = f"{label}: {step_outcome(code)}"
+                    cleanup_place = log_place(start)
                 return code
 
             def cleanup_probe(argv: list[str]) -> str | None:
@@ -1699,33 +1576,37 @@ def cmd_target(args: argparse.Namespace) -> int:
         health_ran = rc == 0
         if health_ran:
 
-            def keep_reason(check: str, message: str, at: str) -> None:
-                message = redact(message)[:300]
-                reasons.append({"check": check, "message": message, "at": at})
+            def keep_reason(check: str, outcome: str, at: str, place: str) -> None:
+                reasons.append(
+                    {"check": check, "message": f"{outcome}; log {place}", "at": at}
+                )
 
-            def keep_reasons(messages: dict[str, str], rerun: bool) -> None:
-                """Record why each check failed (#1654). mise discards a check's output, so its own message (an exit
-                status or a time limit) is kept with what rerun_reason says about one second run."""
+            def keep_reasons(checks: dict[str, str], rerun: bool, place: str) -> None:
+                """Record what became of each failed check (#1654): its outcome, what one second run came to, and
+                where the log has the output. `checks` maps a name to the outcome of its first run."""
                 failed_at = ns_stamp()
                 deadline = time.monotonic() + RERUN_BUDGET_S
-                for i, (check, message) in enumerate(messages.items()):
+                for i, (check, outcome) in enumerate(checks.items()):
                     left = deadline - time.monotonic()
+                    where = place
                     if rerun and i < RERUN_CAP and left >= 1:
                         start = log_size()
+                        where = log_place(start)
                         limit = int(min(left, RERUN_TIMEOUT_S))
-                        rerun_check(
+                        code = rerun_check(
                             plan["explain"](check, limit),
                             log,
                             root,
                             limit + RERUN_STOP_S,
                         )
-                        message = f"{message}; {rerun_reason(log_since(start))}"
+                        again = rerun_outcome(code, log_since(start), limit)
+                        outcome = f"{outcome}; {again}"
                     elif rerun:
-                        message = f"{message}; no second run (limit reached)"
+                        outcome = f"{outcome}; no second run (limit reached)"
                         log.write(
                             f"rerun| {check} not re-run (at most {RERUN_CAP} checks and {RERUN_BUDGET_S}s)\n"
                         )
-                    keep_reason(check, message, failed_at)
+                    keep_reason(check, outcome, failed_at, where)
 
             def doctor(label: str, argv: list[str], slot: bool) -> None:
                 report = run_dir / f"{args.name}.doctor.json"
@@ -1750,7 +1631,12 @@ def cmd_target(args: argparse.Namespace) -> int:
                         }
                     )
                     health_failed.append(f"{label} ({exc})")
-                    keep_reason(label, str(exc), ns_stamp())
+                    keep_reason(
+                        label,
+                        "no doctor slot in time",
+                        ns_stamp(),
+                        log_place(log_size()),
+                    )
                     return
                 steps.append(
                     {
@@ -1764,7 +1650,6 @@ def cmd_target(args: argparse.Namespace) -> int:
                     return
                 health_failed.append(label)
                 messages = failed_doctor_checks(report)
-                said = log_since(start)
                 if messages is None:
                     log.write(
                         f"sync:all: {label} exited {code} and left no readable JSON report; its first lines:\n"
@@ -1777,19 +1662,18 @@ def cmd_target(args: argparse.Namespace) -> int:
                         head = []
                     for line in head:
                         log.write(f"rerun| {line}\n")
-                    why = step_reason("\n".join([said, *head]), code)
-                    keep_reason(label, f"no readable JSON report; {why}", ns_stamp())
+                    why = f"no readable report; {step_outcome(code)}"
+                    keep_reason(label, why, ns_stamp(), log_place(start))
                     return
                 failed_checks.extend(messages)
                 log.write(
                     f"sync:all: {label} exited {code}; failed checks: {', '.join(messages) or 'none listed'}\n"
                 )
                 if not messages:  # mise failed, but not one of its checks
-                    errors = (read_json(report) or {}).get("errors") or []
-                    why = step_reason("\n".join([*map(str, errors), said]), code)
-                    keep_reason(label, why, ns_stamp())
+                    keep_reason(label, step_outcome(code), ns_stamp(), log_place(start))
                 # Re-run after the slot is released, under one budget for the target.
-                keep_reasons(messages, rerun=True)
+                outcomes = {n: doctor_outcome(m) for n, m in messages.items()}
+                keep_reasons(outcomes, rerun=True, place=log_place(start))
 
             # Health never changes the rollout verdict: an error here is a health failure, and the result is
             # still written below.
@@ -1798,8 +1682,12 @@ def cmd_target(args: argparse.Namespace) -> int:
                     start = log_size()
                     if code := step(*plan["prune"]):
                         health_failed.append(plan["prune"][0])
-                        why = step_reason(log_since(start), code)
-                        keep_reason(plan["prune"][0], why, ns_stamp())
+                        keep_reason(
+                            plan["prune"][0],
+                            step_outcome(code),
+                            ns_stamp(),
+                            log_place(start),
+                        )
                 if "project" in plan:
                     doctor("mise doctor project", plan["project"], slot=False)
                 label, argv = plan["doctor"]
@@ -1812,32 +1700,45 @@ def cmd_target(args: argparse.Namespace) -> int:
                     if code := step(label, argv):
                         failed_at = ns_stamp()
                         health_failed.append(label)
-                        text = redact(log_since(start))
+                        text = log_since(start)
                         rows = env_doctor_failed_rows(text)
                         failed_checks.extend(rows)
                         log.write(
                             f"sync:all: {label} failed; failed rows: {', '.join(rows) or 'none named in its output'}\n"
                         )
+                        checks = {
+                            m.group(1): "failed"
+                            for m in map(_DOCTOR_ROW.match, text.splitlines())
+                            if m
+                        }
                         # The Mac and pc ran their checks a second time above.
                         keep_reasons(
-                            env_doctor_messages(text), rerun="project" not in plan
+                            checks, rerun="project" not in plan, place=log_place(start)
                         )
-                        for target, message in env_doctor_own_messages(text):
-                            keep_reason(target, message, failed_at)
+                        for row in rows:
+                            if row not in checks:  # a target of env:doctor's own rows
+                                keep_reason(row, "failed", failed_at, log_place(start))
                         if not rows or code == 124:  # a step out of time may miss rows
-                            keep_reason(label, step_reason(text, code), failed_at)
+                            keep_reason(
+                                label, step_outcome(code), failed_at, log_place(start)
+                            )
             except (
                 Exception
             ) as exc:  # any health error must leave the rollout verdict intact
                 log.write(f"sync:all: health stopped by an error: {exc!r}\n")
                 health_failed.append(f"health error: {type(exc).__name__}")
-                keep_reason("health error", repr(exc), ns_stamp())
+                keep_reason(
+                    "health error",
+                    "stopped by an error",
+                    ns_stamp(),
+                    log_place(log_size()),
+                )
                 steps.append(
                     {"name": "health error", "rc": 1, "seconds": 0.0}
                 )  # health.rc is never 0 here
         if cleanup_rc and health_ran:
             health_failed.append("image housekeeping")
-            keep_reason("image housekeeping", cleanup_reason, cleanup_at)
+            keep_reason("image housekeeping", cleanup_reason, cleanup_at, cleanup_place)
 
     health_rcs = [s["rc"] for s in steps[first_health_step:] if s["rc"]]
     result = {
