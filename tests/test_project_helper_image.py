@@ -51,6 +51,7 @@ def test_falls_back_to_an_existing_tag_with_a_note(known: list[str], want: str) 
     assert res.returncode == 0
     assert res.stdout == want
     assert "is gone from the daemon" in res.stderr
+    assert "No such image" not in res.stderr
 
 
 def test_fails_early_with_the_reason_when_nothing_exists() -> None:

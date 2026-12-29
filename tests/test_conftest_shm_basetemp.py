@@ -375,7 +375,30 @@ def test_missing_or_unreadable_proc_fails_closed(tmp_path: Path) -> None:
     assert parent is None and reason is not None
 
 
-def test_mac_ci_and_explicit_overrides_stay_unchanged_and_silent(
+@pytest.mark.parametrize("default", ["/tmp", "/var/tmp"])
+def test_inherited_default_still_checks_shm(tmp_path: Path, default: str) -> None:
+    conftest = _load_conftest()
+    opts = _make_linux_fixture(tmp_path)
+    alias = tmp_path / "alias"
+    alias.symlink_to(default, target_is_directory=True)
+    for path in (default, str(alias)):
+        opts["env"] = {"TMPDIR": path}
+        assert conftest._select_gate_temp_parent(**opts) == (opts["shm_dir"], None)
+
+        # An inherited default must not hide a failed safety check either.
+        err = io.StringIO()
+        root, cleanup = conftest._create_gate_scratch(
+            stderr=err, **{**opts, "access_fn": lambda *_: False}
+        )
+        try:
+            assert root.parent != opts["shm_dir"]
+            assert len(err.getvalue().splitlines()) == 1
+            assert "pytest gate temp: falling back" in err.getvalue()
+        finally:
+            cleanup()
+
+
+def test_mac_ci_and_explicit_overrides(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     conftest = _load_conftest()
@@ -393,7 +416,7 @@ def test_mac_ci_and_explicit_overrides_stay_unchanged_and_silent(
     assert parent is None
     assert reason is None
 
-    # Explicit TMPDIR wins silently and tempfile creates the gate folder inside TMPDIR.
+    # An explicit TMPDIR still wins. Explain why without printing a custom path.
     custom_tmp = tmp_path / "custom-tmp"
     custom_tmp.mkdir()
     monkeypatch.setenv("TMPDIR", str(custom_tmp))
@@ -404,7 +427,8 @@ def test_mac_ci_and_explicit_overrides_stay_unchanged_and_silent(
     )
     try:
         assert root.parent == custom_tmp
-        assert err.getvalue() == ""
+        assert len(err.getvalue().splitlines()) == 1
+        assert "TMPDIR" in err.getvalue() and str(custom_tmp) not in err.getvalue()
     finally:
         cleanup()
     assert not root.exists()
@@ -614,7 +638,7 @@ def test_probe(tmp_path: Path) -> None:
         )
 
     # 1. Default gated run with a failing test + read-only subdir: cleans up its own gate-* dir.
-    res = _run([], {"PROBE_FAIL": "1"})
+    res = _run([], {"PROBE_FAIL": "1", "TMPDIR": "/tmp"})
     assert res.returncode == 1, res.stdout + res.stderr
     used = Path(record.read_text(encoding="utf-8"))
     # Path layout: <parent>/gate-XXXXXX/pytest/<testname>
@@ -630,7 +654,7 @@ def test_probe(tmp_path: Path) -> None:
         assert res.stderr.count("pytest gate temp: falling back") == 1
     assert not gate_dir.exists()
 
-    # 2. Explicit TMPDIR wins over /dev/shm silently.
+    # 2. Explicit TMPDIR wins over /dev/shm.
     custom_tmp = tmp_path / "explicit-tmpdir"
     custom_tmp.mkdir()
     res = _run([], {"TMPDIR": str(custom_tmp)})
@@ -639,7 +663,8 @@ def test_probe(tmp_path: Path) -> None:
     gate_dir = used.parents[1]
     assert gate_dir.parent == custom_tmp.resolve()
     assert not gate_dir.exists()
-    assert "falling back" not in res.stderr
+    notices = 1 if sys.platform == "linux" and not base_env.get("CI") else 0
+    assert res.stderr.count("pytest gate temp:") == notices
 
     # 3. Explicit PYTEST_DEBUG_TEMPROOT wins.
     debug_root = tmp_path / "debug-root"

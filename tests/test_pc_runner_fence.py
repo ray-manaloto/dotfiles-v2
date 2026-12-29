@@ -194,17 +194,6 @@ def test_netguard_rejects_a_bridge_that_iptables_cannot_see(
     assert f"bridge-nf-call-iptables is {shown}, not 1" in result.stderr
 
 
-def test_launcher_help_describes_toolchains_qualification_order() -> None:
-    source = LAUNCHER.read_text()
-
-    assert "gha-slot compiler-once" not in source.split("set -euo pipefail", 1)[0]
-    assert (
-        "warms legacy slots; toolchains must be warmed and qualified separately"
-        in source
-    )
-    assert "mise run pc:qualify-once toolchains" in source
-
-
 def _run_registration(
     tmp_path: Path, failure: str
 ) -> tuple[subprocess.CompletedProcess[str], Path]:

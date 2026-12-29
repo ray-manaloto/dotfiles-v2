@@ -1,0 +1,138 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+# Facts that compare managed config files with each other. Each check names the facts that do not hold.
+# mise renders `run` as a template first, so a check spells the opening braces of a template in two pieces.
+
+[doctor.checks.doctor-check-timeouts]
+description = "Every project doctor check has a timeout of at least 30 s: mise's default of 10 s is too short under the parallel lock-step sync and failed env:doctor in ctr-mac"
+timeout = "30s"
+run = '''
+python3 -I -B -c '
+import re, sys
+from pathlib import Path
+sys.path.insert(0, "unix/home/.config/mise/lib")
+from mise_config_files import merged_config, project_config_paths
+checks = merged_config(project_config_paths(Path(".")))["doctor"]["checks"]
+def seconds(value):
+    m = re.fullmatch(r"(\d+)(s|m)", value or "")
+    return int(m[1]) * (60 if m[2] == "m" else 1) if m else 0
+bad = [name for name, check in checks.items() if seconds(check.get("timeout")) < 30]
+sys.exit(f"doctor-check-timeouts: no timeout of 30 s or more: {bad}" if bad or not checks else 0)
+'
+'''
+hint = "Add `timeout = \"30s\"` or more to the check."
+
+[doctor.checks.hk-config-triggers]
+description = "The hk steps that read the mise configs run when a conf.d fragment, the shared config reader or a mise script changes"
+timeout = "30s"
+run = '''
+python3 -I -B -c '
+import re, sys
+hk = open("hk.pkl", encoding="utf-8").read()
+conf = "unix/home/.config/mise/"
+reader = [conf + "conf.d/*.toml", conf + "conf.d/*/mise.toml", conf + "lib/mise_config_files.py"]
+want = dict.fromkeys(("container-apt-pins", "mise-lock-integrity", "config-hygiene"), reader)
+want["isolated-import-lint"] = ["mise/**"]
+bad = []
+for name, globs in want.items():
+    step = re.search(r"(?ms)^  \[\"" + name + r"\"\] = new Step \{(.*?)^  \}", hk)
+    bad += [f"{name}: {glob}" for glob in globs if not step or f"\"{glob}\"" not in step[1]]
+sys.exit(f"hk-config-triggers: missing in the glob of the step: {bad}" if bad else 0)
+'
+'''
+hint = "Add the pattern to the glob of the step in hk.pkl."
+
+[doctor.checks.launchd-agent-wrappers]
+description = "The codex-hook-monitor and openwiki-ingestion LaunchAgents run an executable, managed wrapper with the mise shims first on PATH (launchd does not inherit the shell PATH)"
+timeout = "30s"
+run = '''
+python3 -I -B -c '
+import os, sys, tomllib
+from pathlib import Path
+conf = Path("unix/home/.config/mise")
+sys.path.insert(0, str(conf / "lib"))
+from mise_config_files import global_config
+agents = tomllib.loads((conf / "config.macos.toml").read_text())["bootstrap"]["macos"]["launchd"]["agents"]
+dotfiles = global_config(conf)["dotfiles"]
+home = "{" + "{ env.HOME }}"
+bad = []
+for label, wrapper in (("codex-hook-monitor", "codex-hook-monitor"), ("openwiki-ingestion", "openwiki-ingest")):
+    agent = agents[label]
+    facts = {
+        "program": agent["program"] == home + "/.local/bin/" + wrapper,
+        "mise shims first on PATH": agent["environment"]["PATH"].startswith(home + "/.local/share/mise/shims:"),
+        "wrapper is executable": os.access("unix/home/.local/bin/" + wrapper, os.X_OK),
+        "wrapper in [dotfiles]": "~/.local/bin/" + wrapper in dotfiles,
+    }
+    bad += [f"{label}: {fact}" for fact, ok in facts.items() if not ok]
+sys.exit(f"launchd-agent-wrappers: {bad}" if bad else 0)
+'
+'''
+hint = "Fix the agent in unix/home/.config/mise/config.macos.toml, or the wrapper under unix/home/.local/bin."
+
+[doctor.checks.disk-watch-config]
+description = "The monit rules of the Mac match the disk limits of the fleet registry, call only tasks that exist and are executable, skip tool installs, and monit and disk:check are declared"
+timeout = "30s"
+run = '''
+python3 -I -B -c '
+import json, os, re, sys, tomllib
+from pathlib import Path
+conf = Path("unix/home/.config/mise")
+sys.path.insert(0, str(conf / "lib"))
+from mise_config_files import global_config
+limits = json.loads((conf / "assets/fleet-registry.json").read_text())["retention"]
+boot = tomllib.loads((conf / "config.macos.toml").read_text())["bootstrap"]
+rcfile = boot["files"]["~/.config/monit/monitrc"]
+rc = rcfile["content"]
+home = "{" + "{ env.HOME }}"
+agent = boot["macos"]["launchd"]["agents"]["monit"]
+script = agent["args"][-1]
+disk = global_config(conf)["doctor"]["checks"]["disk-host"]
+calls = re.findall(r"\bexec\s+\"[^\"]* run --skip-tools ([a-z:-]+)\"", rc)
+tasks = {*calls, "disk:log", "disk:snapshot", "disk:check", "monit:alert", "monit:probe-slow"}
+def numbers(pattern):
+    return {int(n) for n in re.findall(pattern, rc)}
+facts = {
+    "usage limits match the fleet registry": numbers(r"if space usage >= (\d+) %") == {limits["disk_warn_percent"], limits["disk_fail_percent"]},
+    "free space floors are 150 and 100 GB": numbers(r"if space free < (\d+) GB") == {150, 100},
+    "the data volume is watched": "check filesystem data with path /System/Volumes/Data" in rc,
+    "disk-log runs the task file": "check program disk-log with path \"" + home + "/.config/mise/tasks/disk/log\"" in rc,
+    "status 1 is a disk alert": re.search(r"if status == 1 then exec \"[^\"]*monit:alert\"", rc),
+    "status above 1 is only probe-slow": re.search(r"if status > 1 then exec \"[^\"]*monit:probe-slow\"", rc) and "if status != 0" not in rc,
+    "every exec skips tool installs": calls and len(calls) == len(re.findall(r"\bexec\b", rc)),
+    "removed checks stay away": "nightly" not in rc and "spotlight" not in rc,
+    "monitrc is a 0600 template": rcfile["mode"] == "0600" and rcfile["template"] is True,
+    "monit is installed": boot["packages"].get("brew:monit"),
+    "the monit agent skips the VM and restarts": "vm-env.sh" in script and "exit 0" in script and agent["keep_alive_on_failure"] is True,
+    "the monit agent reads the monitrc": "monit -I -c \"$HOME/.config/monit/monitrc\"" in script,
+    "doctor runs disk:check on the Mac": disk["os"] == "macos" and "mise -C ~ run --skip-tools disk:check" in disk["run"],
+    **{f"task {t} is executable": (p := conf / "tasks" / t.replace(":", "/")).is_file() and os.access(p, os.X_OK) for t in sorted(tasks)},
+}
+bad = [fact for fact, ok in facts.items() if not ok]
+sys.exit(f"disk-watch-config: does not hold: {bad}" if bad else 0)
+'
+'''
+hint = "Fix the monitrc or the monit agent in unix/home/.config/mise/config.macos.toml; the disk limits are in assets/fleet-registry.json."
+
+[doctor.checks.managed-mise-config]
+description = "The global and the container config pin the same clang-p2996, and mise does not warn about new releases (a warning makes mise-doctor-clean red)"
+timeout = "30s"
+run = '''
+python3 -I -B -c '
+import sys, tomllib
+from pathlib import Path
+conf = Path("unix/home/.config/mise")
+sys.path.insert(0, str(conf / "lib"))
+from mise_config_files import global_config
+tool = "packslip:github.com/ray-manaloto/toolchains/clang-p2996"
+container = tomllib.loads((conf / "config.container.toml").read_text())
+glob = global_config(conf)
+facts = {
+    "clang-p2996 has one version": glob["tools"][tool]["version"] == container["tools"][tool]["version"],
+    "settings.disable_update_warning": glob["settings"].get("disable_update_warning") is True,
+}
+bad = [fact for fact, ok in facts.items() if not ok]
+sys.exit(f"managed-mise-config: does not hold: {bad}" if bad else 0)
+'
+'''
+hint = "Pin clang-p2996 to one version in config.toml and config.container.toml, and keep settings.disable_update_warning = true."

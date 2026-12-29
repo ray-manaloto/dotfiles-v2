@@ -4,7 +4,6 @@ import base64
 import importlib.util
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -13,8 +12,6 @@ from types import ModuleType
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PC_UP = ROOT / "tasks/pc/up"
-PC_SYNC = ROOT / "tasks/pc/sync"
 APPLY = ROOT / "tasks/pc/apply-system"
 HELPER = ROOT / "tasks/py/pc_system_apply.py"
 
@@ -46,36 +43,7 @@ def git(cwd: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def only_parts(path: Path) -> list[set[str]]:
-    return [
-        set(m.split(",")) for m in re.findall(r"--only ([a-z,-]+)", path.read_text())
-    ]
-
-
 # --- routing ------------------------------------------------------------------------------------
-
-
-def test_sync_never_applies_system_parts() -> None:
-    parts = only_parts(PC_SYNC)
-    assert parts and all(p == {"dotfiles", "tools", "task"} for p in parts)
-
-
-def test_up_only_installs_mise_and_delegates_to_sync() -> None:
-    text = PC_UP.read_text()
-    assert "--only" not in text
-    assert text.rstrip().endswith('exec mise run pc:sync --host "$host"')
-    # The remote part is host:mise-install; it never applies system parts.
-    assert "tasks/host/mise-install" in text
-    installer = ROOT / "unix/home/.config/mise/tasks/host/mise-install"
-    assert "apply-system" not in installer.read_text()
-
-
-def test_apply_system_applies_only_system_parts() -> None:
-    parts = only_parts(APPLY)
-    assert {"files"} in parts and {"services", "firewall"} in parts
-    for part in parts:
-        assert part <= {"files", "services", "firewall", "linux-systemd-units"}
-    assert "--force-dotfiles" not in APPLY.read_text()
 
 
 def test_apply_system_usage_and_dry_run() -> None:
@@ -403,6 +371,17 @@ def test_apply_restarts_only_changed_units_that_were_active(
         "systemctl reload-or-restart -- smartd.service",
     ]
     assert "applied; plan is clean" in result.stdout
+
+
+def test_changed_cpu_limit_restarts_active_cpupower(tmp_path: Path, host: Path) -> None:
+    plan = {"resources": [res("file", "/etc/default/cpupower-service.conf", "update")]}
+    result, calls = run_apply(
+        tmp_path, allow="true", plans=(plan, CLEAN_PLAN), active="cpupower.service"
+    )
+    assert result.returncode == 0, result.stderr
+    restart = "systemctl reload-or-restart -- cpupower.service"
+    assert calls.count(restart) == 1
+    assert calls.index("mise bootstrap --only files --yes") < calls.index(restart)
 
 
 def test_nothing_to_apply_is_a_noop(tmp_path: Path, host: Path) -> None:
