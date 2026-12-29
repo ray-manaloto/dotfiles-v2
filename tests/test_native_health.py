@@ -164,7 +164,7 @@ def _live_state(child: psutil.Process) -> str | None:
     return None
 
 
-@pytest.mark.parametrize("phase", ["running", "starting"])
+@pytest.mark.parametrize("phase", ["running", "starting", "stalled"])
 def test_a_stopped_runner_ends_its_commands(tmp_path: Path, phase: str) -> None:
     pid_file = tmp_path / "pid"
     code = """\
@@ -174,18 +174,20 @@ sys.path.insert(0, sys.argv[1])
 import native_health as n
 
 argv = ["sh", "-c", 'echo $$ > "$1"; exec sleep 60', "sh", sys.argv[2]]
-if sys.argv[3] == "starting":
-    # Hold the worker inside Popen until the main thread has handled SIGTERM.
-    popen = subprocess.Popen
+if sys.argv[3] != "running":
+    # Hold the worker inside a real launch until SIGTERM, or past the shutdown deadline.
+    initialize = subprocess.Popen.__init__
     handled = threading.Event()
-    def launch(*args, **kwargs):
-        proc = popen(*args, **kwargs)
-        assert handled.wait(10)
-        return proc
+    def launch(self, *args, **kwargs):
+        initialize(self, *args, **kwargs)
+        if sys.argv[3] == "stalled":
+            threading.Event().wait(30)
+        else:
+            assert handled.wait(10)
     def stop(signum, frame):
         n.stop(signum, frame)
         handled.set()
-    subprocess.Popen = launch
+    subprocess.Popen.__init__ = launch
     signal.signal(signal.SIGTERM, stop)
     with ThreadPoolExecutor(1) as pool:
         pool.submit(n.run, argv, 60).result()
