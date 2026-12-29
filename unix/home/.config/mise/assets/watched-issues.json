@@ -20,11 +20,10 @@
       ]
     },
     {
-      "id": "agentsview-opencode-surrogate",
-      "upstream": { "repo": "kenn-io/agentsview", "number": 3437 },
-      "fix_pr": 3450,
-      "state": "shipped_in_release",
-      "fixed_in": "v0.49.0",
+      "id": "agentsview-remote-fallback",
+      "upstream": { "repo": "kenn-io/agentsview", "number": 5014 },
+      "state": "open",
+      "fixed_in": null,
       "verified_pin": null,
       "pin": {
         "path": "unix/home/.config/mise/config.toml",
@@ -33,7 +32,7 @@
       "workarounds": [
         {
           "path": "docs/agentsview-hub.md",
-          "note": "the live hub has no Mac remote entry until agentsview carries the lone-surrogate fix"
+          "note": "retest auxiliary file changes and reconsider the longer Mac pull interval once provider-wide reparses are fixed"
         }
       ]
     }

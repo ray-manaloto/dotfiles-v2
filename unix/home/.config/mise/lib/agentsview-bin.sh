@@ -6,7 +6,7 @@ agentsview_bin() {
 	local data_dir=${MISE_DATA_DIR:-${HOME}/.local/share/mise}
 	local candidate=""
 	if command -v mise >/dev/null 2>&1; then
-		candidate="$(mise which --tool github:kenn-io/agentsview agentsview 2>/dev/null || true)"
+		candidate="$(mise -C "${HOME}" which --tool github:kenn-io/agentsview agentsview 2>/dev/null || true)"
 		if [[ ${candidate} == */command-wrappers/* || ${candidate} == */.local/bin/* || ! -x ${candidate} ]]; then
 			candidate=""
 		fi
@@ -14,7 +14,7 @@ agentsview_bin() {
 	if [[ -z ${candidate} ]] && command -v mise >/dev/null 2>&1; then
 		# A cached install is not the pin: resolve only the version the config selects.
 		local pin
-		pin="$(mise current github:kenn-io/agentsview 2>/dev/null || true)"
+		pin="$(mise -C "${HOME}" current github:kenn-io/agentsview 2>/dev/null || true)"
 		if [[ -n ${pin} && -x ${data_dir}/installs/github-kenn-io-agentsview/${pin}/agentsview ]]; then
 			candidate="${data_dir}/installs/github-kenn-io-agentsview/${pin}/agentsview"
 		fi
@@ -31,6 +31,6 @@ agentsview_version_key() {
 	token="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?' <<<"${line}" | head -1 || true)"
 	[[ -n ${token} ]] || return 0
 	rest=${line#*"${token}"}
-	[[ ${rest:0:1} == [0-9A-Za-z._-] ]] && return 0
+	[[ ${rest:0:1} == [0-9A-Za-z._+-] ]] && return 0
 	printf '%s\n' "${token}"
 }

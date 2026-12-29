@@ -7,38 +7,48 @@ metadata:
 
 # AgentsView operations
 
-AgentsView runs as the single server on `pc` (the hub); a Mac only runs the CLI
-client wrapper. The pc daemon keeps its process (and its loaded version) until it
-is restarted, so a lockstep install of a new binary changes nothing until
-`agentsview:upgrade --apply` runs.
+The only server runs on pc. Mac, VM and container clients use the managed
+wrapper for remote reads. `--local` requests the caller's own archive and can
+fail if no daemon runs. Keep `AGENTSVIEW_NO_DAEMON=1` on clients.
 
-## Tasks
+## Check parity and upgrade safely
 
-| Task | What it does |
-| --- | --- |
-| `mise run agentsview:status` | Read-only: binary path, installed version, config pin, local daemon version/pid, archive/mirror/Trash sizes, disk. |
-| `mise run agentsview:upgrade` | Parity check only: exits 1 when the daemon runs a different version than the installed binary. |
-| `mise run agentsview:upgrade --apply` | Restarts a **running** local daemon and verifies it reports the installed version. Never starts a daemon when none runs (that would violate the pc-only rule on a Mac). |
-| `mise run agentsview:maintenance` | Dry run: how much is past this machine's limit (`DOTFILES_AGENTSVIEW_RETENTION_DAYS`: pc 365 days, Mac and VM 90) and what a compaction would free. |
-| `mise run agentsview:maintenance --apply` | Prunes, then compacts when something was pruned. On pc it stops the hub's systemd unit for that time; when nothing is past the limit, the hub keeps running. |
-| `mise run agentsview:maintenance --mirrors --apply` | Also soft-deletes remote-mirror host copies with no file newer than `--mirror-days` (default 30) into the Trash. |
+1. Run `mise run agentsview:status` on pc. Compare the global pin, installed
+   binary and running daemon. `mise run agentsview:upgrade` checks running
+   version parity. Installing a binary leaves a running daemon unchanged.
+2. Follow `docs/agentsview-hub.md` in dotfiles-v2. Before a data upgrade,
+   finish embedding work, coordinate maintenance, stop the user unit and
+   prove a cold backup restores. Include the whole data directory, mirrors,
+   images, config, vectors and matching source roots. Older binaries can
+   refuse the new archive. Rollback requires the matching snapshot.
+3. Start or restart `dev.mise.agentsview-hub.service` through
+   `systemctl --user`. Avoid `agentsview:upgrade --apply` and `daemon restart`
+   on pc. They lose the unit's port, path and URL. Check parity again and
+   compare import totals, `mise run hub:status` in pc-hub and
+   `agentsview index embeddings list --json`. A partial import can exit 0.
+   Check `failed`, `journal_outcome` and `fallback_sources` before forcing
+   any sync. Keep mirror WAL files intact.
+4. Refresh the upstream finding-history skill with `mise run bootstrap:skills`.
+   Restart long-lived MCP clients. For a growing conversation, pass a search
+   hit's `transcript_revision` to `get_messages` as `expected_revision`.
+   Finish `body_cursor` before `next_from` and search again on `source_changed`.
+   Recent edits and reads share `calls` and `call_count` on daemon API 77+.
 
-## Rules
+## Retention
 
-- Run daemon commands **on pc**, where the hub daemon runs. The tasks never
-  start a daemon: on a Mac they report that none runs and stop there.
-  `agentsview:maintenance` acts on the archive of whichever machine runs it.
-- Never point `session` commands at the local archive through the wrapper; the
-  tasks resolve the real mise-installed binary themselves.
-- The archive prune never touches `remote-mirrors`; only the explicit `--mirrors` flag does, and it soft-deletes via `gio trash`.
-- agentsview refuses a direct prune, a preview included, while a daemon owns the
-  archive. The nightly `maintenance:daily` runs `agentsview:maintenance
-  --scheduled`, which on pc cleans up at most once a week.
-- Never start the hub with `agentsview daemon start` or `daemon restart`: they
-  read only the saved config, not the port, path and URL in the hub's unit.
-  `agentsview:upgrade --apply` still does this; on pc restart the unit instead.
-- The archive prune is irreversible: check `agentsview:status` (or the dry run)
-  before `--apply`. It also deletes the original transcript files on that
-  machine, and a pruned session is never imported again.
-- After an upgrade the daemon restart invalidates other long-running clients;
-  restart harness sessions that still talk to the old process.
+- Preview with `mise run agentsview:maintenance`. The task acts on the
+  machine where it runs. `DOTFILES_AGENTSVIEW_RETENTION_DAYS` sets 365 days
+  on pc and 90 on Mac and VM. While the daemon owns the archive the preview
+  reports a local count. The scheduled cleanup on pc runs at most weekly.
+- `mise run agentsview:maintenance --apply` prunes and compacts when needed.
+  It verifies the pc unit's PID before stopping the hub and checks the
+  restarted process. Deletion can include original transcripts and blocks
+  future reimport. Keep a verified backup.
+- For a single case, use the real binary from `agentsview:status` during an
+  approved offline window. Preview with
+  `"$bin" session prune --id "$session_id" --dry-run`. Check every ID,
+  including descendants and trash. An unknown ID invalidates the selection.
+  Keep the scheduled age policy unchanged.
+- Archive retention leaves remote mirrors alone. Use `--mirrors` to preview
+  stale copies separately. Adding `--apply` also runs archive retention and
+  moves stale copies to Trash with `gio trash` (default age 30 days).

@@ -47,6 +47,9 @@ Match originalhost pc command "docker system dial-stdio"
     ServerAliveCountMax 3
 ''' }
 "~/.config/herdr-app/programs.json" = { source = ".config/herdr-app/programs.json", mode = "symlink", main_checkout = true }
+# The SSH source reads this config. Keep Antigravity and its CLI while omitting Gemini CLI (#1132).
+"~/.agentsview/config.toml/mac-source" = { source = ".config/mise/assets/agentsview/mac-source.toml", merge = true, permissions = "0600" }
+"~/.agentsview/config.toml" = { permissions = "0600" }
 # Mac-host-only Claude settings (PreSkillShellCommand pops a blocking startup dialog on <= 2.1.331;
 # keep gated to macos-host until containers/VM reach >= 2.1.332, then promote PreSkillShellCommand to config.toml).
 "~/.claude/settings.json/hooks-preskill" = { source = ".config/mise/assets/claude/hooks-preskill.json", merge = true, permissions = "0600" }

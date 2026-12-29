@@ -298,10 +298,13 @@ def test_upgrade_reports_a_status_inspection_error(tmp_path: Path) -> None:
     assert not any("daemon restart" in call for call in _calls(env))
 
 
-def test_upgrade_does_not_treat_a_truncated_suffix_as_equal(tmp_path: Path) -> None:
-    # "0.51.0-rc_1" truncates to "0.51.0-rc" under the token regex: not comparable to 0.51.0.
+@pytest.mark.parametrize("suffix", ["_1", "+build.1"])
+def test_upgrade_does_not_treat_a_truncated_suffix_as_equal(
+    tmp_path: Path, suffix: str
+) -> None:
     env = _env(tmp_path)
-    Path(env["FAKE_STATE"]).write_text("0.51.0-rc_1\n", encoding="utf-8")
+    env["FAKE_INSTALLED_VERSION"] = "1.2.3-rc"
+    Path(env["FAKE_STATE"]).write_text(f"1.2.3-rc{suffix}\n", encoding="utf-8")
     proc = _run(UPGRADE, env)
     assert proc.returncode == 1
     assert "out of sync" in proc.stderr
@@ -409,6 +412,9 @@ def test_scheduled_clean_up_on_the_hub(
     env, stamp = _hub(tmp_path, clean_days_ago)
     proc = _run(MAINTENANCE, {**env, **extra}, scheduled="true")
     assert proc.returncode == rc, proc.stdout + proc.stderr
+    for call in _calls(env):
+        if "session list" in call:
+            assert "--local" in call
     assert _changes(env) == changes
     assert text in proc.stdout + proc.stderr
     clean = text == "the hub runs again" or extra.get("FAKE_OLDER") == "0"
@@ -436,6 +442,14 @@ def test_maintenance_preview_changes_nothing(
     ("extra", "rc", "changes", "text"),
     [
         ({"FAKE_PRUNED": "No sessions match the given filters."}, 0, ["prune"], ""),
+        (
+            {
+                "FAKE_PRUNED": "No sessions to delete: none match the filters, or every match has child sessions that don't."
+            },
+            0,
+            ["prune"],
+            "nothing was pruned",
+        ),
         (
             {"FAKE_COMPACT": "insufficient x space: need 9", "FAKE_COMPACT_RC": "1"},
             0,
