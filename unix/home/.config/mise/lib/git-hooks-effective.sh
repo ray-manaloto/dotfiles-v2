@@ -14,7 +14,7 @@ for var in $local_vars; do
 	unset "$var"
 done
 if [[ ${HK:-1} == 0 ]]; then
-	echo "FAIL git-hooks-effective: HK=0 disables the managed hooks" >&2
+	echo "FAIL git-hooks-effective: HK=0 disables the managed hk hooks" >&2
 	exit 1
 fi
 
@@ -126,7 +126,7 @@ settings_error() {
 }
 
 check_checkout() {
-	local version event listed expected actual keys skipped detail plan
+	local version hook event listed expected actual keys skipped detail plan
 	if ! version=$(git --version) || [[ ! $version =~ ^git\ version\ ([0-9]+)\.([0-9]+) ]] ||
 		((BASH_REMATCH[1] < 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] < 54))); then
 		fail "config-based hooks require Git 2.54+ (found $version)"
@@ -136,16 +136,17 @@ check_checkout() {
 		fail "not a Git worktree"
 		return
 	fi
-	for event in pre-commit pre-push; do
+	for hook in hk-pre-commit hk-pre-push review-pre-push; do
+		event=${hook#*-}
 		# Disabled entries have an extra tab-separated field. A hook from
 		# the hookdir or a local hook with the same name doesn't count.
 		if ! listed=$(git hook list --show-scope "$event") ||
-			! grep -qxE "(global|system)"$'\t'"hk-$event" <<<"$listed"; then
-			fail "no enabled global hk-$event"
-		elif ! expected=$(git config --file - --get "hook.hk-$event.command" <<<"$managed") ||
-			! actual=$(git config --get "hook.hk-$event.command") ||
+			! grep -qxE "(global|system)"$'\t'"$hook" <<<"$listed"; then
+			fail "no enabled global $hook"
+		elif ! expected=$(git config --file - --get "hook.$hook.command" <<<"$managed") ||
+			! actual=$(git config --get "hook.$hook.command") ||
 			[[ $actual != "$expected" ]]; then
-			fail "hk-$event command differs from the managed global hook"
+			fail "$hook command differs from the managed global hook"
 		fi
 	done
 	# Git applied command-scope settings above. Check persistent checkout

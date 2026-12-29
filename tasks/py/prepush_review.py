@@ -19,7 +19,6 @@ import signal
 import subprocess
 import sys
 import time
-import tomllib
 import uuid
 from pathlib import Path
 from typing import Any
@@ -68,6 +67,8 @@ def git(root: Path, *args: str) -> str:
 
 def resolve_base(root: Path, explicit: str) -> str:
     """The one place the target branch is decided: --base, else `.shipkit.toml` [ship] base_branch (what shipkit uses), else main."""
+    import tomllib  # The global Git hook also imports this module on Python 3.9.
+
     if explicit:
         return explicit
     try:
@@ -180,6 +181,8 @@ def need_codex_profile(root: Path, binary: str) -> str:
 
     Codex ignores a profile file that it cannot find, without a word, and would then review by the user's general settings.
     """
+    import tomllib
+
     name = f"{CODEX_PROFILE}.config.toml"
     want = tomllib.loads((PROFILES / name).read_text(encoding="utf-8"))
     try:

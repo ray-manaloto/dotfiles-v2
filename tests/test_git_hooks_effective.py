@@ -46,6 +46,7 @@ git() {
                 [[ $(command git config --get "hook.hk-$4.enabled") == false ]]; then
                 return 0
             fi
+            if [[ $4 == pre-push ]]; then printf 'global\treview-pre-push\n'; fi
             printf 'global\thk-%s\n' "$4" ;;
         config) if [[ $2 != --show-scope ]]; then echo managed; fi ;;
         *) return 1 ;;

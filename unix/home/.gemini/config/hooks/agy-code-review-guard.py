@@ -2395,21 +2395,21 @@ def _restored_at_cap(common_dir: Path, base: str, head: str, tree: str) -> bool:
     return False
 
 
-def _prepush_review_source(root: Path, head: str, tree: str, rounds: list) -> str:
+def _prepush_review_round(
+    root: Path, head: str, tree: str, rounds: list, base_ref: str
+) -> dict | None:
     """Require an exact tree/base pair or the writer's proven original review."""
-    rc, base = _git_output(
-        root, "merge-base", "--all", "refs/remotes/origin/main", head
-    )
+    rc, base = _git_output(root, "merge-base", "--all", base_ref, head)
     if rc or not re.fullmatch("[0-9a-f]{40}", base):
         raise ValueError
     current = [r for r in rounds if r["key"] == f"{tree}:{base}"]
     if not any(r["status"] == "reviewed" for r in current):
         # As in prepush_review.py, a skip or cap isn't a fresh reviewed round.
         lookup = _receipt_proof().get("prior_review")
-        prior = lookup(root, head, rounds) if lookup else None
+        prior = lookup(root, head, rounds, base_ref) if lookup else None
         if prior:
-            return prior["tree"]
-    return tree if current else ""
+            return prior
+    return current[-1] if current else None
 
 
 def _prepush_review_problems(
@@ -2420,6 +2420,8 @@ def _prepush_review_problems(
     *,
     root: Path | None = None,
     check_dispositions: bool = False,
+    base_ref: str = "refs/remotes/origin/main",
+    selected: dict | None = None,
 ) -> list[str]:
     """No receipt state can clear a known P0/P1 on the pushed tree."""
     branch = remote_ref.removeprefix("refs/heads/")
@@ -2446,11 +2448,13 @@ def _prepush_review_problems(
             or not isinstance(rounds, list)
         ):
             raise ValueError
-        source = (
-            _prepush_review_source(root, head, tree_sha, rounds)
-            if root is not None
-            else tree_sha
-        )
+        source = tree_sha
+        if root is not None:
+            chosen = _prepush_review_round(root, head, tree_sha, rounds, base_ref)
+            source = chosen["tree"] if chosen else ""
+            if chosen and selected is not None:
+                # Give the global hook the very same round, without a second read.
+                selected.update(chosen)
         blockers: dict[str, str] = {}
         capped = set()
         matched = False
