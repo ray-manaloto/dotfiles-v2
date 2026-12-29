@@ -565,14 +565,14 @@ def parse_codex_rate_limits(
     complete = True
     if buckets is not None:
         for key, bucket in buckets.items():
+            if model is None and key != "codex":
+                # A shared balance alone cannot clear an unidentified model's limit.
+                complete = False
             if not isinstance(bucket, dict) or not re.fullmatch(
                 r"[A-Za-z0-9_. -]{1,64}", str(key)
             ):
                 continue
             slug = _label(bucket.get("normalModelSlug"))
-            if model is None and slug and key != "codex":
-                # A shared balance alone cannot clear an unidentified model's limit.
-                complete = False
             is_rel = key == "codex" or (slug is not None and slug == model)
             complete &= _collect_codex_bucket(
                 str(key), bucket, windows, relevant, is_relevant=is_rel

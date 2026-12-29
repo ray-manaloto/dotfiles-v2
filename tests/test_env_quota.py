@@ -111,7 +111,8 @@ def test_codex_meter_uses_the_session_and_shared_limits(
     assert result.can_review.value == ("yes" if expected else "no")
 
 
-@pytest.mark.parametrize("split", [True, False])
+# A second limit counts whether or not it names its model.
+@pytest.mark.parametrize("extra", [{"normalModelSlug": "some-model"}, {}, None])
 @pytest.mark.parametrize(
     "reply",
     [
@@ -122,14 +123,12 @@ def test_codex_meter_uses_the_session_and_shared_limits(
     ],
 )
 def test_codex_unreadable_model_only_prevents_a_model_specific_choice(
-    monkeypatch, split, reply
+    monkeypatch, extra, reply
 ):
+    split = extra is not None
     limits = {"codex": {"primary": {"usedPercent": 20}}}
     if split:
-        limits["extra"] = {
-            "normalModelSlug": "some-model",
-            "primary": {"usedPercent": 100},
-        }
+        limits["extra"] = {**extra, "primary": {"usedPercent": 100}}
     response = _codex_meter(monkeypatch, limits, reply)
     result = response.readings[0].quota
     assert result.model is None
@@ -252,7 +251,8 @@ def test_doctor_host_snapshot_before_parallel_targets(tmp_path, smoke):
         {
             "harness": name,
             "quota": {
-                "may_try": name not in ("claude", "zcode"),
+                # codex here is the session model; env:smoke pins another and gates it itself.
+                "may_try": name not in ("claude", "codex", "zcode"),
                 "resets_at": "next-week" if name == "claude" else None,
             },
         }
@@ -311,6 +311,7 @@ check_pc_host() { check_container pc-host; }
             for target in ("mac", "pc", "vm", "mac-host", "pc-host")
         )
         assert lines[-1] == "run env:smoke --harness agy,codex,hermes,opencode"
+        assert "SKIP_QUOTA(codex" not in result.stdout
     else:
         assert sorted(lines) == [
             "mac-host:::",
