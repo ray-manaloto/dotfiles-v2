@@ -524,8 +524,8 @@ each new installation from the package cache renews the ctime in all old copies.
 A Git repo with files marked `assume-unchanged` or `skip-worktree` (also a sparse checkout) stays, because `git status`
 hides changes in them. In `~/.cache/gate-remote.*`, its own `head.bundle` and `*.pem` or `.keep` files inside
 `.venv` or `node_modules` do not count as markers. In its `repo`, ignored folders that can be rebuilt (such as `.venv` or
-`__pycache__`) may lie at any depth, and the commit named by `head=` in `results/result.txt` counts as pushed. If that
-line is missing or does not name `HEAD`, the copy stays.
+`__pycache__`) may lie at any depth, but `target` and `.cache` only at the top. The commit named by `head=` in
+`results/result.txt` counts as pushed. If that line is missing or does not name `HEAD`, the copy stays.
 
 Where a `docker` command exists, each run reads the bind mount sources of all containers, running or stopped, and the
 folders that volumes bind (option `device`) from the machine's own engine (context `desktop-linux` on macOS, `default`
