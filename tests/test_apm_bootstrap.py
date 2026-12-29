@@ -34,7 +34,7 @@ def home(tmp_path: Path) -> Path:
     (plugins / "mise").mkdir(parents=True)
     (plugins / ".claude-plugin").mkdir()
     (plugins / ".claude-plugin/marketplace.json").write_text(
-        '{"name": "m", "plugins": [{"name": "mise"}]}'
+        '{"name": "m", "plugins": [{"name": "mise", "source": "./mise"}]}'
     )
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude/settings.json").write_text(
@@ -135,7 +135,7 @@ def test_check_says_that_apm_gave_no_answer(home: Path) -> None:
 
 def test_check_refuses_another_plugin_than_the_lock_names(home: Path) -> None:
     (home / ".agents/plugins/.claude-plugin/marketplace.json").write_text(
-        '{"name": "m", "plugins": [{"name": "other"}]}'
+        '{"name": "m", "plugins": [{"name": "other", "source": "./other"}]}'
     )
     (home / ".claude/settings.json").write_text(
         '{"enabledPlugins": {"mise@m": true, "other@m": true}}'
@@ -143,6 +143,34 @@ def test_check_refuses_another_plugin_than_the_lock_names(home: Path) -> None:
     res = _check(home)
     assert res.returncode == 1
     assert "do not name the same plugins" in res.stderr
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [{"source": "../../elsewhere"}, {"source": {"path": "./mise"}}, {}],
+)
+def test_check_refuses_an_entry_that_points_to_another_folder(
+    home: Path, entry: dict[str, object]
+) -> None:
+    # Claude loads the folder that `source` names; the server search covers only ~/.agents/plugins.
+    (home / ".agents/plugins/.claude-plugin/marketplace.json").write_text(
+        json.dumps({"name": "m", "plugins": [{"name": "mise"} | entry]})
+    )
+    res = _check(home)
+    assert res.returncode == 1
+    assert "an entry whose source is not ./<name>: mise" in res.stderr
+
+
+@pytest.mark.parametrize("name", [".MCP.json", "Plugin.json"])
+def test_check_finds_a_server_file_written_in_another_case(
+    home: Path, name: str
+) -> None:
+    # The Mac's filesystem opens these under the usual names too.
+    (home / ".agents/plugins/mise/sub").mkdir()
+    (home / ".agents/plugins/mise/sub" / name).write_text(json.dumps(SERVER))
+    res = _check(home)
+    assert res.returncode == 1
+    assert "declares an MCP server" in res.stderr
 
 
 def test_check_refuses_a_server_in_a_linked_marketplace_file(home: Path) -> None:

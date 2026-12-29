@@ -32,7 +32,7 @@ if [[ ${usage_check:-false} == true ]]; then
 		# apm 1.0.2 does not see a server in the marketplace file, one in an .mcp.json below a plugin's top folder, nor one
 		# that plugin.json declares as a list or as an .mcpb bundle. So any .mcp.json is refused, whatever is in it. jq
 		# also reads a key that is written with an escape, and fails on a file that is no JSON.
-		servers="$(find -L "${plugins}" -name .mcp.json -print -o \( -name plugin.json -o -name marketplace.json \) \
+		servers="$(find -L "${plugins}" -iname .mcp.json -print -o \( -iname plugin.json -o -iname marketplace.json \) \
 			-exec jq -r 'if any(..; type == "object" and has("mcpServers")) then input_filename else empty end' {} +)" || fail "cannot read every plugin.json and marketplace.json below ${plugins}"
 		[[ -z ${servers} ]] || fail "a plugin declares an MCP server: ${servers}"
 		# An ordinary package can bring a server in its apm.yml, in a skill folder or in an agent file, where this check does
@@ -41,6 +41,9 @@ if [[ ${usage_check:-false} == true ]]; then
 		grep -qx 'deployments: \[\]' "${apm_home}/apm.lock.yaml" || fail "a package installs files outside the plugins, where this check does not look for MCP servers"
 		# apm writes the name first below native_plugin; any other order gives no name and fails here.
 		names="$(sed -n '/^  native_plugin:/{n;s/^    name: //p;}' "${apm_home}/apm.lock.yaml")"
+		# Claude loads the folder that an entry's `source` names, and the search above covers only ${plugins}.
+		other="$(jq -r '[.plugins[] | select(.source != "./" + .name) | .name | tostring] | join(", ")' "${plugins}/.claude-plugin/marketplace.json")" || fail "cannot read ${plugins}/.claude-plugin/marketplace.json"
+		[[ -z ${other} ]] || fail "${plugins}/.claude-plugin/marketplace.json has an entry whose source is not ./<name>: ${other}"
 		# false is the switch for one machine: `claude plugin disable` writes it, and an install keeps it.
 		off="$(jq -enr --arg names "${names}" --slurpfile market "${plugins}/.claude-plugin/marketplace.json" \
 			--slurpfile settings "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json" \
