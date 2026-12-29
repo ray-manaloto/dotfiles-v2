@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -216,15 +217,18 @@ def test_topic_mismatch_refused_and_matching_receipt_is_single_use(
     assert _denied(harness, wrong.stdout)[0]
 
     q1 = "Which cache eviction policy should the daemon use?"
-    assert _allowed(
-        harness,
-        _cli(["--harness", harness], tmp_path, _payload(harness, "sess-u", q1)).stdout,
-    )
-    # Same question formatting retry passes twice, third is refused.
-    retry = _payload(harness, "sess-u", q1, options=["LRU (Recommended)", "LFU"])
+    opts1 = ["LRU (Recommended)", "LFU"]
+    retry = _payload(harness, "sess-u", q1, options=opts1)
+    assert _allowed(harness, _cli(["--harness", harness], tmp_path, retry).stdout)
+    # Exact same question/options retry passes twice, third is refused.
     assert _allowed(harness, _cli(["--harness", harness], tmp_path, retry).stdout)
     assert _allowed(harness, _cli(["--harness", harness], tmp_path, retry).stdout)
     assert _denied(harness, _cli(["--harness", harness], tmp_path, retry).stdout)[0]
+    # Changed header or options on the same prompt text is rejected as consumed.
+    diff_opt = _payload(harness, "sess-u", q1, options=["FIFO (Recommended)", "LFU"])
+    diff_hdr = _payload(harness, "sess-u", q1, header="Eviction", options=opts1)
+    assert _denied(harness, _cli(["--harness", harness], tmp_path, diff_opt).stdout)[0]
+    assert _denied(harness, _cli(["--harness", harness], tmp_path, diff_hdr).stdout)[0]
 
     # Distinct question on similar topic is refused as consumed.
     q2 = "Should the daemon purge cache entries during shutdown?"
@@ -252,6 +256,40 @@ def test_routes_failed_with_reason_and_degraded_last30days(tmp_path: Path) -> No
         tmp_path, "claude", "s-ord", "hook receipt validation", out_of_order
     )
     assert reordered.returncode != 0 and "first" in reordered.stderr.lower()
+
+    na_dec = _record(
+        tmp_path,
+        "claude",
+        "s-na",
+        "hook receipt validation",
+        _research(
+            overrides={
+                "decisions": {
+                    "result": "not-applicable",
+                    "query": "",
+                    "note": "Skipped route 0",
+                }
+            }
+        ),
+    )
+    assert na_dec.returncode != 0 and "decisions" in na_dec.stderr.lower()
+
+    empty_q = _record(
+        tmp_path,
+        "claude",
+        "s-eq",
+        "hook receipt validation",
+        _research(
+            overrides={
+                "decisions": {
+                    "result": "no-hit",
+                    "query": "   ",
+                    "note": "No matching decisions",
+                }
+            }
+        ),
+    )
+    assert empty_q.returncode != 0 and "decisions" in empty_q.stderr.lower()
 
     todo = _record(
         tmp_path,
@@ -554,6 +592,7 @@ def test_shell_wrapper_fails_open_on_missing_or_crashing_hook(
         check=False,
     )
     assert missing.returncode == 0 and json.loads(missing.stdout) == {}
+    assert "hook missing" in missing.stderr
 
     crash_home = tmp_path / "crash"
     crash_hook = crash_home / ".gemini/config/hooks/research-question-gate.py"
@@ -578,9 +617,10 @@ def test_privacy_rejects_secrets_home_paths_and_hosts_without_echo(
     tmp_path: Path,
 ) -> None:
     fake_gh = "gh" + "p_" + "a" * 36
+    fake_pat = "github_" + "pat_" + "b" * 24
     fake_home = "/Users/" + "alice/dev/repo"
     fake_host = "myhost." + "ts.net"
-    for bad in (fake_gh, fake_home, fake_host):
+    for bad in (fake_gh, fake_pat, fake_home, fake_host):
         res = _record(
             tmp_path,
             "claude",
@@ -644,3 +684,118 @@ def test_privacy_rejects_secrets_home_paths_and_hosts_without_echo(
         tmp_path,
     )
     assert miss.returncode != 0 and fake_home not in miss.stderr
+
+
+def test_multi_question_surrogate_description_and_lock_timeout(
+    tmp_path: Path,
+) -> None:
+    assert (
+        _record(
+            tmp_path,
+            "claude",
+            "mq-1",
+            "daemon cache eviction policy",
+            _research(),
+        ).returncode
+        == 0
+    )
+    # Mixed call (matching Q1 + unrelated Q2) must be refused without consuming.
+    mixed = json.dumps(
+        {
+            "session_id": "mq-1",
+            "tool_name": "AskUserQuestion",
+            "tool_input": {
+                "questions": [
+                    {"question": "Which cache eviction policy for the daemon?"},
+                    {"question": "Which TLS cipher suite should we pick?"},
+                ]
+            },
+        }
+    )
+    assert _denied("claude", _cli(["--harness", "claude"], tmp_path, mixed).stdout)[0]
+
+    # Lone Unicode surrogate refuses cleanly instead of crashing into fail-open.
+    surrogate = json.dumps(
+        {
+            "session_id": "mq-1",
+            "tool_name": "AskUserQuestion",
+            "tool_input": {"questions": [{"question": "TLS cipher \ud800?"}]},
+        },
+        ensure_ascii=True,
+    )
+    sp = _cli(["--harness", "claude"], tmp_path, surrogate)
+    assert _denied("claude", sp.stdout)[0] and sp.stderr == ""
+
+    # Dict option description words must not satisfy topic matching.
+    desc_only = json.dumps(
+        {
+            "session_id": "mq-1",
+            "tool_name": "AskUserQuestion",
+            "tool_input": {
+                "questions": [
+                    {
+                        "question": "Which cipher suite?",
+                        "options": [
+                            {
+                                "label": "AES",
+                                "description": "Pros: daemon cache eviction policy",
+                            }
+                        ],
+                    }
+                ]
+            },
+        }
+    )
+    assert _denied("claude", _cli(["--harness", "claude"], tmp_path, desc_only).stdout)[
+        0
+    ]
+
+    # Matching multi-question call passes.
+    both_ok = json.dumps(
+        {
+            "session_id": "mq-1",
+            "tool_name": "AskUserQuestion",
+            "tool_input": {
+                "questions": [
+                    {"question": "Which cache eviction policy for the daemon?"},
+                    {"question": "Should the daemon tune cache eviction size?"},
+                ]
+            },
+        }
+    )
+    assert _allowed("claude", _cli(["--harness", "claude"], tmp_path, both_ok).stdout)
+
+    # Bounded _lock raises TimeoutError when held by another process.
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("rqg_lock_test", HOOK)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    lock_path = tmp_path / ".busy.lock"
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import fcntl, sys, time; "
+                "f = open(sys.argv[1], 'a+'); "
+                "fcntl.flock(f.fileno(), fcntl.LOCK_EX); "
+                "print('ready', flush=True); "
+                "time.sleep(5)"
+            ),
+            str(lock_path),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout and holder.stdout.readline().strip() == "ready"
+        with (
+            pytest.raises(TimeoutError, match="lock timeout"),
+            mod._lock(lock_path, timeout=0.15),
+        ):
+            pass
+    finally:
+        holder.terminate()
+        holder.wait(timeout=5)
