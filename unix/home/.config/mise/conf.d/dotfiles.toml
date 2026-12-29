@@ -103,9 +103,8 @@ exclude = ["*"]
 "~/.config/dcg/packs/background-lease.yaml" = { main_checkout = true }
 "~/.config/dcg/packs/background-waiter.yaml" = { main_checkout = true }
 "~/.config/fnox/agents.toml" = { main_checkout = true }
-"~/.config/fnox/land/host-shipkit.toml" = { main_checkout = true }
-"~/.config/fnox/land/host-dotfiles-v2.toml" = { main_checkout = true }
 "~/.config/fnox/land/guest-linux.toml" = { main_checkout = true }
+"~/.config/fnox/land/guest-proxy.toml" = { main_checkout = true }
 "~/.config/fnox/land/guest-vm.toml" = { main_checkout = true }
 "~/.config/fnox/api-coding.toml" = { main_checkout = true }
 "~/.config/fnox/api-credit.toml" = { main_checkout = true }
@@ -257,10 +256,57 @@ exclude = ["*"]
 # agent only when its plist changes, and an auto-started supervisor never restarts itself. A failed refresh fails the
 # bootstrap on purpose. The Mac host sync runs no bootstrap and calls the same task as its own step (docs/mise-services.md).
 [bootstrap.hooks.post-tools]
-description = "Restart the pitchfork supervisor if it runs an older pitchfork (host:pitchfork-refresh)"
+description = "Refresh the pitchfork supervisor and remove the stale local hk pre-commit hook from the config checkout"
 # The hook's PATH need not contain mise (vm:sync and pc:sync call it by absolute path), so name the running binary and
 # put its directory on PATH for the task too.
-run = 'PATH="$(dirname "{{ mise_bin }}"):$PATH" "{{ mise_bin }}" -C "$HOME" run -q host:pitchfork-refresh </dev/null'
+run = [
+  'PATH="$(dirname "{{ mise_bin }}"):$PATH" "{{ mise_bin }}" -C "$HOME" run -q host:pitchfork-refresh </dev/null',
+  # Older checkouts ran hk install --mise on postinstall. Their local pre-commit
+  # shadows the global --staged hook (#1116). The image build has no checkout.
+  '''
+set -e
+PATH="$(dirname "{{ mise_bin }}"):$PATH"
+# Never clean a different checkout named by a calling Git hook.
+local_vars=$(git rev-parse --local-env-vars)
+for var in $local_vars; do unset "$var"; done
+config_dir=$(cd "{{ mise_config_dir }}" && pwd -P)
+# A damaged .git can make Git discover an enclosing checkout instead.
+top=$config_dir
+while [ ! -e "$top/.git" ] && [ ! -L "$top/.git" ]; do
+  top=${top%/*}
+  [ -n "$top" ] || exit 0  # No checkout in the image build.
+done
+if ! checkout=$(git -C "$top" rev-parse --show-toplevel 2>/dev/null) || [ "$checkout" != "$top" ]; then
+  echo "post-tools: cannot resolve the config checkout" >&2
+  exit 1
+fi
+# hk install removes every local hk hook. Match only the two settings from
+# the old postinstall, leaving other commands and explicit opt-outs alone.
+section=hook.hk-pre-commit
+keys=$(git -C "$top" config --local --name-only --get-regexp '^hook\.hk-pre-commit\.') || {
+  [ "$?" = 1 ] && exit 0
+  exit 1
+}
+[ "$(printf '%s\n' "$keys" | LC_ALL=C sort)" = "$section.command
+$section.event" ] || exit 0
+event=$(git -C "$top" config --local --get "$section.event")
+command=$(git -C "$top" config --local --get "$section.command")
+[ "$event" = pre-commit ] || exit 0
+[ "$command" = 'test "${HK:-1}" = "0" || mise x -- hk run pre-commit --from-hook' ] || exit 0
+# On a tools-only bootstrap the global hook might not have been synced yet.
+git -C "$top" hook list pre-commit >/dev/null
+managed=$("{{ mise_bin }}" -C / config get --file "$config_dir/conf.d/dotfiles.toml" 'dotfiles."~/.gitconfig/hk".block')
+expected=$(printf '%s\n' "$managed" | git config --file - --get "$section.command")
+if ! actual=$(git -C "$top" config --global --includes --get "$section.command") ||
+   [ "$actual" != "$expected" ] ||
+   ! git -C "$top" config --global --includes --get "$section.event" '^pre-commit$' >/dev/null ||
+   [ "$(git -C "$top" config --type=bool --default=true --get "$section.enabled")" != true ]; then
+  echo "post-tools: sync the global hk-pre-commit hook before removing the local hook" >&2
+  exit 1
+fi
+git -C "$top" config --local --remove-section "$section"
+''',
+]
 
 [bootstrap.hooks.pre-dotfiles]
 run = '''
@@ -302,6 +348,15 @@ mkdir -p ~/.gemini/config
 # One atomic exclusive create (noclobber: open O_EXCL), never check-then-truncate: it fails, leaving a file or
 # symlink agy wrote in the meantime untouched.
 ( umask 077; set -C; : > ~/.gemini/config/mcp_config.json ) 2>/dev/null || true
+# Retire the two former landing profiles. An absent entry would delete user files too.
+for _land_name in host-shipkit.toml host-dotfiles-v2.toml; do
+  _land_link="$HOME/.config/fnox/land/$_land_name"
+  [ -L "$_land_link" ] || continue
+  case "$(readlink "$_land_link")" in
+    */unix/home/.config/mise/../../.config/fnox/land/"$_land_name"|*/unix/home/.config/fnox/land/"$_land_name")
+      unlink "$_land_link" || exit 1 ;;
+  esac
+done
 # Retire the jouet-rules dotfile group (jouet is deprecated, owner 2026-12-19): remove only the links it deployed.
 if [ -d ~/.config/jouet/rules ]; then
   for f in ~/.config/jouet/rules/*; do
