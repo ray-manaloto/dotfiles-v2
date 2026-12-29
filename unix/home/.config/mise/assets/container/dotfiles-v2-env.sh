@@ -23,15 +23,25 @@ if [ -n "${BASH_VERSION:-}" ]; then
 fi
 _df_prepend_path() {
 	_df_new="$1"
-	_df_old=":${PATH}:"
-	while :; do
-		case "${_df_old}" in
-		*":${_df_new}:"*) _df_old="${_df_old%%":${_df_new}:"*}:${_df_old#*":${_df_new}:"}" ;;
-		*) break ;;
-		esac
-	done
-	_df_old="${_df_old#:}"
-	_df_old="${_df_old%:}"
+	if [ -n "${ZSH_VERSION:-}" ] && command -v emulate >/dev/null; then
+		# Repeated prefix/suffix globs on a long PATH are slow in zsh. Split
+		# explicitly since zsh started as sh has no tied path array. Keep empty fields.
+		emulate zsh -c '
+			local -a dirs
+			dirs=("${(@s.:.)PATH}")
+			_df_old="${(j.:.)${(@)dirs:#$1}}"
+		'
+	else
+		_df_old=":${PATH}:"
+		while :; do
+			case "${_df_old}" in
+			*":${_df_new}:"*) _df_old="${_df_old%%":${_df_new}:"*}:${_df_old#*":${_df_new}:"}" ;;
+			*) break ;;
+			esac
+		done
+		_df_old="${_df_old#:}"
+		_df_old="${_df_old%:}"
+	fi
 	PATH="${_df_new}${_df_old:+:${_df_old}}"
 }
 if [ -d /usr/lib/llvm-23/bin ]; then

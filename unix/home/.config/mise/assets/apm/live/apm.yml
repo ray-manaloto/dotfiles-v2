@@ -1,0 +1,14 @@
+# What apm installs on every machine (`mise run bootstrap:apm`, #1610). List only what no other installer writes: a
+# plugin that moves here leaves reviewer-plugins.json in the same pull request. ../apm.yml is the full catalog, which
+# nothing installs yet (#1075). catalog-live is a package of our own that pins its plugins by commit; it brings the mise
+# plugin for Claude Code. Without its line, apm removes that plugin at the next sync. The line also turns Claude's synced
+# `mise` skill off, since the plugin has its own (assets/claude/env-common.json.tera reads this file).
+# One machine only: `claude plugin disable mise@apm-u-<id>` (the id is in its settings.json) turns the plugin off, and
+# syncs keep it off until `claude plugin enable`. Claude has no `mise` skill there meanwhile.
+name: dotfiles-v2-live
+version: 1.0.0
+description: Plugins that apm alone installs on every dotfiles-v2 machine
+targets: [claude]
+dependencies:
+  apm:
+    - ray-manaloto/skills/catalog-live#v1.2.0
