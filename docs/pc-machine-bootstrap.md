@@ -566,6 +566,28 @@ That leaves about 106 for all other senders at home. Retries and manual renewals
   On first installation, allow a minute for the timer to run. Check the journal and restore the private file if needed.
   Never print its contents.
 
+## Temporary CPU limit
+
+Until pc has its new case and cooler, keep the 1.5 GHz maximum across restarts (D442, #1668).
+The installed `cpupower` package supplies [the boot service](https://github.com/gregkh/linux/blob/v7.3.7/tools/power/cpupower/cpupower.service.in).
+Its [start script](https://github.com/gregkh/linux/blob/v7.3.7/tools/power/cpupower/cpupower.sh)
+uses only `frequency-set -u` when [the configuration](../unix/home/.config/mise/assets/pc/cpupower-service.conf)
+sets just `MAX_FREQ` in kHz. It leaves the minimum and governor alone.
+
+After sync, preview with `mise run pc:apply-system --allow-runner-change`, then add `--apply` when the slots are idle.
+This installs `/etc/default/cpupower-service.conf` and enables and starts `cpupower.service`.
+The `cpu-limit` row in `mise run pc:doctor` checks boot enablement and each thread's `scaling_max_freq`
+against the managed file. After the hardware change, disable the service and restore the package defaults
+when retiring the declarations and check.
+
+No extra boot ordering is needed on this Ryzen. [Omarchy](https://github.com/omacom/omarchy/blob/c93d4aebb176700bcd64f25fd561f776e0fd34b6/bin/omarchy-powerprofiles-set)
+calls `powerprofilesctl`. Its [frequency reset](https://github.com/omacom/omarchy/blob/c93d4aebb176700bcd64f25fd561f776e0fd34b6/install/hardware/n1x.sh#L6-L49)
+is specific to Arm N1x machines. [Power Profiles Daemon's AMD driver](https://gitlab.freedesktop.org/upower/power-profiles-daemon/-/blob/0.30/src/ppd-driver-amd-pstate.c#L188-260)
+sets the governor, energy preference, boost and minimum. [Linux CPUFreq](https://github.com/gregkh/linux/blob/v7.3.7/drivers/cpufreq/cpufreq.c#L582-L604)
+keeps boost separate from the [user maximum](https://github.com/gregkh/linux/blob/v7.3.7/drivers/cpufreq/cpufreq.c#L741-L759),
+and [amd-pstate](https://github.com/gregkh/linux/blob/v7.3.7/drivers/cpufreq/amd-pstate.c#L643-L672)
+[clamps the minimum to that maximum](https://github.com/gregkh/linux/blob/v7.3.7/include/linux/cpufreq.h#L504-L517).
+
 ## Applying system files
 
 `pc:sync` bootstraps only `dotfiles,tools,task`, and `pc:up` installs mise and then runs `pc:sync`.
@@ -600,7 +622,7 @@ development values and the job fence's bridge value) and loads it at once. The p
    `--only services,firewall`. When a user unit differs, the task then runs `--only linux-systemd-units`.
    This part acts on every declared user unit, so the runner guard checks all their names. Files do not notify services, so the task itself runs
    `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
-   (`smartd`, `scrutiny`, the `hw-watch`, `hw-heartbeat` and `pc-silent` timers, and `systemd-modules-load` for
+   (`cpupower`, `smartd`, `scrutiny`, the `hw-watch`, `hw-heartbeat` and `pc-silent` timers, and `systemd-modules-load` for
    `br_netfilter.conf`), even when a later stage failed (exit 9). Restarts are queued in
    `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
    queued, the next `--apply` retries them (even on a clean plan) and drops each entry only when its restart

@@ -1,0 +1,14 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+# Config-based hooks need Git 2.54+. Missing project hooks get time for the #920 rollout.
+[doctor.checks.git-hooks-effective]
+description = "Git runs the managed hk pre-commit and pre-push hooks in this checkout and guest roots /project and /workspace where present (missing project hooks warn until 2027-01-15)"
+run = '''
+if [ "${CI:-}" = true ] && [ "${MISE_CONFIG_DIR:-}" = "${GITHUB_WORKSPACE:-$PWD}/unix/home/.config/mise" ]; then
+  echo "SKIP: CI lint checks the source config without installing global Git hooks"
+  exit 0
+fi
+bash "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/git-hooks-effective.sh"
+'''
+hint = 'Run bash ~/.config/mise/lib/git-hooks-effective.sh for the affected checkouts. Use Git 2.54+ and sync the global hooks. Tools bootstrap removes the old local pre-commit hook when its global replacement is ready. Review any other local hook.* or core.hooksPath settings. Define both hooks in hk.pkl or .config/hk.pkl (#920).'
+timeout = "120s"

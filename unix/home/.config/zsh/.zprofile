@@ -1,3 +1,8 @@
+# Herdr seeds /tmp when it captures a Linux login for an implicit server start.
+# Leave the default unset so each tab can choose its own scratch space (#1588).
+if [[ $OSTYPE == linux* && -n ${HC_LOGIN_CAPTURE:-} && ${TMPDIR:-} == /tmp ]]; then
+	unset TMPDIR
+fi
 # /etc/zprofile has already run path_helper; restore our declared order.
 if [[ -r "${ZDOTDIR:-$HOME/.config/zsh}/path.zsh" ]]; then
 	source "${ZDOTDIR:-$HOME/.config/zsh}/path.zsh"

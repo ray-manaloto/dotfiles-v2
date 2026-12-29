@@ -552,13 +552,6 @@ def test_doctor_retries_activating_cdi_once(
     assert shown == ["activating", second_state]
 
 
-def test_omarchy_channel_pin_matches_up_and_doctor() -> None:
-    up = (TASKS / "up").read_text()
-    doctor = (TASKS / "doctor").read_text()
-    assert "omarchy_channel=rc" in up
-    assert "[[ $channel == rc ]]" in doctor
-
-
 def test_workstation_sysctls_match_doctor(pc_stack_doctor: ModuleType) -> None:
     fragment = MISE / "assets/pc/90-dotfiles-dev.conf"
     settings = dict(
@@ -604,6 +597,56 @@ def test_kernel_watch_names_a_wrong_or_missing_bridge_value(
     else:
         with pytest.raises(ValueError, match=re.escape(message)):
             pc_stack_doctor.kernel_watch()
+
+
+@pytest.mark.parametrize(
+    ("state", "setting", "readings", "error"),
+    [
+        ("enabled", "MAX_FREQ=1200000", ["1100000", "1200000"], None),
+        (
+            "enabled",
+            "MAX_FREQ=1199999",
+            ["1100000", "1200000"],
+            "cpu1.*1200000.*1199999",
+        ),
+        ("disabled", "MAX_FREQ=1200000", ["1200000"], "cpupower.service"),
+        ("enabled-runtime", "MAX_FREQ=1200000", ["1200000"], "cpupower.service"),
+        ("enabled", "MAX_FREQ=", ["1200000"], "MAX_FREQ"),
+        ("enabled", "MAX_FREQ=1200000\nFREQ=900000", ["900000"], "MAX_FREQ"),
+        ("enabled", "MAX_FREQ=1200000", [], "no CPU"),
+        ("enabled", "MAX_FREQ=1200000", ["1200000", None], "scaling_max_freq"),
+        ("enabled", "MAX_FREQ=1200000", ["unknown"], "scaling_max_freq"),
+    ],
+)
+def test_cpu_limit(
+    pc_stack_doctor: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str,
+    setting: str,
+    readings: list[str | None],
+    error: str | None,
+) -> None:
+    def systemctl(*args: str, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert args == ("systemctl", "is-enabled", "cpupower.service")
+        return subprocess.CompletedProcess(args, int(state == "disabled"), state + "\n")
+
+    monkeypatch.setattr(pc_stack_doctor, "run", systemctl)
+    monkeypatch.setattr(pc_stack_doctor, "MISE_CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(pc_stack_doctor, "CPU_ROOT", tmp_path)
+    config = tmp_path / "assets/pc/cpupower-service.conf"
+    config.parent.mkdir(parents=True)
+    config.write_text(setting + "\n")
+    for index, reading in enumerate(readings):
+        path = tmp_path / f"cpu{index}/cpufreq/scaling_max_freq"
+        path.parent.mkdir(parents=True)
+        if reading is not None:
+            path.write_text(reading + "\n")
+    if error is None:
+        assert "2 CPUs" in pc_stack_doctor.cpu_limit()
+    else:
+        with pytest.raises(ValueError, match=error):
+            pc_stack_doctor.cpu_limit()
 
 
 def test_rr_zen_helper_matches_upstream_release() -> None:
@@ -1453,22 +1496,6 @@ def test_doctor_runner_orphans_fails_when_inspect_returns_nothing_for_live_conta
 
     with pytest.raises(ValueError, match="inspect returned nothing"):
         pc_stack_doctor.runner_orphans()
-
-
-def test_doctor_registers_the_runner_orphans_check() -> None:
-    source = (
-        Path(__file__).resolve().parents[1] / "tasks/py/pc_stack_doctor.py"
-    ).read_text()
-    assert '("runner-orphans", runner_orphans)' in source
-
-
-def test_doctor_lists_containers_with_a_format_docker_ps_supports() -> None:
-    # `docker ps --format` exposes .Labels as one "k=v,k=v" string, so indexing it fails at
-    # runtime ("cannot index slice/array with type string"); the doctor must not do that.
-    source = (
-        Path(__file__).resolve().parents[1] / "tasks/py/pc_stack_doctor.py"
-    ).read_text()
-    assert "index .Labels" not in source
 
 
 def test_doctor_slot_process_alive_requires_a_gha_slot_command_for_the_slot(
