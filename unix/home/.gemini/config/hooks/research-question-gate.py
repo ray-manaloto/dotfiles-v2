@@ -173,16 +173,19 @@ def _lock(path: Path, timeout: float = 5.0) -> Generator[None, None, None]:
     os.makedirs(path.parent, mode=0o700, exist_ok=True)
     fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
     deadline = time.monotonic() + max(0.0, timeout)
-    while True:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
-        except BlockingIOError:
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                os.close(fd)
-                raise TimeoutError("lock timeout") from None
-            time.sleep(min(0.05, rem))
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise TimeoutError("lock timeout") from None
+                time.sleep(min(0.05, rem))
+    except BaseException:
+        os.close(fd)
+        raise
     try:
         yield
     finally:
@@ -296,7 +299,20 @@ def _norm(val: Any) -> Any:
 
 
 def _payload_hash(research: Any) -> str:
-    raw = json.dumps(_norm(research), sort_keys=True, ensure_ascii=True)
+    norm = _norm(research)
+    if isinstance(norm, list) and norm:
+        cleaned = [
+            {k: v for k, v in e.items() if not (k in ("note", "query") and v == "")}
+            if isinstance(e, dict)
+            else e
+            for e in norm
+        ]
+        rest = sorted(
+            cleaned[1:],
+            key=lambda e: json.dumps(e, sort_keys=True, ensure_ascii=True),
+        )
+        norm = [cleaned[0], *rest]
+    raw = json.dumps(norm, sort_keys=True, ensure_ascii=True)
     return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
 
 
@@ -318,15 +334,19 @@ def _extract_questions(args: Any) -> list[tuple[str, str, str]]:
     for item in items if isinstance(items, list) else ():
         if not isinstance(item, dict):
             continue
-        head = [
-            item[k].strip()
+        head_map = {
+            k: item[k].strip()
             for k in ("question", "prompt", "title", "header")
             if isinstance(item.get(k), str) and item[k].strip()
-        ]
-        labels, ident = [], list(head)
-        for k in ("multiSelect", "is_multi_select", "multi_select", "is_other"):
-            if k in item:
-                ident.append(f"{k}={json.dumps(item[k], sort_keys=True)}")
+        }
+        head = list(head_map.values())
+        flags = {
+            k: item[k]
+            for k in ("multiSelect", "is_multi_select", "multi_select", "is_other")
+            if k in item
+        }
+        labels: list[str] = []
+        opts_id: list[Any] = []
         opts = item.get("options")
         for opt in opts if isinstance(opts, list) else ():
             is_d = isinstance(opt, dict)
@@ -337,17 +357,25 @@ def _extract_questions(args: Any) -> list[tuple[str, str, str]]:
                 if is_d
                 else []
             )
-            desc = opt.get("description") if is_d else None
             labels.extend(x for x in (_strip_tradeoffs(r) for r in raw) if x)
-            ident.extend(
-                x.strip()
-                for x in raw + ([desc] if isinstance(desc, str) else [])
-                if x.strip()
-            )
-            if is_d and "is_other" in opt:
-                ident.append(f"is_other={json.dumps(opt['is_other'], sort_keys=True)}")
+            if isinstance(opt, str):
+                opts_id.append(opt.strip())
+            elif is_d:
+                entry = {
+                    k: opt[k].strip()
+                    for k in ("label", "text", "description")
+                    if isinstance(opt.get(k), str) and opt[k].strip()
+                }
+                if "is_other" in opt:
+                    entry["is_other"] = opt["is_other"]
+                opts_id.append(entry)
+        ident = json.dumps(
+            _norm({"head": head_map, "flags": flags, "options": opts_id}),
+            sort_keys=True,
+            ensure_ascii=True,
+        )
         h = " ".join(head)
-        out.append((h, " ".join(head + labels), " | ".join(ident)))
+        out.append((h, " ".join(head + labels), ident))
     return out or [("", "", "")]
 
 
@@ -387,7 +415,12 @@ def _validate_research(research: Any, topic: str = "") -> list[str]:
 
         if not _hit(first):
             probs.append("Route 0 'decisions' query must match topic keywords")
-        if not any(_hit(e) for e in research[1:] if e.get("result") == "used"):
+        if not any(
+            _hit(e)
+            for e in research[1:]
+            if e.get("result") == "used"
+            and e.get("route") in crg.STAGE1_RESEARCH_ROUTES
+        ):
             probs.append("at least one 'used' route query must match topic keywords")
     return probs
 
@@ -612,6 +645,9 @@ def _cmd_save(args: argparse.Namespace, mode: str) -> int:
             try:
                 old_h = _consumed_hashes(json.loads(rpath.read_text("utf-8")))
             except (OSError, ValueError):
+                sys.stderr.write(
+                    "warning: existing session receipt unreadable; resetting replay history\n"
+                )
                 old_h = []
         if mode == "research" and _payload_hash(rec["research"]) in old_h:
             sys.stderr.write(

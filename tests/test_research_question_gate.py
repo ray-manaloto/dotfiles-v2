@@ -1440,3 +1440,168 @@ def test_d502_locks_topic_query_payload_file_selection_and_types(
         ).stdout
         denied, reason = _denied("claude", out)
         assert denied and "strings" in reason.lower()
+
+
+def test_d506_canonical_route_hash_ident_lock_and_corrupt_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("rqg_d506_test", HOOK)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    failures: list[str] = []
+
+    # F1: extra non-canonical route must not satisfy the topic-matched 'used' check.
+    f1_state = tmp_path / "f1"
+    bypass = _research(
+        topic="daemon cache eviction policy",
+        overrides={
+            "decisions": {"result": "no-hit"},
+            "local": {"result": "used", "query": "unrelated words"},
+            **{
+                r: {"result": "no-hit", "query": "unrelated words"}
+                for r in ALL_ROUTES
+                if r not in {"decisions", "local"}
+            },
+        },
+        extras=[
+            {
+                "route": "fake-extra",
+                "query": "daemon cache eviction policy",
+                "result": "used",
+                "note": "",
+            }
+        ],
+    )
+    f1_res = _record(
+        f1_state, "claude", "f1-extra", "daemon cache eviction policy", bypass
+    )
+    if f1_res.returncode == 0:
+        failures.append("F1: non-canonical extra route bypassed used-route check")
+
+    # F2: omitted empty optional fields or swapped research[1:] order keep same hash.
+    f2_state = tmp_path / "f2"
+    base_res = _research(topic="daemon cache eviction policy")
+    assert (
+        _record(
+            f2_state, "claude", "f2-1", "daemon cache eviction policy", base_res
+        ).returncode
+        == 0
+    )
+    assert _allowed(
+        "claude",
+        _cli(
+            ["--harness", "claude"],
+            f2_state,
+            _payload("claude", "f2-1", "Which daemon cache eviction policy?"),
+        ).stdout,
+    )
+    omitted_note = [{k: v for k, v in e.items() if k != "note"} for e in base_res]
+    r_omit = _record(
+        f2_state, "claude", "f2-1", "daemon cache eviction policy", omitted_note
+    )
+    if r_omit.returncode == 0 or "already consumed" not in r_omit.stderr.lower():
+        failures.append(f"F2a: omitted empty note bypassed hash ({r_omit.returncode})")
+    swapped = list(base_res)
+    swapped[2], swapped[3] = swapped[3], swapped[2]
+    r_swap = _record(
+        f2_state, "claude", "f2-1", "daemon cache eviction policy", swapped
+    )
+    if r_swap.returncode == 0 or "already consumed" not in r_swap.stderr.lower():
+        failures.append(
+            f"F2b: swapped research[1:] bypassed hash ({r_swap.returncode})"
+        )
+
+    # F3: structured ident prevents ' | ' collisions across question/label/description.
+    f3_state = tmp_path / "f3"
+    assert (
+        _record(
+            f3_state, "claude", "f3-1", "daemon cache eviction policy", base_res
+        ).returncode
+        == 0
+    )
+
+    def _f3_call(q_text: str, label: str, desc: str) -> str:
+        return json.dumps(
+            {
+                "session_id": "f3-1",
+                "tool_name": "AskUserQuestion",
+                "tool_input": {
+                    "questions": [
+                        {
+                            "question": q_text,
+                            "options": [{"label": label, "description": desc}],
+                        }
+                    ]
+                },
+            }
+        )
+
+    assert _allowed(
+        "claude",
+        _cli(
+            ["--harness", "claude"],
+            f3_state,
+            _f3_call("Which daemon cache eviction? | A", "B", "C"),
+        ).stdout,
+    )
+    f3_retry = _cli(
+        ["--harness", "claude"],
+        f3_state,
+        _f3_call("Which daemon cache eviction?", "A", "B | C"),
+    ).stdout
+    if not _denied("claude", f3_retry)[0]:
+        failures.append("F3: ' | ' field-boundary shift collided on retry hash")
+
+    # F4: _lock closes fd when fcntl.flock raises non-BlockingIOError OSError.
+    opened: list[int] = []
+    closed: list[int] = []
+    real_open, real_close = os.open, os.close
+
+    def _track_open(*args: Any, **kwargs: Any) -> int:
+        fd = real_open(*args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    def _track_close(fd: int) -> None:
+        closed.append(fd)
+        real_close(fd)
+
+    def _boom_flock(fd: int, op: int) -> None:
+        raise OSError(errno.ENOLCK, "no locks")
+
+    monkeypatch.setattr(mod.os, "open", _track_open)
+    monkeypatch.setattr(mod.os, "close", _track_close)
+    monkeypatch.setattr(mod.fcntl, "flock", _boom_flock)
+    try:
+        with mod._lock(tmp_path / ".err.lock"):
+            pass
+    except OSError:
+        pass
+    finally:
+        for fd in opened:
+            if fd not in closed:
+                real_close(fd)
+                failures.append("F4: _lock leaked fd on non-BlockingIOError OSError")
+    assert opened, "expected _lock to open lock file"
+
+    # F5: corrupt existing session file emits stderr warning without echoing local path.
+    f5_state = tmp_path / "f5"
+    f5_file = f5_state / "sessions" / "claude-corrupt-warn.json"
+    f5_file.parent.mkdir(parents=True, exist_ok=True)
+    f5_file.write_text("{corrupt", encoding="utf-8")
+    f5_res = _record(
+        f5_state, "claude", "corrupt-warn", "daemon cache eviction policy", base_res
+    )
+    if (
+        f5_res.returncode != 0
+        or "warning: existing session receipt unreadable" not in f5_res.stderr.lower()
+        or str(f5_state) in f5_res.stderr
+    ):
+        failures.append(f"F5: missing corrupt-receipt warning ({f5_res.stderr!r})")
+
+    assert not failures, "\n".join(failures)
