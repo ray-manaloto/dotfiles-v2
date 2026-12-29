@@ -77,7 +77,7 @@ class Refused(Exception):
 
 
 def _run(
-    cmd: Sequence[str], *, env: dict[str, str] | None = None, check: bool = True
+    cmd: Sequence[str], *, env: dict[str, str] | None = None, check: bool = True, **kw
 ) -> subprocess.CompletedProcess:
     proc = subprocess.run(
         list(cmd),
@@ -86,6 +86,7 @@ def _run(
         check=False,
         env=env,
         stdin=subprocess.DEVNULL,
+        **kw,
     )
     if check and proc.returncode != 0:
         raise Refused(
@@ -171,7 +172,7 @@ _TRUSTED_ROOTS = (".local/share/mise", "/opt/mise")
 _resolved: dict[str, str] = {}
 
 
-def _resolve_tool(name: str, *, guest_lease: bool = False) -> str:
+def _resolve_tool(name: str, *, guest_lease: bool = False, run=None) -> str:
     """Absolute path of a credential-bearing tool, from the mise install tree, never from the inherited PATH.
 
     `guest_lease` (gh:reply and gh:dispatch only) lets a guest with a lease mount use the lease shim. A caller that
@@ -208,7 +209,7 @@ def _resolve_tool(name: str, *, guest_lease: bool = False) -> str:
     )
     if mise is None:
         raise Refused(f"cannot find a trusted mise to locate {name}")
-    out = _run([mise, "-C", home, "which", name], env=env).stdout.strip()
+    out = (run or _run)([mise, "-C", home, "which", name], env=env).stdout.strip()
     real = os.path.realpath(out) if out else ""
     if not (
         real
@@ -626,10 +627,10 @@ def load_allowlist(path: Path = ALLOWLIST) -> dict:
 
 
 def mint_token(lease: str, *, run: Runner = _run) -> str:
-    fnox = _resolve_tool("fnox")
+    fnox = _resolve_tool("fnox", run=run)
     # The agents config reads the App key through fnox's Doppler provider, which runs the doppler CLI.
     try:
-        doppler = _resolve_tool("doppler")
+        doppler = _resolve_tool("doppler", run=run)
     except Refused as exc:
         raise Refused(
             f"fnox needs the doppler CLI to read the lease key: {exc}"
@@ -662,6 +663,22 @@ def mint_token(lease: str, *, run: Runner = _run) -> str:
     raise Refused(f"fnox lease {lease!r} returned no GH_TOKEN")
 
 
+def github_api(token: str, *, run: Runner = _run) -> Runner:
+    """Use the trusted gh installation, a pinned host and only the supplied lease."""
+    gh = _resolve_tool("gh", run=run)
+    # The guest gh wrapper swaps GH_TOKEN for the mounted guest lease unless told to keep the allowlisted one.
+    env = {
+        **_tool_env(_sanitized_env(), gh),
+        "GH_TOKEN": token,
+        "DOTFILES_GH_TOKEN_OVERRIDE": "1",
+    }
+
+    def api(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+        return run([gh, *_pin_host(["gh", "api", *args])[1:]], env=env, check=check)
+
+    return api
+
+
 def tag(
     repo_key: str,
     name: str,
@@ -681,18 +698,7 @@ def tag(
             f"tag {name!r} does not match {entry['tag_pattern']!r} for {repo_key}"
         )
     repo = entry["repository"]
-    token = token or mint_token(entry["lease"], run=run)
-    gh = _resolve_tool("gh")
-    # The guest gh wrapper swaps GH_TOKEN for the mounted guest lease unless told to keep the allowlisted one.
-    env = {
-        **_tool_env(_sanitized_env(), gh),
-        "GH_TOKEN": token,
-        "DOTFILES_GH_TOKEN_OVERRIDE": "1",
-    }
-
-    def api(*args: str, check: bool = True) -> subprocess.CompletedProcess:
-        return run([gh, *_pin_host(["gh", "api", *args])[1:]], env=env, check=check)
-
+    api = github_api(token or mint_token(entry["lease"], run=run), run=run)
     default_branch = api(f"repos/{repo}", "--jq", ".default_branch").stdout.strip()
     if sha is None:
         sha = api(

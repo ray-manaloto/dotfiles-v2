@@ -69,8 +69,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 5. **Bot sweep**: read every bot line comment once and handle them in
    [one batched fix round](review-and-receipts.md#one-batched-fix-round-per-push) (back to step 2 for that commit).
    At most three pushes for one cause; after that, report to the owner.
-   **Stopping at READY in step 6** means that when `pr:ship` prints READY, the task agent records and verifies
-   the review in step 7, reports the exact head to the lead, then stops. Only the lead proceeds to merge.
+   At READY the task agent reports the exact head, the earlier review ID and proposal dispositions to the lead,
+   then stops. Only the lead proceeds to merge.
 
 6. **Merge** (the lead's step in every environment, D103). The task agent stops at READY. The lead checks the clean READY head, its shipping evidence, bot comments and required checks through `pr:finish`. Do not repeat `hk check --all` on a qualified head, even if the shipkit hint suggests it. The queue runs CI against current main. To enqueue, `pr:finish` runs
    <!-- merge-form: queue -->
@@ -144,7 +144,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    Only the lead may merge the fix or revert for the named failure with
    `--red-sync-run <run id> --red-sync-reason "<20+ chars>"`. Before requesting the merge, finish saves the PR, head, plan, run and reason in
    `~/.local/state/dotfiles-v2/lockstep/overrides/<pr>-<digest>.json`. This records an attempt even if the merge fails. Identical retries share
-   a record. A new learn review includes the override, and an existing READY review stays intact.
+   a record. A recovery review includes the override. The existing review stays intact.
    To revert, run `mise run worktree:new revert-<slug>`, then `git revert -m 1 <merge sha>` there and ship it like any change.
    The launcher drops `XDG_STATE_HOME` so it cannot redirect the receipt lookup. A dry run warns on refusal. Queue admission
    can precede landing by minutes, so multiple requests can still observe the same head before either lands.
@@ -152,21 +152,20 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    It then merges with exactly the sanctioned command (skipped when the PR is already MERGED at the same sha or already in the queue). It reads `isMergeQueueEnabled` for the PR
    (a GraphQL read; `gh pr view --json` has no such field): when true the command omits `--author-email`, and after the call
    `pr:finish` waits for the actual merge with `gh event listen --event com.github.pull_request.state.changed.v1` (a 60-second first slice, then 10-minute slices that re-read the
-   queue entry and auto-merge request, 90 minutes in total; no sleep loop) before recording the review. A PR that leaves the queue unmerged is refused with the `merge_group`
+   queue entry and auto-merge request, 90 minutes in total; no sleep loop) before checking the recorded review. A PR that leaves the queue unmerged is refused with the `merge_group`
    run to read (`gh run list --event merge_group`). If `gh pr merge` still fails with "does not have a verified email", the output adds the real cause (issue #812).
-   It records each proposal and the review
-   (computing `plan-sha256`, passing the absolute `--plan-path` and `--repo-root`; a review already recorded that `pr:land` would accept (same `plan_id`, a finished outcome, timestamp at or after the PR's first commit) is not recorded
-   twice, and after recording it re-checks that predicate and stops before `pr:land` if it fails), runs `learn:mark --status shipped` with the merge sha for each `--closes-proposal <id>`, runs `pr:land`
+   It reuses the review from [step 1](review-and-receipts.md#steps). During recovery it can record missing proposals and a review
+   with the plan digest, absolute plan path and repo root. It verifies the review in step 7, runs `learn:mark --status shipped`
+   with the merge sha for each `--closes-proposal <id>`, runs `pr:land`
    and prints the merge sha and the main checkout's branch and head. The repository comes from `gh repo view` (or `--repo`). `--dry-run` runs the read-only checks, turns a learn-input or bot-comment refusal into a warning and carries on past it, so one dry run can surface both kinds of blocker together (some other refusals — a head-sha mismatch, failing required checks, not `MERGEABLE`, stack membership — still stop a dry run, and within the learn inputs the first problem found is the one reported), and prints the rest.
    A re-run after a late failure skips the merge and the gates, and does not record the review twice.
 
-7. **Learn at READY**. Before stopping at READY, the task agent runs the `post-task-learn` skill for the worktree and records its review
-   (`mise run learn:record-review --worktree-slug <slug> --plan-id <PLAN_ID> ...`, `no_new_proposals` with provenance when
-   nothing survives). Check corrections, failed attempts and bot findings for ledger proposals. The lead verifies the
-   review after merge and can record a missing review during recovery. D7 and the owner-only skip policy still apply.
+7. **Verify the existing review**. The lead checks that `pr:land` can find a finished review for the pinned
+   `plan_id` at or after the first PR commit. Later commits do not invalidate it. The task agent records it
+   before final review and tests. Only recovery needs a missing review recorded here. D7 and the owner-only skip policy still apply.
 
 8. **Land** (no owner prompt): `mise run pr:land` from the merged worktree. It refuses unless the PR is MERGED at the
-   worktree's exact head, the tree is clean and the learn review from step 7 is recorded; then it fast-forwards the main
+   worktree's exact head, the tree is clean and the review from step 1 passes step 7; then it fast-forwards the main
    checkout, checks the merge commit is on `main`, runs `mise deps uv` there when `mise deps uv --explain` reports the
    `.venv` stale after a `uv.lock`, `pyproject.toml` or Python version change (bounded, warn-only, so `py-deps-fresh` passes on the next
    hk run), runs bounded warn-only `mise deps bun` there for the `research-workflows` doctor check, removes the worktree and its `wt/*` branch with `worktree:rm`, runs `learn:heal --check`, and runs the full live
@@ -202,7 +201,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
 
 ## Landing merged worktrees
 
-**Automatic watcher landing is off.** The task agent still records the review at READY. The lead merges and
+**Automatic watcher landing is off.** The task agent records the review before final review and tests. The lead merges and
 lands with `pr:finish`. The project setting `DOTFILES_SYNC_WATCH_LAND` in `mise.toml` defaults to `0`. The
 scheduled `--land-merged` flag cannot override it. Only the exact value `1` enables landing. Keep it off until
 [#1270](https://github.com/ray-manaloto/dotfiles-v2/issues/1270) resolves the process detection problems.
@@ -246,7 +245,7 @@ recovering. The worktree may already be gone.
 
 ## Finishing a PR shipped from a guest
 
-The task agent ships to READY, records the review from step 7 and stops. In the task worktree the lead runs the step 6
+The task agent records the review in step 1, ships to READY and stops. In the task worktree the lead runs the step 6
 `pr:finish` command directly. The sanctioned launcher selects the mounted `gh` wrapper.
 It reads the repository's rotating GitHub App lease on each call, so GitHub authenticates
 the request as `ray-manaloto-agents[bot]` (D147, D167). The [lease checks](../secrets.md)
@@ -279,7 +278,7 @@ the bot-comment gate, the merge queue wait and every refusal are those of step 6
 | Tooling | `mise tasks ls`, `mise which shipkit` in the guest's main checkout, whose task definitions the guest steps use | `pr:land`, `learn:record-review` (plus `learn:propose`, `learn:mark` when used) and `shipkit` exist, found before the merge |
 | Main checkouts | the guest's and the Mac's: branch, tracked changes, and the Mac's `origin` | `main` and clean, so the guest land and the fast-forward below can run; the Mac checkout is of the PR's repository |
 
-**Writes after a remote merge, in order:** The lead reuses the READY review. If it is missing, the lead records it before landing.
+**After a remote merge** the lead reuses the task agent's review. If it is missing, the lead records it before landing.
 The required `learn:propose`, `learn:record-review` and `learn:mark` steps run in the guest with the task directory set to the verified
 worktree and the task definitions taken from the guest's main checkout (`mise -C <guest main> run`, `DOTFILES_CALLER_DIR=<worktree>`), as the sanctioned
 launcher pins them on the Mac, so a PR cannot change the steps that finish it. `shipkit pr land` reads the guest's own ledger, so the review is recorded there. <!-- env-policy: ok the guest transport is a mechanism, not a rule -->

@@ -508,17 +508,24 @@ copy started; anything added or replaced afterwards is left and reported as `not
 verified copy`. A concurrent writer can still race the single unlink of an entry between its
 check and its removal; the source tree is not isolated during the copy.
 
-On Linux, `maintenance:daily` runs `host:prune --apply`. Set `DOTFILES_TRASH_RETENTION_DAYS` in the global mise config
-to choose the retention period (default 30 days). Preview removals with `mise run host:prune`. Age starts at the later
-of the deletion date in the `.trashinfo` file and the timestamp in the entry name. Entries with no usable date or
-a different owner stay in place. Orphan records must also be older than the retention period by modification time.
+`maintenance:daily` runs `host:prune --apply` on the Mac, pc host and VM, and `host:prune` runs the same retention
+script sequentially inside running `dotfiles-v2` and `proj-*` containers (via `lib/maintenance-containers.sh`). Set
+`DOTFILES_TRASH_RETENTION_DAYS` in the global mise config (`unix/home/.config/mise/conf.d/dotfiles.toml`) to choose the
+single retention period (default `7` days, D191 / #1348) for both the Trash (Linux freedesktop Trash and macOS
+`~/.Trash`) and unused scratch (`DOTFILES_SCRATCH_ROOT`, `~/.cache/gate-remote.*`, and dev-owned container `/tmp`
+entries including `/tmp/gate-*`). Preview removals with `mise run host:prune`. Age starts at the later of the deletion
+date in the `.trashinfo` file (or macOS `kMDItemDateAdded`) and the timestamp in the entry name. Entries with no usable
+date or a different owner stay in place. Orphan records must also be older than the retention period by modification
+time. Unused scratch folders are moved to Trash only when their deepest entry mtime is older than the limit and no
+backup/protected name, `.planning`, `.keep`/`.retain` opt-out marker, key/bundle/`.env` marker, registered worktree,
+dirty/ignored/stashed/unpushed Git repo, active flock, Unix socket, process or lease holds them.
 
-Before moving an expired entry into `Trash/.prune-staging/payload`, the task writes a recovery record in
+Before moving an expired Linux Trash entry into `Trash/.prune-staging/payload`, the task writes a recovery record in
 `Trash/.prune-staging/meta` with the selected object's identity, its record's identity and the deletion time.
 The original `.trashinfo` stays in place until removal. Neither staging nor rollback can overwrite another file.
 A later run retries an interrupted removal only with a matching recovery record. Inspect any unpaired objects manually.
-The `trash-retention` doctor check uses the same scanner without writing. It fails on unfinished staging, an unsafe
-layout or clock, inspection errors, or a live entry more than two days past retention.
+The `trash-retention` doctor check uses the same scanner without writing. It fails on unfinished staging (Linux), an
+unsafe layout or clock, inspection errors, or a live Trash entry more than two days past retention.
 
 Quote the path. If your shell expands `~` to the local home, the
 task maps it back to the remote home. Add `--dry-run` to preview the move.

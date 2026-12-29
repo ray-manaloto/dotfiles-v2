@@ -5,8 +5,8 @@ Applies to every agent-authored change in this public repository.
 
 ## Decision
 
-- **Option A**: an agent gates, pushes a `wt/*` branch, opens the PR and waits on GitHub events with `~/.local/bin/dotfiles-sanctioned pr:ship`,
-  then records its `post-task-learn` review at READY and stops. The lead merges with the owner-sanctioned merge form through `pr:finish` (or the repository's
+- **Option A**. An agent records `post-task-learn` before final review and tests, pushes a `wt/*` branch, opens the PR and waits
+  for READY with `~/.local/bin/dotfiles-sanctioned --slot pr:ship`. The lead merges through `pr:finish` (or the repository's
   equivalent). This holds for every task agent in every environment (D103). A mounted repository
   lease authenticates the merge request as the agents App (D167).
 - **Claude Code `/ship` and `/steward` are retired for this repository.** Their unattended watch fetches, merges and pushes
@@ -51,7 +51,7 @@ Applies to every agent-authored change in this public repository.
 
 | Role                                                   | Does                                                                                             | Never                                                                    |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| Task agent (any environment)                           | edits in its worktree, runs gates, ships with `pr:ship`, records the review at READY and stops | merge, force-push, delete branches                                       |
+| Task agent (any environment)                           | edits, records the review, runs gates, ships with `pr:ship` and stops at READY | merge, force-push, delete branches                                       |
 | Lead agent                                             | merges READY PRs with the sanctioned form through `pr:finish`                                    | force-push, delete branches, `--squash`, `--rebase`, `--admin`, an auto-merge request before receipts |
 | Independent reviewer (fresh subagent)                  | reviews the exact diff read-only, reports verified findings                                      | edits files                                                              |
 | Review bots (Greptile, Graphify, CodeRabbit, Repowise) | review once when the PR opens; Graphify also after a follow-up push                              | block a merge (advisory; quota-skipped is a pass)                        |
@@ -73,7 +73,32 @@ ambiguous and has produced live settings without owner approval.
 The remaining steps are in [PR finish](pr-finish.md#pr-finish).
 
 1. **Worktree**: `mise run worktree:new <slug>`; commit on `wt/<slug>`.
+   **Run `post-task-learn` after the first commit and before final review and tests** (D438). Check corrections, retries
+   and plan errors. Apply small fixes in this PR, queue larger work for the daily run and retain the D146 owner exceptions.
+   Record surviving proposals first. Record the review with the pinned plan ID, slug, plan digest, provenance and each
+   `--proposal-id`. Use `no_new_proposals` only when none survive.
+
+   Include exactly one checked line in the PR body. Replace the sample IDs with the recorded IDs.
+
+   ```markdown
+   - [x] post-task-learn rev-123 | prop-a applied here | prop-b queued | prop-c declined - already fixed in main
+   ```
+
+   With zero proposals use `- [x] post-task-learn rev-123 | no new proposals`. Keep private paths and proposal text out.
+   Use the latest finished review ID and list each proposal once across all finished reviews of this checkout's plan
+   since the PR's first commit. A later empty review leaves earlier proposals on the list.
+   If a review recorded a survivor count without IDs, append a correction for that plan listing all
+   the original IDs, including those missing from the count-only review. Keep the original record.
+   Before starting the project gates, the sanctioned launcher checks for the review using its verified copy of the
+   shipping helper. Local and remote gates also check the review when run separately.
+   `pr:ship` checks the live body for the pushed head before promoting a draft or accepting an existing PR.
+   Update the existing PR directly because `--body-file` only sets the body on creation.
+   If final review or tests reveal a new lesson, make one short addendum with the original and new IDs, update the line
+   and continue. No second learning pass. Give the lead each applied ID for `pr:finish --closes-proposal`.
+
 2. **Gates on the exact head**, in order:
+   On a `wt/*` branch in a repo with `.mode`, `pr:ship-gates` checks the plan, attestation and finished learning
+   review before either the local or remote run. For a stack set `DOTFILES_PR_BASE` to the parent branch.
    1. Run `MISE_YES=1 mise run pr:ship-gates </dev/null` on the clean commit (no lane: the default remote legs use no
       Mac CPU; the explicit all-Mac form is `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates --local </dev/null`). This runs
       `hk check --all` (including the pytest modules of [the focused run](#which-tests-run-before-the-push)) and repo-scoped `mise doctor project`. It checks hk's effective plan for exclusions, its JUnit result for pytest

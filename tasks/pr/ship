@@ -44,7 +44,7 @@ ship_help="$("${shipkit_bin}" pr ship --help </dev/null 2>/dev/null || true)"
 	exit 1
 }
 
-args=(--allow-docs-only-skips "Lint, Gates, and Tests" --allow-docs-only-skips "Bootstrap Convergence")
+args=()
 if [[ -z ${usage_base:-} ]]; then
 	usage_base=main
 	if [[ -e .shipkit.toml || -L .shipkit.toml ]]; then
@@ -111,6 +111,8 @@ fi
 # even with --skip-local-gates because the remote gate prepared a separate clone.
 origin="$(git remote get-url origin | tr '[:upper:]' '[:lower:]')"
 if [[ ${origin} =~ ^(https://([^/@]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)ray-manaloto/dotfiles-v2(\.git)?/?$ ]]; then
+	# Only this repository has these two checks. Elsewhere the flag would switch off the project's own allow_skipped_checks (#1738).
+	args+=(--allow-docs-only-skips "Lint, Gates, and Tests" --allow-docs-only-skips "Bootstrap Convergence")
 	# Only this probe needs the caller's mise config and Python pin.
 	env -u MISE_IGNORED_CONFIG_PATHS -u MISE_TRUSTED_CONFIG_PATHS -u UV_PYTHON \
 		timeout -k 5 60 mise -C "${PWD}" deps uv --explain </dev/null >/dev/null || {
@@ -287,6 +289,10 @@ report_failed_hooks() {
 }
 ship_marker="$(mktemp)"
 trap 'rm -f "${ship_marker}"' EXIT
+unset DOTFILES_DRAFT_LEARN
+if [[ -z ${no_ai} ]]; then
+	export DOTFILES_DRAFT_LEARN="${ship_marker}"
+fi
 # Run shipkit as a child so the report can follow a refusal. The git and gh adapters accept a call only from shipkit's own pid, so the
 # child shell sets its own pid for both (`exec` keeps it), and for the git adapter only when this ship installed it, never from an outer ship's.
 ship_rc=0
@@ -317,9 +323,10 @@ if ((ship_rc == 0)) || [[ $(git rev-parse -q --verify "refs/remotes/origin/$(git
 	[[ -z ${no_ai} ]] || echo "Not reviewed. Once the required checks pass, merge with: ~/.local/bin/dotfiles-sanctioned pr:finish --pr <N> --sha ${DOTFILES_DRAFT_HEAD}" >&2
 fi
 if ((ship_rc != 0)); then
+	[[ ! -s ${ship_marker} ]] || cat "${ship_marker}" >&2
 	report_failed_hooks
 elif [[ -z ${no_ai} ]]; then
 	printf '%s\n' 'Before reporting READY, answer each P1 on the PR with "fixed" and the commit or a reason it does not apply.' >&2
-	printf '%s\n' 'At READY, run post-task-learn and record the review for the pinned PLAN_ID now. Report to the lead and stop. The lead merges and verifies the review after merge.' >&2
+	printf '%s\n' 'Report the READY sha, existing post-task-learn review ID and proposal dispositions to the lead and stop. The lead merges.' >&2
 fi
 exit "${ship_rc}"

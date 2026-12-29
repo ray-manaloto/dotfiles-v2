@@ -185,6 +185,205 @@ def worktree_plan_id(root: Path, *, use_env: bool = True) -> str:
     return candidates[0] if len(candidates) == 1 else ""
 
 
+def state_dir() -> Path:
+    xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "state"
+    return base / "agy-learn"
+
+
+# Outcomes that are a finished review. Mirrors shipkit's is_done_outcome (src/lib/learn.cpp:27),
+# which pr:land uses. A hook-written owing_learn marker, or a row with no outcome, is not a review
+# and must not suppress recording one (pr:land then refused: "no post-task-learn review recorded").
+DONE_OUTCOMES = frozenset({"proposed", "no_new_proposals", "applied"})
+
+
+def iso_to_ns(stamp: str) -> int | None:
+    """An ISO-8601 instant (gh's `committedDate`) as unix nanoseconds, or None when unparsable."""
+    try:
+        moment = datetime.fromisoformat(stamp.strip().replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
+    if moment.tzinfo is None:
+        return None
+    return int(moment.timestamp()) * 1_000_000_000 + moment.microsecond * 1000
+
+
+def first_commit_ns(view: dict) -> int | None:
+    """The PR's earliest commit time, exactly as shipkit's pr land reads it (min committedDate)."""
+    stamps = [
+        ns
+        for c in view.get("commits") or []
+        if isinstance(c, dict)
+        and isinstance(c.get("committedDate"), str)
+        and (ns := iso_to_ns(c["committedDate"])) is not None
+    ]
+    return min(stamps) if stamps else None
+
+
+def matches_land(row: dict, plan_id: str, slug: str, since_ns: int | None) -> bool:
+    """Match the same finished review in pr:ship and pr:finish as shipkit's has_review_for_land."""
+    field, want = ("plan_id", plan_id) if plan_id else ("worktree_slug", slug)
+    return (
+        bool(want)
+        and since_ns is not None
+        and row.get(field) == want
+        and isinstance(row.get("outcome"), str)
+        and row["outcome"] in DONE_OUTCOMES
+        and type(row.get("timestamp_unix_ns")) is int
+        and row["timestamp_unix_ns"] >= since_ns
+    )
+
+
+def _learn_lines(body: str) -> Iterator[list[str]]:
+    """Ignore examples in Markdown fences and comments in PR templates."""
+    fence = ""
+    for line in re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.S).splitlines():
+        match = FENCE_RE.match(line)
+        if fence:
+            if match and match[1].startswith(fence) and not match[2].strip():
+                fence = ""
+        elif match:
+            fence = match[1]
+        elif line.startswith("- [x] post-task-learn "):
+            yield line.split("|")
+
+
+def _belongs_to_plan(row: dict, roots: set[Path], plan_id: str) -> bool:
+    """The ledger is shared. An ID alone cannot identify a checkout."""
+    key, repo = row.get("plan_key"), row.get("repo_root")
+    if repo and (
+        not isinstance(repo, str)
+        or not Path(repo).is_absolute()
+        or Path(repo).resolve() not in roots
+    ):
+        return False
+    if not key:
+        return bool(repo)
+    if not isinstance(key, str):
+        return False
+    suffix = Path(".planning") / plan_id / "task_plan.md"
+    path = Path(key)
+    if not path.is_absolute():
+        return bool(repo) and path == suffix
+    return any(path.resolve() == base / suffix for base in roots)
+
+
+def _learn_review(root: Path, since: int | None) -> tuple[str, set[str]]:
+    """Name the latest review, keeping proposals from every review of this PR."""
+    plan_id = worktree_plan_id(root)
+    if not plan_id or since is None:
+        raise ValueError("need a worktree plan and the PR's first commit time")
+    roots = {root.resolve()}
+    rc, listing = _git(root, "worktree", "list", "--porcelain", "-z")
+    if not rc and listing.startswith("worktree "):
+        roots.add(Path(listing.split("\0", 1)[0].removeprefix("worktree ")).resolve())
+    reviews = []
+    try:
+        with (state_dir() / "reviews.jsonl").open(encoding="utf-8") as ledger:
+            for line in ledger:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError
+                if matches_land(row, plan_id, "", since) and _belongs_to_plan(
+                    row, roots, plan_id
+                ):
+                    reviews.append(row)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ValueError("cannot read reviews.jsonl, check the learn ledger") from exc
+    if not reviews:
+        raise ValueError(
+            "record a finished review for this plan after its first commit"
+        )
+    reviews.sort(key=lambda row: row["timestamp_unix_ns"])
+    review_id = reviews[-1].get("review_id")
+    if not isinstance(review_id, str) or not re.fullmatch(r"rev-[\w.-]+", review_id):
+        raise ValueError("the finished review needs a review ID")
+    proposals = set()
+    unnamed = 0
+    for review in reviews:
+        ids = review.get("proposal_ids", [])
+        count = review.get("survivor_count", 0)
+        # Only rows older than record-review's ID requirement look like this. A later
+        # addendum can supply the IDs, but must retain every ID already named here.
+        if (
+            ids == []
+            and type(count) is int
+            and count > 0
+            and review["outcome"] in {"proposed", "applied"}
+        ):
+            unnamed = max(unnamed, count)
+            continue
+        if (
+            not isinstance(ids, list)
+            or not all(
+                isinstance(pid, str) and re.fullmatch(r"prop-[\w.-]+", pid)
+                for pid in ids
+            )
+            or len(set(ids)) != len(ids)
+            or type(count) is not int
+            or count not in (0, len(ids))
+            or (review["outcome"] == "no_new_proposals") != (not ids)
+        ):
+            raise ValueError("record each surviving proposal ID on the review")
+        if unnamed and len(ids) >= unnamed and proposals.issubset(ids):
+            unnamed = 0
+        proposals.update(ids)
+    if unnamed:
+        raise ValueError("record an addendum with each surviving proposal ID")
+    return review_id, proposals
+
+
+def require_gate_review(root: Path, base: str, *, allow_waiver: bool = True) -> None:
+    """Check learning before local or remote shipping tests using this PR's commit window."""
+    head_rc, head = _git(root, "rev-parse", "HEAD")
+    rc, common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if head_rc or rc or not head or not common:
+        raise ValueError("cannot identify the shipping worktree")
+    if allow_waiver and _no_ai_waiver(Path(common), head):
+        return
+    base = base.removeprefix("refs/remotes/").removeprefix("origin/")
+    ref = f"refs/remotes/origin/{base}"
+    # The gate defaults to main. Match pr:ship on legacy repos with only master.
+    if ref == MAIN and _git(root, "show-ref", "--verify", "--quiet", MAIN)[0] == 1:
+        ref = "refs/remotes/origin/master"
+    rc, dates = _git(root, "log", "--format=%ct", f"{ref}..{head}", "--")
+    if rc or not dates:
+        raise ValueError(f"need a commit on this branch after {ref} before final gates")
+    _learn_review(root, min(map(int, dates.splitlines())) * 1_000_000_000)
+
+
+def require_learn_checklist(root: Path, view: dict) -> None:
+    """Check GitHub's actual PR body, including reships where --body-file has no effect."""
+    review_id, missing = _learn_review(root, first_commit_ns(view))
+    body = view.get("body")
+    if not isinstance(body, str):
+        raise ValueError("GitHub returned no PR body")
+    lines = list(_learn_lines(body))
+    if len(lines) != 1 or lines[0][0].strip() != f"- [x] post-task-learn {review_id}":
+        raise ValueError(f"add one checked line for {review_id} to the PR body")
+    entries = [item.strip() for item in lines[0][1:]]
+    if not missing:
+        if entries != ["no new proposals"]:
+            raise ValueError(f"expected {review_id} | no new proposals")
+        return
+    for item in entries:
+        pid, _, action = item.partition(" ")
+        if pid not in missing or not (
+            action in {"applied here", "queued"}
+            or re.fullmatch(r"declined - \S.*", action)
+        ):
+            raise ValueError(
+                "list each proposal once as applied here, queued or declined - <reason>"
+            )
+        missing.remove(pid)
+    if missing:
+        raise ValueError(
+            "missing proposal dispositions for " + ", ".join(sorted(missing))
+        )
+
+
 def _in_plan(entry: dict[str, Any], plan_id: str) -> bool:
     report = entry.get("review_report")
     if not isinstance(report, dict):
@@ -726,6 +925,18 @@ def no_ai_record(common: Path, head: str) -> Path:
     return common / "prepush-review" / f"no-ai-{head}.json"
 
 
+def _no_ai_waiver(common: Path, head: str) -> bool:
+    waived = no_ai_record(common, head)
+    try:
+        return json.loads(waived.read_bytes())["commit"] == head
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, LookupError, TypeError) as exc:
+        raise ValueError(
+            f"unreadable --no-ai record {waived.name}: run the same pr:ship again"
+        ) from exc
+
+
 def draft_receipt_error(
     root: Path,
     common: Path,
@@ -735,15 +946,11 @@ def draft_receipt_error(
     base: str | None = MAIN,
 ) -> str:
     """Verify the Stage 1 report and its review route at promotion and merge."""
-    waived = no_ai_record(common, head)
-    if waived.exists():
-        try:
-            if json.loads(waived.read_bytes())["commit"] == head:
-                return ""
-        except (ValueError, LookupError, TypeError):
-            return (
-                f"unreadable --no-ai record {waived.name}: run the same pr:ship again"
-            )
+    try:
+        if _no_ai_waiver(common, head):
+            return ""
+    except ValueError as exc:
+        return str(exc)
     receipts = load_receipts(common)
     head = stage_source(root, receipts, head, base)
     entry = receipts.get(head, {})
@@ -941,6 +1148,26 @@ def ready_pr_receipts(root: Path) -> int:
     return int(canary and bool(warnings))
 
 
+def worktree_plan_error(root: Path) -> str | None:
+    """Run the same plan validation before both the expensive shipping gates and the push."""
+    assets = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/assets"
+    try:
+        check = runpy.run_path(str(assets / "hooks/portable-learn-hook.py"))
+        pid = worktree_plan_id(root)
+        if not check["_valid_slug"](pid):
+            raise ValueError("missing plan")
+        problem = check["plan_gaps"](root, root / ".planning" / pid, timeout=20)
+    except subprocess.TimeoutExpired:
+        problem = "Plan check timed out. Retry pr:ship when local load subsides."
+    except (FileNotFoundError, KeyError, subprocess.CalledProcessError):
+        problem = (
+            "Plan check failed. Restore the injector with mise run bootstrap:agy-pwf."
+        )
+    except Exception as exc:
+        problem = f"Plan check failed ({type(exc).__name__}). Check PLAN_ID, plan files, ledger JSON and the local decision list in requests.md."
+    return problem
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=".")
@@ -969,23 +1196,13 @@ def main() -> int:
         if args.draft_receipt or args.merge_receipt or args.record_no_ai is not None:
             return 4
         return 0
-    if (root / ".mode").exists() and not (args.draft_receipt or args.merge_receipt):
-        assets = Path(__file__).resolve().parents[2] / "unix/home/.config/mise/assets"
-        try:
-            check = runpy.run_path(str(assets / "hooks/portable-learn-hook.py"))
-            pid = worktree_plan_id(root)
-            if not check["_valid_slug"](pid):
-                raise ValueError("missing plan")
-            problem = check["plan_gaps"](root, root / ".planning" / pid, timeout=20)
-        except subprocess.TimeoutExpired:
-            problem = "Plan check timed out. Retry pr:ship when local load subsides."
-        except (FileNotFoundError, KeyError, subprocess.CalledProcessError):
-            problem = "Plan check failed. Restore the injector with mise run bootstrap:agy-pwf."
-        except Exception as exc:
-            problem = f"Plan check failed ({type(exc).__name__}). Check PLAN_ID, plan files, ledger JSON and the local decision list in requests.md."
-        if problem:
-            sys.stderr.write(f"pr:ship: REFUSED before push: {problem}\n")
-            return 1
+    if (
+        (root / ".mode").exists()
+        and not (args.draft_receipt or args.merge_receipt)
+        and (problem := worktree_plan_error(root))
+    ):
+        sys.stderr.write(f"pr:ship: REFUSED before push: {problem}\n")
+        return 1
     if args.record_no_ai is not None:
         reason = " ".join(args.record_no_ai.split())
         if not reason:
@@ -1038,6 +1255,16 @@ def main() -> int:
             sys.stderr.write("pr:ship: local HEAD moved during receipt verification\n")
             return 4
         return 0
+    # The sanctioned launcher runs this file from its verified export, before
+    # invoking any project gate. A normal ship cannot reuse an earlier owner waiver.
+    if (root / ".mode").exists():
+        try:
+            if not base:
+                raise ValueError("fetch the remote base before shipping")
+            require_gate_review(root, base, allow_waiver=False)
+        except ValueError as exc:
+            sys.stderr.write(f"pr:ship: REFUSED before push: post-task-learn: {exc}\n")
+            return 1
     problems = check_stale(root, Path(common), head, branch, base)
     if not problems:
         problems = check_errors_table(root, Path(common), head, base)

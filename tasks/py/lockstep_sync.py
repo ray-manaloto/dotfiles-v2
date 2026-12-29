@@ -25,7 +25,7 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
 Targets (each runs: optional `*:up`, the sync steps, then its own `env:doctor --target <t>`; the union of the
 five per-target doctors is `env:doctor --target all`, and a held pc is never touched by it):
 mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted,
-then Claude mirrors, `bootstrap:skills` and `bootstrap:zsh-completions`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
+then Claude mirrors, `bootstrap:skills`, `bootstrap:apm` and `bootstrap:zsh-completions`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
 vm (`vm:sync`).
 proj-<repo> (a dynamic class: every running `proj-*` guest on pc, discovered per run and synced in place with
 `container:sync --project`, then `mise doctor project` inside it; never recreated, volumes never touched; one failing
@@ -65,6 +65,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -97,6 +98,8 @@ RERUN_TIMEOUT_S = 300
 RERUN_CAP = 8
 # All re-runs of one target share this budget, so health detail never stretches the run that gates merges.
 RERUN_BUDGET_S = 180
+# How long the target itself gets to stop a re-run that hit its limit, before the local client is killed.
+RERUN_STOP_S = 20
 # A guest doctor that waits longer than this for a slot is a health failure, not an endless wait.
 GUEST_DOCTOR_SLOT_WAIT_S = 1800
 VM_NAME = "dotfiles-v2-macos"
@@ -433,6 +436,19 @@ def format_age(seconds: float) -> str:
 # --- one target ------------------------------------------------------------------------------------------
 
 
+def explain_argv(
+    check: str, limit: int, mise: tuple[str, ...] = ("mise",)
+) -> list[str]:
+    """`doctor:explain <check>`, stopped after `limit` seconds on the machine it runs on.
+
+    Killing the local docker, tart or ssh client leaves the command running in the target. mise's own time limit
+    stops the check with all its children, also one that ignores SIGTERM (`timeout` alone leaves that one behind);
+    the outer `timeout` covers a mise that hangs before the task starts.
+    """
+    limited = ["run", "-q", "--timeout", f"{limit}s", "doctor:explain", check]
+    return ["timeout", "-k", "5", str(limit + 10), *mise, *limited]
+
+
 def target_plan(
     name: str, root: Path, ref: str, sha: str = "", expect_sha: str = ""
 ) -> dict[str, Any]:
@@ -505,6 +521,17 @@ def target_plan(
                         "-c",
                         'mise -C "$HOME" run -q bootstrap:skills </dev/null'
                         " || echo 'WARN bootstrap:skills failed' >&2",
+                    ],
+                ),
+                # The bootstrap task that installs apm's plugins, for the same reason (#1610). It writes Claude's settings,
+                # so it runs after the dotfiles apply. A failure only warns; the doctor check apm-plugins reports it.
+                (
+                    "apm-plugins",
+                    [
+                        "bash",
+                        "-c",
+                        'mise -C "$HOME" run -q bootstrap:apm </dev/null'
+                        " || echo 'WARN bootstrap:apm failed' >&2",
                     ],
                 ),
                 # This target runs no `mise bootstrap`, so the bootstrap task that installs mise's zsh completion stubs
@@ -626,17 +653,13 @@ def target_plan(
                 "--json",
             ],
         )
-        plan["explain"] = lambda check: [
+        plan["explain"] = lambda check, limit: [
             *pc_docker(),
             "exec",
             "-w",
             "/workspace",
             name,
-            "mise",
-            "run",
-            "-q",
-            "doctor:explain",
-            check,
+            *explain_argv(check, limit),
         ]
     else:
         plan["doctor"] = (
@@ -671,9 +694,13 @@ def target_plan(
             "-u",
             "MISE_CONFIG_ROOT",
         ]
-        mac_env = [*mac_unset, "MISE_YES=1", "mise", "-C", str(main_root)]
-        plan["project"] = [*mac_env, "doctor", "project", "--json"]
-        plan["explain"] = lambda check: [*mac_env, "run", "-q", "doctor:explain", check]
+        mac_env = [*mac_unset, "MISE_YES=1"]
+        mac_mise = ("mise", "-C", str(main_root))
+        plan["project"] = [*mac_env, *mac_mise, "doctor", "project", "--json"]
+        plan["explain"] = lambda check, limit: [
+            *mac_env,
+            *explain_argv(check, limit, mac_mise),
+        ]
         plan["verify"] = [
             *mac_unset,
             sys.executable,
@@ -708,8 +735,8 @@ def target_plan(
             return [*transport, shlex.join(command)] if transport else command
 
         plan["project"] = on_pc("mise doctor project --json")
-        plan["explain"] = lambda check: on_pc(
-            f"mise run -q doctor:explain {shlex.quote(check)}"
+        plan["explain"] = lambda check, limit: on_pc(
+            "exec " + shlex.join(explain_argv(check, limit))
         )
         plan["verify"] = on_pc(
             'python3 -I -B tasks/py/rollout_verify.py --root "$co" --sha '
@@ -736,19 +763,42 @@ def target_plan(
             CTR_NAME,
             *verify_tail,
         ]
-    elif name == "vm":
-        plan["verify"] = [
-            "tart",
+        plan["explain"] = lambda check, limit: [
+            *docker_target(name),
             "exec",
-            VM_NAME,
-            "/bin/bash",
-            "-lc",
-            # The VM guest's fixed checkout, cloned by tasks/vm/up; trust it as tasks/vm/sync does.
-            'export PATH="/usr/local/bin:$PATH" co="$HOME/dev/dotfiles-v2" && '  # dev-root: ok
-            'export MISE_TRUSTED_CONFIG_PATHS="$co:$HOME/.config/mise" && cd "$co" && '
-            'python3 -I -B tasks/py/rollout_verify.py --root "$co" --sha '
-            + shlex.quote(expect_sha),
+            "-w",
+            "/workspace",
+            CTR_NAME,
+            *explain_argv(check, limit),
         ]
+    elif name == "vm":
+
+        def in_vm(tail: str, shell: str = "-lc") -> list[str]:
+            # The VM guest's fixed checkout, cloned by tasks/vm/up; trust it as tasks/vm/sync does.
+            return [
+                "tart",
+                "exec",
+                VM_NAME,
+                "/bin/bash",
+                shell,
+                'export PATH="/usr/local/bin:$PATH" co="$HOME/dev/dotfiles-v2" && '  # dev-root: ok
+                'export MISE_TRUSTED_CONFIG_PATHS="$co:$HOME/.config/mise" && cd "$co" && '
+                + tail,
+            ]
+
+        plan["verify"] = in_vm(
+            'python3 -I -B tasks/py/rollout_verify.py --root "$co" --sha '
+            + shlex.quote(expect_sha)
+        )
+        # The environment in which tasks/env/doctor runs the guest's doctor (no login shell), or a check could pass
+        # only here.
+        doctor_env = (
+            'export MISE_ENV=vm PATH="$HOME/.local/share/mise/shims:$HOME/.opencode/bin:$HOME/.local/bin:'
+            '/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:$PATH" && '
+        )
+        plan["explain"] = lambda check, limit: in_vm(
+            doctor_env + shlex.join(explain_argv(check, limit)), shell="-c"
+        )
     return plan
 
 
@@ -909,8 +959,8 @@ def guest_doctor_slot(run_dir: Path, log):
     raise TimeoutError(f"no guest doctor slot after {GUEST_DOCTOR_SLOT_WAIT_S}s")
 
 
-def failed_doctor_checks(report: Path) -> list[str] | None:
-    """Names of the `fail` rows in a `mise doctor project --json` report; None when it cannot be read."""
+def failed_doctor_checks(report: Path) -> dict[str, str] | None:
+    """Name and message of each `fail` row in a `mise doctor project --json` report; None when it cannot be read."""
     try:
         data = json.loads(report.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -918,13 +968,16 @@ def failed_doctor_checks(report: Path) -> list[str] | None:
     checks = data.get("checks") if isinstance(data, dict) else None
     if not isinstance(checks, list):
         return None
-    return sorted(
-        c["name"]
-        for c in checks
-        if isinstance(c, dict)
-        and c.get("status") in ("fail", "error")
-        and isinstance(c.get("name"), str)
-    )
+    return {
+        name: str(message or "no message")
+        for name, message in sorted(
+            (c["name"], c.get("message") or "")
+            for c in checks
+            if isinstance(c, dict)
+            and c.get("status") in ("fail", "error")
+            and isinstance(c.get("name"), str)
+        )
+    }
 
 
 # A doctor row inside env:doctor output: `mise doctor project` text (`FAIL name: ...`, `ERROR name: ... timed out`)
@@ -934,23 +987,89 @@ _DOCTOR_ROW = re.compile(r"^\s*(?:FAIL|ERROR)\s+([A-Za-z0-9][\w.-]*):\s")
 _ENV_DOCTOR_ROW = re.compile(r"^FAIL {2}(\S+) +(\S.*)$")
 # env:doctor rows that only wrap a nested doctor, whose own rows are named instead.
 _DOCTOR_WRAPPER = re.compile(r"^(?:mise doctor project|pc:doctor) failed")
+# A printed word is a name only when it is one of these (#1764): a row's word can be anything, also a secret.
+_UNNAMED = "unnamed check"
+# env:doctor's own rows: the targets it takes, and `host` for the smoke run.
+_ENV_DOCTOR_LABELS = frozenset(
+    {*TARGETS, "mac-host", "pc-host", "mac-ctr", "pc-ctr", "host"}
+)
+# Where this repo declares doctor checks.
+_DOCTOR_CONFIGS = (
+    "mise.toml",
+    "mise/**/*.toml",
+    "unix/home/.config/mise/**/*.toml",
+)
+# pc:doctor's rows are not declared checks: each file that prints some, and how their names stand in it.
+_PC_DOCTOR_ROWS = (
+    ("tasks/pc/doctor", r"printf 'FAIL  ([a-z][\w-]*): "),
+    (
+        "tasks/py/pc_stack_doctor.py",
+        r'\(\s*"([a-z][\w-]*)",\s*(?:lambda\b|[a-z_]+\s*,?\s*\))',
+    ),
+    ("tasks/py/hourly_dispatch.py", r'(?m)^TIMER = "([\w.-]+)"'),
+)
 
 
-def env_doctor_failed_rows(text: str) -> list[str]:
-    """What failed in one env:doctor step's output, in order: each nested doctor row by name, and each env:doctor
-    row of its own (`<target>: <message>`) unless it only wraps a nested doctor whose rows were named."""
+def declared_checks(root: Path) -> set[str]:
+    """Each `[doctor.checks.*]` name of this repo and each pc:doctor row name; a file that cannot be read adds none."""
+    names: set[str] = set()
+    for pattern in _DOCTOR_CONFIGS:
+        for path in root.glob(pattern):
+            try:
+                config = tomllib.loads(path.read_text(encoding="utf-8"))
+                names.update(config.get("doctor", {}).get("checks", {}))
+            except (OSError, ValueError, AttributeError, TypeError):
+                continue
+    for rel, row in _PC_DOCTOR_ROWS:
+        with contextlib.suppress(OSError, ValueError):
+            names.update(re.findall(row, (root / rel).read_text(encoding="utf-8")))
+    return names
+
+
+def env_doctor_failed_rows(text: str, declared: set[str]) -> list[str]:
+    """What failed in one env:doctor step's output, in order: each nested doctor row by name, and the target of each
+    env:doctor row of its own unless it only wraps a nested doctor whose rows were named. A word that is neither a
+    declared check nor a target is `unnamed check`. Never a row's message."""
     names: list[str] = []
     own: list[str] = []
     wrappers: list[str] = []
     for line in text.splitlines():
         if m := _DOCTOR_ROW.match(line):
-            names.append(m.group(1))
+            names.append(m.group(1) if m.group(1) in declared else _UNNAMED)
         elif m := _ENV_DOCTOR_ROW.match(line):
-            message = m.group(2)
-            row = f"{m.group(1)}: {message if len(message) <= 80 else message[:77] + '...'}"
-            (wrappers if _DOCTOR_WRAPPER.match(m.group(2)) else own).append(row)
+            label = m.group(1) if m.group(1) in _ENV_DOCTOR_LABELS else _UNNAMED
+            (wrappers if _DOCTOR_WRAPPER.match(m.group(2)) else own).append(label)
     found = names + own if names else own + wrappers
     return list(dict.fromkeys(found))
+
+
+# No text that a check, a doctor or an exception printed goes into the receipt: it can hold a secret in any shape.
+# A reason is made of the outcomes below and the place in the leaf log, which keeps the output (folder mode 0700).
+_MISE_TIMEOUT = re.compile(r"mise ERROR mise run timed out after ")
+
+
+def step_outcome(code: int) -> str:
+    return "step time limit" if code == 124 else f"exit {code}"
+
+
+def doctor_outcome(message: str) -> str:
+    """mise's message for a failed check, cut down to an exit code or its time limit."""
+    if m := re.search(r"exit status: (\d{1,3})\b", message):
+        return f"exit {m.group(1)}"
+    return "time limit" if "timed out" in message else "failed"
+
+
+def rerun_outcome(code: int, text: str, limit: int) -> str:
+    """What one second run (the `rerun| ` lines of rerun_check) came to."""
+    if code == 0:
+        return "passed on a second run"
+    lines = [line.removeprefix("rerun| ") for line in text.splitlines()]
+    if code == 124 or any(map(_MISE_TIMEOUT.match, lines)):
+        return f"second run: time limit ({limit}s)"
+    # doctor:explain prints `shell: ...` before the check's own output; without it the check never ran.
+    if not any(line.startswith("shell: ") for line in lines):
+        return f"no second run: exit {code}"
+    return f"second run: exit {code}"
 
 
 def rerun_check(
@@ -1249,11 +1368,30 @@ def cmd_target(args: argparse.Namespace) -> int:
     steps: list[dict] = []
     up_ran = False
     cleanup_rc = 0
+    cleanup_reason = cleanup_at = cleanup_place = ""
     swap_deferred = False
     rc = 0
     rollout_details: dict[str, Any] = {}
 
     with log_path.open("w", encoding="utf-8") as log:
+
+        def log_size() -> int:
+            log.flush()
+            return log_path.stat().st_size
+
+        def log_since(start: int) -> str:
+            log.flush()
+            with log_path.open("rb") as fh:
+                fh.seek(start)
+                return fh.read().decode("utf-8", "replace")
+
+        def log_place(start: int) -> str:
+            """`<leaf log>:<line>` of the output that begins at this offset."""
+            log.flush()
+            with log_path.open("rb") as fh:
+                line = fh.read(start).count(b"\n") + 1
+            shown = str(log_path).replace(str(Path.home()), "~", 1)
+            return f"{shown}:{line}"
 
         def step(label: str, argv: list[str]) -> int:
             t0 = time.monotonic()
@@ -1290,10 +1428,24 @@ def cmd_target(args: argparse.Namespace) -> int:
             import build_cache_cleanup
 
             pc = args.name == "ctr-pc"
+            cleanup_start = log_size()
 
             def fail(label: str) -> int:
+                nonlocal cleanup_reason, cleanup_at, cleanup_place
                 steps.append({"name": label, "rc": 1, "seconds": 0})
+                cleanup_at = ns_stamp()
+                cleanup_reason = f"{label}: could not run"
+                cleanup_place = log_place(cleanup_start)
                 return 1
+
+            def cleanup_step(label: str, argv: list[str]) -> int:
+                nonlocal cleanup_reason, cleanup_at, cleanup_place
+                start = log_size()
+                if code := step(label, argv):
+                    cleanup_at = ns_stamp()
+                    cleanup_reason = f"{label}: {step_outcome(code)}"
+                    cleanup_place = log_place(start)
+                return code
 
             def cleanup_probe(argv: list[str]) -> str | None:
                 try:
@@ -1324,7 +1476,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                 previous=previous,
                 keep_previous=swap_deferred  # the old guest still runs the previous image
                 or PENDING_KEYS[args.name] in pending_recreates(),
-                run=step,
+                run=cleanup_step,
                 probe=cleanup_probe,
                 log=log.write,
                 fail=fail,
@@ -1460,8 +1612,41 @@ def cmd_target(args: argparse.Namespace) -> int:
         # Health verdict (shown, never blocks): doctors, staging prune and image housekeeping.
         health_failed: list[str] = []
         failed_checks: list[str] = []
+        reasons: list[dict[str, str]] = []
         health_ran = rc == 0
         if health_ran:
+
+            def keep_reason(check: str, outcome: str, at: str, place: str) -> None:
+                reasons.append(
+                    {"check": check, "message": f"{outcome}; log {place}", "at": at}
+                )
+
+            def keep_reasons(checks: dict[str, str], rerun: bool, place: str) -> None:
+                """Record what became of each failed check (#1654): its outcome, what one second run came to, and
+                where the log has the output. `checks` maps a name to the outcome of its first run."""
+                failed_at = ns_stamp()
+                deadline = time.monotonic() + RERUN_BUDGET_S
+                for i, (check, outcome) in enumerate(checks.items()):
+                    left = deadline - time.monotonic()
+                    where = place
+                    if rerun and i < RERUN_CAP and left >= 1:
+                        start = log_size()
+                        where = log_place(start)
+                        limit = int(min(left, RERUN_TIMEOUT_S))
+                        code = rerun_check(
+                            plan["explain"](check, limit),
+                            log,
+                            root,
+                            limit + RERUN_STOP_S,
+                        )
+                        again = rerun_outcome(code, log_since(start), limit)
+                        outcome = f"{outcome}; {again}"
+                    elif rerun:
+                        outcome = f"{outcome}; no second run (limit reached)"
+                        log.write(
+                            f"rerun| {check} not re-run (at most {RERUN_CAP} checks and {RERUN_BUDGET_S}s)\n"
+                        )
+                    keep_reason(check, outcome, failed_at, where)
 
             def doctor(label: str, argv: list[str], slot: bool) -> None:
                 report = run_dir / f"{args.name}.doctor.json"
@@ -1473,6 +1658,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                         else contextlib.nullcontext()
                     ):
                         t0 = time.monotonic()
+                        start = log_size()  # after the messages about the slot
                         with report.open("w", encoding="utf-8") as out:
                             code = run_step(argv, log, root, stdout=out)
                 except TimeoutError as exc:
@@ -1485,6 +1671,12 @@ def cmd_target(args: argparse.Namespace) -> int:
                         }
                     )
                     health_failed.append(f"{label} ({exc})")
+                    keep_reason(
+                        label,
+                        "no doctor slot in time",
+                        ns_stamp(),
+                        log_place(log_size()),
+                    )
                     return
                 steps.append(
                     {
@@ -1497,8 +1689,8 @@ def cmd_target(args: argparse.Namespace) -> int:
                     log.write(f"sync:all: {label}: no failed checks\n")
                     return
                 health_failed.append(label)
-                names = failed_doctor_checks(report)
-                if names is None:
+                messages = failed_doctor_checks(report)
+                if messages is None:
                     log.write(
                         f"sync:all: {label} exited {code} and left no readable JSON report; its first lines:\n"
                     )
@@ -1510,33 +1702,32 @@ def cmd_target(args: argparse.Namespace) -> int:
                         head = []
                     for line in head:
                         log.write(f"rerun| {line}\n")
+                    why = f"no readable report; {step_outcome(code)}"
+                    keep_reason(label, why, ns_stamp(), log_place(start))
                     return
-                failed_checks.extend(names)
+                failed_checks.extend(messages)
                 log.write(
-                    f"sync:all: {label} exited {code}; failed checks: {', '.join(names) or 'none listed'}\n"
+                    f"sync:all: {label} exited {code}; failed checks: {', '.join(messages) or 'none listed'}\n"
                 )
+                if not messages:  # mise failed, but not one of its checks
+                    keep_reason(label, step_outcome(code), ns_stamp(), log_place(start))
                 # Re-run after the slot is released, under one budget for the target.
-                deadline = time.monotonic() + RERUN_BUDGET_S
-                for i, check in enumerate(names[:RERUN_CAP]):
-                    left = deadline - time.monotonic()
-                    if left < 1:
-                        log.write(
-                            f"rerun| re-run budget of {RERUN_BUDGET_S}s spent; {len(names) - i} failed checks not re-run\n"
-                        )
-                        return
-                    rerun_check(
-                        plan["explain"](check), log, root, min(left, RERUN_TIMEOUT_S)
-                    )
-                if len(names) > RERUN_CAP:
-                    log.write(
-                        f"rerun| {len(names) - RERUN_CAP} more failed checks not re-run (cap {RERUN_CAP})\n"
-                    )
+                outcomes = {n: doctor_outcome(m) for n, m in messages.items()}
+                keep_reasons(outcomes, rerun=True, place=log_place(start))
 
             # Health never changes the rollout verdict: an error here is a health failure, and the result is
             # still written below.
             try:
-                if "prune" in plan and step(*plan["prune"]):
-                    health_failed.append(plan["prune"][0])
+                if "prune" in plan:
+                    start = log_size()
+                    if code := step(*plan["prune"]):
+                        health_failed.append(plan["prune"][0])
+                        keep_reason(
+                            plan["prune"][0],
+                            step_outcome(code),
+                            ns_stamp(),
+                            log_place(start),
+                        )
                 if "project" in plan:
                     doctor("mise doctor project", plan["project"], slot=False)
                 label, argv = plan["doctor"]
@@ -1545,29 +1736,50 @@ def cmd_target(args: argparse.Namespace) -> int:
                         label, argv, slot=True
                     )  # a project guest: at most two at once
                 else:
-                    log.flush()
-                    start = log_path.stat().st_size
-                    if step(label, argv):
+                    start = log_size()
+                    if code := step(label, argv):
+                        failed_at = ns_stamp()
                         health_failed.append(label)
-                        log.flush()
-                        with log_path.open("rb") as fh:
-                            fh.seek(start)
-                            text = fh.read().decode("utf-8", "replace")
-                        rows = env_doctor_failed_rows(text)
+                        text = log_since(start)
+                        declared = declared_checks(root)
+                        rows = env_doctor_failed_rows(text, declared)
                         failed_checks.extend(rows)
                         log.write(
                             f"sync:all: {label} failed; failed rows: {', '.join(rows) or 'none named in its output'}\n"
                         )
+                        checks = {
+                            m.group(1): "failed"
+                            for m in map(_DOCTOR_ROW.match, text.splitlines())
+                            if m and m.group(1) in declared
+                        }
+                        # The Mac and pc ran their checks a second time above.
+                        keep_reasons(
+                            checks, rerun="project" not in plan, place=log_place(start)
+                        )
+                        for row in rows:
+                            if row not in checks:  # a target of env:doctor's own rows
+                                keep_reason(row, "failed", failed_at, log_place(start))
+                        if not rows or code == 124:  # a step out of time may miss rows
+                            keep_reason(
+                                label, step_outcome(code), failed_at, log_place(start)
+                            )
             except (
                 Exception
             ) as exc:  # any health error must leave the rollout verdict intact
                 log.write(f"sync:all: health stopped by an error: {exc!r}\n")
                 health_failed.append(f"health error: {type(exc).__name__}")
+                keep_reason(
+                    "health error",
+                    "stopped by an error",
+                    ns_stamp(),
+                    log_place(log_size()),
+                )
                 steps.append(
                     {"name": "health error", "rc": 1, "seconds": 0.0}
                 )  # health.rc is never 0 here
         if cleanup_rc and health_ran:
             health_failed.append("image housekeeping")
+            keep_reason("image housekeeping", cleanup_reason, cleanup_at, cleanup_place)
 
     health_rcs = [s["rc"] for s in steps[first_health_step:] if s["rc"]]
     result = {
@@ -1590,6 +1802,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             ),
             "failed_steps": health_failed,
             "failed_checks": failed_checks,
+            **({"reasons": reasons} if reasons else {}),
         },
         "started": ns_stamp(started),
         "started_unix_ns": started,
@@ -1716,6 +1929,13 @@ def verdicts(res: dict) -> str:
     return " ".join(parts)
 
 
+def reason_lines(res: dict) -> str:
+    """One indented line for each failed health check of a target: its name and why it failed."""
+    health = res.get("health")
+    reasons = health.get("reasons") if isinstance(health, dict) else None
+    return "".join(f"      {r['check']}: {r['message']}\n" for r in reasons or [])
+
+
 def print_summary(receipt: dict, run_dir: Path | None) -> None:
     out = sys.stdout
     for name, res in receipt["targets"].items():
@@ -1726,7 +1946,9 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
         if res["status"] == "held":
             out.write(f"HELD: {res.get('reason', '')}\n")
     for name, res in receipt["targets"].items():
-        out.write(f"{res['status'].upper():7s} {name}  {verdicts(res)}\n")
+        out.write(
+            f"{res['status'].upper():7s} {name}  {verdicts(res)}\n{reason_lines(res)}"
+        )
     out.write(
         f"sync:all: {receipt['status'].upper()} sha={receipt['sha'][:12]} run={receipt['run_id']}\n"
     )
@@ -3542,7 +3764,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         )
         for t, res in data["targets"].items():
             sys.stdout.write(
-                f"  {t:8s} {res['status']:7s} rc={res.get('rc')}  {verdicts(res)}\n"
+                f"  {t:8s} {res['status']:7s} rc={res.get('rc')}  {verdicts(res)}\n{reason_lines(res)}"
             )
         if data.get("held"):
             sys.stdout.write(f"  held: {', '.join(data['held'])}\n")
