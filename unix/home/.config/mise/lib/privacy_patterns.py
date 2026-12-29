@@ -3,8 +3,7 @@
 import re
 
 USERS_PATH_RE = re.compile(r"/Users/[A-Za-z0-9._-]+")
-# Not `unix/home/`, a folder of this repo.
-HOME_PATH_RE = re.compile(r"(?<!unix)/home/[A-Za-z0-9._-]+")
+HOME_PATH_RE = re.compile(r"/home/[A-Za-z0-9._-]+")
 TS_NET_HOST_RE = re.compile(
     r"\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.ts\.net\b", re.IGNORECASE
 )
@@ -21,8 +20,22 @@ SECRET_TOKEN_RE = re.compile(
     r")"
 )
 
+# For redact() only: the patterns above also decide what the publication gate refuses.
+_HOME_BUT_REPO_RE = re.compile(
+    r"(?:(?<!\bunix)/home/|/home/(?!\.))[A-Za-z0-9._-]+"  # `unix/home/.config` is a folder of this repo
+)
+_ANY_TS_NET_RE = re.compile(r"\b(?:[A-Za-z0-9-]+\.)+ts\.net\b", re.IGNORECASE)
+_DOPPLER_RE = re.compile(r"\bdp\.(?:ct|pt|sa|scim|audit)\.[A-Za-z0-9_.-]{4,}\b")
+
 
 def redact(text: str) -> str:
-    """`text` without them."""
-    text = HOME_PATH_RE.sub("~", USERS_PATH_RE.sub("~", text))
-    return TS_NET_HOST_RE.sub("<tailnet-host>", SECRET_TOKEN_RE.sub("<redacted>", text))
+    """`text` of a local report without home folders, tailnet names and tokens."""
+    for pattern, instead in (
+        (USERS_PATH_RE, "~"),
+        (_HOME_BUT_REPO_RE, "~"),
+        (SECRET_TOKEN_RE, "<redacted>"),
+        (_DOPPLER_RE, "<redacted>"),
+        (_ANY_TS_NET_RE, "<tailnet-host>"),
+    ):
+        text = pattern.sub(instead, text)
+    return text

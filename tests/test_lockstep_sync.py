@@ -3676,7 +3676,7 @@ def test_a_second_run_is_summed_up_in_one_line(tmp_path: Path, script, reason) -
 def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
     """#1654: also a row of env:doctor itself, a step without any row and a doctor without a report say why, and no
     home folder or token of any machine reaches the receipt."""
-    shapes = ("gh" + "p_", "tskey" + "-auth-", "dp" + ".st.")
+    shapes = ("gh" + "p_", "tskey" + "-auth-", "dp" + ".st.", "dp" + ".pt.")
     tokens = " ".join(shape + "a1" * 18 for shape in shapes)
     state = (
         "Tailscale state='Stopped' host='' in /Users/someone/.local/state " + "x" * 60
@@ -3687,7 +3687,7 @@ def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
     )
     (lk.fake / "env-doctor-out-mac-ctr").write_text(
         "PASS  mac     drift: none\n"
-        "mise ERROR cannot read /home/dev/x on a.b" + ".ts" + ".net\n"
+        "mise ERROR cannot read /home/dev/x on tail1" + ".ts" + ".net\n"
         "FAIL  mac     mise doctor project failed\n"
     )
     broken = lk.tmp / "broken.json"
@@ -3714,7 +3714,7 @@ def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
         "ctr-pc": [
             (
                 "env:doctor",
-                "exit 1: error: ~/a refused <redacted> <redacted> <redacted>",
+                "exit 1: error: ~/a refused <redacted> <redacted> <redacted> <redacted>",
             )
         ],
         "ctr-mac": [
