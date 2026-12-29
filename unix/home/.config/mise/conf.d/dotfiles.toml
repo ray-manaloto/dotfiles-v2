@@ -303,6 +303,20 @@ mkdir -p ~/.gemini/config
 # One atomic exclusive create (noclobber: open O_EXCL), never check-then-truncate: it fails, leaving a file or
 # symlink agy wrote in the meantime untouched.
 ( umask 077; set -C; : > ~/.gemini/config/mcp_config.json ) 2>/dev/null || true
+# Before the old status-line link goes away, move its two caches out of the live
+# readers' paths (#1507, #1715). Later syncs leave a fresh Herdr cache alone.
+case "$(readlink "$HOME/.local/bin/agy-statusline" 2>/dev/null || true)" in
+  */unix/home/.local/bin/agy-statusline|*/unix/home/.config/mise/../../.local/bin/agy-statusline)
+    for _agy_cache in "${XDG_CACHE_HOME:-$HOME/.cache}" "$HOME/.cache"; do
+      case "$_agy_cache" in /*) ;; *) continue ;; esac
+      for _agy_old in "$_agy_cache/usage-telemetry/agy-sessions" "$_agy_cache/herdr-usage-limits/antigravity.json"; do
+        [ -e "$_agy_old" ] || continue
+        [ ! -L "${_agy_old%/*}" ] || continue
+        _agy_saved="$(mktemp -d "${_agy_old%/*}/.retired-agy.XXXXXXXX")" || exit 1
+        mv "$_agy_old" "$_agy_saved/" || exit 1
+      done
+    done ;;
+esac
 # Retire the two former landing profiles. An absent entry would delete user files too.
 for _land_name in host-shipkit.toml host-dotfiles-v2.toml; do
   _land_link="$HOME/.config/fnox/land/$_land_name"

@@ -1183,6 +1183,62 @@ def test_realtime_stats_concurrent_runs_add_one_widget(tmp_path: Path) -> None:
     assert sum(c.startswith("do pane.split") for c in calls) == 1
 
 
+def test_sync_retires_agy_snapshots_once(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    cache = tmp_path / "custom cache"
+    link = home / ".local/bin/agy-statusline"
+    link.parent.mkdir(parents=True)
+    session = cache / "usage-telemetry/agy-sessions/old.json"
+    quota = cache / "herdr-usage-limits/antigravity.json"
+    for snapshot in (session, quota):
+        snapshot.parent.mkdir(parents=True)
+        snapshot.write_bytes(b"old")
+    neighbor = quota.with_name("other.json")
+    neighbor.write_bytes(b"keep")
+    config = MISE_TASKS_DIR.parent
+    hook = (
+        global_config(config)["bootstrap"]["hooks"]["pre-dotfiles"]["run"]
+        .replace("{{ config_root }}", str(home))
+        .replace("{{ mise_config_dir }}", str(config))
+    )
+
+    def apply_hook() -> None:
+        subprocess.run(
+            ["sh", "-ec", hook],
+            cwd=home,
+            env={
+                "HOME": str(home),
+                "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+                "XDG_CACHE_HOME": str(cache),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local/state"),
+                "XDG_DATA_HOME": str(home / ".local/share"),
+                "XDG_RUNTIME_DIR": str(home / "run"),
+                "CLAUDE_CONFIG_DIR": str(home / ".claude"),
+            },
+            stdin=subprocess.DEVNULL,
+            check=True,
+            timeout=30,
+        )
+
+    link.symlink_to(tmp_path / "custom/agy-statusline")
+    apply_hook()
+    assert session.is_file() and quota.is_file()
+    link.unlink()
+    # The managed link dangles as soon as the checkout loses the old script.
+    link.symlink_to(tmp_path / "unix/home/.config/mise/../../.local/bin/agy-statusline")
+    apply_hook()
+    for snapshot in (session, quota):
+        assert not snapshot.exists()
+        (backup,) = cache.rglob(snapshot.name)
+        assert backup.read_bytes() == b"old"
+    link.unlink()
+    quota.write_bytes(b"fresh")
+    apply_hook()
+    assert quota.read_bytes() == b"fresh"
+    assert neighbor.read_bytes() == b"keep"
+
+
 def test_env_stats_schema_first_collector_and_cli(tmp_path: Path) -> None:
     cache_home = tmp_path / "cache"
     sess_dir = cache_home / "usage-telemetry" / "agy-sessions"
