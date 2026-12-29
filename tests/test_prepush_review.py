@@ -957,6 +957,27 @@ def test_upload_upper_layer_uses_the_parent_base(repo, tmp_path, upload):
     )
 
 
+def test_upload_configured_base_matches_the_review_and_its_docs_scope(
+    repo, tmp_path, upload
+):
+    (repo / ".shipkit.toml").write_text('[ship]\nbase_branch = "stable" # not main\n')
+    git(repo, "add", ".shipkit.toml")
+    git(repo, "commit", "-qm", "set release base")
+    git(repo, "update-ref", "refs/remotes/origin/stable", "HEAD^")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    edit(repo, 4, name="README.md")
+    assert upload().returncode  # not docs against stable
+    config = repo / ".shipkit.toml"
+    config.unlink()
+    assert upload().returncode  # a local deletion cannot change the outgoing base
+    git(repo, "restore", ".shipkit.toml")
+    assert run(repo, *install(tmp_path)) == 0
+    assert upload().returncode == 0
+    config.write_text("[ship]\nbase_branch = 5\n")
+    git(repo, "commit", "-qm", "invalid base", "--", ".shipkit.toml")
+    assert ".shipkit.toml" in upload().stderr
+
+
 def test_upload_proof_publish_uses_the_checked_out_review_for_its_exact_head(
     repo, tmp_path, upload
 ):

@@ -26,6 +26,9 @@ from typing import Any
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib")
 )
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tasks.py import pr_ship_receipts as proof
+
 import agent_allowance
 
 TASKS = Path(__file__).resolve().parents[1]
@@ -67,18 +70,23 @@ def git(root: Path, *args: str) -> str:
 
 def resolve_base(root: Path, explicit: str) -> str:
     """The one place the target branch is decided: --base, else `.shipkit.toml` [ship] base_branch (what shipkit uses), else main."""
-    import tomllib  # The global Git hook also imports this module on Python 3.9.
-
     if explicit:
         return explicit
+    config = root / ".shipkit.toml"
     try:
-        ship = tomllib.loads((root / ".shipkit.toml").read_text(encoding="utf-8")).get(
-            "ship"
-        )
-        configured = ship.get("base_branch") if isinstance(ship, dict) else None
-    except (OSError, tomllib.TOMLDecodeError):
-        configured = None
-    return configured if isinstance(configured, str) and configured.strip() else "main"
+        text = config.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if not config.is_symlink():
+            return "main"
+        raise
+    return configured_base(text)
+
+
+def configured_base(text: str) -> str:
+    base = proof.config_string(text, "ship", "base_branch", r"[A-Za-z0-9_./-]+")
+    if base is None:
+        raise ValueError("invalid .shipkit.toml base_branch")
+    return base or "main"
 
 
 def launch(
@@ -608,6 +616,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--repo", default=".")
     ap.add_argument(
+        "--print-base", action="store_true", help="print the resolved PR base and exit"
+    )
+    ap.add_argument(
         "--base",
         default="",
         help="branch the PR targets (default: .shipkit.toml base_branch, else main)",
@@ -642,7 +653,14 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         say(f"{WHO}: the settings of the Codex review apply")
         return 0
-    base = resolve_base(root, args.base)
+    try:
+        base = resolve_base(root, args.base)
+    except (OSError, ValueError):
+        say(f"{WHO}: cannot read .shipkit.toml [ship] base_branch", err=True)
+        return 3
+    if args.print_base:
+        say(base)
+        return 0
     spec = ("rev-parse", "--verify", "--quiet")
     base_sha = git(root, *spec, f"refs/remotes/origin/{base}^{{commit}}") or git(
         root, *spec, f"refs/heads/{base}^{{commit}}"
@@ -655,15 +673,14 @@ def main(argv: list[str] | None = None) -> int:
     path = Path(common) / "prepush-review" / f"{digest}.json"
     rounds = []
     if path.is_file():
-        proof = runpy.run_path(str(TASKS / "py/pr_ship_receipts.py"))
-        guard = runpy.run_path(str(TASKS.parent / proof["GUARD_REL"]))
+        guard = runpy.run_path(str(TASKS.parent / proof.GUARD_REL))
         rounds = load_rounds(path, branch, guard)
     merge_base = git(root, "merge-base", base_sha, head) if base_sha else ""
     key = f"{tree}:{merge_base or 'none'}"
     rnd = next((r for r in rounds[::-1] if r["key"] == key), None)
     if rnd is None and rounds and base == "main":
         # The same PR diff after a clean merge of main keeps its review.
-        rnd = proof["prior_review"](root, head, rounds, base) or rnd
+        rnd = proof.prior_review(root, head, rounds, base) or rnd
     reviewed = [r for r in rounds if r["status"] == "reviewed"]
     if args.comment:
         # main may have moved since the review, and the key with it.

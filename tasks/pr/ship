@@ -46,6 +46,9 @@ ship_help="$("${shipkit_bin}" pr ship --help </dev/null 2>/dev/null || true)"
 
 args=(--allow-docs-only-skips "Lint, Gates, and Tests" --allow-docs-only-skips "Bootstrap Convergence")
 base_args=()
+if [[ -z ${usage_base:-} && (-e .shipkit.toml || -L .shipkit.toml) ]]; then
+	usage_base="$(python3 -I -B "${here}/../py/prepush_review.py" --print-base </dev/null)"
+fi
 if [[ -n ${usage_base:-} ]]; then
 	base_args=(--base "${usage_base}")
 	args+=("${base_args[@]}")

@@ -143,8 +143,19 @@ def check(repo: str, ref: str, head: str, local: bytes) -> str:
         return "owner"
     if project(git("remote", "get-url", "origin")) != repo:
         refuse("origin does not identify the destination project's review base")
-    base = os.environ.get("DOTFILES_PR_BASE", "main") if shipping else "main"
+    base = os.environ.get("DOTFILES_PR_BASE") if shipping else ""
+    if not base:
+        # A push can send another branch or several commits. Ignore local edits.
+        mode = git("ls-tree", "--format=%(objectmode)", head, "--", ".shipkit.toml")
+        if mode and mode not in ("100644", "100755"):
+            refuse("expected a regular .shipkit.toml")
+        with reading(".shipkit.toml [ship] base_branch"):
+            base = review.configured_base(
+                git("cat-file", "blob", f"{head}:.shipkit.toml") if mode else ""
+            )
     target = "refs/remotes/origin/" + base
+    if base != "main":
+        git("check-ref-format", target)
     merge = git("merge-base", "--all", target, head)
     if not re.fullmatch("[a-f0-9]{40}", merge):
         refuse("no unique merge base")

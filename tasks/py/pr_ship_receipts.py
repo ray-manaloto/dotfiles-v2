@@ -100,13 +100,13 @@ def _ns(entry: dict[str, Any]) -> int:
     return val if isinstance(val, int) and not isinstance(val, bool) else 0
 
 
-def _pinned_plan(text: str) -> str | None:
-    """Read [env].PLAN_ID, including in the stdlib-only Python 3.9 launch and push hooks."""
+def config_string(text: str, table: str, key: str, literal: str) -> str | None:
+    """Read a string setting. Empty means absent, None means ambiguous or malformed."""
     try:
         import tomllib
     except ImportError:
         # Limit legacy Python to simple generated tables and literal pins. Never
-        # pick a PLAN_ID from another table or a multiline string.
+        # pick a setting from another table or a multiline string.
         section = pin = ""
         for line in text.splitlines():
             line = line.strip()
@@ -118,25 +118,31 @@ def _pinned_plan(text: str) -> str | None:
                 section = line.partition("#")[0].strip()
                 if not section.endswith("]"):
                     return None
-            elif section == "[env]":
+            elif section[1:-1].strip() == table:
                 match = re.fullmatch(
-                    r"""PLAN_ID\s*=\s*(['"])([A-Za-z0-9_.-]+)\1\s*(?:#.*)?""", line
+                    rf"""{key}\s*=\s*(['"])({literal})\1\s*(?:#.*)?""", line
                 )
                 if match:
                     if pin:
                         return None
                     pin = match[2]
-                elif "PLAN_ID" in line:
+                elif key in line:
                     return None
         return pin
     try:
-        env = tomllib.loads(text).get("env")
+        values = tomllib.loads(text).get(table, {})
     except tomllib.TOMLDecodeError:
         return None
-    if not isinstance(env, dict) or "PLAN_ID" not in env:
+    if not isinstance(values, dict):
+        return None
+    if key not in values:
         return ""
-    pin = env["PLAN_ID"]
+    pin = values[key]
     return pin.strip() if isinstance(pin, str) and pin.strip() else None
+
+
+def _pinned_plan(text: str) -> str | None:
+    return config_string(text, "env", "PLAN_ID", r"[A-Za-z0-9_.-]+")
 
 
 def worktree_plan_id(root: Path, *, use_env: bool = True) -> str:

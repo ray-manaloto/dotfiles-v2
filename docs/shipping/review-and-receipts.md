@@ -308,6 +308,8 @@ It ignores other destinations, tag updates and deletions. It uses the plain-docu
 below only against `origin/main` and only for ordinary, non-executable files on both sides of the diff.
 Symlinks, gitlinks and `.txt` files need review. Programs can read text files as build inputs or dependencies.
 The hook recognizes the managed GitHub host names and requires origin to name the destination project.
+It uses the target selected by `pr:ship`. Without that selection it reads `.shipkit.toml` from
+each outgoing commit, so an edit in the current worktree cannot change the base for another branch.
 On refusal, commit any pending changes and run this in the outgoing branch's worktree, including in a project container.
 
 ```sh
