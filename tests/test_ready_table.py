@@ -131,7 +131,9 @@ def test_ready_requires_authenticated_finish_in_guests():
 def test_ship_cell_host_and_guest_branches():
     checks = doctor(git_hooks_effective="pass")
     route = ("ok", "")
-    assert rt.ship_cell("host", GOOD, route, checks)["state"] == "ok"
+    host = rt.ship_cell("host", GOOD, route, checks)
+    assert host["state"] == "ok"
+    assert "git-hooks-effective" in host["detail"]
     assert (
         rt.ship_cell("host", {**GOOD, "gh": "unauthenticated"}, route, checks)["state"]
         == "fail"

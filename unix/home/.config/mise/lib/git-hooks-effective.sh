@@ -4,9 +4,15 @@
 set -euo pipefail
 unset CDPATH
 
-# A caller inside a Git hook may have exported its own repository location.
+# Discard a calling hook's repository location, but keep its command-scope
+# settings so Git sees the same effective hooks here as on the command line.
 local_vars=$(git rev-parse --local-env-vars)
-for var in $local_vars; do unset "$var"; done
+for var in $local_vars; do
+	case $var in
+	GIT_CONFIG_COUNT | GIT_CONFIG_PARAMETERS) continue ;;
+	esac
+	unset "$var"
+done
 if [[ ${HK:-1} == 0 ]]; then
 	echo "FAIL git-hooks-effective: HK=0 disables the managed hooks" >&2
 	exit 1
@@ -15,6 +21,12 @@ fi
 # Compare the commands as Git parses them. A named hook can run a no-op.
 config_dir=$(cd "$(dirname "$0")/.." && pwd -P)
 managed=$(mise -C / config get --file "$config_dir/conf.d/dotfiles.toml" 'dotfiles."~/.gitconfig/hk".block')
+
+# A checkout with core.bare=true also reports "bare". Skip it only when
+# Git places us inside the Git directory itself.
+inside_git_dir() {
+	[[ $(git rev-parse --is-inside-git-dir 2>/dev/null) == true ]]
+}
 
 # Keep Git warnings out of the path. Only classify errors on failure.
 current_checkout() {
@@ -27,18 +39,19 @@ current_checkout() {
 		parent=$(pwd -P) || return 1
 		while [[ -n $parent ]]; do
 			if [[ -e $parent/.git || -L $parent/.git ]]; then
-				echo "FAIL git-hooks-effective: cannot resolve $parent/.git" >&2
+				shorten_home "FAIL git-hooks-effective: cannot resolve $parent/.git" >&2
 				return 1
 			fi
 			parent=${parent%/*}
 		done
+		return 0
 		;;
-	"fatal: this operation must be run in a work tree"*) ;;
-	*)
-		echo "FAIL git-hooks-effective: cannot resolve the current checkout" >&2
-		return 1
+	"fatal: this operation must be run in a work tree"*)
+		if inside_git_dir; then return 0; fi
 		;;
 	esac
+	echo "FAIL git-hooks-effective: cannot resolve the current checkout" >&2
+	return 1
 }
 
 # Emit the same NUL-delimited records as git worktree list, including the
@@ -74,7 +87,7 @@ fail() {
 
 missing() {
 	if ((today < fail_from)); then
-		echo "WARN: git-hooks-effective: $dir: $* (fails from 2027-01-15)"
+		shorten_home "WARN: git-hooks-effective: $dir: $* (fails from 2027-01-15)"
 		warnings=$((warnings + 1))
 	else
 		fail "$@"
@@ -135,8 +148,8 @@ check_checkout() {
 			fail "hk-$event command differs from the managed global hook"
 		fi
 	done
-	# Never print hook commands. Include config.worktree and included files,
-	# excluding transient command-line settings from the caller.
+	# Git applied command-scope settings above. Check persistent checkout
+	# overrides separately, including config.worktree. Never print commands.
 	if ! keys=$(git config --show-scope --name-only --list |
 		awk '$1 ~ /^(local|worktree)$/ && $2 ~ /^(hook\.|core\.hookspath$)/ {print $2}'); then
 		fail "cannot read Git configuration"
@@ -185,7 +198,9 @@ scan() {
 	while IFS= read -r -d '' field; do
 		case $field in
 		'worktree '*) dir=${field#worktree } ;;
-		bare) dir="" ;; # Backing repository of a linked worktree.
+		bare)
+			if (cd -- "$dir" 2>/dev/null && inside_git_dir); then dir=""; fi
+			;;
 		esac
 		[[ -z $field && -n $dir ]] || continue
 		# Git can still list a prunable checkout. An explicit path must exist.
