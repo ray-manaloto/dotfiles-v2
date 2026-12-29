@@ -20,6 +20,8 @@ import importlib.util
 import json
 import os
 import re
+import select
+import stat
 import sys
 import tempfile
 import time
@@ -32,73 +34,67 @@ from typing import Any
 
 SCHEMA = "dotfiles-v2/research-question-receipt/1"
 EVENT_SCHEMA = "dotfiles-v2/research-question-event/1"
-EXCEPTION_CATEGORIES = frozenset({"security", "data-loss", "owner-only"})
-QUESTION_TOOLS = {
+EXCEPTIONS = frozenset({"security", "data-loss", "owner-only"})
+TOOLS = {
     "claude": frozenset({"AskUserQuestion"}),
     "codex": frozenset({"request_user_input", "request_user_input_async"}),
     "agy": frozenset({"ask_question"}),
 }
-STOPWORDS = frozenset(
-    {
-        "and",
-        "are",
-        "can",
-        "for",
-        "from",
-        "have",
-        "how",
-        "into",
-        "not",
-        "our",
-        "should",
-        "that",
-        "the",
-        "this",
-        "use",
-        "using",
-        "what",
-        "when",
-        "where",
-        "which",
-        "with",
-        "would",
-        "you",
-        "your",
-    }
-)
+# fmt: off
+STOPWORDS = frozenset({
+    "and", "approach", "are", "can", "choice", "choices", "choose", "cons",
+    "continue", "default", "for", "from", "have", "how", "into", "not",
+    "option", "options", "our", "pick", "preferred", "proceed", "pros",
+    "recommended", "select", "should", "that", "the", "this", "use", "using",
+    "what", "when", "where", "which", "with", "would", "you", "your",
+})
+# fmt: on
 SAFE_SESSION_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
 TOKEN_RE = re.compile(r"[a-z0-9]+")
-PROS_CONS_RE = re.compile(r"(?:^|\s+(?:—|--|-|\|)\s+)Pros\s*:", re.I)
-# Split prefixes so secret scanners never flag this file itself.
+# Split prefixes so scanners ignore this file. Shared token shapes come from
+# ~/.config/mise/lib/project_harness_overrides.py (_TOKEN_SHAPES).
 PRIVACY_PATTERNS = (
     ("home_path", re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+")),
+    ("private_hostname", re.compile(r"\b[\w-]+\.(?:ts\.net|local|internal)\b", re.I)),
     (
-        "private_hostname",
-        re.compile(r"\b[\w-]+\.(?:ts\.net|local|internal)\b", re.I),
+        "tailnet_address",
+        re.compile(r"\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b"),
     ),
     (
         "secret_token",
         re.compile(
-            r"(?:\bgh[pousr]_\w{10,}|\bgithub_"
-            r"pat_\w{20,}|\bsk-[\w-]{12,}|\bxox[baprs]-[\w-]{10,}|\bAIza[\w-]{20,}|\bAKIA[0-9A-Z]{16}\b|\bdp\.(?:pt|st)\.[\w-]{10,}|fnox-placeholder-|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
+            r"(?:\bts" r"key-[\w-]{4,}|\bdp\.(?:pt|st)\.[\w.-]{4,}|fnox-placeholder-)"
         ),
     ),
 )
 HOOK_CMD = "python3 -I -B ~/.gemini/config/hooks/research-question-gate.py"
-_CRG: Any = None
+_MODS: dict[str, Any] = {}
 
 
-def _load_crg() -> Any:
-    global _CRG
-    if _CRG is None:
-        path = Path(__file__).resolve().parent / "agy-code-review-guard.py"
-        spec = importlib.util.spec_from_file_location("agy_code_review_guard", path)
+def _load(name: str, rel: str = "") -> Any:
+    if name not in _MODS:
+        here = Path(__file__).resolve()
+        if rel:
+            if len(here.parents) <= 3:
+                raise RuntimeError(f"cannot resolve {name}")
+            path = here.parents[3] / rel
+        else:
+            path = here.parent / f"{name}.py"
+        spec = (
+            importlib.util.spec_from_file_location(name, path)
+            if path.is_file()
+            else None
+        )
         if spec is None or spec.loader is None:
             raise RuntimeError(f"cannot load {path.name}")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        _CRG = mod
-    return _CRG
+        _MODS[name] = mod
+    return _MODS[name]
+
+
+def _crg() -> Any:
+    return _load("agy-code-review-guard")
 
 
 def _state_dir() -> Path:
@@ -106,9 +102,8 @@ def _state_dir() -> Path:
     if raw:
         return Path(os.path.expanduser(raw))
     xdg = os.environ.get("XDG_STATE_HOME", "").strip()
-    return (
-        Path(os.path.expanduser(xdg)) if xdg else Path.home() / ".local/state"
-    ) / "dotfiles-v2/research-gate"
+    base = Path(os.path.expanduser(xdg)) if xdg else Path.home() / ".local/state"
+    return base / "dotfiles-v2/research-gate"
 
 
 def _parse_ts(raw: Any) -> datetime | None:
@@ -119,15 +114,37 @@ def _parse_ts(raw: Any) -> datetime | None:
         dt = datetime.fromisoformat(s[:-1] + "+00:00" if s.endswith("Z") else s)
     except ValueError:
         return None
-    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(
-        timezone.utc
-    )
+    tz = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    return tz.astimezone(timezone.utc)
 
 
 def _session_key(sid: str) -> str:
     if sid not in (".", "..") and SAFE_SESSION_RE.fullmatch(sid):
         return sid
     return hashlib.sha256(sid.encode("utf-8", errors="replace")).hexdigest()[:24]
+
+
+def _read_stdin(timeout: float = 5.0, max_bytes: int = 1_048_576) -> str:
+    if sys.stdin.isatty():
+        raise ValueError("stdin is a terminal")
+    fd = sys.stdin.fileno()
+    m = os.fstat(fd).st_mode
+    if not (stat.S_ISFIFO(m) or stat.S_ISREG(m) or stat.S_ISSOCK(m)):
+        raise ValueError("stdin must be a pipe or regular file")
+    chunks: list[bytes] = []
+    total, deadline = 0, time.monotonic() + timeout
+    while True:
+        rem = deadline - time.monotonic()
+        if rem <= 0 or not select.select([fd], [], [], rem)[0]:
+            raise TimeoutError("stdin read timed out")
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError("stdin exceeds size limit")
+        chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8", errors="replace")
 
 
 @contextmanager
@@ -165,7 +182,12 @@ def _write_json(path: Path, data: dict[str, Any]) -> None:
 
 
 def _log_event(
-    state: Path, harness: str, action: str, code: str, cat: str | None = None
+    state: Path,
+    harness: str,
+    action: str,
+    code: str,
+    cat: str | None = None,
+    na: int = 0,
 ) -> None:
     row: dict[str, Any] = {
         "schema": EVENT_SCHEMA,
@@ -176,6 +198,8 @@ def _log_event(
     }
     if cat:
         row["category"] = cat
+    if na > 0:
+        row["not_applicable_routes"] = na
     data = (json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
     try:
         with _lock(state / ".events.lock"):
@@ -195,11 +219,15 @@ def _log_event(
 def _privacy_errors(val: Any, field: str = "") -> list[str]:
     if isinstance(val, str):
         where = f"{field}: " if field else ""
-        return [
-            f"privacy check refused {where}disallowed {k}"
-            for k, p in PRIVACY_PATTERNS
-            if p.search(val)
-        ]
+        msg = f"privacy check refused {where}disallowed "
+        errs = [msg + k for k, p in PRIVACY_PATTERNS if p.search(val)]
+        shapes = _load(
+            "project_harness_overrides",
+            ".config/mise/lib/project_harness_overrides.py",
+        )._TOKEN_SHAPES
+        if any(p.search(val) for p in shapes) and msg + "secret_token" not in errs:
+            errs.append(msg + "secret_token")
+        return errs
     if isinstance(val, dict):
         return [
             e
@@ -224,50 +252,47 @@ def _tokenize(text: str) -> set[str]:
     }
 
 
+def _strip_tradeoffs(text: str) -> str:
+    s, iq = text.strip(), _load("agy-interactive-questions")
+    cuts = [m.start() for p in (iq.PROS_RE, iq.CONS_RE) if (m := p.search(s))]
+    return (s[: min(cuts)] if cuts else s).rstrip(" —-:|")
+
+
 def _extract_questions(args: Any) -> list[tuple[str, str, str]]:
     items = args.get("questions") if isinstance(args, dict) else None
-    extracted: list[tuple[str, str, str]] = []
+    out: list[tuple[str, str, str]] = []
     for item in items if isinstance(items, list) else ():
         if not isinstance(item, dict):
             continue
-        prompts = [
+        head = [
             item[k].strip()
-            for k in ("question", "prompt", "title")
+            for k in ("question", "prompt", "title", "header")
             if isinstance(item.get(k), str) and item[k].strip()
         ]
-        topics = list(prompts)
-        ident = list(prompts)
-        if isinstance(item.get("header"), str) and item["header"].strip():
-            h = item["header"].strip()
-            topics.append(h)
-            ident.append(h)
+        labels = []
         opts = item.get("options")
         for opt in opts if isinstance(opts, list) else ():
-            if isinstance(opt, str) and opt.strip():
-                label = PROS_CONS_RE.split(opt, maxsplit=1)[0].strip()
-                if label:
-                    topics.append(label)
-                    ident.append(label)
-            elif isinstance(opt, dict):
-                for k in ("label", "text"):
-                    if isinstance(opt.get(k), str) and opt[k].strip():
-                        label = PROS_CONS_RE.split(opt[k], maxsplit=1)[0].strip()
-                        if label:
-                            topics.append(label)
-                            ident.append(label)
-        extracted.append(("\n".join(prompts), " ".join(topics), " | ".join(ident)))
-    return extracted or [("", "", "")]
+            raw = (
+                [opt]
+                if isinstance(opt, str)
+                else [opt[k] for k in ("label", "text") if isinstance(opt.get(k), str)]
+                if isinstance(opt, dict)
+                else []
+            )
+            labels.extend(x for x in (_strip_tradeoffs(r) for r in raw) if x)
+        h, all_t = " ".join(head), " ".join(head + labels)
+        out.append((h, all_t, " | ".join(head + labels)))
+    return out or [("", "", "")]
 
 
-def _topic_ok(topic: str, q_text: str) -> bool:
+def _topic_ok(topic: str, head: str, full: str) -> bool:
     t = _tokenize(topic)
-    return bool(t) and len(t & _tokenize(q_text)) >= (
-        1 if len(t) == 1 else min(2, len(t))
-    )
+    need = 1 if len(t) == 1 else min(2, len(t))
+    return bool(t and (t & _tokenize(head))) and len(t & _tokenize(full)) >= need
 
 
 def _validate_research(research: Any) -> list[str]:
-    crg = _load_crg()
+    crg = _crg()
     todo = crg._research_todo_problems(research)
     if todo:
         return list(todo)
@@ -279,23 +304,21 @@ def _validate_research(research: Any) -> list[str]:
     )
     if errs:
         return list(errs)
-    problems = list(crg._research_problems(research))
-    if not research or research[0].get("route") != "decisions":
-        problems.insert(0, "Route 0 'decisions' must be searched first")
+    probs = list(crg._research_problems(research))
+    first = research[0] if research else {}
+    if first.get("route") != "decisions":
+        probs.insert(0, "Route 0 'decisions' must be searched first")
     elif (
-        research[0].get("result") not in ("used", "no-hit", "failed")
-        or not str(research[0].get("query") or "").strip()
+        first.get("result") not in ("used", "no-hit", "failed")
+        or not str(first.get("query") or "").strip()
     ):
-        problems.insert(
-            0,
-            "Route 0 'decisions' must use result used/no-hit/failed with a non-empty query",
-        )
-    return problems
+        probs.insert(0, "Route 0 'decisions' requires used/no-hit/failed + query")
+    return probs
 
 
 def _validate_exception(cat: str, topic: str, reason: str) -> list[str]:
     errs = []
-    if cat not in EXCEPTION_CATEGORIES:
+    if cat not in EXCEPTIONS:
         errs.append("invalid category; allowed: data-loss, owner-only, security")
     if len(topic.strip()) < 5 or not _tokenize(topic):
         errs.append("topic must be >= 5 chars with searchable keywords")
@@ -305,62 +328,45 @@ def _validate_exception(cat: str, topic: str, reason: str) -> list[str]:
 
 
 def _hint(harness: str, sid: str) -> str:
-    safe_sid = (
-        sid
-        if SAFE_SESSION_RE.fullmatch(sid) and not _privacy_errors(sid)
-        else "<session-id>"
-    )
+    ok = SAFE_SESSION_RE.fullmatch(sid) and not _privacy_errors(sid)
+    s = sid if ok else "<session-id>"
+    base = f"{HOOK_CMD} --harness {harness} --session {s}"
     return (
-        f'Record research: `{HOOK_CMD} --record --harness {harness} --session {safe_sid} --topic "<topic>" --file <receipt.json>`. '
+        f'Record: `{base} --record --topic "<t>" --file <receipt.json>`. '
         f"Template: `{HOOK_CMD} --print-template`. "
-        f'Urgent exception: `{HOOK_CMD} --exception --harness {harness} --session {safe_sid} --category <security|data-loss|owner-only> --topic "<topic>" --reason "<why>"`.'
+        f'Exception: `{base} --exception --category <security|data-loss|owner-only> --topic "<t>" --reason "<why>"`.'
     )
 
 
 def _evaluate(
-    harness: str,
-    sid: str,
-    questions: list[tuple[str, str, str]],
-    state: Path,
-) -> tuple[bool, str, str, str | None]:
-    ident_text = "\n".join(
-        ident or prompt or topic for prompt, topic, ident in questions
-    )
+    harness: str, sid: str, qs: list[tuple[str, str, str]], state: Path
+) -> tuple[bool, str, str, str | None, int]:
+    ident = "\n".join(i or h or t for h, t, i in qs)
     q_hash = hashlib.sha256(
-        " ".join(ident_text.lower().split()).encode("utf-8", errors="replace")
+        " ".join(ident.lower().split()).encode("utf-8", errors="replace")
     ).hexdigest()
-    rpath = state / "sessions" / f"{harness}-{_session_key(sid)}.json"
-    hint = _hint(harness, sid)
+    skey, hint = _session_key(sid), _hint(harness, sid)
+    rpath = state / "sessions" / f"{harness}-{skey}.json"
     with _lock(state / ".sessions.lock"):
         if not rpath.exists():
-            return (
-                False,
-                f"no receipt for this session. {hint}",
-                "missing_receipt",
-                None,
-            )
+            return False, f"no receipt. {hint}", "missing_receipt", None, 0
         try:
             rec = json.loads(rpath.read_text("utf-8"))
         except (OSError, ValueError):
-            return False, f"receipt file is corrupt. {hint}", "corrupt_receipt", None
-        mode, topic = (
-            (rec.get("mode"), rec.get("topic"))
-            if isinstance(rec, dict)
-            else (None, None)
-        )
+            return False, f"corrupt receipt. {hint}", "corrupt_receipt", None, 0
+        mode = rec.get("mode") if isinstance(rec, dict) else None
+        topic = rec.get("topic") if isinstance(rec, dict) else None
         if (
             not isinstance(rec, dict)
             or rec.get("schema") != SCHEMA
+            or rec.get("harness") != harness
+            or rec.get("session_key") != skey
+            or not isinstance(rec.get("consumed"), bool)
             or mode not in ("research", "exception")
             or not isinstance(topic, str)
             or not topic.strip()
         ):
-            return (
-                False,
-                f"invalid receipt schema or topic. {hint}",
-                "invalid_schema",
-                None,
-            )
+            return False, f"invalid receipt. {hint}", "invalid_schema", None, 0
         cat = str(rec.get("category") or "") if mode == "exception" else None
         errs = (
             _validate_research(rec.get("research"))
@@ -369,33 +375,35 @@ def _evaluate(
         )
         if errs:
             code = "incomplete_research" if mode == "research" else "invalid_exception"
-            return (
-                False,
-                f"{code.replace('_', ' ')} ({'; '.join(errs[:6])}). {hint}",
-                code,
-                None,
+            msg = f"{code.replace('_', ' ')} ({'; '.join(errs[:6])}). {hint}"
+            return False, msg, code, None, 0
+        if not all(_topic_ok(topic, h, f or h) for h, f, _ in qs):
+            msg = f"receipt topic '{topic}' does not match all questions. {hint}"
+            return False, msg, "topic_mismatch", None, 0
+        na = (
+            sum(
+                1
+                for e in (rec.get("research") or ())
+                if isinstance(e, dict) and e.get("result") == "not-applicable"
             )
-        if not all(_topic_ok(topic, t or p) for p, t, _ in questions):
-            return (
-                False,
-                f"receipt topic '{topic}' does not match all questions. {hint}",
-                "topic_mismatch",
-                None,
-            )
-        if rec.get("consumed"):
+            if mode == "research"
+            else 0
+        )
+        if rec["consumed"]:
             ts = _parse_ts(rec.get("consumed_at"))
-            retries = rec.get("retry_count", 0)
+            r = rec.get("retry_count", 0)
             elapsed = (datetime.now(timezone.utc) - ts).total_seconds() if ts else -1.0
             if (
                 rec.get("consumed_question_sha256") == q_hash
-                and isinstance(retries, int)
+                and isinstance(r, int)
+                and not isinstance(r, bool)
+                and 0 <= r < 2
                 and 0.0 <= elapsed <= 120
-                and retries < 2
             ):
-                rec["retry_count"] = retries + 1
+                rec["retry_count"] = r + 1
                 _write_json(rpath, rec)
-                return True, "", "same_question_retry", cat
-            return False, f"receipt already consumed. {hint}", "receipt_consumed", None
+                return True, "", "same_question_retry", cat, na
+            return False, f"receipt consumed. {hint}", "receipt_consumed", None, 0
         rec.update(
             consumed=True,
             consumed_at=datetime.now(timezone.utc).isoformat(),
@@ -403,12 +411,8 @@ def _evaluate(
             retry_count=0,
         )
         _write_json(rpath, rec)
-    return (
-        True,
-        "",
-        "exception_allowed" if mode == "exception" else "research_allowed",
-        cat,
-    )
+    code = "exception_allowed" if mode == "exception" else "research_allowed"
+    return True, "", code, cat, na
 
 
 def _run_hook(raw: str, harness: str) -> dict[str, Any]:
@@ -421,80 +425,78 @@ def _run_hook(raw: str, harness: str) -> dict[str, Any]:
         _log_event(state, harness, "hook_error", "invalid_stdin_json")
         return allow
     if not isinstance(payload, dict):
+        sys.stderr.write("research-question-gate: non-object JSON (failing open)\n")
+        _log_event(state, harness, "hook_error", "invalid_stdin_json")
         return allow
     if harness == "agy" and isinstance(payload.get("toolCall"), dict):
-        tool, args = (
-            payload["toolCall"].get("name", ""),
-            payload["toolCall"].get("args"),
-        )
+        tc = payload["toolCall"]
+        tool, args = tc.get("name", ""), tc.get("args")
         sid = str(
             payload.get("conversationId") or payload.get("conversation_id") or ""
         ).strip()
     else:
         tool, args = payload.get("tool_name", ""), payload.get("tool_input")
         sid = str(payload.get("session_id") or "").strip()
-    if not isinstance(tool, str) or tool not in QUESTION_TOOLS[harness]:
+    if not isinstance(tool, str) or tool not in TOOLS[harness]:
         return allow
     if not sid:
         sys.stderr.write("research-question-gate: missing session id (failing open)\n")
         _log_event(state, harness, "hook_error", "missing_session_id")
         return allow
-    ok, msg, code, cat = _evaluate(harness, sid, _extract_questions(args), state)
+    ok, msg, code, cat, na = _evaluate(harness, sid, _extract_questions(args), state)
     if ok:
         act = {
             "same_question_retry": "allow_retry",
             "exception_allowed": "allow_exception",
         }.get(code, "allow_research")
-        _log_event(state, harness, act, code, cat)
+        _log_event(state, harness, act, code, cat, na)
         return allow
     _log_event(state, harness, "refuse", code)
     reason = f"Research gate refused this question: {msg}"
-    return (
-        {"decision": "deny", "reason": reason}
-        if harness == "agy"
-        else {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
-            }
+    if harness == "agy":
+        return {"decision": "deny", "reason": reason}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
         }
-    )
+    }
 
 
 def _cmd_save(args: argparse.Namespace, mode: str) -> int:
     sid, topic = args.session.strip(), args.topic.strip()
+    skey = _session_key(sid)
     rec: dict[str, Any] = {
         "schema": SCHEMA,
         "mode": mode,
         "harness": args.harness,
+        "session_key": skey,
         "topic": topic,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "consumed": False,
     }
     if mode == "research":
         if not sid or len(topic) < 5 or not _tokenize(topic):
-            sys.stderr.write("error: --session and --topic (>= 5 chars) required\n")
+            sys.stderr.write("error: --session and --topic with keywords required\n")
             return 1
-        if args.file == "-" and sys.stdin.isatty():
-            sys.stderr.write(
-                "error: stdin is a terminal; pass --file <path> or pipe receipt JSON\n"
-            )
+        if not args.file:
+            sys.stderr.write("error: --file <path|-> is required\n")
             return 1
         try:
             raw = (
-                sys.stdin.read()
+                _read_stdin()
                 if args.file == "-"
                 else Path(args.file).read_text("utf-8")
             )
             parsed = json.loads(raw)
-        except (OSError, ValueError) as exc:
-            detail = (
-                (exc.strerror or type(exc).__name__)
+        except (OSError, ValueError, TimeoutError) as exc:
+            err = (
+                exc.strerror or type(exc).__name__
                 if isinstance(exc, OSError)
                 else str(exc)
             )
-            sys.stderr.write(f"error: cannot read receipt JSON: {detail}\n")
+            sys.stderr.write(f"error: cannot read receipt JSON: {err}\n")
             return 1
         research = parsed.get("research") if isinstance(parsed, dict) else parsed
         errs = _privacy_errors(
@@ -514,32 +516,18 @@ def _cmd_save(args: argparse.Namespace, mode: str) -> int:
         return 1
     state = _state_dir()
     with _lock(state / ".sessions.lock"):
-        _write_json(
-            state / "sessions" / f"{args.harness}-{_session_key(sid)}.json", rec
-        )
-    sys.stdout.write(
-        json.dumps(
-            {
-                "ok": True,
-                "mode": mode,
-                "harness": args.harness,
-                **({"category": args.category} if mode == "exception" else {}),
-            }
-        )
-        + "\n"
-    )
+        _write_json(state / "sessions" / f"{args.harness}-{skey}.json", rec)
+    out = {"ok": True, "mode": mode, "harness": args.harness}
+    if mode == "exception":
+        out["category"] = args.category
+    sys.stdout.write(json.dumps(out) + "\n")
     return 0
 
 
 def _cmd_stats(days: int, as_json: bool) -> int:
     days = max(0, days)
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    actions, by_harness, by_reason, exc_cats = (
-        Counter(),
-        Counter(),
-        Counter(),
-        Counter(),
-    )
+    actions, by_h, by_r, exc_c, na = Counter(), Counter(), Counter(), Counter(), 0
     events = _state_dir() / "events.jsonl"
     if events.is_file():
         for line in events.read_text("utf-8", errors="replace").splitlines():
@@ -553,103 +541,68 @@ def _cmd_stats(days: int, as_json: bool) -> int:
             if days > 0 and (ts is None or ts < cutoff):
                 continue
             if isinstance(rec.get("harness"), str) and rec["harness"]:
-                by_harness[rec["harness"]] += 1
+                by_h[rec["harness"]] += 1
             if isinstance(rec.get("reason_code"), str) and rec["reason_code"]:
-                by_reason[rec["reason_code"]] += 1
-            if isinstance(rec.get("action"), str):
-                actions[rec["action"]] += 1
-                if rec["action"] == "allow_exception" and isinstance(
-                    rec.get("category"), str
-                ):
-                    exc_cats[rec["category"]] += 1
+                by_r[rec["reason_code"]] += 1
+            v = rec.get("not_applicable_routes")
+            if isinstance(v, int) and not isinstance(v, bool):
+                na += v
+            act = rec.get("action")
+            if isinstance(act, str):
+                actions[act] += 1
+                if act == "allow_exception" and isinstance(rec.get("category"), str):
+                    exc_c[rec["category"]] += 1
     counts = {
-        k: actions[v]
-        for k, v in (
-            ("refusals", "refuse"),
-            ("allows_research", "allow_research"),
-            ("allows_exception", "allow_exception"),
-            ("allows_retry", "allow_retry"),
-            ("hook_errors", "hook_error"),
-        )
+        "refusals": actions["refuse"],
+        "allows_research": actions["allow_research"],
+        "allows_exception": actions["allow_exception"],
+        "allows_retry": actions["allow_retry"],
+        "hook_errors": actions["hook_error"],
+        "not_applicable_routes": na,
     }
     if as_json:
-        sys.stdout.write(
-            json.dumps(
-                {
-                    "days": days,
-                    **counts,
-                    "by_harness": dict(by_harness),
-                    "by_reason_code": dict(by_reason),
-                    "exceptions_by_category": dict(exc_cats),
-                },
-                indent=2,
-                sort_keys=True,
-            )
-            + "\n"
-        )
+        body = {
+            "days": days,
+            **counts,
+            "by_harness": dict(by_h),
+            "by_reason_code": dict(by_r),
+            "exceptions_by_category": dict(exc_c),
+        }
+        sys.stdout.write(json.dumps(body, indent=2, sort_keys=True) + "\n")
     else:
-        sys.stdout.write(
-            f"Research gate stats ({days}d): "
-            + " ".join(f"{k}={v}" for k, v in counts.items())
-            + "\n"
-        )
+        line = " ".join(f"{k}={v}" for k, v in counts.items())
+        sys.stdout.write(f"Research gate stats ({days}d): {line}\n")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Gate owner questions on research (#1706).")
     p.add_argument("--harness", choices=("agy", "claude", "codex"), default="agy")
-    for flag in ("print-template", "record", "exception", "stats", "json"):
-        p.add_argument(f"--{flag}", action="store_true")
-    for flag, default in (
-        ("session", ""),
-        ("topic", ""),
-        ("category", ""),
-        ("reason", ""),
-        ("file", "-"),
-    ):
-        p.add_argument(f"--{flag}", default=default)
+    for f in ("print-template", "record", "exception", "stats", "json"):
+        p.add_argument(f"--{f}", action="store_true")
+    for f in ("session", "topic", "category", "reason", "file"):
+        p.add_argument(f"--{f}", default="")
     p.add_argument("--days", type=int, default=7)
     args = p.parse_args(argv)
     if args.print_template:
-        routes = ("decisions", *_load_crg().STAGE1_RESEARCH_ROUTES)
-        sys.stdout.write(
-            json.dumps(
-                {
-                    "research": [
-                        {"route": r, "query": "TODO", "result": "TODO", "note": ""}
-                        for r in routes
-                    ]
-                },
-                indent=2,
-            )
-            + "\n"
-        )
+        routes = ("decisions", *_crg().STAGE1_RESEARCH_ROUTES)
+        tpl = [
+            {"route": r, "query": "TODO", "result": "TODO", "note": ""} for r in routes
+        ]
+        sys.stdout.write(json.dumps({"research": tpl}, indent=2) + "\n")
         return 0
     if args.record or args.exception:
         return _cmd_save(args, "research" if args.record else "exception")
     if args.stats:
         return _cmd_stats(args.days, args.json)
-    if sys.stdin.isatty():
-        sys.stderr.write("research-question-gate: stdin is a terminal (failing open)\n")
-        _log_event(_state_dir(), args.harness, "hook_error", "stdin_is_tty")
-        result: dict[str, Any] = {"decision": "allow"} if args.harness == "agy" else {}
-        sys.stdout.write(json.dumps(result) + "\n")
-        return 0
     try:
-        result = _run_hook(sys.stdin.read(), args.harness)
+        res = _run_hook(_read_stdin(), args.harness)
     except Exception as exc:
-        sys.stderr.write(
-            f"research-question-gate: {exc.__class__.__name__} (failing open)\n"
-        )
-        _log_event(
-            _state_dir(),
-            args.harness,
-            "hook_error",
-            f"exception:{exc.__class__.__name__}",
-        )
-        result = {"decision": "allow"} if args.harness == "agy" else {}
-    sys.stdout.write(json.dumps(result) + "\n")
+        name = exc.__class__.__name__
+        sys.stderr.write(f"research-question-gate: {name} (failing open)\n")
+        _log_event(_state_dir(), args.harness, "hook_error", f"exception:{name}")
+        res = {"decision": "allow"} if args.harness == "agy" else {}
+    sys.stdout.write(json.dumps(res) + "\n")
     return 0
 
 

@@ -220,15 +220,18 @@ def test_topic_mismatch_refused_and_matching_receipt_is_single_use(
     opts1 = ["LRU (Recommended)", "LFU"]
     retry = _payload(harness, "sess-u", q1, options=opts1)
     assert _allowed(harness, _cli(["--harness", harness], tmp_path, retry).stdout)
+    # Changed header or options on the same prompt text is rejected BEFORE retries exhaust (F40).
+    diff_opt = _payload(harness, "sess-u", q1, options=["FIFO (Recommended)", "LFU"])
+    assert _denied(harness, _cli(["--harness", harness], tmp_path, diff_opt).stdout)[0]
+    if harness != "agy":
+        diff_hdr = _payload(harness, "sess-u", q1, header="Eviction", options=opts1)
+        assert _denied(
+            harness, _cli(["--harness", harness], tmp_path, diff_hdr).stdout
+        )[0]
     # Exact same question/options retry passes twice, third is refused.
     assert _allowed(harness, _cli(["--harness", harness], tmp_path, retry).stdout)
     assert _allowed(harness, _cli(["--harness", harness], tmp_path, retry).stdout)
     assert _denied(harness, _cli(["--harness", harness], tmp_path, retry).stdout)[0]
-    # Changed header or options on the same prompt text is rejected as consumed.
-    diff_opt = _payload(harness, "sess-u", q1, options=["FIFO (Recommended)", "LFU"])
-    diff_hdr = _payload(harness, "sess-u", q1, header="Eviction", options=opts1)
-    assert _denied(harness, _cli(["--harness", harness], tmp_path, diff_opt).stdout)[0]
-    assert _denied(harness, _cli(["--harness", harness], tmp_path, diff_hdr).stdout)[0]
 
     # Distinct question on similar topic is refused as consumed.
     q2 = "Should the daemon purge cache entries during shutdown?"
@@ -539,6 +542,8 @@ def test_self_failure_fails_open_and_non_question_passes(
             {
                 "schema": "dotfiles-v2/research-question-receipt/1",
                 "mode": "research",
+                "harness": harness,
+                "session_key": "sf",
                 "topic": "cache eviction policy",
                 "research": _research(),
                 "consumed": False,
@@ -618,9 +623,24 @@ def test_privacy_rejects_secrets_home_paths_and_hosts_without_echo(
 ) -> None:
     fake_gh = "gh" + "p_" + "a" * 36
     fake_pat = "github_" + "pat_" + "b" * 24
+    fake_ts = "tskey-" + "auth-" + "c" * 10
+    fake_bearer = "Bear" + "er " + "A" * 24
+    fake_url_cred = "https://alice:" + "s3cret" + "@example.com/api"
+    fake_ip = "100.64." + "12.34"
+    fake_param = "https://example.com/?api_key=" + "x" * 12
     fake_home = "/Users/" + "alice/dev/repo"
     fake_host = "myhost." + "ts.net"
-    for bad in (fake_gh, fake_pat, fake_home, fake_host):
+    for bad in (
+        fake_gh,
+        fake_pat,
+        fake_ts,
+        fake_bearer,
+        fake_url_cred,
+        fake_ip,
+        fake_param,
+        fake_home,
+        fake_host,
+    ):
         res = _record(
             tmp_path,
             "claude",
@@ -632,6 +652,23 @@ def test_privacy_rejects_secrets_home_paths_and_hosts_without_echo(
         )
         assert res.returncode != 0 and "privacy" in res.stderr.lower()
         assert bad not in res.stderr
+    # Prose mentioning Bearer authentication must not be rejected as a token.
+    prose = _record(
+        tmp_path,
+        "claude",
+        "priv-ok",
+        "privacy filter check",
+        _research(
+            overrides={
+                "local": {
+                    "result": "used",
+                    "query": "q",
+                    "note": "How does Bearer authentication work?",
+                }
+            }
+        ),
+    )
+    assert prose.returncode == 0, prose.stderr
     key_res = _cli(
         [
             "--record",
@@ -799,3 +836,204 @@ def test_multi_question_surrogate_description_and_lock_timeout(
     finally:
         holder.terminate()
         holder.wait(timeout=5)
+
+
+def test_policy_fixes_boilerplate_tradeoffs_stdin_ownership_and_counts(
+    tmp_path: Path,
+) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("rqg_policy_test", HOOK)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Finding 4: boilerplate words & option-only matches must NOT unlock unrelated prompts.
+    assert (
+        _record(
+            tmp_path,
+            "claude",
+            "bp-1",
+            "daemon cache eviction policy",
+            _research(),
+        ).returncode
+        == 0
+    )
+    assert (
+        _record(
+            tmp_path,
+            "claude",
+            "bp-2",
+            "option recommended choice",
+            _research(),
+        ).returncode
+        != 0
+    )
+    assert (
+        _record(
+            tmp_path,
+            "claude",
+            "bp-2",
+            "option recommended cache",
+            _research(),
+        ).returncode
+        == 0
+    )
+    assert _denied(
+        "claude",
+        _cli(
+            ["--harness", "claude"],
+            tmp_path,
+            _payload(
+                "claude",
+                "bp-2",
+                "Which approach should we choose?",
+                header="Choice",
+                options=["Option A (Recommended)", "Option B"],
+            ),
+        ).stdout,
+    )[0]
+    opt_only = _payload(
+        "claude",
+        "bp-1",
+        "Which TLS cipher suite?",
+        header="TLS",
+        options=["daemon cache eviction", "other"],
+    )
+    assert _denied("claude", _cli(["--harness", "claude"], tmp_path, opt_only).stdout)[
+        0
+    ]
+
+    # Finding 5: **Pros:**, **Cons:**, and leading-whitespace Cons: stripped via sibling regexes.
+    for opt in (
+        "Option A **Pros:** daemon cache eviction",
+        "  Cons: daemon cache eviction",
+        "Option B — **Cons**: daemon cache eviction",
+    ):
+        p = _payload("agy", "bp-1", "Which cipher suite?", options=[opt, "Other"])
+        assert _denied("agy", _cli(["--harness", "agy"], tmp_path, p).stdout)[0]
+
+    # Finding 6: explicit --file required; /dev/null rejected; bounded _read_stdin times out on open pipe.
+    no_file = _cli(
+        ["--record", "--harness", "claude", "--session", "nf", "--topic", "hook stdin"],
+        tmp_path,
+    )
+    assert no_file.returncode != 0 and "--file" in no_file.stderr
+    devnull_res = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(HOOK),
+            "--record",
+            "--harness",
+            "claude",
+            "--session",
+            "dn",
+            "--topic",
+            "hook stdin",
+            "--file",
+            "-",
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "RESEARCH_GATE_STATE_DIR": str(tmp_path)},
+        timeout=10,
+        check=False,
+    )
+    assert devnull_res.returncode != 0
+    r_fd, w_fd = os.pipe()
+    old_stdin = sys.stdin
+    try:
+        sys.stdin = os.fdopen(r_fd, "r", closefd=False)
+        with pytest.raises(TimeoutError, match="timed out"):
+            mod._read_stdin(timeout=0.15)
+    finally:
+        sys.stdin.close()
+        sys.stdin = old_stdin
+        os.close(r_fd)
+        os.close(w_fd)
+
+    # Finding 2: receipt ownership (harness, session_key) and consumed/retry_count types enforced.
+    sess_dir = tmp_path / "sessions"
+    sess_dir.mkdir(parents=True, exist_ok=True)
+    for name, bad in (
+        ("own-h", {"harness": "codex", "session_key": "own-h", "consumed": False}),
+        ("own-k", {"harness": "claude", "session_key": "other", "consumed": False}),
+        ("own-c", {"harness": "claude", "session_key": "own-c", "consumed": "no"}),
+        (
+            "own-rb",
+            {
+                "harness": "claude",
+                "session_key": "own-rb",
+                "consumed": True,
+                "consumed_at": datetime.now(UTC).isoformat(),
+                "consumed_question_sha256": "x" * 64,
+                "retry_count": True,
+            },
+        ),
+        (
+            "own-rn",
+            {
+                "harness": "claude",
+                "session_key": "own-rn",
+                "consumed": True,
+                "consumed_at": datetime.now(UTC).isoformat(),
+                "retry_count": -5,
+            },
+        ),
+    ):
+        (sess_dir / f"claude-{name}.json").write_text(
+            json.dumps(
+                {
+                    "schema": "dotfiles-v2/research-question-receipt/1",
+                    "mode": "research",
+                    "topic": "daemon cache eviction policy",
+                    "research": _research(),
+                    **bad,
+                }
+            ),
+            encoding="utf-8",
+        )
+        out = _cli(
+            ["--harness", "claude"],
+            tmp_path,
+            _payload("claude", name, "Which cache eviction policy for the daemon?"),
+        ).stdout
+        assert _denied("claude", out)[0], name
+
+    # Finding 1: non-Route-0 not-applicable route is allowed with note and counted in stats.
+    na_state = tmp_path / "na-state"
+    assert (
+        _record(
+            na_state,
+            "claude",
+            "na-1",
+            "daemon cache eviction policy",
+            _research(
+                overrides={
+                    "openwiki": {
+                        "result": "not-applicable",
+                        "note": "No OpenWiki workspace for this topic",
+                    }
+                }
+            ),
+        ).returncode
+        == 0
+    )
+    assert _allowed(
+        "claude",
+        _cli(
+            ["--harness", "claude"],
+            na_state,
+            _payload("claude", "na-1", "Which cache eviction policy for the daemon?"),
+        ).stdout,
+    )
+    assert _stats(na_state)["not_applicable_routes"] == 1
+
+    # Finding 3: non-object JSON payload fails open with stderr warning AND counts hook_errors.
+    before_err = _stats(na_state)["hook_errors"]
+    non_obj = _cli(["--harness", "claude"], na_state, "[]")
+    assert _allowed("claude", non_obj.stdout) and non_obj.stderr.strip()
+    assert _stats(na_state)["hook_errors"] == before_err + 1
