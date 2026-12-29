@@ -984,7 +984,9 @@ _DOCTOR_ROW = re.compile(r"^\s*(?:FAIL|ERROR)\s+([A-Za-z0-9][\w.-]*):\s")
 # env:doctor's own row: `FAIL  <target>  <message>`, unindented.
 _ENV_DOCTOR_ROW = re.compile(r"^FAIL {2}(\S+) +(\S.*)$")
 # env:doctor rows that only wrap a nested doctor, whose own rows are named instead.
-_DOCTOR_WRAPPER = re.compile(r"^(?:mise doctor project|pc:doctor) failed")
+_DOCTOR_WRAPPER = re.compile(
+    r"^(?:mise doctor project|pc:doctor|(?:guest|Claude Code / .*) verification) failed"
+)
 
 
 def env_doctor_failed_rows(text: str) -> list[str]:
@@ -1025,26 +1027,33 @@ def env_doctor_own_messages(text: str) -> list[tuple[str, str]]:
 def env_doctor_messages(text: str) -> dict[str, str]:
     """Message of each nested doctor row in one env:doctor step's output.
 
-    mise prints it on the next line, indented deeper than the row; a pc:doctor row carries it itself, and one check
+    mise prints it on the next line, indented; a pc:doctor row carries it itself, and one check
     can have several (a row for each stale shim).
     """
     lines = text.splitlines()
     messages: dict[str, list[str]] = {}
     for line, below in zip(lines, [*lines[1:], ""], strict=True):
         if m := _DOCTOR_ROW.match(line):
-            indent = len(line) - len(line.lstrip())
-            deeper = len(below) - len(below.lstrip()) > indent
-            message = below if deeper else line.split(":", 1)[1]
+            # env:doctor indents the pc:doctor rows.
+            by_mise = not line[0].isspace() and below[:1].isspace()
+            message = below if by_mise else line.split(":", 1)[1]
             said = messages.setdefault(m.group(1), [])
             if (message := message.strip() or "no message") not in said:
                 said.append(message)
     return {check: "; ".join(said) for check, said in messages.items()}
 
 
-# Lines of a check's output that never say why it failed: rows that are fine, uv's progress, and mise's header of a
-# nested task.
+# Lines of a check's output that never say why it failed: rows that are fine, notes, uv's progress, and mise's header
+# of a nested task.
 _NOT_A_REASON = re.compile(
-    r"(?:mise )?(?:PASS|OK|SKIP|INFO|WARN|N/A)\b|----|\[[^\]]+\] \$ |(?:Resolved|Checked|Audited) \d+ packages?\b"
+    r"(?:mise )?(?:PASS|OK|SKIP|INFO|WARN|N/A|KEEP)\b|(?:note|MODE): |----|\[[^\]]+\] \$ |"
+    r"(?:Resolved|Checked|Audited) \d+ packages?\b"
+)
+
+# The last lines of mise, pc:doctor and env:doctor only repeat that something failed.
+_CLOSING = re.compile(
+    r"\[[^\]]+\] ERROR task failed$|mise ERROR (?:Version: |Run with --verbose)|"
+    r"FAIL  pc:doctor \(|env:doctor: \d+ "
 )
 
 # A line that names the failure, also `error: ...` (uv) and `Failed ...`.
@@ -1055,27 +1064,43 @@ _FAILURE = re.compile(r"(?:fail|failed|failure|error)\b", re.IGNORECASE)
 _MISE_ERROR = re.compile(r"(?:mise|\[[^\]]+\]) ERROR ")
 _MISE_TIMEOUT = re.compile(r"mise ERROR mise run (timed out after \S+)")
 
+# What run_step writes below a step that it stopped or could not start.
+_STEP_ENDED = re.compile(r"sync:all: (step timed out .*|cannot start step: .*)")
+
 
 def why_failed(lines: list[str]) -> str:
-    """The line of a check's output that says why it failed, or an empty string."""
-    failed = [line for line in lines if _FAILURE.match(line)]
-    other = [line for line in lines if not _NOT_A_REASON.match(line)]
-    if any(line.startswith("Traceback (") for line in lines):
-        failed = other[-1:]  # a crashed Python check names its exception last
-    return next(iter(failed or other or lines), "")
+    """The line of a check's output (with its indentation) that says why it failed, or an empty string."""
+    said: list[str] = []
+    crash = depth = None
+    for raw in lines:
+        line = raw.strip()
+        if not line or _CLOSING.match(line):
+            continue
+        said.append(line)
+        indent = len(raw) - len(raw.lstrip())
+        if line.startswith("Traceback ("):
+            crash, depth = None, indent
+        elif depth is not None and indent <= depth:  # the exception ends its traceback
+            crash, depth = line, None
+    if crash:
+        return crash
+    failed = [line for line in said if _FAILURE.match(line)]
+    other = [line for line in said if not _NOT_A_REASON.match(line)]
+    skipped = [line for line in said if line.startswith("SKIP")]
+    return next(iter(failed or other or skipped or said), "")
 
 
 def output_lines(text: str) -> list[str]:
     """What one step printed, without the command line that run_step writes above it."""
-    lines = [line.strip() for line in text.splitlines()]
+    lines = [line.rstrip() for line in text.splitlines()]
     return [line for line in lines if line and not line.startswith("$ ")]
 
 
 def step_reason(text: str, code: int) -> str:
     """Why a health step failed that named no check: what run_step says about it, or its exit code and output."""
     lines = output_lines(text)
-    if lines and lines[-1].startswith("sync:all: "):  # it timed out, or never started
-        return lines[-1].removeprefix("sync:all: ")
+    if lines and (ended := _STEP_ENDED.match(lines[-1])):
+        return ended.group(1)
     why = why_failed(lines)
     return f"exit {code}" + (f": {why}" if why else "")
 
@@ -1097,7 +1122,7 @@ def redact(text: str) -> str:
 def rerun_reason(text: str) -> str:
     """What one second run (the `rerun| ` lines of rerun_check) says about a failed check, in one line."""
     lines = [
-        line.removeprefix("rerun| ").strip()
+        line.removeprefix("rerun| ").rstrip()
         for line in text.splitlines()
         if line.startswith("rerun| ")
     ]
@@ -1118,14 +1143,8 @@ def rerun_reason(text: str) -> str:
         not head
     ):  # the check itself never ran: the target is away, or it does not know the check
         said = "" if end.startswith("timed out") else next(filter(None, lines[1:]), "")
-        return f"no second run: {said or end}"
-    own = [
-        line
-        for line in lines[head + 1 :]
-        if line
-        and not line.startswith("doctor:explain ")
-        and not line.endswith("] ERROR task failed")  # mise's own last line
-    ]
+        return f"no second run: {said.strip() or end}"
+    own = [line for line in lines[head + 1 :] if not line.startswith("doctor:explain ")]
     why = why_failed(own)
     if end.startswith("timed out"):
         return f"second run {end}" + (f": {why}" if why else "")
@@ -1691,6 +1710,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                         )
                         message = f"{message}; {rerun_reason(log_since(start))}"
                     elif rerun:
+                        message = f"{message}; no second run (limit reached)"
                         log.write(
                             f"rerun| {check} not re-run (at most {RERUN_CAP} checks and {RERUN_BUDGET_S}s)\n"
                         )
@@ -1698,7 +1718,6 @@ def cmd_target(args: argparse.Namespace) -> int:
 
             def doctor(label: str, argv: list[str], slot: bool) -> None:
                 report = run_dir / f"{args.name}.doctor.json"
-                start = log_size()
                 t0 = time.monotonic()
                 try:
                     with (
@@ -1707,6 +1726,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                         else contextlib.nullcontext()
                     ):
                         t0 = time.monotonic()
+                        start = log_size()  # after the messages about the slot
                         with report.open("w", encoding="utf-8") as out:
                             code = run_step(argv, log, root, stdout=out)
                 except TimeoutError as exc:

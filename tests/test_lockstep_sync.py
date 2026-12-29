@@ -3536,6 +3536,7 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
         "        FAIL  bootstrap-plan: pc resources differ: file:/etc/smartd.conf (update)\n"
         "        FAIL  mise-shim: a has no installed tool\n"
         "        FAIL  mise-shim: b has no installed tool\n"
+        "              official linux 1 -> 2\n"
         "        FAIL  pc:doctor (pc)\n"
         "FAIL  pc-host  reviewer plugins: x is missing\n",
         encoding="utf-8",
@@ -3673,6 +3674,41 @@ def test_a_second_run_is_summed_up_in_one_line(tmp_path: Path, script, reason) -
     assert ls.rerun_reason(log.getvalue()) == reason
 
 
+@pytest.mark.parametrize(
+    ("said", "reason"),
+    [
+        # host/prune on the Mac reports its errors as SKIP rows below its MODE line.
+        (
+            "MODE: APPLY (x)\nSKIP  staging-dir prune: lsof failed",
+            "exit 1: SKIP  staging-dir prune: lsof failed",
+        ),
+        # Python writes its buffered output after the traceback.
+        (
+            "Traceback (most recent call last):\n  File x\n    failed = 1\nOSError: no\nKEEP  a",
+            "exit 1: OSError: no",
+        ),
+        ("note: a ignored\ncheck: b is old", "exit 1: check: b is old"),
+        (
+            "$ mise run x\nssh: refused\nFAIL  pc:doctor (pc)\n[x] ERROR task failed",
+            "exit 1: ssh: refused",
+        ),
+        (
+            "half\nsync:all: step timed out and was killed",
+            "step timed out and was killed",
+        ),
+        ("[x] ERROR task failed", "exit 1"),
+    ],
+)
+def test_a_failed_health_step_is_summed_up_in_one_line(said: str, reason: str) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_step", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    assert ls.step_reason(said, 1) == reason
+
+
 def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
     """#1654: also a row of env:doctor itself, a step without any row and a doctor without a report say why, and no
     home folder or token of any machine reaches the receipt."""
@@ -3682,6 +3718,8 @@ def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
         "Tailscale state='Stopped' host='' in /Users/someone/.local/state " + "x" * 60
     )
     (lk.fake / "env-doctor-out-vm").write_text(f"FAIL  vm      {state}\n")
+    with (lk.fake / "env-doctor-out-vm").open("a") as out:
+        out.write("{'errors': ['x']}\nFAIL  vm      guest verification failed\n")
     (lk.fake / "env-doctor-out-pc-ctr").write_text(
         f"N/A   pc      not here\nerror: /home/someone/a refused {tokens}\n"
     )
@@ -3710,7 +3748,10 @@ def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
         ]
         for name, target in receipt["targets"].items()
     } == {
-        "vm": [("vm", state.replace("/Users/someone", "~"))],
+        "vm": [
+            ("vm", state.replace("/Users/someone", "~")),
+            ("vm", "guest verification failed; {'errors': ['x']}"),
+        ],
         "ctr-pc": [
             (
                 "env:doctor",
