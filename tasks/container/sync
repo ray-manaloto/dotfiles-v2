@@ -214,7 +214,7 @@ bootstrap_phase2() {
 		if [ -f /workspace/tasks/lib/link-mise-fallback.sh ]; then
 			bootstrap_parts="files,${bootstrap_parts}"
 			# The apply prints only a count, so name each change first.
-			if preview="$(mise -E container,linux bootstrap --from "$1" --from-dir /workspace \
+			if preview="$(timeout -k 5 60 mise -E container,linux bootstrap --from "$1" --from-dir /workspace \
 				--config-dir unix/home/.config/mise --only files --dry-run --yes </dev/null 2>&1)"; then
 				grep "would " <<<"${preview}" || true
 			else

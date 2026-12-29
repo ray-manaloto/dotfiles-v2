@@ -1247,6 +1247,10 @@ def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
     assert ignored == [
         f"-C {home} trust --ignore {home}/{r}/mise.toml" for r in ignored_repos
     ], out
+    # The trusted_config_paths setting would make the clone trusted for agy too (host:trust).
+    assert out.count("use mise there: MISE_TRUSTED_CONFIG_PATHS=") == len(
+        ignored_repos
+    ), out
     # mise prune counts a tree's tools by its record, so losing one can uninstall them.
     assert {p.name for p in tracked.iterdir()} == records, out
     assert {p.name for p in wrappers.iterdir()} == {"bat", "jq"}, out

@@ -454,7 +454,7 @@ for config, orphans in restoring:
     elif not apply:
         print(f"WOULD IGNORE mise config: {detail}")
     elif run_step("mise trust --ignore", ["mise", "-C", str(home), "trust", "--ignore", str(config)], timeout=120):
-        print(f"IGNORED mise config: {detail}; to use mise there, add its folder to trusted_config_paths")
+        print(f"IGNORED mise config: {detail}; to use mise there: MISE_TRUSTED_CONFIG_PATHS={config.parent} mise ...")
 if wrappers_dir.is_dir():
     for entry in sorted(wrappers_dir.iterdir()):
         if entry.name in declared_wrappers:

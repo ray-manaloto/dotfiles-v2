@@ -400,6 +400,10 @@ def _run(
     _exe(bin_dir / "git", FAKE_GIT)
     _exe(bin_dir / "mise", FAKE_MISE)
     _exe(bin_dir / "sleep", FAKE_SLEEP)
+    _exe(
+        bin_dir / "timeout",
+        f'#!/bin/sh\necho "timeout $*" >> "$FAKE_DIR/timeouts"\nexec {shutil.which("timeout")} "$@"\n',
+    )
     if bootstrap_fails:
         (fake / "bootstrap-fails").write_text("")
     if sccache_fails:
@@ -509,6 +513,8 @@ def test_sccache_check_runs_on_a_good_sync(tmp_path: Path) -> None:
     assert any("run -q container:sccache-cache" in c for c in calls)
     assert calls.count("link-mise-fallback") == 1
     assert "would create /etc/mise/miserc.toml" in proc.stdout
+    limits = (tmp_path / "fake/timeouts").read_text().splitlines()
+    assert any("60 mise" in c and "--dry-run" in c for c in limits), limits
 
 
 def test_older_ref_without_the_sccache_task_still_syncs(tmp_path: Path) -> None:

@@ -366,7 +366,8 @@ after a stop. If the guest starts later, the pc tab waits. A replacement contain
 For Claude, Codex and Antigravity, the guest runs [`mise exec --no-deps`](https://mise.jdx.dev/cli/exec.html)
 once in the launch directory when starting a client or resuming a stopped conversation. Hooks inherit the
 checkout's tool directories and project settings. TokenEconomizer defaults to `TE_PYTHON=python3` there,
-which skips its interpreter probe. An explicit setting still wins. Reattaching to a live client keeps
+which skips its interpreter probe. An explicit setting still wins, except in Codex, which takes the value from
+`~/.codex/.env` (see "Hooks skip the mise shims"). Reattaching to a live client keeps
 its existing environment. Start a fresh client to pick up changed tool versions or a different checkout.
 Before the launch the guest checks the configuration with `mise config ls`. If that check fails or the
 guest still has the older recovery hook, Herdr warns and starts the original command with all its
