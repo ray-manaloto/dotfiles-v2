@@ -905,24 +905,6 @@ def test_format_json_with_oxfmt_honors_mise_data_and_xdg_data_home(
     assert out2 == b'{"via": "xdg"}\n'
 
 
-def test_parallel_container_up_and_env_doctor_and_buildx_flags() -> None:
-    container_up = (REPO_ROOT / "tasks" / "container" / "up").read_text(
-        encoding="utf-8"
-    )
-    # test_container_up_preflight checks export and attestation flags on both daemons' argv.
-    for required in (
-        "docker buildx build",
-        "--metadata-file",
-        "buildx-pc.metadata.json",
-        "buildx-mac.metadata.json",
-        '"${build_args[@]:1}"',
-        "run_all_containers",
-    ):
-        assert required in container_up, f"Missing {required!r} in tasks/container/up"
-
-    # test_doctor_host_snapshot_before_parallel_targets exercises the doctor fan-out.
-
-
 def test_vm_home_probe_failure_is_visible_and_guesses_no_account_home(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

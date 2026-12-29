@@ -330,8 +330,8 @@ def _select_gate_temp_parent(
 ) -> tuple[Path | None, str | None]:
     """Choose `/dev/shm` for gated Linux pytest runs when safe, else `(None, reason_or_None)`.
 
-    Returns `(None, None)` silently when `/dev/shm` is intentionally not considered (non-Linux, CI,
-    or an explicit `TMPDIR`), and `(None, "<reason>")` when Linux fallback should emit one notice.
+    Non-Linux and CI keep their normal temp directory silently. Local Linux gates
+    explain any fallback, including a user-selected TMPDIR, without printing its path.
     """
     plat = sys.platform if platform is None else platform
     environ = os.environ if env is None else env
@@ -339,8 +339,14 @@ def _select_gate_temp_parent(
         return None, None
     if environ.get("CI"):
         return None, None
-    if environ.get("TMPDIR"):
-        return None, None
+    # A login shell can supply the system default to every terminal (#1588).
+    # Only a different directory is a request to bypass shared memory.
+    tmpdir = environ.get("TMPDIR")
+    if tmpdir and os.path.realpath(tmpdir) not in (
+        os.path.realpath("/tmp"),
+        os.path.realpath("/var/tmp"),
+    ):
+        return None, "explicit TMPDIR"
     try:
         is_dir = shm_dir.is_dir()
         target = os.path.realpath(shm_dir)

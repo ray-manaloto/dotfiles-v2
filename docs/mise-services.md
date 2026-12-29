@@ -227,6 +227,14 @@ checkout that provides the installed mise configuration. Run
 `mise run gh:actions-audit --json` for a fresh inventory or add `--check`
 to inspect the saved weekly snapshot.
 
+`[daemons.actions-audit.hooks]` runs `tasks/py/tell_owner.py --actions-audit-exit`
+on `on_exit`. On the Mac owner-notice route, a terminal `fail` with exit code
+`1`–`255` sends one fixed notice (`Mac weekly Actions audit failed.`) under key
+`pitchfork-actions-audit`; a clean `exit` (`0`) clears the key silently,
+intentional `stop` and `restart` events are ignored, and unknown (`-1`) or
+invalid fields leave prior state unchanged. Undelivered notices leave
+`pitchfork-actions-audit.unsent`, which `sync-notice-route` reports.
+
 `mise run gh:actions-audit --prune-closed-pr-caches` deletes merged PR caches
 after checking each PR immediately before deletion. Closed-unmerged caches
 require the additional `--include-closed-unmerged` flag and confirmation in

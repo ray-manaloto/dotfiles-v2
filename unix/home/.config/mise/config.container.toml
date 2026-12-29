@@ -51,6 +51,8 @@ allow_builds = ["better-sqlite3"]
 worktree_root = "/build/worktrees"
 
 [env]
+# The activated checkout already selects Python. Skip TokenEconomizer's extra interpreter probe.
+TE_PYTHON = { default = "python3" }
 SCCACHE_DIR = { default = "/build/sccache" }
 # Guests run with --network host, so sccache's default 127.0.0.1:4226 daemon (and any abstract
 # socket) would be shared with the Docker host and other guests, whose filesystems differ. A
@@ -147,7 +149,7 @@ command = "{{env.HOME}}/.config/agent-secrets/bin/pinact"
 "apt:libxkbcommon0" = "1.13.1-1"
 "apt:libxrandr2" = "2:1.5.4-1build1"
 "apt:openssh-client" = "1:10.5p1-1ubuntu3.1"
-"apt:sudo" = "1.9.17p2-7ubuntu5.1"
+"apt:sudo" = "1.9.17p2-7ubuntu5.2"
 "apt:uuid-runtime" = "2.42.2-1ubuntu2"
 "apt:zsh" = "5.9-8ubuntu3"
 

@@ -34,7 +34,7 @@ class Guest:
         (self.home / ".codex").mkdir()
         named = self.fallback / PYTHON
         (self.home / ".claude/settings.json").write_text(
-            f'{{"env": {{\n"PWF_TRUSTED_PYTHON": "{named}"\n}}}}'
+            f'{{"env": {{"PWF_TRUSTED_PYTHON": "{named}", "TE_PYTHON": "{named}"}}}}'
         )
         (self.home / ".codex/.env").write_text(f"TE_PYTHON={named}\n")
         self.codex = self.home / ".codex/config.toml"
@@ -45,7 +45,7 @@ class Guest:
     def _run(self, script: str, **env: str) -> tuple[int, str]:
         for old, new in (
             ("/opt/mise", str(self.opt)),
-            ("' /etc/mise", f"' {self.etc}"),
+            ("/etc/mise", str(self.etc)),
         ):
             script = script.replace(old, new)
         proc = subprocess.run(
@@ -86,24 +86,28 @@ def guest(tmp_path: Path) -> Guest:
 def test_repair_turns_an_old_guest_green_and_then_does_nothing(guest: Guest) -> None:
     rc, err = guest.check()
     assert rc == 1
-    assert err.count("a hook setting names no program") == 2, (
-        "Claude's and Codex's python"
+    assert err.count("a hook setting names no program") == 3, (
+        "both names of Claude and the one of Codex"
     )
     assert "is not the link to" in err
-    assert guest.repair()[0] == 0
-    rc, err = guest.check()
-    assert rc == 1, "the link without its system file"
-    assert err.strip().endswith("does not select the container env")
+    rc, err = guest.repair()
+    assert rc == 1 and "miserc.toml is missing" in err, "a bootstrap that failed early"
+    assert not guest.fallback.is_symlink()
     guest.write_system_file()
+    assert guest.repair()[0] == 0
     assert guest.check() == (0, "")
     assert guest.repair() == (0, "")
+    (guest.etc / "miserc.toml").unlink()
+    rc, err = guest.check()
+    assert rc == 1 and err.strip().endswith("does not select the container env")
 
 
 def test_a_folder_with_content_is_left_alone_and_reported(guest: Guest) -> None:
+    guest.write_system_file()
     guest.fallback.chmod(0o755)
     (guest.fallback / "installs").mkdir()
     rc, err = guest.repair()
-    assert rc == 1 and "not empty, left alone" in err
+    assert rc == 1 and "not an empty folder, left alone" in err
     assert (guest.fallback / "installs").is_dir() and not guest.fallback.is_symlink()
     assert "is not the link to" in guest.check()[1]
 
@@ -124,8 +128,8 @@ def test_a_link_to_another_place_is_left_alone_and_reported(
 
 
 def test_an_enabled_repowise_server_is_red(guest: Guest) -> None:
-    guest.repair()
     guest.write_system_file()
+    guest.repair()
     guest.codex.write_text(guest.codex.read_text().replace("false", "true"))
     rc, err = guest.check()
     assert rc == 1 and "repowise" in err
@@ -154,12 +158,43 @@ def test_a_host_is_judged_by_the_named_python_only(guest: Guest, env: dict) -> N
 )
 def test_an_unusable_setting_is_red(guest: Guest, settings: str, message: str) -> None:
     (guest.home / ".codex/.env").write_text("TE_PYTHON=/bin/sh\n")
-    good = '{"env": {"TE_PYTHON": "/bin/sh"}}'
+    good = '{"env": {"TE_PYTHON": "/bin/sh", "PWF_TRUSTED_PYTHON": "/bin/sh"}}'
     (guest.home / ".claude/settings.json").write_text(good)
     assert guest.check(container="") == (0, "")
     (guest.home / ".claude/settings.json").write_text(settings)
     rc, err = guest.check(container="")
     assert rc == 1 and message in err
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "message"),
+    [
+        (".claude/settings.json", None, "settings.json is missing"),
+        (".claude/settings.json", "{}", "settings.json does not set TE_PYTHON"),
+        (
+            ".claude/settings.json",
+            '{"env": {"TE_PYTHON": "/bin/sh"}}',
+            "settings.json does not set PWF_TRUSTED_PYTHON",
+        ),
+        (".codex/.env", None, ".env is missing"),
+        (".codex/.env", "OTHER=1\n", ".env does not set TE_PYTHON"),
+    ],
+)
+def test_a_missing_setting_is_red_except_in_ci(
+    guest: Guest, name: str, text: str | None, message: str
+) -> None:
+    (guest.home / ".codex/.env").write_text("TE_PYTHON=/bin/sh\n")
+    (guest.home / ".claude/settings.json").write_text(
+        '{"env": {"TE_PYTHON": "/bin/sh", "PWF_TRUSTED_PYTHON": "/bin/sh"}}'
+    )
+    assert guest.check(container="") == (0, "")
+    (guest.home / name).unlink()
+    if text is not None:
+        (guest.home / name).write_text(text)
+    rc, err = guest.check(container="")
+    assert rc == 1 and message in err
+    assert guest.check(container="", CI="true") == (0, "")
+    assert guest.check(container="", DOTFILES_DOCTOR_SCOPE="repo") == (0, "")
 
 
 def test_the_repair_leaves_a_host_alone(guest: Guest) -> None:

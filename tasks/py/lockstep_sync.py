@@ -25,7 +25,7 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
 Targets (each runs: optional `*:up`, the sync steps, then its own `env:doctor --target <t>`; the union of the
 five per-target doctors is `env:doctor --target all`, and a held pc is never touched by it):
 mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted,
-then Claude mirrors, `bootstrap:skills` and `bootstrap:zsh-completions`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
+then Claude mirrors, `bootstrap:skills`, `bootstrap:apm` and `bootstrap:zsh-completions`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
 vm (`vm:sync`).
 proj-<repo> (a dynamic class: every running `proj-*` guest on pc, discovered per run and synced in place with
 `container:sync --project`, then `mise doctor project` inside it; never recreated, volumes never touched; one failing
@@ -494,17 +494,6 @@ def target_plan(
                         "apply",
                     ],
                 ),
-                # A new name in shims.exclude installs nothing, so its shim stays until a reshim (#1634).
-                # A failure only warns, as below.
-                (
-                    "reshim",
-                    [
-                        "bash",
-                        "-c",
-                        'mise -C "$HOME" reshim </dev/null'
-                        " || echo 'WARN mise reshim failed' >&2",
-                    ],
-                ),
                 # This target runs no `mise bootstrap`, and a config that only loses a tool installs nothing, so no
                 # postinstall runs either: without this step the removed tool's skill link, its Claude mirror and its
                 # manifest entry stay, and the doctor check mise-skill-links fails once the tool is pruned (#1283, #1447).
@@ -516,6 +505,17 @@ def target_plan(
                         "-c",
                         'mise -C "$HOME" run -q bootstrap:skills </dev/null'
                         " || echo 'WARN bootstrap:skills failed' >&2",
+                    ],
+                ),
+                # The bootstrap task that installs apm's plugins, for the same reason (#1610). It writes Claude's settings,
+                # so it runs after the dotfiles apply. A failure only warns; the doctor check apm-plugins reports it.
+                (
+                    "apm-plugins",
+                    [
+                        "bash",
+                        "-c",
+                        'mise -C "$HOME" run -q bootstrap:apm </dev/null'
+                        " || echo 'WARN bootstrap:apm failed' >&2",
                     ],
                 ),
                 # This target runs no `mise bootstrap`, so the bootstrap task that installs mise's zsh completion stubs

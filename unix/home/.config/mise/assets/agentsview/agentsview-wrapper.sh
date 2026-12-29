@@ -1,12 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# mise's fixed path to the globally selected version, so resolving the tool starts no mise and never picks an unselected
-# install (docs/harness-config.md, "Hooks skip the mise shims").
-bin="${MISE_DATA_DIR:-${HOME}/.local/share/mise}/installs/github-kenn-io-agentsview/global/agentsview"
+# mise's fixed path to the globally selected version, so resolving the tool starts no mise (docs/harness-config.md,
+# "Hooks skip the mise shims").
+installs="${MISE_DATA_DIR:-${HOME}/.local/share/mise}/installs/github-kenn-io-agentsview"
+bin="${installs}/global/agentsview"
 if [[ ! -x ${bin} ]]; then
-	echo "agentsview-wrapper: ${bin} is missing (run: mise -C ~ install github:kenn-io/agentsview)" >&2
-	exit 127
+	# mise makes the link after the global postinstall hook, so on a first install bootstrap:skills gets here.
+	found="$(mise -C "${HOME}" which --tool github:kenn-io/agentsview agentsview 2>/dev/null || true)"
+	if [[ ! -x ${found} || ${found} == */command-wrappers/* || ${found} == */.local/bin/* ]]; then
+		# mise drops the link while the selected version is not installed, e.g. after its download failed in a sync.
+		found="${installs}/latest/agentsview"
+		if [[ ! -x ${found} ]]; then
+			echo "agentsview-wrapper: ${bin} is missing (with mise on PATH run: mise -C ~ install github:kenn-io/agentsview)" >&2
+			exit 127
+		fi
+		echo "agentsview-wrapper: the selected version is not installed, using the newest installed one (run: mise -C ~ install github:kenn-io/agentsview)" >&2
+	fi
+	bin="${found}"
 fi
 
 orig_server="${AGENTSVIEW_SERVER-}"

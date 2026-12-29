@@ -127,7 +127,7 @@ jobs:
       - name: Set up mise
         uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
-          version: 2026.12.19
+          version: 2026.12.21
           min_version: 2026.12.19
           cache: false
           install: false
@@ -278,7 +278,7 @@ jobs:
             [[ -n "${listed}" ]] || exit "${rc}"
             mapfile -t groups <<< "${listed}"
           fi
-          [[ "${#groups[@]}" -gt 0 ]]
+          [[ "${#groups[@]}" -gt 0 ]] || exit 1
           mise upgrade --pr "${groups[@]}" || rc=1
           exit "${rc}"
 

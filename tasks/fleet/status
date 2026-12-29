@@ -11,20 +11,9 @@
 #USAGE flag "--registry <path>" help="Registry file (default: unix/home/.config/mise/assets/fleet-registry.json)"
 set -euo pipefail
 
-script_dir="$(cd "$(dirname "$0")" && pwd -P)"
-repo_root="$(cd "${script_dir}/../.." && pwd -P)"
-lib_dir="${repo_root}/unix/home/.config/mise/lib"
-venv_py="${repo_root}/.venv/bin/python"
-if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
-	common_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-	if [[ -n ${common_dir} && -x "${common_dir}/../.venv/bin/python" ]]; then
-		venv_py="$(cd "${common_dir}/.." && pwd -P)/.venv/bin/python"
-	fi
-fi
-if [[ ! -x ${venv_py} ]]; then
-	echo "fleet:status: missing .venv/bin/python; run 'mise deps uv'" >&2
-	exit 1
-fi
+# shellcheck source=unix/home/.config/mise/lib/venv.sh
+. "$(cd "$(dirname "$0")/../.." && pwd -P)/unix/home/.config/mise/lib/venv.sh"
+need_venv fleet:status
 
 # `--target all`: mise itself runs one leaf per target in parallel (`mise run -j 3 ... :::`, output
 # grouped per leaf, exact per-target exit codes from its --report-file); the leaves never get `all`.

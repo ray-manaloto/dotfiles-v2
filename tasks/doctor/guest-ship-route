@@ -113,7 +113,7 @@ LAUNCHER_ENV_CHECK = (
     "print('ok' if not bad else 'fail:' + ','.join(bad))"
 )
 
-# Runs inside `mise exec` in the project checkout (see PROBE). The `for n in` list is shipkit 0.1.9's landing
+# Runs inside `mise exec` in the project checkout (see PROBE). The `for n in` list is shipkit 0.1.10's landing
 # allowlist (src/lib/process.cpp build_env): the only names a child of `pr land` keeps. Every command below gets
 # exactly that environment.
 # land_fetch: the network and credential half of the land's `git pull --ff-only origin <base>`; never moves a checkout.
@@ -210,7 +210,12 @@ if s_verdict=$(python3 -I -c "$SETTINGS_CHECK" 2>/dev/null); then echo "settings
 
 land_bad=""
 test -x "$HOME/.local/bin/shipkit-land-gh" || add_d helper
-test -f "$HOME/.config/fnox/land/guest-linux.toml" || add_d fnox-config
+land_profile=$HOME/.config/fnox/land/guest-linux.toml
+if ! test -f "$land_profile"; then
+    add_d fnox-config
+elif ! grep -Fxq '[proxy]' "$land_profile" && ! test -f "$HOME/.config/fnox/land/guest-proxy.toml"; then
+    add_d fnox-config
+fi
 python3 -I -c "$LEASE_FRESH_CHECK" 2>/dev/null || add_d lease-stale
 if test -z "$land_bad"; then
     if ! run_land repo view --json name; then echo land=fail:repo-view
