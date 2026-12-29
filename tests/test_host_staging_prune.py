@@ -1159,6 +1159,103 @@ def test_host_hygiene_wrappers_from_live_tracked_configs_are_declared(
     )
 
 
+@pytest.mark.parametrize(
+    ("trusted_paths", "ignored_repos"),
+    [
+        ('["~/trusted"]', ["forkname", "gitssh", "signed", "theirs", "www"]),
+        ("unreadable", []),
+    ],
+)
+def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
+    tmp_path: Path, trusted_paths: str, ignored_repos: list[str]
+) -> None:
+    """Only a clone whose every remote is another owner's is ignored; every record stays (#1606, #1716)."""
+    home, state, bin_dir = tmp_path / "home", tmp_path / "state", tmp_path / "bin"
+    wrappers = tmp_path / "data/command-wrappers/bin"
+    tracked = state / "tracked-configs"
+    for d in (home / ".config/mise", tracked, wrappers, bin_dir):
+        d.mkdir(parents=True)
+    for repo, name, *urls in (
+        ("ours", "jq", "https://github.com/ray-manaloto/cpp-core.git"),
+        ("theirs", "cargo", "https://github.com/jdx/mise.git"),
+        ("signed", "fd", "ssh://ray-manaloto@github.com/sharkdp/fd.git"),
+        ("second", "bat", "git@github.com:Sortakool/x.git"),
+        ("export", "pinact"),
+        ("copy", "hk", "/workspace"),
+        ("ssh", "uv", "pc:/workspace"),
+        ("alias", "fnox", "gh-work:ray-manaloto/x.git"),
+        ("relative", "procs", "github.com/dalance/procs.git"),
+        ("forkname", "sd", "https://github.com/someone/ray-manaloto-x.git"),
+        ("www", "xh", "https://www.github.com/ducaale/xh.git"),
+        ("gitssh", "jj", "git+ssh://git@github.com/jj-vcs/jj.git"),
+        (
+            "fork",
+            "ty",
+            "https://github.com/astral-sh/ty.git",
+            "https://github.com/ray-manaloto/ty.git",
+        ),
+        ("local", "zola", "https://github.com/getzola/zola.git", "pc:zola"),
+        ("pushes", "delta", "https://github.com/dandavison/delta.git"),
+        ("no-origin", "dust", "", "https://github.com/bootandy/dust.git"),
+        ("trusted", "rg", "https://github.com/BurntSushi/ripgrep.git"),
+    ):
+        config = home / repo / "mise.toml"
+        config.parent.mkdir()
+        config.write_text(f'[wrappers.{name}]\ncommand = "{name}"\n')
+        subprocess.run(["git", "init", "-q", str(config.parent)], check=True)
+        git = ["git", "-C", str(config.parent)]
+        for remote, url in zip(("origin", "second"), urls, strict=False):
+            if url:
+                subprocess.run([*git, "remote", "add", remote, url], check=True)
+        if repo == "pushes":
+            fork = "https://github.com/ray-manaloto/delta.git"
+            subprocess.run([*git, "config", "remote.origin.pushurl", fork], check=True)
+        (tracked / repo).symlink_to(config)
+        (wrappers / name).write_text("")
+    records = {p.name for p in tracked.iterdir()}
+    calls = tmp_path / "mise.calls"
+    _write_exec(
+        bin_dir / "mise",
+        f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{calls}'\ncase \"$*\" in\n"
+        f"*--json*) echo '{{}}' ;;\n*trusted_config_paths) echo '{trusted_paths}' ;;\nesac\n",
+    )
+
+    def prune(apply: str) -> str:
+        return subprocess.run(
+            ["bash", str(_repo_root() / "unix/home/.config/mise/tasks/host/prune")],
+            env={
+                "PATH": f"{bin_dir}:{Path(sys.executable).parent}:/usr/bin:/bin",
+                "HOME": str(home),
+                "MISE_DATA_DIR": str(tmp_path / "data"),
+                "MISE_STATE_DIR": str(state),
+                "usage_apply": apply,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
+
+    preview = prune("false")
+    assert ("WOULD IGNORE" in preview) == bool(ignored_repos), preview
+    assert ("cannot read trusted_config_paths" in preview) != bool(ignored_repos)
+    assert f"SKIP  mise config: {home}/export/mise.toml" in preview, preview
+    assert "trust --ignore" not in calls.read_text()
+    assert (tracked / "export").is_symlink() and (wrappers / "cargo").exists()
+
+    out = prune("true")
+    ignored = [ln for ln in calls.read_text().splitlines() if "trust --ignore" in ln]
+    assert ignored == [
+        f"-C {home} trust --ignore {home}/{r}/mise.toml" for r in ignored_repos
+    ], out
+    # The trusted_config_paths setting would make the clone trusted for agy too (host:trust).
+    assert out.count("use mise there: MISE_TRUSTED_CONFIG_PATHS=") == len(
+        ignored_repos
+    ), out
+    # mise prune counts a tree's tools by its record, so losing one can uninstall them.
+    assert {p.name for p in tracked.iterdir()} == records, out
+    assert {p.name for p in wrappers.iterdir()} == {"bat", "jq"}, out
+
+
 def test_host_hygiene_probe_timeout_fails_and_says_it_timed_out(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -1191,6 +1288,9 @@ def test_host_hygiene_probe_timeout_fails_and_says_it_timed_out(
         ("https://github.com/ray-manaloto/cpp-core.git", "owned"),
         ("git@github.com:ray-manaloto/cpp-core.git", "owned"),
         ("ssh://git@github.com/Ray-Manaloto/cpp-core/", "owned"),
+        ("git+ssh://git@github.com/ray-manaloto/cpp-core.git", "owned"),
+        ("https://www.github.com/ray-manaloto/cpp-core.git", "owned"),
+        ("git@github.com:Sortakool/x.git", "owned"),
         ("https://github.com/thehumanworks/bootstrap.git", "not-owned"),
         (
             "https://x-access-"

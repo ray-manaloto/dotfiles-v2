@@ -165,7 +165,7 @@ from mise_staging_prune import (
     prune_staging,
     install_reference_reasons,
 )
-from project_wrappers import config_wrappers, ownership
+from project_wrappers import NOT_OWNED, UNKNOWN, config_wrappers, is_foreign_checkout, ownership
 
 mise_dir = home / ".config" / "mise"
 state_dir = Path(os.environ.get("MISE_STATE_DIR", str(home / ".local" / "state" / "mise")))
@@ -397,9 +397,10 @@ def _collect_tools_from_toml(cfg_path: Path, used_tools: set[str], declared_wrap
             used_tools.add(str(tool_name))
 
 
-def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str]]:
+def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str], list[tuple[Path, set[str]]]]:
     declared_wrappers: set[str] = set()
     used_tools: set[str] = set()
+    foreign: list[tuple[Path, set[str]]] = []  # not ours: config, wrappers
     for cfg_path in sorted(mise_dir.glob("config*.toml")):
         _collect_tools_from_toml(cfg_path, used_tools, declared_wrappers)
     conf_d = mise_dir / "conf.d"
@@ -424,17 +425,52 @@ def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str]]:
             if not names:
                 continue
             state = ownership(target)
-            if state == "unknown":
+            if state == UNKNOWN:
                 # Never delete on an undecided state: keep the wrappers of a config whose origin git cannot read.
                 print(f"SKIP  wrapper ownership unknown (git could not read the origin of {target}); keeping {sorted(names)}")
-            if state != "not-owned":
+            if state != NOT_OWNED:
                 declared_wrappers.update(names)
-    return declared_wrappers, used_tools
+            else:
+                foreign.append((target, names))
+    return declared_wrappers, used_tools, foreign
 
 
-declared_wrappers, used_tools = load_declared_wrappers_and_plugins()
+declared_wrappers, used_tools, foreign_wrappers = load_declared_wrappers_and_plugins()
 
 # 2. Orphaned command-wrappers/bin/*
+# Every reshim writes the wrappers of all tracked configs, so removing the file alone brings it back (#1606). mise's
+# own ignore list takes a clone out of that for good; a trusted_config_paths entry for its folder undoes that for good
+# (after a plain `mise trust <config>` the next prune ignores it again). The config stays as it is, and only the
+# wrapper file goes until the next reshim, when the tree may be an export or copy of our own repo (no origin, or a
+# remote outside GitHub), when a remote names an account of ours (somebody works there, #1716), and when
+# trusted_config_paths covers it, because that overrides the list. Never remove its tracked link instead: `mise prune`
+# counts a tree's tools by that link and would uninstall them the next night.
+def trusted_roots() -> list[Path] | None:
+    try:
+        cmd = ["mise", "-C", str(home), "settings", "get", "trusted_config_paths"]
+        raw = subprocess.check_output(cmd, text=True, timeout=120)
+        return [Path(os.path.expanduser(p)).resolve() for p in json.loads(raw)]
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError) as exc:
+        failures.append(f"trusted_config_paths: {exc}")
+        print(f"ERROR cannot read trusted_config_paths, so no config is ignored: {exc}")
+        return None
+
+
+restoring = [
+    (config, orphans)
+    for config, names in foreign_wrappers
+    if (orphans := sorted(n for n in names - declared_wrappers if os.path.lexists(wrappers_dir / n)))
+]
+roots = trusted_roots() if restoring else None
+for config, orphans in restoring:
+    ignore = roots is not None and not any(config.is_relative_to(r) for r in roots) and is_foreign_checkout(config)
+    detail = f"{config} (wrappers {orphans})"  # no remote: it may name a private host
+    if not ignore:
+        print(f"SKIP  mise config: {detail}; it may be ours or is trusted, so the next reshim writes them again")
+    elif not apply:
+        print(f"WOULD IGNORE mise config: {detail}")
+    elif run_step("mise trust --ignore", ["mise", "-C", str(home), "trust", "--ignore", str(config)], timeout=120):
+        print(f"IGNORED mise config: {detail}; to use mise there: MISE_TRUSTED_CONFIG_PATHS={config.parent} mise ...")
 if wrappers_dir.is_dir():
     for entry in sorted(wrappers_dir.iterdir()):
         if entry.name in declared_wrappers:

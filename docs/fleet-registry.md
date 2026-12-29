@@ -164,6 +164,18 @@ records the action as skipped and `host:prune` prints a `WARN`, both naming the 
 macOS sudo keeps the caller's HOME, so `config.macos.toml` installs `/etc/sudoers.d/dotfiles-v2-set-home`
 (`Defaults always_set_home`, as Linux sudo already behaves) and the row `sudo-resets-home` fails while it is
 missing; the hk step `sudo-mise-home` refuses any new sudo that runs mise without `-H` or a `HOME=`.
+A command wrapper that only a clone of someone else's repository declares comes back with every `mise reshim`,
+because mise rebuilds the wrappers of all configs it has loaded. `host:prune` therefore runs `mise trust --ignore`
+on that config and then removes the wrapper. After that `mise run` in that clone fails, `mise env` and `mise ls`
+leave its config out without an error, and `mise prune` may remove tool versions that only that clone selects (#1606).
+To use mise there, set `MISE_TRUSTED_CONFIG_PATHS=<folder>` for that one command; the next reshim drops the wrapper
+again. Do not add a stranger's clone to the `trusted_config_paths` setting: `host:trust` makes every folder in it
+trusted for agy too. After a plain `mise trust <config>` the next prune ignores it again. When the clone has no origin, when any of its
+remotes is outside GitHub or under one of the owner's accounts (a copy of our own checkout, or an upstream clone
+with our fork as second remote, #1716), or when `trusted_config_paths` covers the clone or cannot be read, it leaves
+the config alone, prints a `SKIP` line and removes only the wrapper, which the next reshim writes again. It never drops
+mise's record of a config, because `mise prune` would then uninstall that tree's tools. The owner's accounts are the two in
+`lib/project_wrappers.py`; a clone from an organization of the owner counts as someone else's.
 `host:prune` runs the single 7-day Trash and scratch retention policy (`DOTFILES_TRASH_RETENTION_DAYS`, D191 / #1348)
 via `lib/trash_retention.py` on the Mac, pc host and VM, and sequentially inside running `dotfiles-v2` and `proj-*`
 containers (via `lib/maintenance-containers.sh`), covering Linux/macOS Trash, `DOTFILES_SCRATCH_ROOT`,

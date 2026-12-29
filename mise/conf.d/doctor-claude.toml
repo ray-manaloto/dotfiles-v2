@@ -45,6 +45,7 @@ bad=$("$jq" -r '.. | .command? | strings | select((test("python3") and (test("/u
 for v in TE_PYTHON PWF_TRUSTED_PYTHON; do
   grep -Eq "\"$v\": \"[^\"]*/mise/installs/python/global/bin/python3\"" $a/claude/env-common.json.tera || fail "env-common.json.tera does not point $v at the global python link"
 done
+grep -Eq '^"~/\.codex/\.env/[^"]+" = \{ block = "TE_PYTHON=\{\{ env\.HOME \}\}/\.local/share/mise/installs/python/global/bin/python3", template = "tera" \}$' unix/home/.config/mise/conf.d/dotfiles.toml || fail "dotfiles.toml does not give Codex hooks TE_PYTHON (~/.codex/.env)"
 grep -q "PATH=/home/dev/.config/agent-secrets/bin:/opt/mise/shims:/home/dev/.opencode/bin:/home/dev/.local/bin:" docker/ubuntu/Dockerfile || fail "the image PATH no longer starts with the gh wrapper and the shims; shells need them for project pins"
 if [ -n "${CI:-}" ]; then echo "hooks-skip-shims: probes skipped (CI has no installed hooks)"; exit $rc; fi
 for t in python/global/bin/python3 jq/global/jq github-dicklesworthstone-destructive-command-guard/global/dcg; do
