@@ -33,6 +33,7 @@ ALL_ROUTES = (
 
 def _research(
     *,
+    topic: str = "daemon cache eviction policy",
     overrides: dict[str, dict[str, Any]] | None = None,
     drop: tuple[str, ...] = (),
     extras: list[dict[str, Any]] | None = None,
@@ -41,7 +42,7 @@ def _research(
     out = [
         {
             "route": r,
-            "query": f"query for {r}",
+            "query": f"{topic} {r}",
             "result": "used" if r in {"decisions", "local"} else "no-hit",
             "note": "",
             **overrides.get(r, {}),
@@ -234,7 +235,7 @@ def test_topic_mismatch_refused_and_matching_receipt_is_single_use(
     assert _denied(harness, _cli(["--harness", harness], tmp_path, retry).stdout)[0]
 
     # Distinct question on similar topic is refused as consumed.
-    q2 = "Should the daemon purge cache entries during shutdown?"
+    q2 = "Should the daemon purge cache eviction entries during shutdown?"
     is_denied, reason = _denied(
         harness,
         _cli(["--harness", harness], tmp_path, _payload(harness, "sess-u", q2)).stdout,
@@ -337,6 +338,7 @@ def test_routes_failed_with_reason_and_degraded_last30days(tmp_path: Path) -> No
         "s5",
         "proxy retry behavior",
         _research(
+            topic="proxy retry behavior",
             overrides={
                 "exa": {
                     "result": "failed",
@@ -659,13 +661,14 @@ def test_privacy_rejects_secrets_home_paths_and_hosts_without_echo(
         "priv-ok",
         "privacy filter check",
         _research(
+            topic="privacy filter check",
             overrides={
                 "local": {
                     "result": "used",
-                    "query": "q",
+                    "query": "privacy filter check",
                     "note": "How does Bearer authentication work?",
                 }
-            }
+            },
         ),
     )
     assert prose.returncode == 0, prose.stderr
@@ -1084,3 +1087,356 @@ def test_policy_fixes_boilerplate_tradeoffs_stdin_ownership_and_counts(
     assert mod._topic_ok("hook routes", "Which hook route?", "Which hook route?")
     assert mod._topic_ok("cache policies", "Which cache policy?", "Which cache policy?")
     assert mod._topic_ok("daemon caches", "Which daemon cache?", "Which daemon cache?")
+
+
+def test_d502_locks_topic_query_payload_file_selection_and_types(
+    tmp_path: Path,
+) -> None:
+    import importlib.util
+    import time
+
+    spec = importlib.util.spec_from_file_location("rqg_d502_test", HOOK)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. Print decision before event log + shared deadline well below 10s.
+    ev_lock = tmp_path / ".events.lock"
+    sess_lock = tmp_path / ".sessions.lock"
+    ev_lock.parent.mkdir(parents=True, exist_ok=True)
+    lock_script = (
+        "import fcntl, sys, time; "
+        "f = open(sys.argv[1], 'a+'); "
+        "fcntl.flock(f.fileno(), fcntl.LOCK_EX); "
+        "print('ready', flush=True); "
+        "time.sleep(float(sys.argv[2]))"
+    )
+    ev_holder = subprocess.Popen(
+        [sys.executable, "-c", lock_script, str(ev_lock), "8"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert ev_holder.stdout and ev_holder.stdout.readline().strip() == "ready"
+        # Both locks held concurrently; .sessions.lock released at 0.6s while .events.lock stays held.
+        sess_short = subprocess.Popen(
+            [sys.executable, "-c", lock_script, str(sess_lock), "0.6"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert sess_short.stdout and sess_short.stdout.readline().strip() == "ready"
+            t0 = time.monotonic()
+            p_refuse = _cli(
+                ["--harness", "claude"],
+                tmp_path,
+                _payload("claude", "lk-ev", "Which cache policy?"),
+            )
+            elapsed_ev = time.monotonic() - t0
+            assert p_refuse.returncode == 0 and _denied("claude", p_refuse.stdout)[0]
+            assert elapsed_ev < 2.5, f"refusal delayed by locks: {elapsed_ev:.2f}s"
+        finally:
+            sess_short.wait(timeout=5)
+
+        # Both locks held indefinitely (8s each) -> shared deadline triggers fail-open < 6.0s.
+        sess_holder = subprocess.Popen(
+            [sys.executable, "-c", lock_script, str(sess_lock), "8"],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert (
+                sess_holder.stdout and sess_holder.stdout.readline().strip() == "ready"
+            )
+            t1 = time.monotonic()
+            p_both = _cli(
+                ["--harness", "claude"],
+                tmp_path,
+                _payload("claude", "lk-both", "Which cache policy?"),
+            )
+            elapsed_both = time.monotonic() - t1
+            assert p_both.returncode == 0 and _allowed("claude", p_both.stdout)
+            assert "TimeoutError" in p_both.stderr
+            assert elapsed_both < 6.0, f"exceeded shared deadline: {elapsed_both:.2f}s"
+        finally:
+            sess_holder.terminate()
+            sess_holder.wait(timeout=5)
+    finally:
+        ev_holder.terminate()
+        ev_holder.wait(timeout=5)
+
+    # 2a. Extended stopwords + real majority (len // 2 + 1).
+    t_state = tmp_path / "topic-state"
+    assert (
+        _record(
+            t_state, "claude", "sw-all", "add new now keep will does all", _research()
+        ).returncode
+        != 0
+    )
+    assert not mod._topic_ok(
+        "add new cache now",
+        "Should we add new auth now?",
+        "Should we add new auth now?",
+    )
+    assert not mod._topic_ok(
+        "daemon cache eviction policy",
+        "Which cache eviction?",
+        "Which cache eviction?",
+    )
+    assert mod._topic_ok(
+        "daemon cache eviction policy",
+        "Which daemon cache eviction?",
+        "Which daemon cache eviction?",
+    )
+
+    # 2b. Topic keywords required in decisions query AND >= 1 used route query.
+    bad_dec = _research(
+        topic="daemon cache eviction policy",
+        overrides={"decisions": {"query": "totally unrelated words"}},
+    )
+    assert (
+        _record(
+            t_state, "claude", "qb-1", "daemon cache eviction policy", bad_dec
+        ).returncode
+        != 0
+    )
+    bad_used = _research(
+        topic="daemon cache eviction policy",
+        overrides={"local": {"result": "used", "query": "unrelated stuff"}},
+    )
+    assert (
+        _record(
+            t_state, "claude", "qb-2", "daemon cache eviction policy", bad_used
+        ).returncode
+        != 0
+    )
+    dec_only_used = _research(
+        topic="daemon cache eviction policy",
+        overrides={"local": {"result": "no-hit", "query": "unrelated"}},
+    )
+    assert (
+        _record(
+            t_state, "claude", "qb-3", "daemon cache eviction policy", dec_only_used
+        ).returncode
+        != 0
+    )
+    github_used = _research(
+        topic="daemon cache eviction policy",
+        overrides={
+            "local": {"result": "no-hit", "query": "unrelated"},
+            "github": {"result": "used"},
+        },
+    )
+    assert (
+        _record(
+            t_state, "claude", "qb-3-ok", "daemon cache eviction policy", github_used
+        ).returncode
+        == 0
+    )
+    local_only_used = _research(
+        topic="daemon cache eviction policy",
+        overrides={"decisions": {"result": "no-hit"}},
+    )
+    assert (
+        _record(
+            t_state, "claude", "qb-4", "daemon cache eviction policy", local_only_used
+        ).returncode
+        == 0
+    )
+
+    # 2c. Consumed research payload hash cannot be re-recorded in same session.
+    reuse_payload = _research(topic="daemon cache eviction policy")
+    assert (
+        _record(
+            t_state, "claude", "ph-1", "daemon cache eviction policy", reuse_payload
+        ).returncode
+        == 0
+    )
+    q_ok = _payload("claude", "ph-1", "Which daemon cache eviction policy?")
+    assert _allowed("claude", _cli(["--harness", "claude"], t_state, q_ok).stdout)
+    # Intervening exception must preserve consumed_payload_hashes.
+    assert (
+        _cli(
+            [
+                "--exception",
+                "--harness",
+                "claude",
+                "--session",
+                "ph-1",
+                "--category",
+                "owner-only",
+                "--topic",
+                "hardware signing key",
+                "--reason",
+                "Requires owner physical security key approval.",
+            ],
+            t_state,
+        ).returncode
+        == 0
+    )
+    dup = _record(
+        t_state, "claude", "ph-1", "daemon cache eviction policy", reuse_payload
+    )
+    assert dup.returncode != 0 and "already consumed" in dup.stderr.lower()
+    padded_payload = [
+        {**e, "query": f"  {e['query']}  ", "note": f"{e['note']} "}
+        for e in reuse_payload
+    ]
+    dup_ws = _record(
+        t_state, "claude", "ph-1", "daemon cache eviction policy", padded_payload
+    )
+    assert dup_ws.returncode != 0 and "already consumed" in dup_ws.stderr.lower()
+
+    # 4. --file allows regular files and bounded pipes; rejects devices/dirs/oversized.
+    f_state = tmp_path / "file-state"
+    valid_json = json.dumps(
+        {"research": _research(topic="daemon cache eviction policy")}
+    )
+    devstdin = _cli(
+        [
+            "--record",
+            "--harness",
+            "claude",
+            "--session",
+            "ds-1",
+            "--topic",
+            "daemon cache eviction policy",
+            "--file",
+            "/dev/stdin",
+        ],
+        f_state,
+        valid_json,
+    )
+    assert devstdin.returncode == 0, devstdin.stderr
+    for bad_path in ("/dev/null", str(tmp_path)):
+        bad_f = _cli(
+            [
+                "--record",
+                "--harness",
+                "claude",
+                "--session",
+                "bf-1",
+                "--topic",
+                "daemon cache eviction policy",
+                "--file",
+                bad_path,
+            ],
+            f_state,
+        )
+        assert bad_f.returncode != 0
+    big_file = tmp_path / "big.json"
+    big_file.write_bytes(b" " * (1_048_576 + 1))
+    big_res = _cli(
+        [
+            "--record",
+            "--harness",
+            "claude",
+            "--session",
+            "big-1",
+            "--topic",
+            "daemon cache eviction policy",
+            "--file",
+            str(big_file),
+        ],
+        f_state,
+    )
+    assert big_res.returncode != 0 and "size" in big_res.stderr.lower()
+    fifo = tmp_path / "in.fifo"
+    os.mkfifo(fifo)
+    fifo_nowriter = _cli(
+        [
+            "--record",
+            "--harness",
+            "claude",
+            "--session",
+            "fi-1",
+            "--topic",
+            "daemon cache eviction policy",
+            "--file",
+            str(fifo),
+        ],
+        f_state,
+    )
+    assert fifo_nowriter.returncode != 0
+    w_fd = os.open(str(fifo), os.O_RDWR | os.O_NONBLOCK)
+    try:
+        with pytest.raises(TimeoutError, match="timed out"):
+            mod._read_file(str(fifo), timeout=0.15)
+    finally:
+        os.close(w_fd)
+
+    # 5a. Selection mode enters retry fingerprint.
+    sm_state = tmp_path / "sm-state"
+    assert (
+        _record(
+            sm_state, "claude", "sm-1", "daemon cache eviction policy", _research()
+        ).returncode
+        == 0
+    )
+
+    def _sm_call(extra: dict[str, Any], opt_other: bool = False) -> str:
+        return json.dumps(
+            {
+                "session_id": "sm-1",
+                "tool_name": "AskUserQuestion",
+                "tool_input": {
+                    "questions": [
+                        {
+                            "question": "Which daemon cache eviction policy?",
+                            "options": [
+                                {"label": "LRU", "is_other": opt_other},
+                                {"label": "LFU"},
+                            ],
+                            **extra,
+                        }
+                    ]
+                },
+            }
+        )
+
+    assert _allowed(
+        "claude",
+        _cli(
+            ["--harness", "claude"], sm_state, _sm_call({"multiSelect": False})
+        ).stdout,
+    )
+    for changed in (
+        _sm_call({"multiSelect": True}),
+        _sm_call({"is_multi_select": True}),
+        _sm_call({"multi_select": True}),
+        _sm_call({"is_other": True}),
+        _sm_call({"multiSelect": False}, opt_other=True),
+    ):
+        assert _denied(
+            "claude", _cli(["--harness", "claude"], sm_state, changed).stdout
+        )[0]
+
+    # 5b. Non-string reason/category in stored exception receipts are refused.
+    ex_dir = tmp_path / "ex-state" / "sessions"
+    ex_dir.mkdir(parents=True, exist_ok=True)
+    for sid, cat_val, rsn_val in (
+        ("ns-r", "owner-only", ["long enough list reason text"]),
+        ("ns-c", 12345, "Valid string reason over fifteen chars."),
+    ):
+        (ex_dir / f"claude-{sid}.json").write_text(
+            json.dumps(
+                {
+                    "schema": "dotfiles-v2/research-question-receipt/1",
+                    "mode": "exception",
+                    "harness": "claude",
+                    "session_key": sid,
+                    "topic": "daemon cache eviction policy",
+                    "category": cat_val,
+                    "reason": rsn_val,
+                    "consumed": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+        out = _cli(
+            ["--harness", "claude"],
+            tmp_path / "ex-state",
+            _payload("claude", sid, "Which daemon cache eviction policy?"),
+        ).stdout
+        denied, reason = _denied("claude", out)
+        assert denied and "strings" in reason.lower()

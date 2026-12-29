@@ -38,11 +38,18 @@ TOOLS = {
 }
 # fmt: off
 STOPWORDS = frozenset({
-    "and", "approach", "are", "can", "choice", "choices", "choose", "cons", "continue",
-    "default", "for", "from", "have", "how", "into", "not", "option", "options", "our",
-    "pick", "preferred", "proceed", "pros", "recommended", "select", "should", "that",
-    "the", "this", "use", "using", "what", "when", "where", "which", "with", "would",
-    "you", "your",
+    "about", "add", "after", "all", "already", "also", "always", "and", "any", "approach",
+    "are", "before", "both", "but", "can", "choice", "choices", "choose", "cons", "continue",
+    "could", "default", "did", "does", "done", "each", "even", "every", "first", "for",
+    "from", "get", "give", "had", "has", "have", "here", "how", "into", "its", "just",
+    "keep", "last", "later", "leave", "let", "like", "make", "many", "may", "might",
+    "more", "most", "much", "must", "need", "never", "new", "next", "not", "now", "off",
+    "once", "one", "only", "option", "options", "other", "our", "out", "over", "own",
+    "pick", "preferred", "proceed", "pros", "put", "recommended", "same", "select", "shall",
+    "should", "show", "some", "soon", "stay", "still", "such", "take", "than", "that",
+    "the", "them", "then", "there", "these", "they", "this", "those", "today", "too", "two",
+    "until", "use", "using", "very", "want", "was", "way", "were", "what", "when", "where",
+    "which", "while", "who", "why", "will", "with", "would", "yes", "yet", "you", "your",
 })
 # fmt: on
 SAFE_SESSION_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
@@ -115,43 +122,67 @@ def _session_key(sid: str) -> str:
     return hashlib.sha256(sid.encode("utf-8", errors="replace")).hexdigest()[:24]
 
 
-def _read_stdin(timeout: float = 5.0, max_bytes: int = 1_048_576) -> str:
+def _read_fd(fd: int, timeout: float = 5.0, max_bytes: int = 1_048_576) -> str:
+    st = os.fstat(fd)
+    if stat.S_ISREG(st.st_mode) and st.st_size > max_bytes:
+        raise ValueError("input exceeds size limit")
+    chunks, total, deadline = [], 0, time.monotonic() + max(0.0, timeout)
+    while True:
+        rem = deadline - time.monotonic()
+        if rem <= 0 or not select.select([fd], [], [], rem)[0]:
+            raise TimeoutError("input read timed out")
+        try:
+            chunk = os.read(fd, 65536)
+        except BlockingIOError:
+            continue
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError("input exceeds size limit")
+        chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8", errors="replace")
+
+
+def _read_stdin(
+    timeout: float = 5.0, max_bytes: int = 1_048_576, deadline: float | None = None
+) -> str:
     if sys.stdin.isatty():
         raise ValueError("stdin is a terminal")
     fd = sys.stdin.fileno()
     m = os.fstat(fd).st_mode
     if not (stat.S_ISFIFO(m) or stat.S_ISREG(m) or stat.S_ISSOCK(m)):
         raise ValueError("stdin must be a pipe or regular file")
-    chunks: list[bytes] = []
-    total, deadline = 0, time.monotonic() + timeout
-    while True:
-        rem = deadline - time.monotonic()
-        if rem <= 0 or not select.select([fd], [], [], rem)[0]:
-            raise TimeoutError("stdin read timed out")
-        chunk = os.read(fd, 65536)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > max_bytes:
-            raise ValueError("stdin exceeds size limit")
-        chunks.append(chunk)
-    return b"".join(chunks).decode("utf-8", errors="replace")
+    t = min(2.5, deadline - time.monotonic()) if deadline is not None else timeout
+    return _read_fd(fd, t, max_bytes)
+
+
+def _read_file(path: str, timeout: float = 5.0, max_bytes: int = 1_048_576) -> str:
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        m = os.fstat(fd).st_mode
+        if not (stat.S_ISREG(m) or stat.S_ISFIFO(m)):
+            raise ValueError("file must be a regular file or pipe")
+        return _read_fd(fd, timeout, max_bytes)
+    finally:
+        os.close(fd)
 
 
 @contextmanager
 def _lock(path: Path, timeout: float = 5.0) -> Generator[None, None, None]:
     os.makedirs(path.parent, mode=0o700, exist_ok=True)
     fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + max(0.0, timeout)
     while True:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             break
         except BlockingIOError:
-            if time.monotonic() >= deadline:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
                 os.close(fd)
                 raise TimeoutError("lock timeout") from None
-            time.sleep(0.05)
+            time.sleep(min(0.05, rem))
     try:
         yield
     finally:
@@ -179,6 +210,7 @@ def _log_event(
     code: str,
     cat: str | None = None,
     na: int = 0,
+    timeout: float = 0.25,
 ) -> None:
     row: dict[str, Any] = {
         "schema": EVENT_SCHEMA,
@@ -191,7 +223,7 @@ def _log_event(
     }
     data = (json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
     try:
-        with _lock(state / ".events.lock"):
+        with _lock(state / ".events.lock", timeout=timeout):
             flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND
             with os.fdopen(
                 os.open(str(state / "events.jsonl"), flags, 0o600), "wb"
@@ -253,6 +285,33 @@ def _strip_tradeoffs(text: str) -> str:
     return (s[: min(cuts)] if cuts else s).rstrip(" —-:|")
 
 
+def _norm(val: Any) -> Any:
+    if isinstance(val, str):
+        return " ".join(val.lower().split())
+    if isinstance(val, dict):
+        return {_norm(str(k)): _norm(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_norm(v) for v in val]
+    return val
+
+
+def _payload_hash(research: Any) -> str:
+    raw = json.dumps(_norm(research), sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _consumed_hashes(rec: Any) -> list[str]:
+    if not isinstance(rec, dict):
+        return []
+    raw = rec.get("consumed_payload_hashes")
+    out = [h for h in (raw if isinstance(raw, list) else ()) if isinstance(h, str)]
+    if rec.get("consumed") is True and rec.get("mode") == "research":
+        ph = _payload_hash(rec.get("research"))
+        if ph not in out:
+            out.append(ph)
+    return out
+
+
 def _extract_questions(args: Any) -> list[tuple[str, str, str]]:
     items = args.get("questions") if isinstance(args, dict) else None
     out: list[tuple[str, str, str]] = []
@@ -265,6 +324,9 @@ def _extract_questions(args: Any) -> list[tuple[str, str, str]]:
             if isinstance(item.get(k), str) and item[k].strip()
         ]
         labels, ident = [], list(head)
+        for k in ("multiSelect", "is_multi_select", "multi_select", "is_other"):
+            if k in item:
+                ident.append(f"{k}={json.dumps(item[k], sort_keys=True)}")
         opts = item.get("options")
         for opt in opts if isinstance(opts, list) else ():
             is_d = isinstance(opt, dict)
@@ -282,6 +344,8 @@ def _extract_questions(args: Any) -> list[tuple[str, str, str]]:
                 for x in raw + ([desc] if isinstance(desc, str) else [])
                 if x.strip()
             )
+            if is_d and "is_other" in opt:
+                ident.append(f"is_other={json.dumps(opt['is_other'], sort_keys=True)}")
         h = " ".join(head)
         out.append((h, " ".join(head + labels), " | ".join(ident)))
     return out or [("", "", "")]
@@ -289,11 +353,11 @@ def _extract_questions(args: Any) -> list[tuple[str, str, str]]:
 
 def _topic_ok(topic: str, head: str, full: str) -> bool:
     t = _tokenize(topic)
-    need = 1 if len(t) == 1 else min(2, len(t))
+    need = (len(t) // 2) + 1
     return bool(t and (t & _tokenize(head))) and len(t & _tokenize(full)) >= need
 
 
-def _validate_research(research: Any) -> list[str]:
+def _validate_research(research: Any, topic: str = "") -> list[str]:
     crg = _load("agy-code-review-guard")
     todo = crg._research_todo_problems(research)
     if todo:
@@ -315,6 +379,16 @@ def _validate_research(research: Any) -> list[str]:
         or not str(first.get("query") or "").strip()
     ):
         probs.insert(0, "Route 0 'decisions' requires used/no-hit/failed + query")
+    elif topic and (t := _tokenize(topic)):
+        need = (len(t) // 2) + 1
+
+        def _hit(e: dict[str, Any]) -> bool:
+            return len(t & _tokenize(str(e.get("query") or ""))) >= need
+
+        if not _hit(first):
+            probs.append("Route 0 'decisions' query must match topic keywords")
+        if not any(_hit(e) for e in research[1:] if e.get("result") == "used"):
+            probs.append("at least one 'used' route query must match topic keywords")
     return probs
 
 
@@ -344,7 +418,11 @@ def _hint(harness: str, sid: str) -> str:
 
 
 def _evaluate(
-    harness: str, sid: str, qs: list[tuple[str, str, str]], state: Path
+    harness: str,
+    sid: str,
+    qs: list[tuple[str, str, str]],
+    state: Path,
+    deadline: float | None = None,
 ) -> tuple[bool, str, str, str | None, int]:
     ident = "\n".join(i or h or t for h, t, i in qs)
     q_hash = hashlib.sha256(
@@ -352,11 +430,12 @@ def _evaluate(
     ).hexdigest()
     skey = _session_key(sid)
     rpath = state / "sessions" / f"{harness}-{skey}.json"
+    lock_to = min(3.0, deadline - time.monotonic()) if deadline is not None else 5.0
 
     def deny(m: str, c: str) -> tuple[bool, str, str, str | None, int]:
         return False, f"{m} {_hint(harness, sid)}", c, None, 0
 
-    with _lock(state / ".sessions.lock"):
+    with _lock(state / ".sessions.lock", timeout=lock_to):
         if not rpath.exists():
             return deny("no receipt.", "missing_receipt")
         try:
@@ -376,12 +455,16 @@ def _evaluate(
             or not topic.strip()
         ):
             return deny("invalid receipt.", "invalid_schema")
-        cat = str(rec.get("category") or "") if mode == "exception" else None
-        errs = (
-            _validate_research(rec.get("research"))
-            if mode == "research"
-            else _validate_exception(cat or "", topic, str(rec.get("reason") or ""))
-        )
+        if mode == "exception":
+            cat_r, rsn_r = rec.get("category"), rec.get("reason")
+            if not isinstance(cat_r, str) or not isinstance(rsn_r, str):
+                return deny(
+                    "invalid exception (category and reason must be strings).",
+                    "invalid_exception",
+                )
+            cat, errs = cat_r, _validate_exception(cat_r, topic, rsn_r)
+        else:
+            cat, errs = None, _validate_research(rec.get("research"), topic)
         if errs:
             c = "incomplete_research" if mode == "research" else "invalid_exception"
             return deny(f"{c.replace('_', ' ')} ({'; '.join(errs[:6])}).", c)
@@ -405,30 +488,34 @@ def _evaluate(
                 _write_json(rpath, rec)
                 return True, "", "same_question_retry", cat, na
             return deny("receipt consumed.", "receipt_consumed")
+        if mode == "research" and _payload_hash(res) in _consumed_hashes(rec):
+            return deny("research payload already consumed.", "receipt_consumed")
         rec.update(
             consumed=True,
             consumed_at=datetime.now(timezone.utc).isoformat(),
             consumed_question_sha256=q_hash,
             retry_count=0,
         )
+        if mode == "research":
+            rec["consumed_payload_hashes"] = _consumed_hashes(rec)
         _write_json(rpath, rec)
     code = "exception_allowed" if mode == "exception" else "research_allowed"
     return True, "", code, cat, na
 
 
-def _run_hook(raw: str, harness: str) -> dict[str, Any]:
+def _run_hook(
+    raw: str, harness: str, deadline: float | None = None
+) -> tuple[dict[str, Any], tuple[Path, str, str, str, str | None, int] | None]:
     allow: dict[str, Any] = {"decision": "allow"} if harness == "agy" else {}
     state = _state_dir()
     try:
         payload = json.loads(raw) if raw.strip() else {}
     except ValueError:
         sys.stderr.write("research-question-gate: invalid stdin JSON (failing open)\n")
-        _log_event(state, harness, "hook_error", "invalid_stdin_json")
-        return allow
+        return allow, (state, harness, "hook_error", "invalid_stdin_json", None, 0)
     if not isinstance(payload, dict):
         sys.stderr.write("research-question-gate: non-object JSON (failing open)\n")
-        _log_event(state, harness, "hook_error", "invalid_stdin_json")
-        return allow
+        return allow, (state, harness, "hook_error", "invalid_stdin_json", None, 0)
     if harness == "agy" and isinstance(payload.get("toolCall"), dict):
         tc = payload["toolCall"]
         tool, args = tc.get("name", ""), tc.get("args")
@@ -439,30 +526,32 @@ def _run_hook(raw: str, harness: str) -> dict[str, Any]:
         tool, args = payload.get("tool_name", ""), payload.get("tool_input")
         sid = str(payload.get("session_id") or "").strip()
     if not isinstance(tool, str) or tool not in TOOLS[harness]:
-        return allow
+        return allow, None
     if not sid:
         sys.stderr.write("research-question-gate: missing session id (failing open)\n")
-        _log_event(state, harness, "hook_error", "missing_session_id")
-        return allow
-    ok, msg, code, cat, na = _evaluate(harness, sid, _extract_questions(args), state)
+        return allow, (state, harness, "hook_error", "missing_session_id", None, 0)
+    ok, msg, code, cat, na = _evaluate(
+        harness, sid, _extract_questions(args), state, deadline
+    )
     if ok:
         act = {
             "same_question_retry": "allow_retry",
             "exception_allowed": "allow_exception",
         }.get(code, "allow_research")
-        _log_event(state, harness, act, code, cat, na)
-        return allow
-    _log_event(state, harness, "refuse", code)
+        return allow, (state, harness, act, code, cat, na)
     reason = f"Research gate refused this question: {msg}"
-    if harness == "agy":
-        return {"decision": "deny", "reason": reason}
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
+    out: dict[str, Any] = (
+        {"decision": "deny", "reason": reason}
+        if harness == "agy"
+        else {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
         }
-    }
+    )
+    return out, (state, harness, "refuse", code, None, 0)
 
 
 def _cmd_save(args: argparse.Namespace, mode: str) -> int:
@@ -487,8 +576,8 @@ def _cmd_save(args: argparse.Namespace, mode: str) -> int:
         try:
             raw = (
                 _read_stdin()
-                if args.file == "-"
-                else Path(args.file).read_text("utf-8")
+                if args.file in ("-", "/dev/stdin")
+                else _read_file(args.file)
             )
             parsed = json.loads(raw)
         except (OSError, ValueError, TimeoutError) as exc:
@@ -502,7 +591,7 @@ def _cmd_save(args: argparse.Namespace, mode: str) -> int:
         research = parsed.get("research") if isinstance(parsed, dict) else parsed
         errs = _privacy_errors(
             {"topic": topic, "research": research, "session": sid}
-        ) or _validate_research(research)
+        ) or _validate_research(research, topic)
         rec["research"] = research
     else:
         reason = args.reason.strip()
@@ -516,8 +605,22 @@ def _cmd_save(args: argparse.Namespace, mode: str) -> int:
         sys.stderr.write("error: " + "; ".join(errs) + "\n")
         return 1
     state = _state_dir()
+    rpath = state / "sessions" / f"{args.harness}-{skey}.json"
     with _lock(state / ".sessions.lock"):
-        _write_json(state / "sessions" / f"{args.harness}-{skey}.json", rec)
+        old_h: list[str] = []
+        if rpath.exists():
+            try:
+                old_h = _consumed_hashes(json.loads(rpath.read_text("utf-8")))
+            except (OSError, ValueError):
+                old_h = []
+        if mode == "research" and _payload_hash(rec["research"]) in old_h:
+            sys.stderr.write(
+                "error: research payload already consumed in this session\n"
+            )
+            return 1
+        if old_h:
+            rec["consumed_payload_hashes"] = old_h
+        _write_json(rpath, rec)
     out = {"ok": True, "mode": mode, "harness": args.harness}
     if mode == "exception":
         out["category"] = args.category
@@ -596,14 +699,19 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_save(args, "research" if args.record else "exception")
     if args.stats:
         return _cmd_stats(args.days, args.json)
+    deadline = time.monotonic() + 5.0
+    event: tuple[Path, str, str, str, str | None, int] | None = None
     try:
-        res = _run_hook(_read_stdin(), args.harness)
+        res, event = _run_hook(_read_stdin(deadline=deadline), args.harness, deadline)
     except Exception as exc:
         name = exc.__class__.__name__
         sys.stderr.write(f"research-question-gate: {name} (failing open)\n")
-        _log_event(_state_dir(), args.harness, "hook_error", f"exception:{name}")
+        event = (_state_dir(), args.harness, "hook_error", f"exception:{name}", None, 0)
         res = {"decision": "allow"} if args.harness == "agy" else {}
     sys.stdout.write(json.dumps(res) + "\n")
+    sys.stdout.flush()
+    if event is not None:
+        _log_event(*event, timeout=max(0.0, min(0.25, deadline - time.monotonic())))
     return 0
 
 
