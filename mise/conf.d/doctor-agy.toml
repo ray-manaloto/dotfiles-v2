@@ -239,3 +239,18 @@ if tasks != listed:
 '
 '''
 hint = "Register `/usr/bin/python3 -I -B ./hooks/agy-autonomy-guard.py` in unix/home/.gemini/config/hooks.json with the matcher '*', next to gh-flag-guard.py, whose shell lexer it loads. LAUNCHER_TASKS in it must name every task in TASKS of dotfiles-sanctioned. Cases: tests/test_agy_autonomy_guard.py."
+
+[doctor.checks.research-question-gate]
+description = "Cross-harness research-question-gate PreToolUse hook passes --self-check and registers for Antigravity, Claude, and Codex (#1706)"
+timeout = "60s"
+run = '''
+set -eu
+test -x unix/home/.gemini/config/hooks/research-question-gate.py
+out="$(python3 -I -B unix/home/.gemini/config/hooks/research-question-gate.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json)"
+printf '%s' "$out" | jq -e '.status == "ok" and (.verified_at | test("^[0-9]{8}T[0-9]{6}[.][0-9]{9}[+-][0-9]{4}$")) and
+  (["sibling_review_guard_loaded", "missing_receipt_refused_all_harnesses", "non_question_tool_allowed",
+    "hooks_json_registered"] - .checks == [])' >/dev/null
+grep -q 'research-question-gate.py.*--harness claude' unix/home/.config/mise/assets/claude/dcg-hooks.json
+grep -q 'research-question-gate.py.*--harness codex' unix/home/.config/mise/assets/codex/dcg-hooks.json
+'''
+hint = "Ensure unix/home/.gemini/config/hooks/research-question-gate.py is executable, passes --self-check, registers in hooks.json, and both dcg-hooks.json fragments invoke it with --harness. Details: `mise run doctor:explain research-question-gate`."
