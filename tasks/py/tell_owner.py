@@ -11,12 +11,13 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 import time
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,6 +33,10 @@ GAP_SECONDS = 3 * 3600
 # A night with the Mac asleep is shorter; after a longer one the row is red until the next full hour.
 HOURLY_LATE_SECONDS = 12 * 3600
 SENDING = "being sent\n"
+ACTIONS_AUDIT_KEY = "pitchfork-actions-audit"
+ACTIONS_AUDIT_BAD = "failed"
+ACTIONS_AUDIT_TEXT = "Mac weekly Actions audit failed."
+_EXIT_CODE_RE = re.compile(r"-?[0-9]+")
 # snapshot-canary.yml is left out: it fails now and then and keeps its own tracking issue. An hour that mise-upgrade.yml
 # skips (MISE_UPGRADE_EVERY_HOURS above 1, unset today) would count as a good run here.
 WORKFLOWS = ("mise-upgrade.yml", "health.yml")
@@ -194,8 +199,98 @@ def doctor() -> int:
     return int(bad)
 
 
-if __name__ == "__main__":
-    if "--doctor" in sys.argv:
-        sys.exit(doctor())
+def _on_mac_host() -> bool:
+    """True when targeting the Mac owner-notice route (never pc, guests, VM, or CI)."""
+    return (
+        sys.platform == "darwin"
+        and not os.environ.get("CI")
+        and not lockstep_sync.on_pc_host()
+        and not lockstep_sync.guest_signal()
+        and "vm" not in os.environ.get("MISE_ENV", "").split(",")
+    )
+
+
+def _parse_exit_code(raw: str | None) -> int | None:
+    if raw is None or not _EXIT_CODE_RE.fullmatch(raw):
+        return None
+    return int(raw)
+
+
+def actions_audit_exit(
+    env: Mapping[str, str] | None = None,
+    send: Callable[[str], str] | None = None,
+) -> int:
+    """Handle pitchfork's `on_exit` hook for `[daemons.actions-audit]` (#1443).
+
+    Sends one fixed notice per failure episode on a confirmed terminal failure (`fail` with
+    exit code 1..255), clears state silently on clean `exit` (code 0), ignores intentional
+    `stop`/`restart`, and keeps prior state intact on unknown/adopted `-1` or invalid fields.
+    """
+    if not _on_mac_host():
+        return 0
+    sender = tell if send is None else send
+    source = os.environ if env is None else env
+    reason = source.get("PITCHFORK_EXIT_REASON")
+    code = _parse_exit_code(source.get("PITCHFORK_EXIT_CODE"))
+    if reason in {"stop", "restart"}:
+        if code is not None and -1 <= code <= 255:
+            return 0
+        sys.stderr.write(
+            "tell-owner: invalid actions-audit exit code for stop/restart; prior notice state kept\n"
+        )
+        return 1
+    if reason == "exit" and code == 0:
+        try:
+            report(ACTIONS_AUDIT_KEY, "", "", send=sender)
+        except OSError as exc:
+            sys.stderr.write(
+                f"tell-owner: cannot clear actions-audit notice state ({type(exc).__name__})\n"
+            )
+            return 1
+        return 0
+    if reason == "fail" and code is not None and 1 <= code <= 255:
+        try:
+            outcome = report(
+                ACTIONS_AUDIT_KEY, ACTIONS_AUDIT_BAD, ACTIONS_AUDIT_TEXT, send=sender
+            )
+        except OSError as exc:
+            sys.stderr.write(
+                f"tell-owner: cannot record actions-audit notice state ({type(exc).__name__})\n"
+            )
+            return 1
+        if outcome.startswith("not sent"):
+            sys.stderr.write("tell-owner: actions-audit failure notice not sent\n")
+            return 1
+        return 0
+    if reason == "fail" and code == -1:
+        sys.stderr.write(
+            "tell-owner: actions-audit exit status unknown (fail with exit code -1); prior notice state kept\n"
+        )
+        return 1
+    sys.stderr.write(
+        "tell-owner: invalid or unknown actions-audit exit status; prior notice state kept\n"
+    )
+    return 1
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if any(
+        arg == "--actions-audit-exit" or arg.startswith("--actions-audit-exit=")
+        for arg in args
+    ):
+        if args != ["--actions-audit-exit"]:
+            sys.stderr.write(
+                "usage: tell_owner.py --actions-audit-exit (no extra arguments)\n"
+            )
+            return 2
+        return actions_audit_exit()
+    if "--doctor" in args:
+        return doctor()
     hourly()
     lockstep_sync.write_json(notices() / "hourly.json", {"last": time.time()})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

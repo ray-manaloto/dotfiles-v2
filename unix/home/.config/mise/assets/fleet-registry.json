@@ -354,6 +354,15 @@
     },
     {
       "host": "pc",
+      "kind": "container",
+      "name": "pc-hub-alloy",
+      "lifecycle": "persistent",
+      "purpose": "Telemetry profile: Grafana Alloy collector.",
+      "source": "ray-manaloto/pc-hub docker/pc-hub/compose.yaml",
+      "optional": true
+    },
+    {
+      "host": "pc",
       "kind": "volume",
       "name": "pc-hub_caddy_config",
       "lifecycle": "persistent",
@@ -439,6 +448,15 @@
       "name": "grafana/otel-lgtm",
       "lifecycle": "persistent",
       "purpose": "pc hub telemetry backend.",
+      "source": "ray-manaloto/pc-hub docker/pc-hub/compose.yaml",
+      "optional": true
+    },
+    {
+      "host": "pc",
+      "kind": "image",
+      "name": "grafana/alloy",
+      "lifecycle": "persistent",
+      "purpose": "pc hub Grafana Alloy collector.",
       "source": "ray-manaloto/pc-hub docker/pc-hub/compose.yaml",
       "optional": true
     },

@@ -405,9 +405,11 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
   `mise run doctor:guest-ship-route --git-config <file>` proves an unmerged git config against the live guests.
   The Tart VM keeps mise's default data directory, so losing `MISE_DATA_DIR` changes nothing there
   (shipkit issue 23: keeping `MISE_DATA_DIR` in shipkit's allowlist would make these workarounds redundant).
-  `unix/home/.config/fnox/land/guest-{linux,vm}.toml` allow `/graphql` and `/repos/ray-manaloto/<repo>`
-  for every GitHub App lease in `unix/home/.config/fnox/agents.toml` (enforced by `config-hygiene`),
-  matching `shipkit pr land`'s `repo view` and `api repos/<owner>/<repo>` calls.
+  On a host, the helper selects `[leases.gh-<repo>]` from `~/.config/fnox/agents.toml` by GitHub origin.
+  Its temporary fnox rule allows only `/graphql` and `/repos/ray-manaloto/<repo>` for that repository.
+  Both guest profiles import `unix/home/.config/fnox/land/guest-proxy.toml`, which lists those paths
+  for all declared leases (`config-hygiene`). The mounted lease still covers just one repository.
+  The offline `guest-lease-permissions` check requires a matching lease for each project in `guest-ports.json`.
 - **Verification:** `mise -C mise/doctor doctor project` runs `guest-ship-route` across every
   registered `dotfiles-v2` and `proj-*` container on `pc` (`launcher`, `tools`, `gh_wrapper`, `gh`,
   `lease_repo`, non-bot `@users.noreply.github.com` `git user.email` `identity`, `settings`, `land`, mounted `lease_sidecar`, and
@@ -593,7 +595,7 @@ mise run cpp:guest-accept --project ray-manaloto/agent-pipelines --preset projec
 `proj-<repo>` guest, four conditions from live read-only probes: (a) D45 C++26 readiness, (b) `mise doctor project` has
 no failure, `claude-permission-drift` passes and each guest passes `gh-pr-finish-auth` with its GitHub App lease,
 (c) an agent can ship through `dotfiles-sanctioned pr:ship`
-(launcher, mise, git, the credential route, and for guests the G32-0 `guest-ship-route` check), (d) a Claude
+(launcher, mise, git, a passing `git-hooks-effective` check, the credential route, and for guests the G32-0 `guest-ship-route` check), (d) a Claude
 remote-control session is registered. It exits 1 unless every cell is green. The deep `guest-ship-route` doctor check behind (c) runs by default; `--no-deep` skips it and guest (c) cells then read `missing`. A repo with no
 `/project/CMakePresets.json` reads `exempt` for (a). A target without a `/project` (see GLOSSARY) reads (a) from
 `cpp:smoke` (D119, definition A of the C++-ready target): the same task there runs `cpp:reflection`,
@@ -601,6 +603,12 @@ then compiles and runs a tiny C++26 program with the pinned clang-p2996 and agai
 `cpp:smoke: READY` only when every step passed. The full D45 sequence for a host or VM is definition B, the follow-up
 L2-4. `mise run env:doctor` carries the same smoke as a warn-only row for mac-host, vm and every container; the pc host is a runtime host (drivers, Docker and runners for containers), so its (a), (c) and (d) cells read `n/a: runtime host` through `runtime_hosts` in `ready-table-policy.json` (D120); a `runtime ready` condition for it is a follow-up. ctr-mac
 reads `held` and is never probed.
+
+`git-hooks-effective` checks the current checkout and the guest roots `/project` and `/workspace` when present.
+Pre-push uses `DOTFILES_DOCTOR_SCOPE=repo` to check just the current checkout. Each linked worktree runs its own
+checks, so a broken hook in one worktree does not block another. To inspect all linked worktrees as well, run
+`bash ~/.config/mise/lib/git-hooks-effective.sh --all-worktrees` manually. To limit either mode to specific
+repositories, append their checkout paths.
 
 Cell (a) never builds: it reads the receipt `mise run ready:table --refresh <target>` stores after running
 `cpp:guest-accept` in a `proj-<repo>` guest, or `cpp:smoke` in mac, vm or ctr-pc (stale when the guest's `/project`
@@ -686,7 +694,7 @@ Owner-only steps, once per repository:
 Agent steps:
 
 1. Add `[leases.gh-<repo>]` (and its `.permissions` table) to `unix/home/.config/fnox/agents.toml`,
-   `/repos/ray-manaloto/<repo>` to both `unix/home/.config/fnox/land/guest-*.toml` path lists, and the
+   `/repos/ray-manaloto/<repo>` to `unix/home/.config/fnox/land/guest-proxy.toml`, and the
    next free port pair for `proj-<repo>` to `docker/ubuntu/guest-ports.json` (plus any `tcp` service port and a
    `docker/ubuntu/guest-state.json` entry when the project keeps host-backed state). Ship them together, then
    `mise run pc:sync` so pc's copy has them.

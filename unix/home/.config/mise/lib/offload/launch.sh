@@ -2,15 +2,8 @@
 # Sourced by the offload tasks (tasks/offload/{run,verify,quota}): find the checkout's venv python, tell offload hosts
 # apart from guests, and run `offload.cli` with the Google Drive secrets when they are needed.
 
-lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-repo_root="$(cd "${lib_dir}/../../../../.." && pwd -P)"
-venv_py="${repo_root}/.venv/bin/python"
-if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
-	common_dir="$(git -C "${repo_root}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-	if [[ -n ${common_dir} && -x "${common_dir}/../.venv/bin/python" ]]; then
-		venv_py="$(cd "${common_dir}/.." && pwd -P)/.venv/bin/python"
-	fi
-fi
+# shellcheck source=unix/home/.config/mise/lib/venv.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)/venv.sh"
 
 is_offload_host() {
 	case "$(uname -s)" in

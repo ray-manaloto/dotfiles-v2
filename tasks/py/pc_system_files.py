@@ -230,6 +230,13 @@ def check_env(source, dest, _declared):
     return "KEY=value lines (the vendor has no checker for keys or values)"
 
 
+def check_cpupower(source, _dest, _declared):
+    # FREQ would override MAX_FREQ. Keep all other frequency and policy settings unset.
+    if not re.fullmatch(r"MAX_FREQ=[1-9][0-9]*\n?", source.read_text()):
+        raise ValueError("expected only MAX_FREQ in kHz")
+    return "MAX_FREQ in kHz"
+
+
 def check_module(source, _dest, _declared):
     for line in source.read_text().splitlines():
         if line and not re.fullmatch(r"#.*|[A-Za-z0-9_-]+", line):
@@ -257,6 +264,8 @@ def checker(source, dest, mode):
         return check_sysctl
     if dest.startswith("/etc/modules-load.d/"):
         return check_module
+    if dest == "/etc/default/cpupower-service.conf":
+        return check_cpupower
     if dest.endswith((".env", "/disk-health.conf")) or dest.startswith(SNAPPER_DIR):
         return check_env
     if dest.endswith(".py"):

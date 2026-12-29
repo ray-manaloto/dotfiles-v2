@@ -186,6 +186,7 @@ def _exe(path: Path, body: str) -> None:
     ("case", "rc", "expected"),
     [
         ("floor", 5, ""),
+        ("revoked", 1, ""),
         ("clean", 0, "probe"),
         ("pin", 0, "probe sources update publish"),
         ("uri", 0, "probe sources update publish"),
@@ -264,8 +265,25 @@ esac
     need = "2099.1.0" if case == "floor" else "2026.1.0"
     sha = "a" * 40
     (tmp_path / "calls").touch()
+    permit = tmp_path / "permit"
+    if case != "revoked":
+        permit.touch(mode=0o600)
     result = subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", script, "bash", "", sha, "", "", "true"],
+        [
+            "bash",
+            "-euo",
+            "pipefail",
+            "-c",
+            script,
+            "bash",
+            "",
+            sha,
+            "",
+            "",
+            "true",
+            "owner",
+            str(permit),
+        ],
         cwd=tmp_path,
         env={
             **os.environ,
@@ -279,8 +297,12 @@ esac
         text=True,
     )
     assert result.returncode == rc, result.stderr
+    assert not permit.exists()
     assert (tmp_path / "calls").read_text().splitlines() == expected.split()
-    if rc == 5:
+    if case == "revoked":
+        assert "unlink" in result.stderr and str(permit) in result.stderr
+        assert not (tmp_path / "pid").exists()
+    elif rc == 5:
         assert f"guest mise 2026.2.0 < {need}" in result.stderr
         assert "container:up" not in result.stderr
     elif rc:

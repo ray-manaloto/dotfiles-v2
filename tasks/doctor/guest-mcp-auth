@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 PROBE_ERRORS = (OSError, subprocess.SubprocessError)
 # Named tuple: an unparenthesized `except A, B:` (PEP 758) is 3.14-only syntax and fails to
 # parse under the system python3 < 3.14 these tasks run on (same pattern as dotfiles-sanctioned).
-# The global ruff target is py313 and the pep758 hk guard rejects the unparenthesized form.
+# The global ruff target is py313, so ruff rejects the unparenthesized form.
 PARSE_ERRORS = (ValueError, RecursionError)
 
 # Only enumerate registration metadata. Never open the mounted lease.

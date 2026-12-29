@@ -27,10 +27,13 @@ So:
 - ask: not rendered as ask. A declared ask array would replace the Mac host's live ask list, and nobody answers
   an unattended session, so a Claude ask with only a trailing `*` renders as a deny.
 
-Nothing prompts under toolPermission "always-proceed" (#1113). What these rules cannot express is decided by two
-PreToolUse hooks that parse the command: `agy-autonomy-guard.py` (git push, gh, `gh api` writes, secret files) and
-`gh-flag-guard.py --harness agy` (files that gh publishes, #1154). agy runs a command whose hook crashed or timed
-out (#1112), so the plain prefixes here stay as the second layer.
+Auto mode is agy's counterpart to Claude's auto-mode check. It can pause for a person's approval, so unattended
+sessions select Default (`"agentMode": ""`) alongside `"toolPermission": "always-proceed"` (#1113). Since 1.5.7,
+omitting `agentMode` selects Auto where available.
+
+The deny rules and two PreToolUse hooks still guard commands. `agy-autonomy-guard.py` checks git push, gh,
+`gh api` writes and secret files. `gh-flag-guard.py --harness agy` checks files that gh publishes (#1154).
+agy runs a command whose hook crashed or timed out (#1112), so the plain prefix denies stay as a second layer.
 
 AGY_ONLY_DENY and AGY_ONLY_ALLOW carry rules that Claude enforces another way (its autoMode `hard_deny`
 prose) or that the Mac host's agy already had before they were declared here.
