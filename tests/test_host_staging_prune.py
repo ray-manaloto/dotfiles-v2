@@ -1194,17 +1194,21 @@ def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
             "https://github.com/ray-manaloto/ty.git",
         ),
         ("local", "zola", "https://github.com/getzola/zola.git", "pc:zola"),
+        ("pushes", "delta", "https://github.com/dandavison/delta.git"),
+        ("no-origin", "dust", "", "https://github.com/bootandy/dust.git"),
         ("trusted", "rg", "https://github.com/BurntSushi/ripgrep.git"),
     ):
         config = home / repo / "mise.toml"
         config.parent.mkdir()
         config.write_text(f'[wrappers.{name}]\ncommand = "{name}"\n')
         subprocess.run(["git", "init", "-q", str(config.parent)], check=True)
+        git = ["git", "-C", str(config.parent)]
         for remote, url in zip(("origin", "second"), urls, strict=False):
-            subprocess.run(
-                ["git", "-C", str(config.parent), "remote", "add", remote, url],
-                check=True,
-            )
+            if url:
+                subprocess.run([*git, "remote", "add", remote, url], check=True)
+        if repo == "pushes":
+            fork = "https://github.com/ray-manaloto/delta.git"
+            subprocess.run([*git, "config", "remote.origin.pushurl", fork], check=True)
         (tracked / repo).symlink_to(config)
         (wrappers / name).write_text("")
     calls = tmp_path / "mise.calls"
@@ -1241,7 +1245,7 @@ def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
     assert ignored == [
         f"-C {home} trust --ignore {home}/{r}/mise.toml" for r in ignored_repos
     ], out
-    assert sorted(p.name for p in tracked.iterdir()) == ["ours", *ignored_repos], out
+    assert {p.name for p in tracked.iterdir()} == {"ours", *ignored_repos}, out
     assert [p.name for p in wrappers.iterdir()] == ["jq"], out
 
 

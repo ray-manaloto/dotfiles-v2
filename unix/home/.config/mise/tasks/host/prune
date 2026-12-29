@@ -426,7 +426,7 @@ declared_wrappers, used_tools, foreign_wrappers = load_declared_wrappers_and_plu
 # own ignore list takes a clone out of that for good; a trusted_config_paths entry for its folder undoes that for good
 # (after a plain `mise trust <config>` the next prune ignores it again). Only the tracked link goes, until
 # mise runs there again, when the tree may be an export or copy of our own repo that must keep working (no origin, or
-# a remote on no public forge), when a remote names an account of ours (somebody works there, #1716), and when
+# a remote outside GitHub), when a remote names an account of ours (somebody works there, #1716), and when
 # trusted_config_paths covers it, because that overrides the list.
 def trusted_roots() -> list[Path] | None:
     try:

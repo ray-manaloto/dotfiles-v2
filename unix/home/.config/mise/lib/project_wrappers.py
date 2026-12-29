@@ -20,16 +20,12 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+from project_harness_overrides import is_owned
+
 PROJECT_OWNER = "ray-manaloto"
 _OWNED_ORIGIN = re.compile(
     # Matched against shown_origin(), which drops userinfo (git@, tokens), so the forms carry no user part.
     rf"^(?:https://(?:www\.)?github\.com/|github\.com:|(?:git\+)?ssh://github\.com/){PROJECT_OWNER}/[^/]+?(?:\.git)?/?$",
-    re.IGNORECASE,
-)
-# Any other remote (a path, file://, a host of ours over ssh, an ssh alias) may be a copy of our own checkout.
-_FORGE_URL = re.compile(
-    r"^(?:(?:https?|git|(?:git\+)?ssh)://)?(?:www\.|ssh\.|altssh\.)?(?:github\.com|gitlab\.com|codeberg\.org)"
-    r"(?::\d+(?=/))?[/:](?P<account>[^/]+)/",
     re.IGNORECASE,
 )
 # Every GitHub account of the owner, in lower case; keep it in step with owner_re in tasks/host/trust.
@@ -47,6 +43,7 @@ def _git(config: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
             },  # the classification reads git's English messages
             capture_output=True,
             text=True,
+            errors="replace",
             stdin=subprocess.DEVNULL,
             timeout=30,
             check=False,
@@ -99,26 +96,15 @@ def shown_origin(url: str | None) -> str:
     return (scheme + sep if sep else "") + url.rsplit("@", 1)[-1]
 
 
-def _is_someone_elses(url: str) -> bool:
-    """True when *url* surely is someone else's repository: on a public forge, under no account of ours."""
-    # Without the login name: it says nothing about whose repository it is.
-    match = _FORGE_URL.match(shown_origin(url))
-    return match is not None and match["account"].lower() not in _OWNER_ACCOUNTS
-
-
 def is_foreign_checkout(config: Path) -> bool:
-    """True when the checkout holding *config* has an origin and every remote of it is surely someone else's.
+    """True when the checkout holding *config* has an origin and all its remotes are someone else's on GitHub.
 
-    A fork of ours as a second remote means that somebody works there. Anything undecided is False.
+    A fork of ours as a second remote means that somebody works there. `is_owned` counts anything undecided as ours.
     """
-    # --null: `key LF value NUL`, so a space in a remote's name cannot move the URL.
-    proc = _git(config, "config", "--null", "--get-regexp", r"^remote\..*\.(push)?url$")
-    if proc is None or proc.returncode != 0:
+    top = _git(config, "rev-parse", "--show-toplevel")
+    if top is None or top.returncode != 0 or config_origin(config)[1] is None:
         return False
-    remotes = [entry.partition("\n")[::2] for entry in proc.stdout.split("\0") if entry]
-    return any(key == "remote.origin.url" for key, _ in remotes) and all(
-        _is_someone_elses(url) for _, url in remotes
-    )
+    return not is_owned(Path(top.stdout.rstrip("\n")), set(_OWNER_ACCOUNTS))
 
 
 def config_wrappers(config: Path) -> set[str]:
