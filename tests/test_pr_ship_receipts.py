@@ -775,6 +775,32 @@ def test_sanctioned_gate_reads_exported_checker(repo, gate_tools, tmp_path, mode
     assert not count.exists()
 
 
+@pytest.mark.parametrize("mode", ["run", "remote"])
+def test_sanctioned_gate_with_legacy_export_only_reuses_exact_receipt(
+    repo, gate_tools, tmp_path, mode
+):
+    run, _, env, count, *_ = gate_tools
+    head = repo.commit(".mode", "autonomous\n")
+    export = tmp_path / "export"
+    helpers = export / "tasks/py"
+    helpers.mkdir(parents=True)
+    # The previous origin/main exports gate_source but neither learning function.
+    (helpers / "pr_ship_receipts.py").write_text(
+        f"import runpy\ngate_source = runpy.run_path({str(HELPER)!r})['gate_source']\n"
+    )
+    env["DOTFILES_TRUSTED_ROOT"] = str(export)
+    receipt = repo.work / ".git/dotfiles-local-gates-v2"
+    receipt.write_text(repo.git("rev-parse", "HEAD^") + "\n")
+    refused = run(mode)
+    assert refused.returncode == 1 and "mise run pr:ship-gates" in refused.stderr
+    assert "Traceback" not in refused.stderr
+    receipt.write_text(head + "\n")
+    assert run(mode).returncode == 0
+    env["HK_SKIP_STEP"] = "pytest"
+    assert run(mode).returncode != 0
+    assert not count.exists()
+
+
 def test_learning_preflight_uses_the_target_branch(repo, monkeypatch):
     proof = load_module("pr_ship_receipts")
     monkeypatch.setenv("PLAN_ID", PLAN)

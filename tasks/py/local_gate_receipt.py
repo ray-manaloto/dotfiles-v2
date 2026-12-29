@@ -767,6 +767,30 @@ def main(mode: str, pytest_args: list[str] | None = None) -> int:
             else Path(__file__).resolve().with_name("pr_ship_receipts.py")
         )
         proof = runpy.run_path(str(helper))
+        required = {"worktree_plan_error", "require_gate_review"}
+        if not required <= proof.keys():
+            # While this change is landing, the pinned launcher still checks the
+            # plan inline. Never start tests or load a checker from the branch.
+            # Only its trusted reader can confirm an existing full run on HEAD.
+            source = proof.get("gate_source")
+            if (
+                export
+                and required.isdisjoint(proof)
+                and callable(source)
+                and not os.environ.get("CI")
+                and (head := clean_head(repo_root))
+                and source(repo_root, receipt, head) == head
+            ):
+                gate_input_environment(repo_root)
+                if clean_head(repo_root) == head:
+                    sys.stdout.write(f"Using successful local gates for {head}.\n")
+                    return 0
+            sys.stderr.write(
+                "pr:ship-gates: the trusted export lacks the learning checks. "
+                "Record post-task-learn, run `mise run gate:slot -- mise run pr:ship-gates --full` "
+                "on this clean commit, then retry pr:ship.\n"
+            )
+            return 1
         problem = proof["worktree_plan_error"](repo_root)
         if not problem:
             try:
