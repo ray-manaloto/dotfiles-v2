@@ -3758,6 +3758,15 @@ def test_the_receipt_gets_no_private_detail(monkeypatch) -> None:
         f"'postgres://u:{word}/x@db/n'",
     ):
         assert word not in ls.redact(said), said
+    # D528: the address rule runs last, or it takes `Bearer` or `Basic` with the address and the token stays.
+    bearer, basic = "Bear" + "er ", "Bas" + "ic "
+    for said in (
+        '{"u":"https://h/@s/p","h":"Authorization:' + bearer + word + '"}',
+        "https://h/@s/p,Authorization:" + bearer + word,
+        "https://h/@s/p,Authorization:" + basic + word,
+        "https://h/r?x=1,Authorization:" + bearer + word,
+    ):
+        assert word not in ls.redact(said), said
     for said, kept in {
         f"get https://host/r?token={word}&b=1 failed": "get https://<redacted> failed",
         "https://host.example/@scope/pkg": "https://<redacted>",

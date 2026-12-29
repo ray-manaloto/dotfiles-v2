@@ -51,13 +51,14 @@ def redact(text: str) -> str:
     from project_harness_overrides import redact as redact_credentials
 
     for pattern, instead in (
-        (_URL_REST_RE, _mask_url),
         (USERS_PATH_RE, "~"),
         (_HOME_BUT_REPO_RE, "~"),
         (_ENCODED_HOME_RE, "-~"),
         (SECRET_TOKEN_RE, "<redacted>"),
         (_MORE_TOKENS_RE, "<redacted>"),
         (_TAILNET_RE, "<tailnet-host>"),
+        # Last: it takes a whole word, and a `Bearer` in that word has to be seen first.
+        (_URL_REST_RE, _mask_url),
     ):
         text = pattern.sub(instead, text)
     return redact_credentials(text)
