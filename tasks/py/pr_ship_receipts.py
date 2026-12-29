@@ -115,10 +115,21 @@ def config_string(text: str, table: str, key: str, literal: str) -> str | None:
             if '"""' in line or "'''" in line:
                 return None
             if line.startswith("["):
-                section = line.partition("#")[0].strip()
-                if not section.endswith("]"):
+                header = line.partition("#")[0].strip()
+                if not header.endswith("]"):
                     return None
-            elif section[1:-1].strip() == table:
+                section = header[1:-1].strip()
+                if table == "ship" and section not in {"ship", "hooks", "worktree"}:
+                    return None
+            elif table == "ship" and (
+                not section
+                or (key in line and section != table)
+                or not re.match(r"""(?:\w+\s*=|["'\]])""", line)
+            ):
+                # Shipkit accepts bare tables and keys, including multi-line
+                # lists of checks. A dotted or inline base is not an absent one.
+                return None
+            elif section == table:
                 match = re.fullmatch(
                     rf"""{key}\s*=\s*(['"])({literal})\1\s*(?:#.*)?""", line
                 )

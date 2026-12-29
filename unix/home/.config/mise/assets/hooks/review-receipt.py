@@ -45,12 +45,20 @@ def reading(what: str):
 
 
 def project(url: str) -> str:
+    # A Git remote helper can wrap a normal URL as <transport>::<address>.
+    url = re.sub(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*::)+", "", url)
     if "://" not in url:
+        if not re.match(r"^[^/:]+:", url):
+            return ""  # local path
         url = re.sub(r"^([^/:]+):", r"ssh://\1/", url)
     remote = urlsplit(url)
+    if remote.scheme == "file":
+        return ""
+    if not remote.hostname:
+        refuse("cannot identify the Git destination host")
     if (
-        remote.scheme == "file"
-        or (remote.hostname or "").rstrip(".") not in TRUSTED_HOSTS
+        unquote(remote.hostname, errors="strict").lower().rstrip(".")
+        not in TRUSTED_HOSTS
     ):
         return ""
     path = posixpath.normpath(unquote(remote.path, errors="strict")).lstrip("/")

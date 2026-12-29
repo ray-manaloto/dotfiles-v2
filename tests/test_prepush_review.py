@@ -789,6 +789,9 @@ def test_upload_failed_review_is_not_a_quota_waiver(repo, tmp_path, devices):
 
 def test_upload_scope_uses_destination_and_updates(repo, upload):
     for url in (
+        "https::https://github.com/ray-manaloto/new-project.git",
+        "https://%67ithub.com/ray-manaloto/new-project.git",
+        "https:///github.com/ray-manaloto/new-project.git",
         "https://github.com/other/../ray-manaloto/./new-project",
         "https://github.com/ray-manaloto/ambiguous/path",
         "https://github.com/RAY-MANALOTO/new-project",
@@ -803,10 +806,12 @@ def test_upload_scope_uses_destination_and_updates(repo, upload):
         assert "private@" not in result.stderr
     for url in (
         "https://github.com/ray-manaloto-2/project",
+        "https::https://github.com/other/new-project.git",
         "https://github.com/ray-manaloto/../other/project",
         "ssh://git@example.invalid/ray-manaloto/project",
         "git@github.com.example:ray-manaloto/project",
         "file:///ray-manaloto/project",
+        "../local.git",
     ):
         assert upload(url).returncode == 0
     head = git(repo, "rev-parse", "HEAD")
@@ -1196,6 +1201,22 @@ def test_base_is_resolved_in_one_place(tmp_path):
     config.write_text('[ship]\nbase_branch = "master"\n')
     assert pr.resolve_base(tmp_path, "") == "master"
     assert pr.resolve_base(tmp_path, "wt/parent") == "wt/parent"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'ship.base_branch = "stable"',
+        'ship = {base_branch = "stable"}',
+        '["ship"]\nbase_branch = "stable"',
+        "not toml",
+        "[ship]\nbase_branch = 5",
+    ],
+)
+def test_legacy_interpreter_refuses_an_ambiguous_base(monkeypatch, text):
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    with pytest.raises(ValueError, match="base_branch"):
+        pr.configured_base(text)
 
 
 # --- the PR comment ---
