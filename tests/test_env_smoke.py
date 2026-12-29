@@ -84,12 +84,14 @@ def _reading(**kw: Any) -> EnvSmokeQuotaReading:
         ([91], 3600, 301, None, "unknown"),
         ([91], 3600, None, None, "unknown"),
         ([91], 3600, -3600, None, "unknown"),
-        ([91], -1, 0, None, "unknown"),
-        ([0], -1, 0, None, "unknown"),
+        ([91], -1, 0, None, "yes"),
+        ([0], -1, 0, None, "no"),
+        ([0], 0, 300, None, "no"),
+        ([0], 3600, 301, None, "unknown"),
         ([0], 3600, 3601, None, "unknown"),
         ([], 3600, 0, None, "unknown"),
         ([0], 3600, 0, None, "no"),
-        ([91, 0], 3600, 3599, None, "no"),
+        ([91, 0], 3600, 3599, None, "unknown"),
         ([91], 3600, 0, "not allowed", "no"),
     ],
 )
@@ -334,6 +336,22 @@ def test_codex_exhausted_or_disallowed_is_no_and_saved_resets_are_shown() -> Non
     assert disallowed.reason == "ordinaryUsageAllowed=false"
     assert disallowed.saved_resets == 1
     assert disallowed.saved_reset_expires_at == iso_seconds(900)
+
+
+@pytest.mark.parametrize("reset_offset", [-1, 3600])
+def test_codex_uses_measured_window_on_either_side_of_reset(reset_offset: int) -> None:
+    result = _codex_result(primary=100, secondary=20)
+    primary = result["rateLimitsByLimitId"]["codex"]["primary"]
+    primary["resetsAt"] = _epoch(reset_offset)
+    empty = quota.parse_codex_rate_limits(result, now=NOW)
+    assert empty.fresh and not empty.may_try and empty.can_review.value == "no"
+    assert empty.resets_at == iso_seconds(reset_offset)
+
+    # A new balance can arrive before or after the provider changes the estimate.
+    primary["usedPercent"] = 50
+    refilled = quota.parse_codex_rate_limits(result, now=NOW)
+    assert refilled.fresh and refilled.may_try and refilled.can_review.value == "yes"
+    assert refilled.percent_left == 50 and refilled.resets_at == empty.resets_at
 
 
 def test_probe_codex_rpc_and_error_reply() -> None:
@@ -1043,6 +1061,33 @@ def test_zcode_quota_codes_do_not_override_success_or_other_harnesses() -> None:
         mode=EnvSmokeMode.SKILL_CHECK,
     )
     assert hermes_ok.status == EnvSmokeStatus.OK
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+def test_stale_claude_zero_allows_one_smoke_attempt_and_handles_a_live_limit(
+    apostrophe: str,
+) -> None:
+    stale = _probe_claude(_claude_usage(100, age=301))
+    assert not stale.fresh and stale.can_review.value == "unknown"
+    notice = f"You{apostrophe}ve hit your limit · resets later"
+    outcome, calls = _run_one(
+        EnvSmokeHarness.CLAUDE, _result(exit_code=1, stderr=notice), reading=stale
+    )
+    assert len(calls) == 1 and outcome.status == EnvSmokeStatus.SKIP_QUOTA
+
+    # Skill checks use stream-json. Only an actual failure can report a limit.
+    for failed, expected in (
+        (True, EnvSmokeStatus.SKIP_QUOTA),
+        (False, EnvSmokeStatus.FAIL),
+    ):
+        event = {"type": "result", "is_error": failed, "result": notice}
+        outcome, _ = _run_one(
+            EnvSmokeHarness.CLAUDE,
+            _result(json.dumps(event), exit_code=1),
+            mode=EnvSmokeMode.SKILL_CHECK,
+            reading=stale,
+        )
+        assert outcome.status == expected
 
 
 def test_opencode_and_hermes_429_map_to_skip_rate_limit() -> None:
