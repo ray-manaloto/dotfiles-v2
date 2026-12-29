@@ -88,7 +88,8 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
     A health step that fails without naming a check gets an entry under its own name, and a row of `env:doctor` itself
     one under its target. `sync:all --status` prints the entries below the target.
     A printed word counts as a name only when it is a declared doctor check, a `pc:doctor` row or an `env:doctor`
-    target (#1764); anything else is recorded as `unnamed check` and is not re-run.
+    target (#1764); anything else is recorded as `unnamed check` and is not re-run. The notice of a red sync names it
+    the same way (#1767).
 
   - Drift (origin moved mid-sync) is a health row. Its one retry never replaces a rollout that passed at the verified
     sha: a retry that fails rollout keeps the first attempt and names the failed retry in `retried`.
