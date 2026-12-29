@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -163,3 +165,31 @@ def test_agentsview_wrapper_works_before_mise_has_made_the_global_link(
         "1"
     )  # the selected version wins as soon as it is there
     assert run(tmp_path / "missing", vb) == (0, "board 1\n")
+
+
+def test_buildx_postinstall_keeps_a_private_docker_config_private(
+    tmp_path: Path,
+) -> None:
+    """The hook rewrites ~/.docker/config.json, which can hold registry logins."""
+    config = tomllib.loads(
+        (TASK.parents[2] / "config.toml").read_text(encoding="utf-8")
+    )
+    script = config["tools"]["aqua:docker/buildx"]["postinstall"]["run"]
+    docker = tmp_path / ".docker/config.json"
+    docker.parent.mkdir()
+    docker.write_text("{}\n", encoding="utf-8")
+    docker.chmod(0o600)
+    subprocess.run(
+        ["/bin/sh", "-c", script],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": os.environ["PATH"],
+            "MISE_TOOL_INSTALL_PATH": str(
+                tmp_path / ".local/share/mise/installs/buildx/1"
+            ),
+        },
+        check=True,
+    )
+
+    assert "cliPluginsExtraDirs" in docker.read_text(encoding="utf-8")
+    assert docker.stat().st_mode & 0o777 == 0o600
