@@ -80,10 +80,14 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   - The doctors run with `--json`. After the slot is released, each failed check (up to 8, 180 s in all per target)
     is re-run once through `doctor:explain`, and its full output is appended to the leaf log as `rerun|` lines
     (#946). A pass on the re-run is logged as flaky and does not turn health green. `ctr-pc`, `ctr-mac` and `vm` get the
-    same re-run for the checks that `env:doctor` names. The result and the receipt keep one `reasons` entry per check
+    same re-run for the checks that `env:doctor` names. The time limit runs in the target itself (`mise run --timeout`),
+    because killing the local docker, tart or ssh client leaves the command running there.
+    The result and the receipt keep one `reasons` entry per check
     (#1654): mise's message (an exit status or a time limit), the line of the
     re-run that names the failure (or that it passed, timed out or never ran) and the time.
-    `sync:all --status` prints it below the target.
+    A health step that fails without naming a check gets an entry under its own name, and a row of `env:doctor` itself
+    one under its target. Home folders become `~` and tokens `<redacted>`; the leaf log keeps the raw output.
+    `sync:all --status` prints the entries below the target.
 
   - Drift (origin moved mid-sync) is a health row. Its one retry never replaces a rollout that passed at the verified
     sha: a retry that fails rollout keeps the first attempt and names the failed retry in `retried`.

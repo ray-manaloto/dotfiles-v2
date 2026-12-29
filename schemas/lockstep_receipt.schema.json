@@ -47,14 +47,17 @@
     },
     "LockstepCheckReason": {
       "type": "object",
-      "description": "Why one doctor check failed.",
+      "description": "Why one doctor check or health step failed.",
       "additionalProperties": false,
       "required": ["check", "message", "at"],
       "properties": {
-        "check": { "type": "string" },
+        "check": {
+          "type": "string",
+          "description": "The check, the target of a row of env:doctor itself, or the step that failed without naming a check."
+        },
         "message": {
           "type": "string",
-          "description": "The message of mise (exit status or time limit), then the line of one second run that names the failure, or that it passed, timed out or never ran."
+          "description": "Without home folders and tokens. The message of mise (exit status or time limit), then the line of one second run that names the failure, or that it passed, timed out or never ran."
         },
         "at": {
           "type": "string",
@@ -97,7 +100,7 @@
         },
         "reasons": {
           "type": "array",
-          "description": "Health only: why each doctor check failed. The full output of the second run is in the leaf log.",
+          "description": "Health only: why each doctor check or health step failed. The full output of the second run is in the leaf log.",
           "items": { "$ref": "#/$defs/LockstepCheckReason" }
         }
       }

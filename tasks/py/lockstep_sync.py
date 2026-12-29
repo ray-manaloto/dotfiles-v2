@@ -74,6 +74,9 @@ import main_checkout_ff
 import sync_watch
 from image_inputs import copy_sources
 
+sys.path.append(str(Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"))
+from project_harness_overrides import redact as redact_tokens
+
 RECEIPT_VERSION = 1
 TARGETS = ("mac", "pc", "ctr-pc", "ctr-mac", "vm")
 # Project guests (`proj-<repo>` on pc, docs/project-containers.md) are a dynamic target class: discovered at
@@ -97,6 +100,8 @@ RERUN_TIMEOUT_S = 300
 RERUN_CAP = 8
 # All re-runs of one target share this budget, so health detail never stretches the run that gates merges.
 RERUN_BUDGET_S = 180
+# How long the target itself gets to stop a re-run that hit its limit, before the local client is killed.
+RERUN_STOP_S = 20
 # A guest doctor that waits longer than this for a slot is a health failure, not an endless wait.
 GUEST_DOCTOR_SLOT_WAIT_S = 1800
 VM_NAME = "dotfiles-v2-macos"
@@ -433,6 +438,19 @@ def format_age(seconds: float) -> str:
 # --- one target ------------------------------------------------------------------------------------------
 
 
+def explain_argv(
+    check: str, limit: int, mise: tuple[str, ...] = ("mise",)
+) -> list[str]:
+    """`doctor:explain <check>`, stopped after `limit` seconds on the machine it runs on.
+
+    Killing the local docker, tart or ssh client leaves the command running in the target. mise's own time limit
+    stops the check with all its children, also one that ignores SIGTERM (`timeout` alone leaves that one behind);
+    the outer `timeout` covers a mise that hangs before the task starts.
+    """
+    limited = ["run", "-q", "--timeout", f"{limit}s", "doctor:explain", check]
+    return ["timeout", "-k", "5", str(limit + 10), *mise, *limited]
+
+
 def target_plan(
     name: str, root: Path, ref: str, sha: str = "", expect_sha: str = ""
 ) -> dict[str, Any]:
@@ -637,17 +655,13 @@ def target_plan(
                 "--json",
             ],
         )
-        plan["explain"] = lambda check: [
+        plan["explain"] = lambda check, limit: [
             *pc_docker(),
             "exec",
             "-w",
             "/workspace",
             name,
-            "mise",
-            "run",
-            "-q",
-            "doctor:explain",
-            check,
+            *explain_argv(check, limit),
         ]
     else:
         plan["doctor"] = (
@@ -682,9 +696,13 @@ def target_plan(
             "-u",
             "MISE_CONFIG_ROOT",
         ]
-        mac_env = [*mac_unset, "MISE_YES=1", "mise", "-C", str(main_root)]
-        plan["project"] = [*mac_env, "doctor", "project", "--json"]
-        plan["explain"] = lambda check: [*mac_env, "run", "-q", "doctor:explain", check]
+        mac_env = [*mac_unset, "MISE_YES=1"]
+        mac_mise = ("mise", "-C", str(main_root))
+        plan["project"] = [*mac_env, *mac_mise, "doctor", "project", "--json"]
+        plan["explain"] = lambda check, limit: [
+            *mac_env,
+            *explain_argv(check, limit, mac_mise),
+        ]
         plan["verify"] = [
             *mac_unset,
             sys.executable,
@@ -719,8 +737,8 @@ def target_plan(
             return [*transport, shlex.join(command)] if transport else command
 
         plan["project"] = on_pc("mise doctor project --json")
-        plan["explain"] = lambda check: on_pc(
-            f"mise run -q doctor:explain {shlex.quote(check)}"
+        plan["explain"] = lambda check, limit: on_pc(
+            shlex.join(explain_argv(check, limit))
         )
         plan["verify"] = on_pc(
             'python3 -I -B tasks/py/rollout_verify.py --root "$co" --sha '
@@ -747,17 +765,13 @@ def target_plan(
             CTR_NAME,
             *verify_tail,
         ]
-        plan["explain"] = lambda check: [
+        plan["explain"] = lambda check, limit: [
             *docker_target(name),
             "exec",
             "-w",
             "/workspace",
             CTR_NAME,
-            "mise",
-            "run",
-            "-q",
-            "doctor:explain",
-            check,
+            *explain_argv(check, limit),
         ]
     elif name == "vm":
 
@@ -778,8 +792,13 @@ def target_plan(
             'python3 -I -B tasks/py/rollout_verify.py --root "$co" --sha '
             + shlex.quote(expect_sha)
         )
-        plan["explain"] = lambda check: in_vm(
-            f"mise run -q doctor:explain {shlex.quote(check)}"
+        # The environment in which tasks/env/doctor runs the guest's doctor, or a check could pass only here.
+        doctor_env = (
+            'export MISE_ENV=vm PATH="$HOME/.local/share/mise/shims:$HOME/.opencode/bin:$HOME/.local/bin:'
+            '/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:$PATH" && '
+        )
+        plan["explain"] = lambda check, limit: in_vm(
+            doctor_env + shlex.join(explain_argv(check, limit))
         )
     return plan
 
@@ -988,6 +1007,24 @@ def env_doctor_failed_rows(text: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def env_doctor_own_messages(text: str) -> list[tuple[str, str]]:
+    """Target and whole message of each env:doctor row that no nested doctor row explains."""
+    rows = [m.groups() for m in map(_ENV_DOCTOR_ROW.match, text.splitlines()) if m]
+    own = [(target, said) for target, said in rows if not _DOCTOR_WRAPPER.match(said)]
+    if env_doctor_messages(text):
+        return own
+    # A nested doctor that failed without naming a check: what it printed is the only clue.
+    rest = "\n".join(
+        line for line in text.splitlines() if not _ENV_DOCTOR_ROW.match(line)
+    )
+    why = why_failed(output_lines(rest))
+    return own + [
+        (target, f"{said}; {why}" if why else said)
+        for target, said in rows
+        if _DOCTOR_WRAPPER.match(said)
+    ]
+
+
 def env_doctor_messages(text: str) -> dict[str, str]:
     """Message of each nested doctor row in one env:doctor step's output.
 
@@ -1007,11 +1044,46 @@ def env_doctor_messages(text: str) -> dict[str, str]:
 # Lines of a check's output that never say why it failed: rows that are fine, uv's progress, and mise's header of a
 # nested task.
 _NOT_A_REASON = re.compile(
-    r"(?:PASS|OK|SKIP|INFO|WARN)\b|----|\[[^\]]+\] \$ |(?:Resolved|Checked|Audited) \d+ packages?\b"
+    r"(?:mise )?(?:PASS|OK|SKIP|INFO|WARN|N/A)\b|----|\[[^\]]+\] \$ |(?:Resolved|Checked|Audited) \d+ packages?\b"
 )
 
 # A line that names the failure, also `error: ...` (uv) and `Failed ...`.
 _FAILURE = re.compile(r"(?:fail|failed|failure|error)\b", re.IGNORECASE)
+
+
+# mise's own error lines, and the one it ends a run with that hit `--timeout`.
+_MISE_ERROR = re.compile(r"(?:mise|\[[^\]]+\]) ERROR ")
+_MISE_TIMEOUT = re.compile(r"mise ERROR mise run (timed out after \S+)")
+
+
+def why_failed(lines: list[str]) -> str:
+    """The line of a check's output that says why it failed, or an empty string."""
+    failed = [line for line in lines if _FAILURE.match(line)]
+    other = [line for line in lines if not _NOT_A_REASON.match(line)]
+    if any(line.startswith("Traceback (") for line in lines):
+        failed = other[-1:]  # a crashed Python check names its exception last
+    return next(iter(failed or other or lines), "")
+
+
+def output_lines(text: str) -> list[str]:
+    """What one step printed, without the command line that run_step writes above it."""
+    lines = [line.strip() for line in text.splitlines()]
+    return [line for line in lines if line and not line.startswith("$ ")]
+
+
+def step_reason(text: str, code: int) -> str:
+    """Why a health step failed that named no check: what run_step says about it, or its exit code and output."""
+    lines = output_lines(text)
+    if lines and lines[-1].startswith("sync:all: "):  # it timed out, or never started
+        return lines[-1].removeprefix("sync:all: ")
+    why = why_failed(lines)
+    return f"exit {code}" + (f": {why}" if why else "")
+
+
+def redact(text: str) -> str:
+    """No home folder, of this machine or a target, and no token goes into the receipt."""
+    text = text.replace(str(Path.home()), "~")
+    return redact_tokens(re.sub(r"/(?:Users|home)/[A-Za-z0-9._-]+", "~", text))
 
 
 def rerun_reason(text: str) -> str:
@@ -1023,27 +1095,30 @@ def rerun_reason(text: str) -> str:
     ]
     if not lines:
         return "no second run"
-    end = lines[-1]
+    end = lines.pop()
     if end.startswith("exit 0"):
         return "passed on a second run"
+    # The target's own time limit: mise names it in the block of errors that it prints last.
+    tail = len(lines)
+    while tail and _MISE_ERROR.match(lines[tail - 1]):
+        tail -= 1
+    if hit := next(filter(None, map(_MISE_TIMEOUT.match, lines[tail:])), None):
+        end, lines = hit.group(1), lines[:tail]
     # doctor:explain prints the command and then `shell: ...` before the check's own output.
     head = next((i for i, line in enumerate(lines) if line.startswith("shell: ")), 0)
     if (
         not head
     ):  # the check itself never ran: the target is away, or it does not know the check
-        return f"no second run: {next(filter(None, lines[1:]), end)}"
+        said = "" if end.startswith("timed out") else next(filter(None, lines[1:]), "")
+        return f"no second run: {said or end}"
     own = [
         line
-        for line in lines[head + 1 : -1]
+        for line in lines[head + 1 :]
         if line
         and not line.startswith("doctor:explain ")
         and not line.endswith("] ERROR task failed")  # mise's own last line
     ]
-    failed = [line for line in own if _FAILURE.match(line)]
-    other = [line for line in own if not _NOT_A_REASON.match(line)]
-    if any(line.startswith("Traceback (") for line in own):
-        failed = other[-1:]  # a crashed Python check names its exception last
-    why = next(iter(failed or other or own), "")
+    why = why_failed(own)
     if end.startswith("timed out"):
         return f"second run {end}" + (f": {why}" if why else "")
     return f"second run: {why or end}"
@@ -1566,6 +1641,12 @@ def cmd_target(args: argparse.Namespace) -> int:
                     fh.seek(start)
                     return fh.read().decode("utf-8", "replace")
 
+            def keep_reason(check: str, message: str, at: str = "") -> None:
+                message = redact(message)[:300]
+                reasons.append(
+                    {"check": check, "message": message, "at": at or ns_stamp()}
+                )
+
             def keep_reasons(messages: dict[str, str], rerun: bool) -> None:
                 """Record why each check failed (#1654). mise discards a check's output, so its own message (an exit
                 status or a time limit) is kept with what rerun_reason says about one second run."""
@@ -1576,23 +1657,24 @@ def cmd_target(args: argparse.Namespace) -> int:
                     if rerun and i < RERUN_CAP and left >= 1:
                         log.flush()
                         start = log_path.stat().st_size
+                        limit = int(min(left, RERUN_TIMEOUT_S))
                         rerun_check(
-                            plan["explain"](check),
+                            plan["explain"](check, limit),
                             log,
                             root,
-                            min(left, RERUN_TIMEOUT_S),
+                            limit + RERUN_STOP_S,
                         )
                         message = f"{message}; {rerun_reason(log_since(start))}"
                     elif rerun:
                         log.write(
                             f"rerun| {check} not re-run (at most {RERUN_CAP} checks and {RERUN_BUDGET_S}s)\n"
                         )
-                    reasons.append(
-                        {"check": check, "message": message[:300], "at": failed_at}
-                    )
+                    keep_reason(check, message, failed_at)
 
             def doctor(label: str, argv: list[str], slot: bool) -> None:
                 report = run_dir / f"{args.name}.doctor.json"
+                log.flush()
+                start = log_path.stat().st_size
                 t0 = time.monotonic()
                 try:
                     with (
@@ -1613,6 +1695,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                         }
                     )
                     health_failed.append(f"{label} ({exc})")
+                    keep_reason(label, str(exc))
                     return
                 steps.append(
                     {
@@ -1626,6 +1709,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                     return
                 health_failed.append(label)
                 messages = failed_doctor_checks(report)
+                said = log_since(start)
                 if messages is None:
                     log.write(
                         f"sync:all: {label} exited {code} and left no readable JSON report; its first lines:\n"
@@ -1638,19 +1722,31 @@ def cmd_target(args: argparse.Namespace) -> int:
                         head = []
                     for line in head:
                         log.write(f"rerun| {line}\n")
+                    why = step_reason("\n".join([*head, said]), code)
+                    keep_reason(label, f"no readable JSON report; {why}")
                     return
                 failed_checks.extend(messages)
                 log.write(
                     f"sync:all: {label} exited {code}; failed checks: {', '.join(messages) or 'none listed'}\n"
                 )
+                if not messages:  # mise failed, but not one of its checks
+                    errors = (read_json(report) or {}).get("errors") or []
+                    why = step_reason("\n".join([*map(str, errors), said]), code)
+                    keep_reason(label, why)
                 # Re-run after the slot is released, under one budget for the target.
                 keep_reasons(messages, rerun=True)
 
             # Health never changes the rollout verdict: an error here is a health failure, and the result is
             # still written below.
             try:
-                if "prune" in plan and step(*plan["prune"]):
-                    health_failed.append(plan["prune"][0])
+                if "prune" in plan:
+                    log.flush()
+                    start = log_path.stat().st_size
+                    if code := step(*plan["prune"]):
+                        health_failed.append(plan["prune"][0])
+                        keep_reason(
+                            plan["prune"][0], step_reason(log_since(start), code)
+                        )
                 if "project" in plan:
                     doctor("mise doctor project", plan["project"], slot=False)
                 label, argv = plan["doctor"]
@@ -1661,9 +1757,9 @@ def cmd_target(args: argparse.Namespace) -> int:
                 else:
                     log.flush()
                     start = log_path.stat().st_size
-                    if step(label, argv):
+                    if code := step(label, argv):
                         health_failed.append(label)
-                        text = log_since(start)
+                        text = redact(log_since(start))
                         rows = env_doctor_failed_rows(text)
                         failed_checks.extend(rows)
                         log.write(
@@ -1673,11 +1769,16 @@ def cmd_target(args: argparse.Namespace) -> int:
                         keep_reasons(
                             env_doctor_messages(text), rerun="project" not in plan
                         )
+                        for target, message in env_doctor_own_messages(text):
+                            keep_reason(target, message)
+                        if not rows or code == 124:  # a step out of time may miss rows
+                            keep_reason(label, step_reason(text, code))
             except (
                 Exception
             ) as exc:  # any health error must leave the rollout verdict intact
                 log.write(f"sync:all: health stopped by an error: {exc!r}\n")
                 health_failed.append(f"health error: {type(exc).__name__}")
+                keep_reason("health error", repr(exc))
                 steps.append(
                     {"name": "health error", "rc": 1, "seconds": 0.0}
                 )  # health.rc is never 0 here

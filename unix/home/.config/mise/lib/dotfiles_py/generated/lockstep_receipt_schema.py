@@ -79,7 +79,7 @@ class ClaudeMirrorChanges(BaseModel):
 
 class LockstepCheckReason(BaseModel):
     """
-    Why one doctor check failed.
+    Why one doctor check or health step failed.
     """
 
     model_config = ConfigDict(
@@ -88,9 +88,12 @@ class LockstepCheckReason(BaseModel):
         frozen=True,
     )
     check: StrictStr
+    """
+    The check, the target of a row of env:doctor itself, or the step that failed without naming a check.
+    """
     message: StrictStr
     """
-    The message of mise (exit status or time limit), then the line of one second run that names the failure, or that it passed, timed out or never ran.
+    Without home folders and tokens. The message of mise (exit status or time limit), then the line of one second run that names the failure, or that it passed, timed out or never ran.
     """
     at: StrictStr
     """
@@ -132,7 +135,7 @@ class LockstepVerdict(BaseModel):
     """
     reasons: list[LockstepCheckReason] | None = None
     """
-    Health only: why each doctor check failed. The full output of the second run is in the leaf log.
+    Health only: why each doctor check or health step failed. The full output of the second run is in the leaf log.
     """
 
 
