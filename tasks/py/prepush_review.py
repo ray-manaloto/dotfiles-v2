@@ -19,7 +19,6 @@ import signal
 import subprocess
 import sys
 import time
-import tomllib
 import uuid
 from pathlib import Path
 from typing import Any
@@ -27,6 +26,9 @@ from typing import Any
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib")
 )
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tasks.py import pr_ship_receipts as proof
+
 import agent_allowance
 
 TASKS = Path(__file__).resolve().parents[1]
@@ -70,14 +72,21 @@ def resolve_base(root: Path, explicit: str) -> str:
     """The one place the target branch is decided: --base, else `.shipkit.toml` [ship] base_branch (what shipkit uses), else main."""
     if explicit:
         return explicit
+    config = root / ".shipkit.toml"
     try:
-        ship = tomllib.loads((root / ".shipkit.toml").read_text(encoding="utf-8")).get(
-            "ship"
-        )
-        configured = ship.get("base_branch") if isinstance(ship, dict) else None
-    except (OSError, tomllib.TOMLDecodeError):
-        configured = None
-    return configured if isinstance(configured, str) and configured.strip() else "main"
+        text = config.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if not config.is_symlink():
+            return "main"
+        raise
+    return configured_base(text)
+
+
+def configured_base(text: str) -> str:
+    base = proof.config_string(text, "ship", "base_branch", r"[A-Za-z0-9_./-]+")
+    if base is None:
+        raise ValueError("invalid .shipkit.toml base_branch")
+    return base or "main"
 
 
 def launch(
@@ -180,6 +189,8 @@ def need_codex_profile(root: Path, binary: str) -> str:
 
     Codex ignores a profile file that it cannot find, without a word, and would then review by the user's general settings.
     """
+    import tomllib
+
     name = f"{CODEX_PROFILE}.config.toml"
     want = tomllib.loads((PROFILES / name).read_text(encoding="utf-8"))
     try:
@@ -339,17 +350,30 @@ def authors(root: Path, merge_base: str) -> set[str]:
     return {ai for mail, ai in AUTHOR_MAIL.items() if f"<{mail}>" in text}
 
 
-def read_allowance(root: Path) -> dict[str, tuple[str, str]]:
+def read_allowance(root: Path, *, live: bool = False) -> dict[str, tuple[str, str]]:
     """{ai: (yes, no or unknown, reason)} from one `env:quota` reading; an AI without a usable answer is unknown."""
     found = {}
     try:
-        for row in agent_allowance.readings(
-            TASKS, list(REVIEWERS), lambda cmd: launch(cmd, root, 90)[:2]
-        ):
+        rows = agent_allowance.readings(
+            TASKS,
+            list(REVIEWERS),
+            lambda cmd: launch(cmd, root, 20 if live else 90)[:2],
+        )
+        if live and sorted(r["harness"] for r in rows) != sorted(REVIEWERS):
+            raise ValueError("missing or duplicate allowance reading")
+        for row in rows:
             quota = row["quota"]
+            if live and not (
+                quota["probe_ok"] is True
+                and quota["fresh"] is True
+                and quota["reason"].strip()
+            ):
+                raise ValueError("no fresh allowance reading")
             until = f", resets {quota['resets_at']}" if quota.get("resets_at") else ""
             found[row["harness"]] = (quota["can_review"], f"{quota['reason']}{until}")
     except (Unproven, OSError, ValueError, KeyError, TypeError):
+        if live:
+            raise
         say(f"{WHO}: env:quota gave no reading; every AI counts as unknown", err=True)
     unread = ("unknown", "its allowance could not be read")
     return {
@@ -473,6 +497,8 @@ def comment(
         lines += ["", "**Earlier blockers:**", *listed(earlier)]
     if ok:
         lines += ["", "**Findings:**", *(listed(found) or ["- none"])]
+    elif found:
+        lines += ["", "**Earlier findings before REVIEW.md changed:**", *listed(found)]
     return "\n".join(lines)
 
 
@@ -516,16 +542,44 @@ def post(root: Path, branch: str, head: str, body: str) -> int:
     return 0
 
 
-def load_rounds(path: Path) -> list[dict]:
+def validate_round(rnd: dict) -> None:
+    """Check the record the writer can reuse and the Git hook can accept."""
+    if type(rnd["stopped"]) is not bool or not isinstance(rnd["passes"], list):
+        raise ValueError
+    if rnd["stopped"] and not rnd["findings"] and not rnd.get("answer", "").strip():
+        raise ValueError
+    reviewed = False
+    for entry in rnd["passes"]:
+        if entry["ai"] not in REVIEWERS or type(entry["ok"]) is not bool:
+            raise ValueError
+        if entry["ok"]:
+            uuid.UUID(entry["usage"]["session"])
+            reviewed = True
+    if reviewed != (rnd["status"] == "reviewed"):
+        raise ValueError
+    # Every finding and its disposition must still be readable.
+    comment(rnd, rnd, "", [])
+
+
+def load_rounds(path: Path, branch: str, guard: dict) -> list[dict]:
     """Earlier rounds. A damaged receipt, or one of the two-reviewer version, only costs a new review."""
     try:
-        rounds = json.loads(path.read_text(encoding="utf-8"))["rounds"]
+        rounds = guard["read_prepush_rounds"](path, branch)
         rounds = [r for r in rounds if "passes" in r]
         for r in rounds:  # one that lacks a field fails here, not later
-            _ = [r[k] for k in ("key", "tree", "stopped", "recheck", "findings")]
-            comment(r, r, "", [])
+            guard["_prepush_blockers"](r)
+            if r.get("partial") or not isinstance(r["recheck"], str):
+                raise ValueError
+            validate_round(r)
         return rounds
-    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+    except (
+        OSError,
+        ValueError,
+        LookupError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+    ):
         return []
 
 
@@ -544,14 +598,15 @@ def report(rnd: dict, path: Path) -> int:
         names = " and ".join(p["ai"] for p in rnd["passes"] if p["ok"])
         say(f"{WHO}: reviewed by {names}, {len(rnd['open_findings'])} finding(s)")
     else:
-        say(f"{WHO}: NOT REVIEWED: {rnd['reason']} (the push goes on)")
+        say(f"{WHO}: NOT REVIEWED: {rnd['reason']}")
     for f in rnd["open_findings"]:
         say(f"  {level(f)} {f['ai']}: {f['file']}:{f['line']} {f['title']}")
     say(f"{WHO}: receipt {path} (list every finding in your report)")
     if rnd["findings"]:
         say(
             f"{WHO}: STOPPED by {len(rnd['findings'])} blocker(s): fix and commit, or say why it is wrong with "
-            "`pr:ship --blocker-answer '<why>'`. The review of a fix does not stop the push again.",
+            "`pr:ship --blocker-answer '<why>'`. The review of a fix does not stop the push again, "
+            "except on a detached HEAD.",
             err=True,
         )
         return 3
@@ -561,6 +616,9 @@ def report(rnd: dict, path: Path) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--repo", default=".")
+    ap.add_argument(
+        "--print-base", action="store_true", help="print the resolved PR base and exit"
+    )
     ap.add_argument(
         "--base",
         default="",
@@ -596,7 +654,14 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         say(f"{WHO}: the settings of the Codex review apply")
         return 0
-    base = resolve_base(root, args.base)
+    try:
+        base = resolve_base(root, args.base)
+    except (OSError, ValueError):
+        say(f"{WHO}: cannot read .shipkit.toml [ship] base_branch", err=True)
+        return 3
+    if args.print_base:
+        say(base)
+        return 0
     spec = ("rev-parse", "--verify", "--quiet")
     base_sha = git(root, *spec, f"refs/remotes/origin/{base}^{{commit}}") or git(
         root, *spec, f"refs/heads/{base}^{{commit}}"
@@ -607,15 +672,21 @@ def main(argv: list[str] | None = None) -> int:
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     digest = hashlib.sha256(branch.encode()).hexdigest()[:12]
     path = Path(common) / "prepush-review" / f"{digest}.json"
-    rounds = load_rounds(path)
+    rounds = []
+    if path.is_file():
+        guard = runpy.run_path(str(TASKS.parent / proof.GUARD_REL))
+        rounds = load_rounds(path, branch, guard)
     merge_base = git(root, "merge-base", base_sha, head) if base_sha else ""
     key = f"{tree}:{merge_base or 'none'}"
     rnd = next((r for r in rounds[::-1] if r["key"] == key), None)
-    if (rnd is None or rnd["status"] != "reviewed") and rounds and base == "main":
-        proof = runpy.run_path(str(TASKS / "py/pr_ship_receipts.py"))
+    if rnd is None and rounds and base == "main":
         # The same PR diff after a clean merge of main keeps its review.
-        rnd = proof["prior_review"](root, head, rounds, base) or rnd
-    reviewed = [r for r in rounds if r["status"] == "reviewed"]
+        rnd = proof.prior_review(root, head, rounds, base) or rnd
+    mine = rounds
+    if branch == "detached":  # one receipt for all worktrees: only this history counts
+        trees = git(root, "log", "--format=%T", f"{merge_base}..{head}").split()
+        mine = [r for r in rounds if r["tree"] in trees]
+    reviewed = [r for r in mine if r["status"] == "reviewed"]
     if args.comment:
         # main may have moved since the review, and the key with it.
         rnd = rnd or next((r for r in rounds[::-1] if r["tree"] == tree), None)
@@ -644,9 +715,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 3
     rules = git(root, *spec, f"{base_sha}:REVIEW.md")
-    old = rnd if rnd and rnd["status"] == "reviewed" else None
-    if rnd and not rnd["findings"]:
-        rnd = old if old and old.get("rules") == rules else None
+    previous = rnd
+    if (
+        rnd
+        and not rnd["findings"]
+        and (rnd["status"] != "reviewed" or rnd.get("rules") != rules)
+    ):
+        rnd = None
     answer = public(root, args.answer) if args.answer.strip() else ""
     # Without an open one, the answer of the last stop can still be corrected: it is public.
     target = held or (last if last and last["stopped"] else None)
@@ -671,12 +746,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             binaries = {ai: getattr(args, f"{ai}_bin") for ai in REVIEWERS}
             rnd.update(review(root, base_sha, merge_base, binaries))
-        if old and rnd["status"] != "reviewed":
-            return report(old, path)  # better that review than none
         # Which blocker it is: not its line, which moves with every edit. One in other words stops once more.
         known = {
             (f["priority"], f["file"], f["title"]): f.get("answered") or r["answer"]
-            for r in rounds
+            for r in mine
             if r.get("answer")
             for f in r["open_findings"]
             if f["title"] != WITHHELD
@@ -687,10 +760,20 @@ def main(argv: list[str] | None = None) -> int:
                 f["answered"] = answer
             else:
                 blockers.append(f)
-        # The review of a fix does not stop the push again.
-        if blockers and not (last and last["findings"]):
+        # The review of a fix does not stop the push again, except on a detached HEAD.
+        if blockers and (branch == "detached" or not (last and last["findings"])):
             rnd.update(stopped=True, findings=blockers, recheck=key)
-        rounds = [r for r in rounds if r["key"] != key or r.get("answer")] + [rnd]
+        # An unsuccessful refresh must say why, without losing the prior review or
+        # presenting its findings as new blockers under the updated rules.
+        if previous and rnd["status"] != "reviewed":
+            rnd["open_findings"] = previous["open_findings"]
+        rounds = [
+            r
+            for r in rounds
+            if r["key"] != key
+            or r.get("answer")
+            or (rnd["status"] != "reviewed" and r["status"] == "reviewed")
+        ] + [rnd]
         try:
             write_receipt(path, branch, rounds)
         except OSError:

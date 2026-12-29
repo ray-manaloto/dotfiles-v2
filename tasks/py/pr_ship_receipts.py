@@ -100,13 +100,13 @@ def _ns(entry: dict[str, Any]) -> int:
     return val if isinstance(val, int) and not isinstance(val, bool) else 0
 
 
-def _pinned_plan(text: str) -> str | None:
-    """Read [env].PLAN_ID, including in the stdlib-only Python 3.9 launch and push hooks."""
+def config_string(text: str, table: str, key: str, literal: str) -> str | None:
+    """Read a string setting. Empty means absent, None means ambiguous or malformed."""
     try:
         import tomllib
     except ImportError:
         # Limit legacy Python to simple generated tables and literal pins. Never
-        # pick a PLAN_ID from another table or a multiline string.
+        # pick a setting from another table or a multiline string.
         section = pin = ""
         for line in text.splitlines():
             line = line.strip()
@@ -115,28 +115,47 @@ def _pinned_plan(text: str) -> str | None:
             if '"""' in line or "'''" in line:
                 return None
             if line.startswith("["):
-                section = line.partition("#")[0].strip()
-                if not section.endswith("]"):
+                header = line.partition("#")[0].strip()
+                if not header.endswith("]"):
                     return None
-            elif section == "[env]":
+                section = header[1:-1].strip()
+                if table == "ship" and section not in {"ship", "hooks", "worktree"}:
+                    return None
+                continue
+            if table == "ship":
+                # Shipkit accepts bare keys and multi-line lists of checks.
+                # A check name, comment or hook command can mention the key.
+                if not section or not re.match(r"""(?:\w+\s*=|["'\]])""", line):
+                    return None
+                if not re.match(rf"""(?:{key}|"{key}"|'{key}')\s*=""", line):
+                    continue
+                if section != table:
+                    return None
+            if section == table:
                 match = re.fullmatch(
-                    r"""PLAN_ID\s*=\s*(['"])([A-Za-z0-9_.-]+)\1\s*(?:#.*)?""", line
+                    rf"""{key}\s*=\s*(['"])({literal})\1\s*(?:#.*)?""", line
                 )
                 if match:
                     if pin:
                         return None
                     pin = match[2]
-                elif "PLAN_ID" in line:
+                elif key in line:
                     return None
         return pin
     try:
-        env = tomllib.loads(text).get("env")
+        values = tomllib.loads(text).get(table, {})
     except tomllib.TOMLDecodeError:
         return None
-    if not isinstance(env, dict) or "PLAN_ID" not in env:
+    if not isinstance(values, dict):
+        return None
+    if key not in values:
         return ""
-    pin = env["PLAN_ID"]
+    pin = values[key]
     return pin.strip() if isinstance(pin, str) and pin.strip() else None
+
+
+def _pinned_plan(text: str) -> str | None:
+    return config_string(text, "env", "PLAN_ID", r"[A-Za-z0-9_.-]+")
 
 
 def worktree_plan_id(root: Path, *, use_env: bool = True) -> str:
@@ -411,32 +430,51 @@ def newest_ancestor(
     return best
 
 
-def _branch_diff(root: Path, base: str, head: str) -> bytes | None:
-    """Compare complete old/new modes, object IDs and path bytes, including gitlinks."""
+def _git_raw(root: Path, *args: str) -> bytes | None:
     proc = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(root),
-            "--no-replace-objects",
-            "diff-tree",
-            "--no-commit-id",
-            "--raw",
-            "--no-renames",
-            "--no-abbrev",
-            "-r",
-            "-z",
-            "--ignore-submodules=none",
-            base,
-            head,
-            "--",
-        ],
+        ["git", "-C", str(root), "--no-replace-objects", *args],
         env=_git_env(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         check=False,
     )
     return proc.stdout if proc.returncode == 0 else None
+
+
+def _branch_diff(root: Path, base: str, head: str) -> bytes | None:
+    """Compare complete old/new modes, object IDs and path bytes, including gitlinks."""
+    return _git_raw(
+        root,
+        "diff-tree",
+        "--no-commit-id",
+        "--raw",
+        "--no-renames",
+        "--no-abbrev",
+        "-r",
+        "-z",
+        "--ignore-submodules=none",
+        base,
+        head,
+        "--",
+    )
+
+
+def _branch_history(root: Path, base: str, head: str) -> bytes | None:
+    """Raw changed entries across every commit in `base..head`."""
+    return _git_raw(
+        root,
+        "log",
+        "--raw",
+        "--no-renames",
+        "--no-abbrev",
+        "--cc",
+        "--root",
+        "--ignore-submodules=none",
+        "-z",
+        "--format=",
+        f"{base}..{head}",
+        "--",
+    )
 
 
 def _same_inputs(root: Path, old: str, second: str, diff: bytes, suite: bool) -> bool:
