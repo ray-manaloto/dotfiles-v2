@@ -117,13 +117,14 @@ def test_agentsview_wrapper_works_before_mise_has_made_the_global_link(
         path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
 
-    def run(answer: Path) -> tuple[int, str]:
+    def run(answer: Path, wrapper: Path = wrapper) -> tuple[int, str]:
         found.write_text(f"{answer}\n")
         proc = subprocess.run(
             ["bash", str(wrapper), "--version"],
             env={
                 "HOME": str(tmp_path),
                 "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
+                "VB_ROUTE": "direct",
                 "MISE_DATA_DIR": str(tmp_path / "data"),
             },
             capture_output=True,
@@ -133,6 +134,25 @@ def test_agentsview_wrapper_works_before_mise_has_made_the_global_link(
         return proc.returncode, proc.stdout
 
     assert run(tool / "1/agentsview") == (0, "installed\n")
-    # Never the wrapper that calls this script again, and never a guess.
+    # Never the wrapper that calls this script again.
     assert run(tmp_path / "command-wrappers/bin/agentsview") == (127, "")
     assert run(tmp_path / "missing") == (127, "")
+
+    # The selected version is not installed (its download failed): mise has dropped `global`, `latest` is still there.
+    (tool / "latest").symlink_to("1")
+    assert run(tmp_path / "missing") == (0, "installed\n")
+    board = tmp_path / "data/installs/npm-vercel-board"
+    vb = tmp_path / "bin/vb"
+    vb.symlink_to(TASK.parents[2] / "assets/board/vb-proxy-wrapper.sh")
+    assert run(tmp_path / "missing", vb) == (127, "")
+    for version in ("1", "2"):
+        program = board / version / "node_modules/.bin/vb"
+        program.parent.mkdir(parents=True)
+        program.write_text(f"#!/bin/sh\necho board {version}\n")
+        program.chmod(0o755)
+    (board / "latest").symlink_to("2")
+    assert run(tmp_path / "missing", vb) == (0, "board 2\n")
+    (board / "global").symlink_to(
+        "1"
+    )  # the selected version wins as soon as it is there
+    assert run(tmp_path / "missing", vb) == (0, "board 1\n")

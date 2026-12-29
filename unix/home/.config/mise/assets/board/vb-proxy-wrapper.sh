@@ -2,12 +2,19 @@
 set -euo pipefail
 
 cmd="$(basename "$0")"
-# mise's fixed path to the globally selected version, so resolving the tool starts no mise and never picks an unselected
-# install (docs/harness-config.md, "Hooks skip the mise shims").
-bin="${MISE_DATA_DIR:-${HOME}/.local/share/mise}/installs/npm-vercel-board/global/node_modules/.bin/${cmd}"
+# mise's fixed path to the globally selected version, so resolving the tool starts no mise (docs/harness-config.md,
+# "Hooks skip the mise shims").
+installs="${MISE_DATA_DIR:-${HOME}/.local/share/mise}/installs/npm-vercel-board"
+bin="${installs}/global/node_modules/.bin/${cmd}"
 if [[ ! -x ${bin} ]]; then
-	echo "vb-proxy-wrapper: ${bin} is missing (run: mise -C ~ install npm:@vercel/board)" >&2
-	exit 127
+	# mise drops the link while the selected version is not installed, e.g. after its download failed in a sync.
+	found="${installs}/latest/node_modules/.bin/${cmd}"
+	if [[ ! -x ${found} ]]; then
+		echo "vb-proxy-wrapper: ${bin} is missing (run: mise -C ~ install npm:@vercel/board)" >&2
+		exit 127
+	fi
+	echo "vb-proxy-wrapper: the selected version is not installed, using the newest installed one (run: mise -C ~ install npm:@vercel/board)" >&2
+	bin="${found}"
 fi
 
 orig_board_url="${BOARD_URL-}"
