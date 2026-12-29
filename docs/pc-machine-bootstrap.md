@@ -21,6 +21,14 @@ check that jobs are idle, stop the active runner slots, apply the reviewed
 file changes, and restore the slots it stopped. Leave services running for
 the task to inventory unless you intend to retire them. Recheck the fence after applying.
 
+Job slots share the bridge `br-gha`. The `DOCKER-USER` rules keep them apart only while the kernel module
+`br_netfilter` is loaded and `net.bridge.bridge-nf-call-iptables` is 1; otherwise iptables never sees traffic
+between two containers on one bridge (#1625). `/etc/modules-load.d/br_netfilter.conf` loads the module at boot, and
+`/etc/sysctl.d/90-dotfiles-dev.conf` sets the value after it, both before Docker and the slots start. The doctor row
+`kernel-watch` is red when the value isn't 1 or is missing (module not loaded), the `bootstrap` rows are red when a
+file is missing, and `gha-slot` starts no job or warm container unless the value is 1. The IPv6 twin
+`bridge-nf-call-ip6tables` isn't declared: the job network has no IPv6, and `gha-slot` refuses one that has.
+
 A slot stop signals only its `gha-slot run` loop (`KillMode=mixed`). The round deregisters
 its JIT runner first, waits up to `GHA_SLOT_DRAIN_SECONDS` (digits only, capped at 330; default 300) for a
 running job, then removes its container. When the drain expires it stops the container first and only then
@@ -540,16 +548,45 @@ and desktop alerts and the weekly heartbeat are unavailable.
 Every other alert about pc is sent by pc itself, so none reports a power loss. `pc-silent.timer` leaves a message with
 ntfy.sh every 10 minutes that is due in 30 minutes and replaces the one before it. When pc goes silent, nobody replaces
 it and the phone gets "pc is silent" 20 to 30 minutes later. It comes once, with no reminder and no "it is back".
+The regular ten-minute schedule uses 144 of the 250 messages per day that ntfy.sh allows per internet address.
+That leaves about 106 for all other senders at home. Retries and manual renewals can reduce that margin.
 
 - **Restarts:** the timer renews the message one minute after pc starts, so a restart raises no alarm while pc is away
   for less than about 18 minutes. A restart that hangs at the BIOS screen or the disk password does raise it.
 - **Before you turn pc off on purpose:** run `ssh -t pc sudo systemctl start pc-silent-cancel`. It stops the timer and
   deletes the waiting message; an error means that the message still comes. The iPhone app may show an empty row.
   The timer starts again at the next boot, or with `ssh -t pc sudo systemctl start pc-silent.timer`.
+  Running `mise run pc:apply-system --apply` after cancellation can also restart it before shutdown.
 - **False alarms:** two missed renewals in a row are enough, so 10 to 20 minutes without internet at home or without
   ntfy.sh can also look like a silent pc.
-- **ntfy.sh fails:** the run is only logged (`journalctl -t pc-silent`); no unit fails and no check turns red.
-- It reads the same `/etc/hw-watch/ntfy-topic` as the other alerts. Without that file no message is ever left.
+- **Renewal failures** appear in `journalctl -t pc-silent`. A short outage leaves the timer running. Only a completed
+  HTTP 200 renewal updates `/var/lib/pc-silent/renewed`. Cancellation also requires HTTP 200 and leaves that file alone.
+- **Health check** — `mise run pc:doctor` reports `pc-silent-renewed` as failed if the shared, root-only
+  `/etc/hw-watch/ntfy-topic` is missing, unreadable or blank, or if there is no successful renewal in the last 24 hours.
+  On first installation, allow a minute for the timer to run. Check the journal and restore the private file if needed.
+  Never print its contents.
+
+## Temporary CPU limit
+
+Until pc has its new case and cooler, keep the 1.5 GHz maximum across restarts (D442, #1668).
+The installed `cpupower` package supplies [the boot service](https://github.com/gregkh/linux/blob/v7.3.7/tools/power/cpupower/cpupower.service.in).
+Its [start script](https://github.com/gregkh/linux/blob/v7.3.7/tools/power/cpupower/cpupower.sh)
+uses only `frequency-set -u` when [the configuration](../unix/home/.config/mise/assets/pc/cpupower-service.conf)
+sets just `MAX_FREQ` in kHz. It leaves the minimum and governor alone.
+
+After sync, preview with `mise run pc:apply-system --allow-runner-change`, then add `--apply` when the slots are idle.
+This installs `/etc/default/cpupower-service.conf` and enables and starts `cpupower.service`.
+The `cpu-limit` row in `mise run pc:doctor` checks boot enablement and each thread's `scaling_max_freq`
+against the managed file. After the hardware change, disable the service and restore the package defaults
+when retiring the declarations and check.
+
+No extra boot ordering is needed on this Ryzen. [Omarchy](https://github.com/omacom/omarchy/blob/c93d4aebb176700bcd64f25fd561f776e0fd34b6/bin/omarchy-powerprofiles-set)
+calls `powerprofilesctl`. Its [frequency reset](https://github.com/omacom/omarchy/blob/c93d4aebb176700bcd64f25fd561f776e0fd34b6/install/hardware/n1x.sh#L6-L49)
+is specific to Arm N1x machines. [Power Profiles Daemon's AMD driver](https://gitlab.freedesktop.org/upower/power-profiles-daemon/-/blob/0.30/src/ppd-driver-amd-pstate.c#L188-260)
+sets the governor, energy preference, boost and minimum. [Linux CPUFreq](https://github.com/gregkh/linux/blob/v7.3.7/drivers/cpufreq/cpufreq.c#L582-L604)
+keeps boost separate from the [user maximum](https://github.com/gregkh/linux/blob/v7.3.7/drivers/cpufreq/cpufreq.c#L741-L759),
+and [amd-pstate](https://github.com/gregkh/linux/blob/v7.3.7/drivers/cpufreq/amd-pstate.c#L643-L672)
+[clamps the minimum to that maximum](https://github.com/gregkh/linux/blob/v7.3.7/include/linux/cpufreq.h#L504-L517).
 
 ## Applying system files
 
@@ -558,9 +595,8 @@ Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
 `linux-systemd-units`), so a merged change to pc's system files does not reach the host by itself;
 `mise run pc:doctor` reports it as `pc resources differ` with the command to run.
 
-After syncing the merged D46 change, the owner can install and load the pc development
-sysctls with `mise run pc:apply-system --apply --allow-runner-change && ssh -t pc sudo sysctl -p /etc/sysctl.d/90-dotfiles-dev.conf`.
-The pc doctor checks both the mise-managed fragment and the four effective kernel values.
+`mise run pc:apply-system --apply --allow-runner-change` installs `/etc/sysctl.d/90-dotfiles-dev.conf` (the D46
+development values and the job fence's bridge value) and loads it at once. The pc doctor checks the file and the live values.
 
 `mise run pc:apply-system` is the guarded path (`--host` selects another alias):
 
@@ -586,10 +622,14 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
    `--only services,firewall`. When a user unit differs, the task then runs `--only linux-systemd-units`.
    This part acts on every declared user unit, so the runner guard checks all their names. Files do not notify services, so the task itself runs
    `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
-   (`smartd`, `scrutiny`, the `hw-watch`, `hw-heartbeat` and `pc-silent` timers), even when a later stage failed (exit 9). Restarts are queued in
+   (`cpupower`, `smartd`, `scrutiny`, the `hw-watch`, `hw-heartbeat` and `pc-silent` timers, and `systemd-modules-load` for
+   `br_netfilter.conf`), even when a later stage failed (exit 9). Restarts are queued in
    `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
    queued, the next `--apply` retries them (even on a clean plan) and drops each entry only when its restart
-   succeeds. It never restarts `gha-fence` or the cooling units.
+   succeeds. A changed `90-dotfiles-dev.conf` is queued as `systemd-sysctl.service`, but the task only runs
+   `sysctl -p` on that file: a full run re-applies every sysctl file (systemd's sets `rp_filter` on all interfaces).
+   Both systemd units are queued even when they failed at boot.
+   It never restarts `gha-fence` or the cooling units.
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
 

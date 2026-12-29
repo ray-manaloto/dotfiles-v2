@@ -1147,12 +1147,12 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
         "RCLONE_GDRIVE_CLIENT_SECRET",
     }
 
+    launch = ROOT / "unix/home/.config/mise/lib/offload/launch.sh"
+    for wanted in ("-P gdrive --no-defaults exec --", "config.pc.toml", "vm-env.sh"):
+        assert wanted in launch.read_text(encoding="utf-8")
     for task_name in ("run", "verify", "quota"):
         task_path = ROOT / f"unix/home/.config/mise/tasks/offload/{task_name}"
-        text = task_path.read_text(encoding="utf-8")
-        assert "-P gdrive --no-defaults exec --" in text
-        assert "config.pc.toml" in text
-        assert "vm-env.sh" in text
+        assert '&& pwd -P)/offload/launch.sh"' in task_path.read_text(encoding="utf-8")
 
     # Execute actual bash wrappers with a failing fake fnox to verify offline/unprovisioned fallback.
     bindir = tmp_path / "bin"

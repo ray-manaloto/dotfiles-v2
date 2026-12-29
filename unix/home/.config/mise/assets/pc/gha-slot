@@ -156,6 +156,10 @@ job_args() {
 }
 
 netguard() { # fail closed: no job or warm container starts unless the jobs network is fenced off
+  # Without br_netfilter (no such file) or with 0, iptables never sees traffic between two containers on br-gha.
+  local bridge_nf
+  bridge_nf=$(cat "$PROC_ROOT/sys/net/bridge/bridge-nf-call-iptables" 2>/dev/null) || bridge_nf=missing
+  [[ "$bridge_nf" == 1 ]] || die "bridge-nf-call-iptables is $bridge_nf, not 1 (is br_netfilter loaded?); job containers could reach each other"
   # Tailscale's ts-forward chain accepts anything routed out tailscale0 before DOCKER-USER runs, so the tailnet
   # block lives in mangle FORWARD (Tailscale and ufw don't manage that chain); re-added here if a reboot dropped it.
   iptables -t mangle -C FORWARD -i br-gha -o tailscale0 -j DROP 2>/dev/null \

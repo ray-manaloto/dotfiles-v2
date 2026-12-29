@@ -257,14 +257,6 @@ def parse_gate_status(text: str) -> tuple[bool, str]:
     return True, "open"
 
 
-def _gate_admission(text: str) -> str:
-    """The `admission: ...` token of the first `gate:slot --status` line ("open", a pressure reason, or
-    "DISK FULL"); empty when the line has none."""
-    head = text.splitlines()[0] if text.splitlines() else ""
-    match = re.search(r"; admission: ([^;)]*)", head)
-    return match.group(1).strip() if match else ""
-
-
 def parse_gate_signals(text: str) -> dict:
     """Host signals from the first `gate:slot --status` line: the describe() segment (gate_slot.py:313-329)
     plus the disk segment of status() (gate_slot.py:772). Tokens a platform does not publish stay absent,

@@ -17,7 +17,10 @@ timeout = "60s"
 run = '''
 set -eu
 test -x unix/home/.gemini/config/hooks/agy-pwf-guard.py
-python3 -I -B unix/home/.gemini/config/hooks/agy-pwf-guard.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
+out="$(python3 -I -B unix/home/.gemini/config/hooks/agy-pwf-guard.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json)"
+printf '%s' "$out" | jq -e '.status == "ok" and (.verified_at | test("^[0-9]{8}T[0-9]{6}[.][0-9]{9}[+-][0-9]{4}$")) and
+  (["hooks_json_portable", "main_checkout_denied_docs_roadmap_bypass_allowed", "linked_worktree_issue_mapping_enforced",
+    "nanosecond_timestamp_format"] - .checks == [])' >/dev/null
 grep -q 'agy-pwf-guard.py.*--harness claude' unix/home/.config/mise/assets/claude/dcg-hooks.json
 grep -q 'agy-pwf-guard.py.*--harness codex' unix/home/.config/mise/assets/codex/dcg-hooks.json
 '''
@@ -68,7 +71,10 @@ hint = "Ensure unix/home/.gemini/config/hooks/agy-hc-send-guard.py is executable
 description = "Non-blocking heredoc-script-hint PreToolUse hook (interpreter heredocs, dynamic and home-truncating redirects, procsub) passes --self-check and is registered for Antigravity, Claude, and Codex"
 timeout = "60s"
 run = '''
-python3 -I -B unix/home/.gemini/config/hooks/heredoc-script-hint.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
+set -e
+# The hook exits 0 on an unknown flag, so read what it reports.
+out="$(python3 -I -B unix/home/.gemini/config/hooks/heredoc-script-hint.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json)"
+printf '%s' "$out" | jq -e '["hooks_json_registered", "home_truncate_redirects_hinted"] - .checks == []' >/dev/null
 grep -q 'heredoc-script-hint.py.*--harness claude' unix/home/.config/mise/assets/claude/dcg-hooks.json
 grep -q 'heredoc-script-hint.py.*--harness codex' unix/home/.config/mise/assets/codex/dcg-hooks.json
 grep -q 'heredoc-script-hint.py.*--harness codex --event post-tool-use' unix/home/.config/mise/assets/codex/dcg-hooks.json
@@ -341,8 +347,7 @@ run = '''
 set -eu
 test -x unix/home/.gemini/config/hooks/gh-flag-guard.py
 jq -e '.["gh-flag-guard"].PreToolUse[] | select(.matcher == "run_command") | .hooks[] | select(.command == "/usr/bin/python3 -I -B ./hooks/gh-flag-guard.py --harness agy")' unix/home/.gemini/config/hooks.json >/dev/null
-py=python3
-if [ -x /usr/bin/python3 ]; then py=/usr/bin/python3; fi
+py=/usr/bin/python3  # what hooks.json runs; without it every hook fails open
 deny_out=$(printf '{"toolCall":{"name":"run_command","args":{"CommandLine":"gh pr close 1 -d"}},"cwd":"/tmp"}' | "$py" -I -B unix/home/.gemini/config/hooks/gh-flag-guard.py --harness agy)
 printf '%s' "$deny_out" | jq -e '.decision == "deny"' >/dev/null
 allow_out=$(printf '{"toolCall":{"name":"run_command","args":{"CommandLine":"gh issue create -t hi -b ok"}},"cwd":"/tmp"}' | "$py" -I -B unix/home/.gemini/config/hooks/gh-flag-guard.py --harness agy)
@@ -358,13 +363,20 @@ set -eu
 guard=unix/home/.gemini/config/hooks/agy-autonomy-guard.py
 test -x "$guard"
 jq -e '.["agy-autonomy-guard"].PreToolUse[] | select(.hooks[0].command == "/usr/bin/python3 -I -B ./hooks/agy-autonomy-guard.py") | .matcher == "*"' unix/home/.gemini/config/hooks.json >/dev/null
-py=python3
-if [ -x /usr/bin/python3 ]; then py=/usr/bin/python3; fi
+py=/usr/bin/python3  # what hooks.json runs; without it every hook fails open
 verdict() { printf '{"toolCall":{"name":"%s","args":{"%s":"%s"}},"cwd":"/tmp"}' "$1" "$2" "$3" | "$py" -I -B "$guard" | jq -r .decision; }
 test "$(verdict run_command CommandLine 'git -C /x push origin y')" = deny
 test "$(verdict run_command CommandLine 'gh api repos/o/r/issues -f title=x')" = deny
 test "$(verdict read_file Path '~/.config/fnox/age.txt')" = deny
 test "$(verdict grep_search SearchPath '~/.config/fnox')" = deny
+test "$(verdict write_to_file TargetFile '~/.gemini/config/hooks.json')" = deny
 test "$(verdict run_command CommandLine 'git status')" = allow
+"$py" -I -B -c '
+import runpy
+tasks = runpy.run_path("unix/home/.local/bin/dotfiles-sanctioned")["TASKS"]
+listed = runpy.run_path("unix/home/.gemini/config/hooks/agy-autonomy-guard.py")["LAUNCHER_TASKS"]
+if tasks != listed:
+    raise SystemExit("agy-autonomy-guard: LAUNCHER_TASKS differs from TASKS of dotfiles-sanctioned: %s" % sorted(tasks ^ listed))
+'
 '''
-hint = "Register `/usr/bin/python3 -I -B ./hooks/agy-autonomy-guard.py` in unix/home/.gemini/config/hooks.json with the matcher '*', next to gh-flag-guard.py, whose shell lexer it loads. Cases: tests/test_agy_autonomy_guard.py."
+hint = "Register `/usr/bin/python3 -I -B ./hooks/agy-autonomy-guard.py` in unix/home/.gemini/config/hooks.json with the matcher '*', next to gh-flag-guard.py, whose shell lexer it loads. LAUNCHER_TASKS in it must name every task in TASKS of dotfiles-sanctioned. Cases: tests/test_agy_autonomy_guard.py."

@@ -41,7 +41,7 @@ routes = ["local", "history", "openwiki", "ctx7", "exa", "firecrawl", "last30day
 research = [{"route": r, "query": "q" if r == "local" else "", "result": "used" if r == "local" else "not-applicable", "note": "" if r == "local" else "n/a"} for r in routes]
 extra = {"research": [{"route": "local", "query": "TODO", "result": "TODO", "note": "TODO"}]} if mode == "todo" else {"research": research}
 rounds = rounds + [{"round": rnd, "findings": [{"id": "F1", "severity": "low", "title": "a TODO comment is stale" if mode == "todo-in-title" else "t", "disposition": "open", "file": "a.txt"}]}]
-block = "```json stage1-findings\n" + json.dumps({"schema": "dotfiles-v2/stage1-findings/1", "head": head, "reviewer": "fake", **extra, "verification_altitude": {"result": "TODO", "note": "TODO"} if mode == "todo" else {"result": "no-verification-change", "note": "n/a"}, "rounds": rounds}, indent=2) + "\n```"
+block = "```json stage1-findings\n" + json.dumps({"schema": "dotfiles-v2/stage1-findings/1", "head": head, "reviewer": "fake", **extra, "verification_altitude": {"result": "TODO", "note": "TODO"} if mode == "todo" else {"result": "no-verification-change", "note": "n/a"}, "reuse": {"result": "nothing-new"}, "rounds": rounds}, indent=2) + "\n```"
 report = "# Stage 1 review\n\nOne low finding.\n\n" + block + "\n"
 def emit(ev):
     print(json.dumps(ev), flush=True)

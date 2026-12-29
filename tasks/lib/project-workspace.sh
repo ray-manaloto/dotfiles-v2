@@ -47,19 +47,248 @@ project_helper_image() {
 	local preferred="$1" candidate
 	shift
 	for candidate in "${preferred}" "dotfiles-v2:proj-${name#proj-}" "dotfiles-v2:dev"; do
-		if [[ -n ${candidate} ]] && "$@" image inspect --format '{{.Id}}' "${candidate}" >/dev/null 2>&1; then
+		[[ -n ${candidate} ]] || continue
+		if "$@" image inspect --format '{{.Id}}' "${candidate}" >/dev/null 2> >(sed -E '/^Error( response from daemon)?: No such image: /d' >&2); then
 			[[ ${candidate} == "${preferred}" ]] ||
 				echo "container:sync: guest image ${preferred:-unknown} is gone from the daemon; using ${candidate} for the git helper" >&2
 			printf '%s' "${candidate}"
 			return 0
+		else
+			# A failed transport says nothing about any of the image tags.
+			case $? in 124 | 137 | 255) return 1 ;; esac
 		fi
 	done
 	echo "container:sync: no helper image: guest image ${preferred:-unknown}, dotfiles-v2:proj-${name#proj-} and dotfiles-v2:dev are all missing on the daemon; run mise run container:up --project ${project_repo:-<owner>/<repo>} to rebuild (volumes are kept)" >&2
 	return 1
 }
 
+project_workspace_helper=""
+project_workspace_helper_name=""
+# shellcheck disable=SC2034 # consumed by tasks/container/sync recovery
+project_workspace_helper_was_dead=false
+
+# Keep Docker in the rollout's process group so cancellation reaches it while Bash waits.
+# Creating the helper can take longer than a control request, even during rollback.
+project_workspace_control=(timeout --foreground -k 5 30)
+project_workspace_start_seconds=180
+project_workspace_git_limit=(timeout --foreground -k 5 600)
+
+# Docker can wrap ssh's status in its own nonzero exit. Keep the original
+# diagnostic and never pass a partial first response to the caller.
+ssh_dropped() {
+	case $1 in
+	255) return 0 ;;
+	1 | 125) grep -Eq 'ssh .*exit(ed with)? (exit )?status 255([^0-9]|$)' "$2" ;;
+	*) return 1 ;;
+	esac
+}
+
+# A read can be repeated after loss of the reply. A fetch or permit creation
+# can only be repeated on an SSH handshake failure, before command dispatch.
+sync_retry() {
+	local kind="$1" attempt rc out="${policy_copy_dir:?}/read.out" err="${policy_copy_dir}/read.err"
+	shift
+	for attempt in 1 2; do
+		rc=0
+		"$@" >"${out}" 2>"${err}" || rc=$?
+		[[ ! -s ${err} ]] || cat "${err}" >&2
+		if ((rc == 0)); then
+			cat "${out}"
+			return
+		fi
+		if ! ssh_dropped "${rc}" "${err}"; then
+			case ${rc} in
+			124 | 137) echo "container:sync: ${kind} timed out on ${target}" >&2 ;;
+			5) return 1 ;; # Only a confirmed guest mismatch may request a rebuild.
+			esac
+			return "${rc}"
+		fi
+		if [[ ${kind} != read ]] && ! grep -Eq '(kex|ssh)_exchange_identification:' "${err}"; then
+			echo "container:sync: SSH connection to ${host:?} lost during ${kind}; not retrying" >&2
+			return 255
+		fi
+		if ((attempt == 2)); then
+			echo "container:sync: SSH connection to ${host} failed twice during ${kind}" >&2
+			return 255
+		fi
+		echo "container:sync: SSH connection to ${host} failed; retrying ${kind} once" >&2
+		sleep "1.$((RANDOM % 1000))"
+	done
+}
+
+# Only the short Git queries use this prefix. Fetch, checkout, rollback and
+# helper teardown must never inherit retries.
+project_read() {
+	local -a project_workspace_git_limit=(sync_retry read "${project_workspace_control[@]}")
+	case $1 in
+	rev-parse | merge-base | show) project_workspace_git "$@" ;;
+	*) return 64 ;;
+	esac
+}
+
+start_project_workspace_helper() {
+	local image="$1" helper_name="${2:-}" ttl="${DOTFILES_WORKSPACE_HELPER_TTL:-1800}" id
+	local -a name_args=()
+	[[ ${ttl} =~ ^[1-9][0-9]*$ ]] || ttl=1800
+	project_workspace_helper=""
+	project_workspace_helper_name=""
+	project_workspace_helper_was_dead=false
+	if [[ -n ${helper_name} ]]; then
+		name_args=(--name "${helper_name}")
+		project_workspace_helper_name="${helper_name}"
+	fi
+	# A git-only helper, not a development guest: it keeps Docker's default isolation and only
+	# mounts the workspace volume (a missing volume fails closed). Bounded sleep ensures an
+	# abandoned helper after a hard kill or permanent SSH loss exits on its own instead of
+	# holding the volume forever; --init reaps children and exits promptly on `docker stop`.
+	# pc-docker.sh selects the endpoint in the caller.
+	# shellcheck disable=SC2154
+	id="$(timeout --foreground -k 5 "${project_workspace_start_seconds}" "${pc_docker[@]}" run -d --init -e container=docker --ipc private \
+		${name_args[@]+"${name_args[@]}"} \
+		--mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}" -w /workspace \
+		"${image}" /bin/sleep "${ttl}" </dev/null)" || {
+			local rc=$? state removed
+			((rc == 124 || rc == 137)) || return "${rc}"
+			echo "container:sync: helper-start timed out after ${project_workspace_start_seconds}s (${helper_name})" >&2
+			local -a docker=("${project_workspace_control[@]}" "${pc_docker[@]}")
+			# Docker refuses non-forced rm if a late start wins the race. Once
+			# removal begins, the daemon rejects further starts of that ID.
+			if [[ -n ${helper_name} ]] &&
+				state="$("${docker[@]}" container inspect --format '{{.State.Status}}|{{.State.StartedAt}}|{{.Id}}' "${helper_name}" </dev/null)" &&
+				[[ ${state} =~ ^created\|(0001-01-01T00:00:00Z)?\|([0-9a-f]{64})$ ]]; then
+				id="${BASH_REMATCH[2]}"
+				if removed="$("${docker[@]}" rm "${id}" </dev/null)" && [[ ${removed} == "${id}" ]]; then
+					project_workspace_helper_name=""
+				fi
+			fi
+			return 124
+		}
+	if [[ ! ${id} =~ ^[0-9a-f]{64}$ ]]; then
+		echo "project guest: invalid workspace helper ID" >&2
+		return 1
+	fi
+	project_workspace_helper="${id}"
+	project_workspace_helper_name=""
+}
+
+# A transport error can quote Docker output. Accept only the daemon's complete answer
+# for our immutable ID, with the Docker CLI's not-found exit status. Formatted
+# inspect may still print a blank line on stdout.
+workspace_helper_missing() {
+	[[ $1 =~ ^[0-9a-f]{64}$ && $2 == 1 && $3 =~ ^[[:space:]]*$ &&
+		($4 == "Error: No such container: $1" || $4 == "Error response from daemon: No such container: $1") ]]
+}
+
+stop_project_workspace_helper() {
+	local id="${project_workspace_helper:-}" pending="${project_workspace_helper_name:-}"
+	local err="" inspect_rc=0 stop_err="" stop_rc=0 rm_err="" rm_rc=0
+	local err_file="${policy_copy_dir:?}/helper.err"
+	# shellcheck disable=SC2154
+	local -a docker=("${project_workspace_control[@]}" "${pc_docker[@]}")
+	local drain_tries="${DOTFILES_WORKSPACE_HELPER_DRAIN_TRIES:-15}"
+	[[ ${drain_tries} =~ ^[1-9][0-9]*$ ]] || drain_tries=15
+	project_workspace_helper_was_dead=false
+	if [[ -z ${id} && -n ${pending} ]]; then
+		# A name can recover an ID after a lost run reply. Its absence cannot prove removal.
+		if ! id="$("${docker[@]}" container inspect --format '{{.Id}}' "${pending}" </dev/null)" ||
+			[[ ! ${id} =~ ^[0-9a-f]{64}$ ]]; then
+			echo "project guest: could not inspect pending workspace helper ${pending}" >&2
+			return 1
+		fi
+		project_workspace_helper="${id}"
+		project_workspace_helper_name=""
+	fi
+	[[ -n ${id} ]] || return 0
+	# Never SIGKILL an active docker exec (e.g. an in-flight git checkout or fetch after a dropped SSH
+	# connection): `docker stop` ends PID 1 (/bin/sleep under --init) immediately and PID-namespace
+	# teardown would SIGKILL the running exec without running git's SIGTERM lockfile cleanup. Wait
+	# boundedly for active execs to finish; fail closed if any stay active or state is unreadable.
+	local state="" running="" execs="" try
+	for ((try = 0; try < drain_tries; try++)); do
+		inspect_rc=0
+		state="$("${docker[@]}" container inspect --format '{{.State.Running}}|{{len .ExecIDs}}' "${id}" 2>"${err_file}" </dev/null)" || inspect_rc=$?
+		if ((inspect_rc != 0)); then
+			err="$(<"${err_file}")"
+			if workspace_helper_missing "${id}" "${inspect_rc}" "${state}" "${err}"; then
+				# The previous rm may have succeeded without a reply. If checkout was
+				# interrupted, still check for stale Git locks during recovery.
+				project_workspace_helper_was_dead=true
+				project_workspace_helper=""
+				return 0
+			fi
+			echo "project guest: could not inspect workspace helper ${id}: ${err:-exit ${inspect_rc}}" >&2
+			return "${inspect_rc}"
+		fi
+		[[ ! -s ${err_file} ]] || cat "${err_file}" >&2
+		if [[ ! ${state} =~ ^(true|false)\|([0-9]+)$ ]]; then
+			echo "project guest: unreadable workspace helper state for ${id}: ${state}" >&2
+			return 1
+		fi
+		running="${BASH_REMATCH[1]}"
+		execs="${BASH_REMATCH[2]}"
+		# 137 can mean either a dead container or a hard timeout on the Docker client.
+		# Only a confirmed dead helper permits recovery in that case.
+		if [[ ${1:-0} == 137 && ${running} == true ]]; then
+			echo "project guest: workspace helper request killed while ${id} is still running" >&2
+			return 1
+		fi
+		if [[ ${running} == false || ${execs} == 0 ]]; then
+			break
+		fi
+		if ((try + 1 < drain_tries)); then
+			sleep 1
+		fi
+	done
+	if [[ ${running} == true && ${execs} != 0 ]]; then
+		echo "project guest: workspace helper ${id} still has ${execs} active exec session(s); refusing to kill in-flight git work" >&2
+		return 1
+	fi
+	if [[ ${running} == false ]]; then
+		# shellcheck disable=SC2034 # consumed by tasks/container/sync recovery
+		project_workspace_helper_was_dead=true
+	else
+		# Stop the idle helper, then remove it without --force: non-forced `docker rm` succeeds
+		# only when the daemon confirms the container is stopped and removed.
+		stop_err="$("${docker[@]}" stop -t 5 "${id}" 2>&1 >/dev/null </dev/null)" || stop_rc=$?
+		if ((stop_rc == 124 || stop_rc == 137)); then
+			echo "project guest: workspace helper stop timed out for ${id}" >&2
+			return 124
+		fi
+	fi
+	state="$("${docker[@]}" rm "${id}" 2>"${err_file}" </dev/null)" || rm_rc=$?
+	if ((rm_rc != 0)); then
+		rm_err="$(<"${err_file}")"
+		if ((rm_rc == 124 || rm_rc == 137)); then
+			echo "project guest: workspace helper removal timed out for ${id}" >&2
+			return 124
+		fi
+		# A lost reply can happen during EXIT recovery too, when there is no later retry.
+		# Ask by full ID once, without repeating the destructive operation.
+		if ! workspace_helper_missing "${id}" "${rm_rc}" "${state}" "${rm_err}"; then
+			inspect_rc=0
+			state="$("${docker[@]}" container inspect --format '{{.Id}}' "${id}" 2>"${err_file}" </dev/null)" || inspect_rc=$?
+			err="$(<"${err_file}")"
+			if ! workspace_helper_missing "${id}" "${inspect_rc}" "${state}" "${err}"; then
+				[[ -z ${stop_err} ]] || echo "project guest: workspace helper stop failed (${stop_rc}): ${stop_err}" >&2
+				echo "project guest: could not remove workspace helper ${id}: ${rm_err:-exit ${rm_rc}}${err:+; inspect: ${err}}" >&2
+				return 1
+			fi
+		fi
+	fi
+	project_workspace_helper=""
+	project_workspace_helper_name=""
+}
+
 project_workspace_git() {
-	project_workspace_git_helper run "$@"
+	if [[ -n ${project_workspace_helper:-} ]]; then
+		# Disable background auto-gc/maintenance so a fetch cannot fork a daemonized git gc child
+		# inside the long-lived helper (which would outlive the exec and bypass ExecIDs draining).
+		# shellcheck disable=SC2154
+		"${project_workspace_git_limit[@]}" "${pc_docker[@]}" exec -w /workspace "${project_workspace_helper}" \
+			git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false "$@" </dev/null
+	else
+		project_workspace_git_helper run "$@"
+	fi
 }
 
 project_workspace_git_helper() {
@@ -81,6 +310,30 @@ workspace_target_tip() {
 
 remember_workspace() {
 	rollback_image="$1"
+	if [[ -n ${project_workspace_helper:-} && -n ${workspace_sha:-} ]]; then
+		local snap
+		# Read HEAD, target tip, commit sha and porcelain status in one docker exec (runs while guest is paused).
+		# shellcheck disable=SC2016,SC2154
+		snap="$("${project_workspace_git_limit[@]}" "${pc_docker[@]}" exec -w /workspace "${project_workspace_helper}" /bin/bash -euo pipefail -c '
+			g() { git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false "$@"; }
+			branch="$(g rev-parse --symbolic-full-name HEAD)"
+			tip="$(g for-each-ref --format="%(refname) %(objectname) %(symref)" "refs/heads/$1" |
+				awk -v target="refs/heads/$1" "\$1 == target {if (NF != 2) exit 1; print \$2}")"
+			before="$(g rev-parse --verify "HEAD^{commit}")"
+			status="$(g --no-optional-locks status --porcelain --untracked-files=all)"
+			printf "%s\n%s\n%s\n%s\nEND" "${branch}" "${tip}" "${before}" "${status}"
+		' bash "${ref:?}" </dev/null)" || return
+		[[ ${snap} == *$'\n'*$'\n'*$'\n'*$'\nEND' ]] || return 1
+		snap="${snap%$'\nEND'}"
+		workspace_branch="${snap%%$'\n'*}"
+		snap="${snap#*$'\n'}"
+		workspace_target_before="${snap%%$'\n'*}"
+		snap="${snap#*$'\n'}"
+		workspace_before="${snap%%$'\n'*}"
+		workspace_status_before="${snap#*$'\n'}"
+		[[ ${workspace_before} =~ ^[0-9a-f]{40}$ ]]
+		return
+	fi
 	workspace_branch="$(project_workspace_git rev-parse --symbolic-full-name HEAD)" || return 1
 	# An empty result means this exact branch did not exist before the upgrade.
 	workspace_target_before="$(workspace_target_tip)" || return 1
@@ -134,14 +387,23 @@ restore_workspace() {
 sync_project_workspace() {
 	local mode="$1" image="$2"
 	shift 2
-	# A git-only helper, not a development guest: it keeps Docker's default isolation.
-	local -a run=("$@" run --rm --init -e container=docker --ipc private --mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}")
-	# The new volume mounts root-owned: hand only its top folder to dev, as root with a system PATH.
+	local -a exec_cmd=()
+	if [[ -n ${project_workspace_helper:-} ]]; then
+		# Reuse the caller's running workspace helper (same image, isolation and workspace-only volume mount).
+		# shellcheck disable=SC2016
+		[[ ${mode} == check ]] || "$@" exec -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${project_workspace_helper}" /bin/sh -euc '[ "$(/usr/bin/stat -c %U /workspace)" = dev ] || /usr/bin/chown dev:dev /workspace' </dev/null
+		exec_cmd=("$@" exec -w /workspace "${project_workspace_helper}")
+	else
+		# A git-only helper, not a development guest: it keeps Docker's default isolation.
+		local -a run=("$@" run --rm --init -e container=docker --ipc private --mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}")
+		# The new volume mounts root-owned: hand only its top folder to dev, as root with a system PATH.
+		# shellcheck disable=SC2016
+		[[ ${mode} == check ]] || "${run[@]}" -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${image}" /bin/sh -euc '[ "$(/usr/bin/stat -c %U /workspace)" = dev ] || /usr/bin/chown dev:dev /workspace' </dev/null
+		exec_cmd=("${run[@]}" "${image}")
+	fi
 	# shellcheck disable=SC2016
-	[[ ${mode} == check ]] || "${run[@]}" -u 0 -e PATH=/usr/sbin:/usr/bin:/sbin:/bin "${image}" /bin/sh -euc '[ "$(/usr/bin/stat -c %U /workspace)" = dev ] || /usr/bin/chown dev:dev /workspace' </dev/null
-	# shellcheck disable=SC2016
-	"${run[@]}" "${image}" /bin/bash -euo pipefail -c '
-		g() { git -c core.hooksPath=/dev/null "$@"; }
+	"${exec_cmd[@]}" /bin/bash -euo pipefail -c '
+		g() { git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false "$@"; }
 		if [ -d /workspace/.git ]; then
 			# Phase 2 must read exactly the verified commit: refuse local edits and local mise overrides.
 			if [ "$4" != true ]; then
@@ -159,7 +421,7 @@ sync_project_workspace() {
 				fi
 			fi
 			# Fetch from the expected repository, never from whatever origin the guest configured.
-			if [ "$6" != true ]; then g -C /workspace fetch -q "$1" "$2"; fi
+			if [ "$6" != true ]; then g -C /workspace fetch -q --no-auto-maintenance "$1" "$2"; fi
 			target="${3:-$(g -C /workspace rev-parse FETCH_HEAD)}"
 			# checkout -B would move the branch: refuse when HEAD or the branch holds commits the target
 			# lacks (they would survive only in the reflog).
@@ -220,6 +482,7 @@ require_persistent_mounts() {
 	_persistent_mounts_match() {
 		jq -r --arg name "${name}" --arg keys "${keys}" --arg workspace "${workspace}" --argjson desktop "${desktop}" \
 			--argjson project "$([[ -n ${project_repo} ]] && echo true || echo false)" --argjson extras "$1" \
+			--argjson codex_backed_up "${usage_codex_state_backed_up:-false}" \
 			-f "${policy_directory:?}/persistent-mounts.jq" <<<"${inspect}"
 	}
 	mounts="$(_persistent_mounts_match "${guest_extra_mounts:-[]}")" || exit 1

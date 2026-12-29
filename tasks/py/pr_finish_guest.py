@@ -30,7 +30,6 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-GUEST_NAMES = ("vm", "ctr-pc", "ctr-mac")
 PROJECT_GUEST = re.compile(r"proj-([a-z0-9][a-z0-9-]*)")
 PROJECT_OWNER = "ray-manaloto"
 PLAN_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")

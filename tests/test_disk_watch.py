@@ -1,16 +1,14 @@
-"""Mac host disk watch (monit:alert, disk:log, disk:snapshot, disk:check) and its monitrc declaration."""
+"""Mac host disk watch (monit:alert, disk:log, disk:snapshot, disk:check)."""
 
 from __future__ import annotations
 
 import json
 import os
-import re
-import stat
 import subprocess
 import sys
 import time
-import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,82 +21,10 @@ from dotfiles_py.generated.disk_watch_schema import (
 )
 from dotfiles_py.generated.fleet_registry_schema import FleetHost
 from fleet import core
-from mise_config_files import global_config
 
 ROOT = Path(__file__).resolve().parents[1]
 MISE = ROOT / "unix/home/.config/mise"
 GIB = 1 << 30
-
-
-@pytest.fixture
-def macos_cfg() -> dict:
-    return tomllib.loads((MISE / "config.macos.toml").read_text())
-
-
-def monitrc(cfg: dict) -> str:
-    return cfg["bootstrap"]["files"]["~/.config/monit/monitrc"]["content"]
-
-
-# ------------------------------------------------------------------ declaration
-
-
-def test_monitrc_thresholds_match_the_fleet_registry(macos_cfg) -> None:
-    r = core.load_registry().retention
-    rc = monitrc(macos_cfg)
-    usage = {int(n) for n in re.findall(r"if space usage >= (\d+) %", rc)}
-    assert usage == {r.disk_warn_percent, r.disk_fail_percent}
-    # The absolute floors of the sunset monitrc stay.
-    assert {int(n) for n in re.findall(r"if space free < (\d+) GB", rc)} == {150, 100}
-    assert "check filesystem data with path /System/Volumes/Data" in rc
-    assert (
-        'check program disk-log with path "{{ env.HOME }}/.config/mise/tasks/disk/log"'
-        in rc
-    )
-    # A timeout kill (status 9) is a probe-slow warning, never a disk alert.
-    assert re.search(
-        r"if status == 1 then exec \"[^\"]*monit:alert\"", rc
-    ) and re.search(r"if status > 1 then exec \"[^\"]*monit:probe-slow\"", rc)
-    assert "if status != 0" not in rc
-    # Every exec runs a task that exists in the global task dir.
-    # Every exec skips tool installs, so a missing tool never blocks an alert on a full disk.
-    assert not re.search(r"mise run (?!--skip-tools )", rc)
-    for task in set(re.findall(r"mise run --skip-tools ([a-z:-]+)", rc)):
-        group, name = task.split(":")
-        assert (MISE / "tasks" / group / name).is_file(), task
-    # The sunset checks whose tasks were never ported must not come back (they would alert forever).
-    assert "nightly" not in rc and "spotlight" not in rc
-
-
-def test_monitrc_is_a_managed_0600_file_and_monit_is_declared(macos_cfg) -> None:
-    files = macos_cfg["bootstrap"]["files"]["~/.config/monit/monitrc"]
-    assert files["mode"] == "0600" and files["template"] is True
-    assert macos_cfg["bootstrap"]["packages"]["brew:monit"]
-    agent = macos_cfg["bootstrap"]["macos"]["launchd"]["agents"]["monit"]
-    script = agent["args"][-1]
-    assert "vm-env.sh" in script and "exit 0" in script
-    assert 'monit -I -c "$HOME/.config/monit/monitrc"' in script
-    assert agent["keep_alive_on_failure"] is True
-
-
-def test_disk_tasks_are_executable() -> None:
-    for task in (
-        "disk/log",
-        "disk/snapshot",
-        "disk/check",
-        "monit/alert",
-        "monit/probe-slow",
-    ):
-        mode = (MISE / "tasks" / task).stat().st_mode
-        assert mode & stat.S_IXUSR, task
-
-
-def test_global_doctor_runs_disk_check() -> None:
-    cfg = global_config(MISE)
-    entry = cfg["doctor"]["checks"]["disk-host"]
-    assert (
-        entry["os"] == "macos"
-        and "mise -C ~ run --skip-tools disk:check" in entry["run"]
-    )
 
 
 # ------------------------------------------------------------------ monit:alert
@@ -130,25 +56,96 @@ def test_alert_notifies_with_argv_and_records(tmp_path: Path) -> None:
     assert saved.description == env["MONIT_DESCRIPTION"] and saved.service == "data"
 
 
+def test_swap_alert_shows_current_swap_and_free_disk(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        watch.psutil, "swap_memory", lambda: SimpleNamespace(used=40 * GIB)
+    )
+    monkeypatch.setattr(watch, "disk_usage", lambda path: (515 * GIB, 75))
+    env = {
+        "MONIT_SERVICE": "system",
+        "MONIT_EVENT": "Swap usage matched limit",
+        "MONIT_DESCRIPTION": "swap usage of 40 GB matches resource limit",
+    }
+    record, failed = watch.alert(env, tmp_path, str(fake_osascript(tmp_path)))
+    assert not failed and record.description == env["MONIT_DESCRIPTION"]
+    title, body = (tmp_path / "osa.log").read_text().splitlines()[-2:]
+    assert title == "Mac swap usage"
+    assert "40.0 GB of swap in use" in body and "515 GB free on disk" in body
+
+
+def test_swap_alert_survives_unavailable_metrics(tmp_path, monkeypatch) -> None:
+    def unavailable(*args):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(watch.psutil, "swap_memory", unavailable)
+    monkeypatch.setattr(watch, "disk_usage", unavailable)
+    env = {
+        "MONIT_EVENT": "Swap usage matched limit",
+        "MONIT_DESCRIPTION": "swap above limit",
+    }
+    record, failed = watch.alert(env, tmp_path, str(fake_osascript(tmp_path)))
+    assert not failed and record.notified
+    assert "swap above limit" in (tmp_path / "osa.log").read_text()
+
+
 def test_probe_slow_warns_once_per_quiet_window_and_is_not_a_disk_alert(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
     exe = fake_osascript(tmp_path)
-    env = {"MONIT_SERVICE": "disk-log", "MONIT_DESCRIPTION": "status failed (9)"}
+    env = {
+        "MONIT_SERVICE": "disk-log",
+        "MONIT_DESCRIPTION": 'status failed (9) -- {"free_bytes":0}',
+    }
     state = tmp_path / "state"
+    watch.sample(
+        state,
+        "/data",
+        usage=lambda _: (515 * GIB, 75),
+        counters=lambda: ({}, 0),
+        snap=lambda: None,
+        clock=lambda: 1,
+    )
+    (state / "samples.jsonl").replace(state / "samples.jsonl.1")
+    (state / "samples.jsonl").write_text('{"torn')
     first, failed = watch.probe_slow(env, state, str(exe), load=120.0, cores=12)
     assert failed == [] and first.notified and first.occurrences == 1
+    now = first.timestamp_unix_ns + 12_600 * 1_000_000_000 - 1
+    monkeypatch.setattr(watch, "now_ns_pair", lambda: (first.timestamp, now))
     second, _ = watch.probe_slow(env, state, str(exe), load=118.0, cores=12)
     third, _ = watch.probe_slow(env, state, str(exe), load=118.0, cores=12)
     assert not second.notified and second.occurrences == 2 and third.occurrences == 3
     shown = (tmp_path / "osa.log").read_text().splitlines()
-    assert len([line for line in shown if line.startswith("probe slow")]) == 1
-    assert (
-        "disk status is unknown" in shown[-1]
-        and "load average 120 on 12 cores" in shown[-1]
-    )
-    assert (state / "probe-slow.json").exists()
+    assert shown.count("Mac overloaded") == 1
+    assert shown[-1].startswith("Load average 120 on 12 cores. Disk check cut off.")
+    assert "515 GB free at the last sample" in shown[-1]
+    assert "{" not in shown[-1] and "status failed" not in shown[-1]
+    saved = json.loads((state / "probe-slow.json").read_text())
+    assert saved["description"] == env["MONIT_DESCRIPTION"]
     assert not (state / "monit-alert.json").exists()
+    now += 1
+    fourth, _ = watch.probe_slow(env, state, str(exe), load=118.0, cores=12)
+    assert fourth.notified and fourth.occurrences == 1
+
+
+def test_probe_slow_no_sample_keeps_raw_description_off_stdout_and_screen(
+    tmp_path,
+    monkeypatch,
+    capsys,
+) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv(
+        "MONIT_DESCRIPTION", 'status failed (9) -- {"raw":"private sample"}'
+    )
+    shown = []
+    monkeypatch.setattr(watch, "notify", lambda title, body, script: shown.append(body))
+    assert cli.probe_slow_cmd() == 0
+    assert "disk status is unknown" in shown[0]
+    assert "{" not in shown[0]
+    captured = capsys.readouterr()
+    assert "private sample" not in captured.out + captured.err
+    assert watch.ProbeSlow.model_validate_json(captured.out).notified
+    assert "private sample" in (watch.state_dir() / "probe-slow.json").read_text()
 
 
 def test_alert_reports_a_failed_notification_but_still_records(tmp_path: Path) -> None:

@@ -40,7 +40,6 @@ ASSET = "unix/home/.config/mise/assets/release-review-tools.json"
 PER_PAGE = 50
 MAX_PAGES = 4  # newest 200 releases; `truncated` flags a window that never reached last_reviewed
 MAX_RELEASES = 20  # per tool, newest kept
-NOTES_LIMIT = 6000
 LINE_LIMIT = 300
 MAX_FILES = 8
 MAX_HITS = 40  # per release
@@ -268,8 +267,8 @@ def build_entry(
         keyword_hits=(hits + cleared)[
             :MAX_HITS
         ],  # used breaking keys, keywords, then cleared keys
-        notes=body[:NOTES_LIMIT],
-        notes_truncated=len(body) > NOTES_LIMIT,
+        notes=body,
+        notes_truncated=False,
     )
 
 
