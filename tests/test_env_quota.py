@@ -111,6 +111,31 @@ def test_codex_meter_uses_the_session_and_shared_limits(
     assert result.can_review.value == ("yes" if expected else "no")
 
 
+# The limits still count when only the settings reply is late, missing or too large.
+@pytest.mark.parametrize("error", ["sent no supported result", "response too large"])
+@pytest.mark.parametrize("limits_first", [True, False])
+@pytest.mark.parametrize("shared_used, expected", [(100, "no"), (20, "yes")])
+def test_codex_limits_count_without_a_settings_reply(
+    monkeypatch, error, limits_first, shared_used, expected
+):
+    limits = {"codex": {"primary": {"usedPercent": shared_used}}}
+
+    def rpc(args, messages, accept):
+        reply = {"id": 2, "result": {"rateLimitsByLimitId": limits}}
+        if any(m.get("method") == "config/read" for m in messages):
+            if limits_first:  # otherwise the client gave up before reading them
+                assert not accept(reply)
+            raise ValueError(f"meter {error}")
+        assert accept(reply)
+        return reply
+
+    monkeypatch.setattr(cli.quota, "rpc", rpc)
+    monkeypatch.setattr(cli, "read_credits", lambda now: [])
+    result = cli.collect([cli.EnvSmokeHarness.CODEX]).readings[0].quota
+    assert result.model is None
+    assert result.can_review.value == expected
+
+
 # A second limit counts whether or not it names its model.
 @pytest.mark.parametrize("extra", [{"normalModelSlug": "some-model"}, {}, None])
 @pytest.mark.parametrize(

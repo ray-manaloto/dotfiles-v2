@@ -684,9 +684,19 @@ def probe_codex(
                     config_seen = True
                 return limits is not None and config_seen
 
-            call([binary, "app-server"], messages, received)
-            if limits is None or not config_seen:
+            try:
+                call([binary, "app-server"], messages, received)
+            except (OSError, ValueError):
+                # The settings reply may be what failed. Ask for the limits alone if none came.
+                if limits is None:
+                    limits = call(
+                        [binary, "app-server"],
+                        messages[:-1],
+                        lambda item: item.get("id") == 2,
+                    )
+            if limits is None:
                 raise ValueError("incomplete Codex session reading")
+            model = model if config_seen else None
             reply = limits
         else:
             reply = call(
