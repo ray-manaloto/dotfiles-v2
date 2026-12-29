@@ -10,8 +10,8 @@
 [daemon]
 enabled = false
 
-# Lease and `get` use only (inside agents:secrets-write). Strict egress with no rules is a guard: if this
-# file is ever used with `fnox proxy run`, no secret leaves the machine.
+# Strict egress with no rules by default. On a host, shipkit-land-gh imports this file and supplies
+# a temporary proxy rule for the current repository's lease only.
 [proxy]
 egress = "strict"
 rules = []
@@ -69,6 +69,23 @@ env_var = "GH_TOKEN"
 duration = "1h"
 
 [leases.gh-cpp-core.permissions]
+contents = "write"
+pull_requests = "write"
+workflows = "write"
+issues = "write"
+actions = "read"
+checks = "read"
+statuses = "read"
+
+[leases.gh-cpp-utilities]
+type = "github-app"
+app_id = "5811565"
+installation_id = "183187861"
+repositories = ["cpp-utilities"]
+env_var = "GH_TOKEN"
+duration = "1h"
+
+[leases.gh-cpp-utilities.permissions]
 contents = "write"
 pull_requests = "write"
 workflows = "write"

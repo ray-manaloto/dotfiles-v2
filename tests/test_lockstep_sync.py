@@ -722,6 +722,7 @@ def test_a_refused_mirror_step_names_its_reason_and_the_steps_it_skipped(
         "refusing to remove it",
         "not_run": [
             "skills",
+            "apm-plugins",
             "zsh-completions",
             "pitchfork-supervisor",
             "codex-hook-trust",
@@ -821,6 +822,7 @@ def test_mac_sync_reconciles_a_stale_mirror_with_the_real_helper(lk: Env) -> Non
         "dotfiles",
         "claude-mirrors",
         "skills",
+        "apm-plugins",
         "zsh-completions",
         "pitchfork-supervisor",
         "codex-hook-trust",
