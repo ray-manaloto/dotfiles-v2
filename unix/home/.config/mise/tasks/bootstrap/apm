@@ -39,8 +39,9 @@ if [[ ${usage_check:-false} == true ]]; then
 		# not look. apm lists those here. It does not list a hook that a package writes as a command without a script file;
 		# a hook is no MCP server, and plugins may bring hooks too.
 		grep -qx 'deployments: \[\]' "${apm_home}/apm.lock.yaml" || fail "a package installs files outside the plugins, where this check does not look for MCP servers"
-		# apm writes the name first below native_plugin; any other order gives no name and fails here.
+		# apm writes the name first below native_plugin; a record in another order gives no name and must not be skipped.
 		names="$(sed -n '/^  native_plugin:/{n;s/^    name: //p;}' "${apm_home}/apm.lock.yaml")"
+		[[ $(grep -c . <<<"${names}") == "${count}" ]] || fail "apm's lock has a plugin record that does not start with its name"
 		# Claude loads the folder that an entry's `source` names, and the search above covers only ${plugins}.
 		other="$(jq -r '[.plugins[] | select(.source != "./" + .name) | .name | tostring] | join(", ")' "${plugins}/.claude-plugin/marketplace.json")" || fail "cannot read ${plugins}/.claude-plugin/marketplace.json"
 		[[ -z ${other} ]] || fail "${plugins}/.claude-plugin/marketplace.json has an entry whose source is not ./<name>: ${other}"

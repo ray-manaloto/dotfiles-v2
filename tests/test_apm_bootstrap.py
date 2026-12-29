@@ -133,6 +133,19 @@ def test_check_says_that_apm_gave_no_answer(home: Path) -> None:
     assert "apm gave no answer" in _check(home, "").stderr
 
 
+def test_check_does_not_skip_a_lock_record_that_starts_with_another_key(
+    home: Path,
+) -> None:
+    lock = home / ".apm/apm.lock.yaml"
+    lock.write_text(
+        "  native_plugin:\n    root: .agents/plugins/other\n    name: other\n"
+        + lock.read_text()
+    )
+    res = _check(home)
+    assert res.returncode == 1
+    assert "a plugin record that does not start with its name" in res.stderr
+
+
 def test_check_refuses_another_plugin_than_the_lock_names(home: Path) -> None:
     (home / ".agents/plugins/.claude-plugin/marketplace.json").write_text(
         '{"name": "m", "plugins": [{"name": "other", "source": "./other"}]}'
