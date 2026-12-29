@@ -1002,6 +1002,31 @@ def test_upload_native_stack_reversal_needs_review_against_its_parent(
     assert "pr:review-prepush" in plain.stderr
 
 
+def test_stack_parent_skips_layers_gh_stack_marks_merged(tmp_path):
+    # gh-stack 0.3.0 BranchRef.IsMerged reads pullRequest.merged; a top-level key is not its schema.
+    def parent(*layers):
+        stack = {"trunk": {"branch": "main"}, "branches": list(layers)}
+        (tmp_path / "gh-stack").write_text(
+            json.dumps({"schemaVersion": 1, "stacks": [stack]})
+        )
+        return pr.proof.stack_parent(tmp_path, "wt/c")
+
+    merged = {"branch": "wt/a", "pullRequest": {"number": 1, "merged": True}}
+    assert parent(merged, {"branch": "wt/c"}) == "main"
+    assert parent({"branch": "wt/a", "merged": True}, {"branch": "wt/c"}) == "wt/a"
+    assert (
+        parent(
+            {"branch": "wt/a", "pullRequest": None},
+            merged | {"branch": "wt/b"},
+            {"branch": "wt/c"},
+        )
+        == "wt/a"
+    )
+    for bad in ({"merged": "yes"}, []):
+        with pytest.raises(ValueError):
+            parent({"branch": "wt/a", "pullRequest": bad}, {"branch": "wt/c"})
+
+
 def test_upload_configured_base_matches_the_review_and_its_docs_scope(
     repo, tmp_path, upload
 ):

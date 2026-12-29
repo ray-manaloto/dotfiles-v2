@@ -330,7 +330,11 @@ def stack_parent(common: Path, branch: str) -> str:
             if not isinstance(layer, dict):
                 raise ValueError("invalid gh-stack layer")
             name = layer.get("branch")
-            merged = layer.get("merged", False)
+            # gh-stack 0.3.0 stores the flag under pullRequest (BranchRef.IsMerged).
+            pull = layer.get("pullRequest")
+            if pull is None:
+                pull = {}
+            merged = pull.get("merged", False) if isinstance(pull, dict) else None
             if (
                 not isinstance(name, str)
                 or not name

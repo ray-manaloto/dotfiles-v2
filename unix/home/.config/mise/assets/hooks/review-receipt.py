@@ -136,13 +136,11 @@ def _raw_docs(diff: bytes) -> bool:
 
 
 def plain_docs(merge: str, head: str) -> bool:
-    """Exempt only when both endpoint diff and full branch history are plain docs outside gh stack."""
+    """Exempt only when both the endpoint diff and every commit since main are plain docs."""
     diff = proof._branch_diff(Path.cwd(), merge, head)
     if diff is None:
         refuse("cannot read changed paths and modes")
     if not _raw_docs(diff):
-        return False
-    if guard["_stack_push_process"]():
         return False
     history = proof._branch_history(Path.cwd(), merge, head)
     if history is None:

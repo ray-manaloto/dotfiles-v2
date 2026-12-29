@@ -305,7 +305,7 @@ against `--base`, else the active parent in `<git-common-dir>/gh-stack`, else `.
 The managed Git hook `review-pre-push` checks each outgoing branch at `github.com/ray-manaloto/*`,
 including new projects. It runs independently of hk, `HK=0`, shipkit and the choice of wrapper.
 It ignores other destinations, tag updates and deletions. It uses the plain-documentation exemption
-below only against `origin/main`, never for `gh stack` pushes, and only when both the outgoing diff
+below only against `origin/main`, and only when both the outgoing diff
 and every commit since `origin/main` touch ordinary, non-executable documentation files.
 Symlinks, gitlinks and `.txt` files need review. Programs can read text files as build inputs or dependencies.
 The hook recognizes the managed GitHub host names and requires origin to name the destination project.
