@@ -880,9 +880,13 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         | {
             "websearch is only the failover mode": ($c.websearch == {provider: "random"}),
             "no value of a search key in the file": ([env.EXA_API_KEY, env.FIRECRAWL_API_KEY, env.PARALLEL_API_KEY, env.TAVILY_API_KEY, env.TINYFISH_API_KEY]
-              | map(select(. // "" | . != "")) | all(.[]; . as $key | $raw | contains($key) | not)),
-            "key fields hold only an env reference": ([$c | paths(strings) as $p | select(any($p[] | strings; test("key|token|secret|password"; "i")))
-              | getpath($p) | select(test("^\\{env:[A-Z0-9_]+\\}$") | not)] == []),
+              | map(select(. // "" | . != "")) | all(.[]; . as $key | $c | tojson | contains($key) | not)),
+            # jq keeps only the last value of a repeated field, so a repeated one could hide a key from the other facts.
+            "no repeated field": ([$raw | scan("\"(?:[^\"\\\\]|\\\\.)*\"\\s*:?") | select(endswith(":"))] | length == ([$c | .. | objects | keys[]] | length)),
+            "credentials are only env references": ([$c | paths(strings) as $p | getpath($p) as $v | ($p | map(strings) | join(" ")) as $names
+              | select(($names | test("key|token|secret|password|auth|header"; "i")) and ($v | test("^(Bearer )?\\{env:[A-Z0-9_]+\\}$") | not)
+                or ($names | test("\\bcommand\\b")) and ($v | test("key|token|secret|password|auth"; "i")) and ($v | test("\\{env:[A-Z0-9_]+\\}$") | not)
+                or ($v | test("^[a-z]+://([^/]*@|.*[?])")))] == []),
             "meta is native v2": ($meta | native("MUSE_API_KEY"; "https://api.meta.ai/v1")),
             "meta models": ($meta.models | keys == ["muse-spark-1.3", "muse-wonder-1.0"] and all(.[];
               caps(["text", "image", "pdf", "video"]; {supported: true, effort: ["high"]}) and .settings.reasoningEffort == "high"
