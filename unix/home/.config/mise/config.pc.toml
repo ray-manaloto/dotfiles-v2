@@ -359,6 +359,21 @@ enabled = true
 state = "running"
 enabled = true
 
+[bootstrap.directories."/etc/default"]
+os = "linux"
+
+# Limit CPU heat across restarts (D442). Remove this file and disable the service once pc has its new case and cooler.
+[bootstrap.files."/etc/default/cpupower-service.conf"]
+os = "linux"
+source = "assets/pc/cpupower-service.conf"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.services."cpupower.service"]
+state = "running"
+enabled = true
+
 # Job fence (#1625): without br_netfilter the DOCKER-USER rules never see traffic between two job containers.
 # systemd-modules-load loads it at boot before systemd-sysctl, Docker and the slots.
 [bootstrap.files."/etc/modules-load.d/br_netfilter.conf"]

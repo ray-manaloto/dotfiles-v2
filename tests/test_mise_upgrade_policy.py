@@ -342,6 +342,9 @@ RUNNER = "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"
 USES = f"        uses: jdx/mise-action@{'a' * 40} # v5.7.0"
 USES_NEW = f"        uses: jdx/mise-action@{'b' * 40} # v5.7.1"
 FROM = f"FROM ghcr.io/jdx/mise:2026.12.18@sha256:{'a' * 64} AS mise"
+APM = "unix/home/.config/mise/assets/apm/apm.yml"
+CATALOG = "    - ray-manaloto/skills/catalog#v1.1.0"
+CATALOG_NEW = "    - ray-manaloto/skills/catalog#v1.2.0"
 
 
 @pytest.mark.parametrize(
@@ -442,6 +445,41 @@ def test_other_image_pins_wait_alone_and_next_to_a_ci_pin(group, path, old, new)
     assert policy.automerge(f"mise/upgrade-{group}", "", diff, [path]) == hold
     both = _ci_diff(CI, [USES], [USES_NEW]) + diff
     assert policy.automerge("mise/upgrade-mise", "", both, [CI, path]) == hold
+
+
+def test_the_next_release_of_the_skills_catalog_arms():
+    diff = _ci_diff(APM, [CATALOG], [CATALOG_NEW])
+    assert policy.automerge("mise/upgrade-apm-catalog", "", diff, [APM]) == "arm"
+    major = _ci_diff(APM, [CATALOG], [CATALOG_NEW.replace("v1.2", "v2.0")])
+    assert policy.automerge("mise/upgrade-apm-catalog", "", major, [APM]) == (
+        f"hold: major update {APM} v1.1.0 -> v2.0.0"
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "paths"),
+    [
+        ([CATALOG_NEW], [CATALOG], [APM]),
+        ([CATALOG], [CATALOG], [APM]),
+        ([CATALOG], [CATALOG_NEW, "    - other/plugin#v1.0.0"], [APM]),
+        ([CATALOG], [CATALOG_NEW.replace("ray-manaloto", "other")], [APM]),
+        ([CATALOG], [CATALOG_NEW.replace("/catalog", "/catalog-live")], [APM]),
+        ([CATALOG], ["    - ray-manaloto/skills/catalog#main"], [APM]),
+        ([CATALOG], [f"{CATALOG_NEW}-rc.1"], [APM]),
+        ([CATALOG], [CATALOG_NEW], [APM, "uv.lock"]),
+    ],
+)
+def test_any_other_change_of_the_apm_list_waits(old, new, paths):
+    diff = _ci_diff(APM, old, new)
+    verdict = policy.automerge("mise/upgrade-apm-catalog", "", diff, paths)
+    assert verdict.startswith(f"hold: needs a person's yes (D198): {APM}")
+
+
+def test_the_catalog_tag_does_not_carry_another_file():
+    diff = _ci_diff(APM, [CATALOG], [CATALOG_NEW])
+    assert policy.automerge("mise/upgrade-apm-catalog", "", diff, [APM, "hk.pkl"]) == (
+        "hold: needs a person's yes (D198): hk.pkl"
+    )
 
 
 def test_a_ci_pin_next_to_a_version_file_waits():

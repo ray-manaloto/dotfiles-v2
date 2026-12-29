@@ -47,11 +47,15 @@ project_helper_image() {
 	local preferred="$1" candidate
 	shift
 	for candidate in "${preferred}" "dotfiles-v2:proj-${name#proj-}" "dotfiles-v2:dev"; do
-		if [[ -n ${candidate} ]] && "$@" image inspect --format '{{.Id}}' "${candidate}" >/dev/null 2>&1; then
+		[[ -n ${candidate} ]] || continue
+		if "$@" image inspect --format '{{.Id}}' "${candidate}" >/dev/null 2> >(sed -E '/^Error( response from daemon)?: No such image: /d' >&2); then
 			[[ ${candidate} == "${preferred}" ]] ||
 				echo "container:sync: guest image ${preferred:-unknown} is gone from the daemon; using ${candidate} for the git helper" >&2
 			printf '%s' "${candidate}"
 			return 0
+		else
+			# A failed transport says nothing about any of the image tags.
+			case $? in 124 | 137 | 255) return 1 ;; esac
 		fi
 	done
 	echo "container:sync: no helper image: guest image ${preferred:-unknown}, dotfiles-v2:proj-${name#proj-} and dotfiles-v2:dev are all missing on the daemon; run mise run container:up --project ${project_repo:-<owner>/<repo>} to rebuild (volumes are kept)" >&2
@@ -64,9 +68,63 @@ project_workspace_helper_name=""
 project_workspace_helper_was_dead=false
 
 # Keep Docker in the rollout's process group so cancellation reaches it while Bash waits.
-# Allow a slow Git fetch, but bound the much shorter lifecycle requests separately.
+# Creating the helper can take longer than a control request, even during rollback.
 project_workspace_control=(timeout --foreground -k 5 30)
+project_workspace_start_seconds=180
 project_workspace_git_limit=(timeout --foreground -k 5 600)
+
+# Docker can wrap ssh's status in its own nonzero exit. Keep the original
+# diagnostic and never pass a partial first response to the caller.
+ssh_dropped() {
+	case $1 in
+	255) return 0 ;;
+	1 | 125) grep -Eq 'ssh .*exit(ed with)? (exit )?status 255([^0-9]|$)' "$2" ;;
+	*) return 1 ;;
+	esac
+}
+
+# A read can be repeated after loss of the reply. A fetch or permit creation
+# can only be repeated on an SSH handshake failure, before command dispatch.
+sync_retry() {
+	local kind="$1" attempt rc out="${policy_copy_dir:?}/read.out" err="${policy_copy_dir}/read.err"
+	shift
+	for attempt in 1 2; do
+		rc=0
+		"$@" >"${out}" 2>"${err}" || rc=$?
+		[[ ! -s ${err} ]] || cat "${err}" >&2
+		if ((rc == 0)); then
+			cat "${out}"
+			return
+		fi
+		if ! ssh_dropped "${rc}" "${err}"; then
+			case ${rc} in
+			124 | 137) echo "container:sync: ${kind} timed out on ${target}" >&2 ;;
+			5) return 1 ;; # Only a confirmed guest mismatch may request a rebuild.
+			esac
+			return "${rc}"
+		fi
+		if [[ ${kind} != read ]] && ! grep -Eq '(kex|ssh)_exchange_identification:' "${err}"; then
+			echo "container:sync: SSH connection to ${host:?} lost during ${kind}; not retrying" >&2
+			return 255
+		fi
+		if ((attempt == 2)); then
+			echo "container:sync: SSH connection to ${host} failed twice during ${kind}" >&2
+			return 255
+		fi
+		echo "container:sync: SSH connection to ${host} failed; retrying ${kind} once" >&2
+		sleep "1.$((RANDOM % 1000))"
+	done
+}
+
+# Only the short Git queries use this prefix. Fetch, checkout, rollback and
+# helper teardown must never inherit retries.
+project_read() {
+	local -a project_workspace_git_limit=(sync_retry read "${project_workspace_control[@]}")
+	case $1 in
+	rev-parse | merge-base | show) project_workspace_git "$@" ;;
+	*) return 64 ;;
+	esac
+}
 
 start_project_workspace_helper() {
 	local image="$1" helper_name="${2:-}" ttl="${DOTFILES_WORKSPACE_HELPER_TTL:-1800}" id
@@ -85,10 +143,26 @@ start_project_workspace_helper() {
 	# holding the volume forever; --init reaps children and exits promptly on `docker stop`.
 	# pc-docker.sh selects the endpoint in the caller.
 	# shellcheck disable=SC2154
-	id="$("${project_workspace_control[@]}" "${pc_docker[@]}" run -d --init -e container=docker --ipc private \
+	id="$(timeout --foreground -k 5 "${project_workspace_start_seconds}" "${pc_docker[@]}" run -d --init -e container=docker --ipc private \
 		${name_args[@]+"${name_args[@]}"} \
 		--mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}" -w /workspace \
-		"${image}" /bin/sleep "${ttl}" </dev/null)" || return
+		"${image}" /bin/sleep "${ttl}" </dev/null)" || {
+			local rc=$? state removed
+			((rc == 124 || rc == 137)) || return "${rc}"
+			echo "container:sync: helper-start timed out after ${project_workspace_start_seconds}s (${helper_name})" >&2
+			local -a docker=("${project_workspace_control[@]}" "${pc_docker[@]}")
+			# Docker refuses non-forced rm if a late start wins the race. Once
+			# removal begins, the daemon rejects further starts of that ID.
+			if [[ -n ${helper_name} ]] &&
+				state="$("${docker[@]}" container inspect --format '{{.State.Status}}|{{.State.StartedAt}}|{{.Id}}' "${helper_name}" </dev/null)" &&
+				[[ ${state} =~ ^created\|(0001-01-01T00:00:00Z)?\|([0-9a-f]{64})$ ]]; then
+				id="${BASH_REMATCH[2]}"
+				if removed="$("${docker[@]}" rm "${id}" </dev/null)" && [[ ${removed} == "${id}" ]]; then
+					project_workspace_helper_name=""
+				fi
+			fi
+			return 124
+		}
 	if [[ ! ${id} =~ ^[0-9a-f]{64}$ ]]; then
 		echo "project guest: invalid workspace helper ID" >&2
 		return 1
