@@ -74,9 +74,6 @@ import main_checkout_ff
 import sync_watch
 from image_inputs import copy_sources
 
-sys.path.append(str(Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib"))
-from project_harness_overrides import redact as redact_tokens
-
 RECEIPT_VERSION = 1
 TARGETS = ("mac", "pc", "ctr-pc", "ctr-mac", "vm")
 # Project guests (`proj-<repo>` on pc, docs/project-containers.md) are a dynamic target class: discovered at
@@ -1082,6 +1079,14 @@ def step_reason(text: str, code: int) -> str:
 
 def redact(text: str) -> str:
     """No home folder, of this machine or a target, and no token goes into the receipt."""
+    # Imported here: only a failed check needs it, and the land-time `trigger` must not depend on it.
+    lib = str(HERE.parents[2] / "unix/home/.config/mise/lib")
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from project_harness_overrides import redact as redact_tokens
+    except ImportError:  # a reason is never worth the rollout's result
+        return "reason withheld: project_harness_overrides.py is missing, see the log"
     text = text.replace(str(Path.home()), "~")
     return redact_tokens(re.sub(r"/(?:Users|home)/[A-Za-z0-9._-]+", "~", text))
 
@@ -1420,11 +1425,22 @@ def cmd_target(args: argparse.Namespace) -> int:
     steps: list[dict] = []
     up_ran = False
     cleanup_rc = 0
+    cleanup_reason = ""
     swap_deferred = False
     rc = 0
     rollout_details: dict[str, Any] = {}
 
     with log_path.open("w", encoding="utf-8") as log:
+
+        def log_size() -> int:
+            log.flush()
+            return log_path.stat().st_size
+
+        def log_since(start: int) -> str:
+            log.flush()
+            with log_path.open("rb") as fh:
+                fh.seek(start)
+                return fh.read().decode("utf-8", "replace")
 
         def step(label: str, argv: list[str]) -> int:
             t0 = time.monotonic()
@@ -1461,10 +1477,21 @@ def cmd_target(args: argparse.Namespace) -> int:
             import build_cache_cleanup
 
             pc = args.name == "ctr-pc"
+            cleanup_start = log_size()
 
             def fail(label: str) -> int:
+                nonlocal cleanup_reason
                 steps.append({"name": label, "rc": 1, "seconds": 0})
+                said = output_lines(log_since(cleanup_start))[-1:]  # logged just before
+                cleanup_reason = ": ".join([label, *said])
                 return 1
+
+            def cleanup_step(label: str, argv: list[str]) -> int:
+                nonlocal cleanup_reason
+                start = log_size()
+                if code := step(label, argv):
+                    cleanup_reason = f"{label}: {step_reason(log_since(start), code)}"
+                return code
 
             def cleanup_probe(argv: list[str]) -> str | None:
                 try:
@@ -1495,7 +1522,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                 previous=previous,
                 keep_previous=swap_deferred  # the old guest still runs the previous image
                 or PENDING_KEYS[args.name] in pending_recreates(),
-                run=step,
+                run=cleanup_step,
                 probe=cleanup_probe,
                 log=log.write,
                 fail=fail,
@@ -1635,12 +1662,6 @@ def cmd_target(args: argparse.Namespace) -> int:
         health_ran = rc == 0
         if health_ran:
 
-            def log_since(start: int) -> str:
-                log.flush()
-                with log_path.open("rb") as fh:
-                    fh.seek(start)
-                    return fh.read().decode("utf-8", "replace")
-
             def keep_reason(check: str, message: str, at: str = "") -> None:
                 message = redact(message)[:300]
                 reasons.append(
@@ -1655,8 +1676,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                 for i, (check, message) in enumerate(messages.items()):
                     left = deadline - time.monotonic()
                     if rerun and i < RERUN_CAP and left >= 1:
-                        log.flush()
-                        start = log_path.stat().st_size
+                        start = log_size()
                         limit = int(min(left, RERUN_TIMEOUT_S))
                         rerun_check(
                             plan["explain"](check, limit),
@@ -1673,8 +1693,7 @@ def cmd_target(args: argparse.Namespace) -> int:
 
             def doctor(label: str, argv: list[str], slot: bool) -> None:
                 report = run_dir / f"{args.name}.doctor.json"
-                log.flush()
-                start = log_path.stat().st_size
+                start = log_size()
                 t0 = time.monotonic()
                 try:
                     with (
@@ -1740,8 +1759,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             # still written below.
             try:
                 if "prune" in plan:
-                    log.flush()
-                    start = log_path.stat().st_size
+                    start = log_size()
                     if code := step(*plan["prune"]):
                         health_failed.append(plan["prune"][0])
                         keep_reason(
@@ -1755,8 +1773,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                         label, argv, slot=True
                     )  # a project guest: at most two at once
                 else:
-                    log.flush()
-                    start = log_path.stat().st_size
+                    start = log_size()
                     if code := step(label, argv):
                         health_failed.append(label)
                         text = redact(log_since(start))
@@ -1784,6 +1801,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                 )  # health.rc is never 0 here
         if cleanup_rc and health_ran:
             health_failed.append("image housekeeping")
+            keep_reason("image housekeeping", cleanup_reason)
 
     health_rcs = [s["rc"] for s in steps[first_health_step:] if s["rc"]]
     result = {

@@ -640,6 +640,9 @@ def test_mac_cleanup_failure_still_syncs_and_verifies(lk: Env) -> None:
     assert result["rollout"] == {"status": "ok", "rc": 0, "failed_steps": []}
     assert result["health"]["status"] == "failed"
     assert result["health"]["failed_steps"] == ["image housekeeping"]
+    assert [(r["check"], r["message"]) for r in result["health"]["reasons"]] == [
+        ("image housekeeping", "prune build cache: exit 9")
+    ]
     assert [(step["name"], step["rc"]) for step in result["steps"]] == [
         ("up", 0),
         ("prune build cache", 9),
@@ -3663,13 +3666,14 @@ def test_a_second_run_is_summed_up_in_one_line(tmp_path: Path, script, reason) -
 def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
     """#1654: also a row of env:doctor itself, a step without any row and a doctor without a report say why, and no
     home folder or token of any machine reaches the receipt."""
-    token = "gh" + "p_" + "a1" * 18
+    shapes = ("gh" + "p_", "tskey" + "-auth-", "dp" + ".st.")
+    tokens = " ".join(shape + "a1" * 18 for shape in shapes)
     state = (
         "Tailscale state='Stopped' host='' in /Users/someone/.local/state " + "x" * 60
     )
     (lk.fake / "env-doctor-out-vm").write_text(f"FAIL  vm      {state}\n")
     (lk.fake / "env-doctor-out-pc-ctr").write_text(
-        f"N/A   pc      not here\nerror: /home/someone/a refused {token}\n"
+        f"N/A   pc      not here\nerror: /home/someone/a refused {tokens}\n"
     )
     (lk.fake / "env-doctor-out-mac-ctr").write_text(
         "PASS  mac     drift: none\n"
@@ -3693,7 +3697,12 @@ def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
         for name, target in receipt["targets"].items()
     } == {
         "vm": [("vm", state.replace("/Users/someone", "~"))],
-        "ctr-pc": [("env:doctor", "exit 1: error: ~/a refused <redacted>")],
+        "ctr-pc": [
+            (
+                "env:doctor",
+                "exit 1: error: ~/a refused <redacted> <redacted> <redacted>",
+            )
+        ],
         "ctr-mac": [
             ("mac", "mise doctor project failed; mise ERROR cannot read ~/x"),
         ],

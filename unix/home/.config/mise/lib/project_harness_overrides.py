@@ -72,6 +72,8 @@ _TOKEN_SHAPES = (
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"),
+    re.compile(r"\btskey-[A-Za-z0-9-]{16,}"),
+    re.compile(r"\bdp\.(?:st|sa|pt|ct|scim|audit)\.[A-Za-z0-9_.-]{16,}"),
     re.compile(r"\bBearer\s+(?!\$|\{|<)[A-Za-z0-9._~+/=-]{20,}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(r"://[^/\s:@$]+:(?!\$|\{)[^/\s@$]{3,}@"),
