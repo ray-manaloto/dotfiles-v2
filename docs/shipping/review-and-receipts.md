@@ -311,6 +311,9 @@ A stacked layer pushed without `pr:ship` is therefore checked with its parents a
 to review there, so it ships with `pr:ship --base wt/<parent>`.
 The hook asks the destination for the base branch (`git ls-remote`, as the leak scan does) and refuses until `git fetch origin` when
 `origin/<base>` differs from it or the destination cannot be read: a stale or locally moved tracking ref must not shrink the reviewed diff.
+It also refuses when the destination has no such branch. A new repository gets its `main` when it is created
+(`gh repo create ... --add-readme`); then push a branch made from it as usual. If the project's base branch has another name,
+set `[ship] base_branch` in `.shipkit.toml`.
 Symlinks, gitlinks and `.txt` files need review. Programs can read text files as build inputs or dependencies.
 The hook recognizes the managed GitHub host names and requires origin to name the destination project.
 It uses the target selected by `pr:ship`. Without that selection it reads `.shipkit.toml` from
@@ -400,7 +403,7 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
   `--run` command. A layer can undo a parent's code change and appear empty against main.
   For ordinary main-targeting pushes, the guard exempts a branch whose
   changed paths (against `merge-base origin/main`, renames listed on both sides) are all plain docs (`.md`, `.mdx`, `.markdown`,
-  `.rst`, `.adoc`). Agent instructions always need review. This covers `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `CODEX.md`, `GEMINI.md`, `SOUL.md`, `SKILL.md`, `copilot-instructions.md`, `*.instructions.md`, `*.prompt.md`, anything under `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.github/`, `.hermes/`, `.opencode/` or `.zcode/` at any depth, and anything in a `skills/<name>/` folder. Paths are matched relative to the repo root. The owner's own push is exempt with `DOTFILES_OWNER_PUSH=1 git push ...`. With no merge base the push is reviewed.
+  `.rst`, `.adoc`). Agent instructions always need review. This covers `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `CODEX.md`, `GEMINI.md`, `REVIEW.md`, `SOUL.md`, `SKILL.md`, `copilot-instructions.md`, `*.instructions.md`, `*.prompt.md`, anything under `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.github/`, `.hermes/`, `.opencode/` or `.zcode/` at any depth, and anything in a `skills/<name>/` folder. Paths are matched relative to the repo root. The owner's own push is exempt with `DOTFILES_OWNER_PUSH=1 git push ...`. With no merge base the push is reviewed.
 - **dcg `custom.ship_protocol`** (`unix/home/.config/dcg/packs/ship-protocol.yaml`) stops agents in every harness from
   skipping push hooks (`--no-verify` and its abbreviations, `HK=0`/`HK_SKIP_*`, `-c`/`--config-env` for
   `core.hooksPath` or `hook.*` on a push, `GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS`, any non-read

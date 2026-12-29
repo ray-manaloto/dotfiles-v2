@@ -20,7 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[6]))
 from tasks.py import pr_ship_receipts as proof
 from tasks.py import prepush_review as review
 from tasks.py.push_leak_scan import is_zero, parse_push_records, server_branch
-from tasks.py.ref_publish import PROOF_BRANCH
 
 from project_harness_overrides import POLICY_HARNESSES, TRUSTED_HOSTS
 
@@ -180,21 +179,28 @@ def check(repo: str, ref: str, head: str, local: bytes) -> str:
     # As in push_leak_scan: a tracking ref can be stale or moved locally, so the destination decides.
     with reading(f"{base} on the destination"):
         served = server_branch(sys.argv[2], base)
+    if not served:
+        refuse(
+            f"the destination has no {base} branch to review against. A new repository gets its main when it is "
+            "created (gh repo create ... --add-readme); then push a branch made from it as usual. "
+            "If the project's base branch has another name, set [ship] base_branch in .shipkit.toml"
+        )
     rc, tracked = proof._git(Path.cwd(), "rev-parse", "--verify", target + "^{commit}")
-    if rc or not served or served != tracked:
+    if rc or served != tracked:
         refuse(f"origin/{base} is not the destination's {base}; run git fetch origin")
     merge = git("merge-base", "--all", target, head)
     if not re.fullmatch("[a-f0-9]{40}", merge):
         refuse("no unique merge base")
     if base == "main" and plain_docs(merge, head):
         return ""
-    # proof:publish sends the checked-out commit by SHA to a throwaway name.
-    if (
-        local == head.encode()
-        and PROOF_BRANCH.fullmatch(ref.removeprefix("refs/heads/"))
-        and git("rev-parse", "HEAD") == head
-    ):
-        ref = git("symbolic-ref", "HEAD")
+    # The review names its receipt after the local branch, or "detached". Git passes HEAD or a commit id as typed
+    # (proof:publish sends the checked-out commit by SHA). The receipt must still match this tree and merge base.
+    if local.startswith(b"refs/heads/"):
+        ref = local.decode()
+    elif (local == b"HEAD" or head.encode().startswith(local)) and git(
+        "rev-parse", "HEAD"
+    ) == head:
+        ref = "refs/heads/" + (git("branch", "--show-current") or "detached")
     rnd: dict = {}
     problems = guard["_prepush_review_problems"](
         common,

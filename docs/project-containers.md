@@ -684,7 +684,9 @@ requested name. If the label has a numeric suffix, sign out the node still holdi
 
 Owner-only steps, once per repository:
 
-1. Create the repository on GitHub.
+1. Create the repository on GitHub. A new repository gets its `main` when it is created
+   (`gh repo create ... --add-readme`); then push a branch made from it as usual. If the project's base
+   branch has another name, set `[ship] base_branch` in `.shipkit.toml`.
 2. Add it to the `ray-manaloto-agents` GitHub App installation (Settings → GitHub Apps → Configure →
    Repository access).
 3. Doppler: nothing new when the guest needs only the App token and the Claude login, which every guest

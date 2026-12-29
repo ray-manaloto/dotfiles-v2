@@ -856,7 +856,6 @@ def test_upload_scope_uses_destination_and_updates(repo, upload):
     assert upload(lines="broken\n").returncode
     git(repo, "update-ref", "-d", "refs/remotes/origin/main")
     assert "git fetch origin" in upload(mirror=False).stderr
-    assert "git fetch origin" in upload().stderr  # the destination has no main either
 
 
 def test_upload_base_comes_from_the_destination_not_the_tracking_ref(repo, upload):
@@ -866,6 +865,62 @@ def test_upload_base_comes_from_the_destination_not_the_tracking_ref(repo, uploa
     stale = upload(mirror=False)
     assert stale.returncode and "git fetch origin" in stale.stderr
     assert upload().returncode == 0  # once the destination holds it, the push is plain
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_upload_to_a_destination_without_the_base_says_how_to_get_one(
+    repo, upload, tracked
+):
+    if not tracked:
+        git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    empty = upload(mirror=False)  # nothing was ever pushed to this destination
+    assert empty.returncode and "the destination has no main branch" in empty.stderr
+    assert "gh repo create" in empty.stderr and "--add-readme" in empty.stderr
+    assert "[ship] base_branch in .shipkit.toml" in empty.stderr
+    assert "git fetch origin" not in empty.stderr
+
+
+def test_upload_finds_the_review_under_the_local_branch_name(repo, tmp_path, upload):
+    git(repo, "checkout", "-q", "-b", "fix")
+    fix, zero = git(repo, "rev-parse", "HEAD"), "0" * 40
+    line = f"refs/heads/fix {fix} refs/heads/feature/fix {zero}\n"
+    assert "no pre-push review receipt" in upload(lines=line).stderr
+    assert run(repo, *install(tmp_path)) == 0
+    result = upload(lines=line)  # git push origin fix:feature/fix
+    assert result.returncode == 0, result.stderr
+    git(repo, "checkout", "-q", "wt/demo")  # another branch can be checked out
+    assert upload(lines=line).returncode == 0
+    # The receipt under that name belongs to another commit.
+    git(repo, "checkout", "-q", "fix")
+    edit(repo, 3)
+    newer = git(repo, "rev-parse", "HEAD")
+    for local in ("refs/heads/fix", "HEAD", newer):
+        stale = upload(lines=f"{local} {newer} refs/heads/feature/fix {zero}\n")
+        assert stale.returncode and "no pre-push review receipt" in stale.stderr
+    # A commit id that is not HEAD does not borrow the review of the checked-out branch.
+    other = upload(lines=f"{fix} {fix} refs/heads/feature/fix {zero}\n")
+    assert other.returncode
+
+
+@pytest.mark.parametrize("detached", [True, False])
+def test_upload_of_head_finds_the_review_of_the_checkout(
+    repo, tmp_path, upload, detached
+):
+    if detached:
+        git(repo, "checkout", "-q", "--detach")
+    head, zero = git(repo, "rev-parse", "HEAD"), "0" * 40
+    # Git passes the source as typed: HEAD:refs/heads/x, <commit>:refs/heads/x.
+    lines = [f"{at} {head} refs/heads/x {zero}\n" for at in ("HEAD", head, head[:12])]
+    for line in lines:
+        assert "no pre-push review receipt" in upload(lines=line).stderr
+    assert run(repo, *install(tmp_path)) == 0
+    for line in lines:
+        result = upload(lines=line)
+        assert result.returncode == 0, result.stderr
+    edit(repo, 3)
+    newer = git(repo, "rev-parse", "HEAD")
+    stale = upload(lines=f"HEAD {newer} refs/heads/x {zero}\n")
+    assert stale.returncode and "no pre-push review receipt" in stale.stderr
 
 
 def test_upload_docs_only_uses_the_pushed_tree_and_both_sides_of_renames(repo, upload):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -46,7 +47,7 @@ git() {
                 [[ $(command git config --get "hook.hk-$4.enabled") == false ]]; then
                 return 0
             fi
-            if [[ $4 == pre-push ]]; then printf 'global\treview-pre-push\n'; fi
+            if [[ $4 == pre-push && -z ${NO_REVIEW_HOOK:-} ]]; then printf 'global\treview-pre-push\n'; fi
             printf 'global\thk-%s\n' "$4" ;;
         config) if [[ $2 != --show-scope ]]; then echo managed; fi ;;
         *) return 1 ;;
@@ -121,6 +122,12 @@ def doctor(
         ([], {}, 0, "2 warning(s)"),
         ([], {"TODAY": "20270115"}, 1, "has no steps"),
         ([ACTIVE], {"BROKEN": "1"}, 1, "cannot resolve"),
+        (
+            [ACTIVE],
+            {"NO_REVIEW_HOOK": "1"},
+            1,
+            "no enabled global review-pre-push",
+        ),
     ],
 )
 def test_hook_decisions(
@@ -153,6 +160,21 @@ def test_command_scope_survives_foreign_git_dir(tmp_path: Path, config: dict[str
     )
     assert result.returncode == 1, result
     assert "no enabled global hk-pre-commit" in result.stderr
+
+
+def test_missing_review_hook_file_fails(tmp_path: Path, monkeypatch):
+    script = tmp_path / "mise/lib" / SCRIPT.name
+    hook = tmp_path / "mise/assets/hooks/review-receipt.py"
+    script.parent.mkdir(parents=True)
+    hook.parent.mkdir(parents=True)
+    shutil.copy(SCRIPT, script)
+    monkeypatch.setitem(globals(), "SCRIPT", script)
+    missing = doctor(tmp_path, [ACTIVE])
+    assert missing.returncode == 1, missing
+    assert "cannot read the managed review-pre-push hook" in missing.stderr
+    hook.touch()
+    present = doctor(tmp_path, [ACTIVE])
+    assert present.returncode == 0, present
 
 
 @pytest.mark.parametrize("expanded", [False, True])
