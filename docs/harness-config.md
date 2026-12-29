@@ -358,6 +358,9 @@ once in the launch directory when starting a client or resuming a stopped conver
 checkout's tool directories and project settings. TokenEconomizer defaults to `TE_PYTHON=python3` there,
 which skips its interpreter probe. An explicit setting still wins. Reattaching to a live client keeps
 its existing environment. Start a fresh client to pick up changed tool versions or a different checkout.
+Before the launch the guest checks the configuration with `mise config ls`. If that check fails or the
+guest still has the older recovery hook, Herdr warns and starts the original command with all its
+options. It never starts a second client in response to an exit from the first.
 
 Closing just the pc tab can leave the guest agent and a viewer running. Exit the agent inside the guest
 to end the session. Before handing off an older raw Docker launch, check for a surviving agent in the guest.

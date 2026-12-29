@@ -100,9 +100,48 @@ def options(tool, args):
             raise ValueError("unsupported launch option")
 
 
-def guest_command(args):
-    # hc selects the checkout before mise resolves tools. OpenCode has its own launcher.
-    return args if args[0] == "opencode" else [*GUEST_MISE, *args]
+def can_activate(cwd=None):
+    # Check the same checkout before handing the terminal to mise. A client
+    # exit after exec must never trigger a second launch.
+    try:
+        sp.run(
+            [GUEST_MISE[0], "config", "ls", "--json"],
+            cwd=cwd,
+            stdin=sp.DEVNULL,
+            stdout=sp.DEVNULL,
+            stderr=sp.DEVNULL,
+            timeout=10,
+            check=True,
+        )
+    except (OSError, sp.SubprocessError):
+        return False
+    return True
+
+
+def guest_command(args, cid=None, cwd=None, deadline=None):
+    if args[0] == "opencode":
+        return args
+    if cid is None:
+        ready = can_activate()
+    else:
+        # An older guest hook only recognizes a bare client after a title
+        # change. Ask the guest itself before adding the prefix to hc's argv.
+        try:
+            ready = (
+                capture(
+                    *docker(cid, BIN, "can-activate", cwd),
+                    timeout=remaining(deadline, 15),
+                )
+                == "ready"
+            )
+        except (OSError, sp.SubprocessError):
+            ready = False
+    if ready:
+        return [*GUEST_MISE, *args]
+    sys.stderr.write(
+        "Herdr: guest or mise config not ready, keeping the original launch\n"
+    )
+    return args
 
 
 def client_argv(argv):
@@ -280,7 +319,7 @@ def guest(container, cwd, tool, *args):
         "--cwd",
         cwd,
         "--",
-        *guest_command([tool, *args]),
+        *guest_command([tool, *args], cid, cwd, deadline),
     ]
     while True:
         if running(cid, deadline):
@@ -373,6 +412,10 @@ def check(target=None, expected=None):
 if __name__ == "__main__":
     mode, *args = sys.argv[1:] or [""]
     try:
+        if mode == "can-activate":
+            if can_activate(args[0]):
+                sys.stdout.write("ready\n")
+            sys.exit(0)
         if mode == "check":
             sys.exit(check(*args))
         if mode == "exec" and args[0] in RESUME:

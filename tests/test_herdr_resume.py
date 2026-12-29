@@ -374,7 +374,10 @@ def test_child_events_and_unrelated_pty_cannot_replace_parent(resume, terminal):
     resume.report.assert_not_called()
 
 
-def test_reconnect_to_same_tab_across_docker_and_core_startup(resume, monkeypatch):
+@pytest.mark.parametrize("capable", [True, False])
+def test_reconnect_to_same_tab_across_docker_and_core_startup(
+    resume, monkeypatch, capable
+):
     # The viewer can be killed while inspect still says running. Exit 5 means
     # the guest core is not ready. A deliberate detach must end the wrapper.
     cid = "a" * 64
@@ -388,16 +391,32 @@ def test_reconnect_to_same_tab_across_docker_and_core_startup(resume, monkeypatc
     resume.time = SimpleNamespace(monotonic=lambda: 0, sleep=Mock())
     resume.rearm = Mock()
     monkeypatch.setenv("OSC7577_TOKEN", "test" + "-only")
-    resume.capture = Mock(return_value=json.dumps({"address": "t1"}))
-    assert resume.guest("proj-example", "/build", "codex", "--no-daemon") == 0
+
+    def capture(*cmd, timeout):
+        if "can-activate" in cmd:
+            assert cmd[-2:] == ("can-activate", "/build")
+            if not capable:
+                raise subprocess.CalledProcessError(1, cmd)
+            return "ready"
+        return json.dumps({"address": "t1"})
+
+    resume.capture = Mock(side_effect=capture)
+    assert (
+        resume.guest(
+            "proj-example", "/build", "codex", "--no-daemon", "--sandbox", "read-only"
+        )
+        == 0
+    )
     start = resume.capture.call_args.args
     assert start[start.index("--cwd") :] == (
         "--cwd",
         "/build",
         "--",
-        *GUEST_MISE,
+        *(GUEST_MISE if capable else []),
         "codex",
         "--no-daemon",
+        "--sandbox",
+        "read-only",
     )
     resume.rearm.assert_called_once_with("attach", cid, "t1", "codex")
 
@@ -405,7 +424,8 @@ def test_reconnect_to_same_tab_across_docker_and_core_startup(resume, monkeypatc
     # stored command must never run the agent again, even after a retry.
     _, *target = resume.rearm.call_args.args
     assert resume.attach(*target) == 0
-    assert resume.capture.call_count == 1  # hc run only
+    probe, run = resume.capture.call_args_list
+    assert "can-activate" in probe.args and run.args == start
     assert viewer.call_count == 4
     for call in viewer.call_args_list:
         assert cid in call.args[0]
@@ -463,6 +483,7 @@ def test_guest_recovers_lost_launch_reply_without_starting_twice(resume, monkeyp
     resume.time = SimpleNamespace(monotonic=lambda: 0, sleep=Mock())
     resume.capture = Mock(
         side_effect=[
+            "ready",
             timeout,
             subprocess.CalledProcessError(5, "hc"),
             '{"address":"t2"}',
@@ -470,7 +491,8 @@ def test_guest_recovers_lost_launch_reply_without_starting_twice(resume, monkeyp
     )
     resume.attach = Mock()
     resume.guest("proj-example", "/build", "claude")
-    start, lookup, retry = (call.args for call in resume.capture.call_args_list)
+    probe, start, lookup, retry = (call.args for call in resume.capture.call_args_list)
+    assert "can-activate" in probe and "run" not in probe
     assert "run" in start and cid in start
     name = start[start.index("--name") + 1]
     assert lookup == retry == tuple(resume.docker(cid, "hc", "get", name, "--json"))
@@ -653,10 +675,15 @@ def test_exec_without_agent_metadata_reports_the_right_tool(resume, capsys, gues
 @pytest.mark.parametrize("tool", ["agy", "claude", "codex"])
 def test_recovery_activates_tools_only_for_the_guest(resume, monkeypatch, tool):
     args = [tool, resume.RESUME[tool], "session-id"]
+    probe = Mock()
+    monkeypatch.setattr(resume.sp, "run", probe)
     monkeypatch.delenv("container", raising=False)
     assert resume.launch(args) == args
+    probe.assert_not_called()
     monkeypatch.setenv("container", "docker")
     assert resume.launch(args) == [*GUEST_MISE, *args]
+    probe.side_effect = subprocess.CalledProcessError(1, "mise")
+    assert resume.launch(args) == args
 
 
 def test_wrong_or_departed_owner_has_no_coverage(resume):
