@@ -310,6 +310,10 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
         {**base_env, "PATH": f"{wrapper_bin}:{bindir}:{os.environ['PATH']}"}
     )[3] == str(guest_gh)
 
+    # shipkit may default elsewhere: the reviewed base always reaches it, main included.
+    argv = _run_ship(base_env)[0]
+    assert argv[argv.index("--base") + 1] == "main"
+
     (work / ".shipkit.toml").write_text('[ship]\nbase_branch = "stable"\n')
     subprocess.run([*git, "add", ".shipkit.toml"], env=git_env, check=True)
     subprocess.run([*git, "commit", "-qm", "stable base"], env=git_env, check=True)

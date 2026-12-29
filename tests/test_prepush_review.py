@@ -604,15 +604,37 @@ def upload(repo, tmp_path):
     (home / ".config/mise").symlink_to(config)
     files = tomllib.loads((config / "conf.d/dotfiles.toml").read_text())["dotfiles"]
     blocks = [v["block"] for k, v in files.items() if k.startswith("~/.gitconfig/")]
+    # The hook asks the destination for its base: serve the default URL from a local bare repository.
+    server = tmp_path / "server.git"
+    git(tmp_path, "init", "-q", "--bare", str(server))
+    blocks += [
+        f'[url "{server}"]\n\tinsteadOf = git@github.com:ray-manaloto/example.git',
+        '[protocol]\n\tallow = never\n[protocol "file"]\n\tallow = always',
+    ]
     (home / ".gitconfig").write_text("\n".join(blocks))
     git(repo, "update-ref", "refs/remotes/origin/main", "main")
     refs = tmp_path / "refs"
 
     def check(
-        url="git@github.com:ray-manaloto/example.git", lines=None, origin=None, **env
+        url="git@github.com:ray-manaloto/example.git",
+        lines=None,
+        origin=None,
+        mirror=True,
+        **env,
     ):
+        if mirror:  # the destination holds what the tracking refs say
+            git(
+                server,
+                "fetch",
+                "-q",
+                "--prune",
+                str(repo),
+                "+refs/remotes/origin/*:refs/heads/*",
+            )
         head = git(repo, "rev-parse", "HEAD")
-        git(repo, "config", "remote.origin.url", origin or url)
+        # Another spelling of the same project, so `remote get-url` is not rewritten to the server.
+        origin = origin or url.replace("git@github.com:", "https://github.com/")
+        git(repo, "config", "remote.origin.url", origin)
         if lines is None:
             lines = f"{REF} {head} {REF} {'0' * 40}\n"
         refs.write_text(lines)
@@ -833,7 +855,17 @@ def test_upload_scope_uses_destination_and_updates(repo, upload):
     assert upload(lines=f"{tag} {head} refs/heads/release {zero}\n").returncode
     assert upload(lines="broken\n").returncode
     git(repo, "update-ref", "-d", "refs/remotes/origin/main")
-    assert "merge-base" in upload().stderr
+    assert "git fetch origin" in upload(mirror=False).stderr
+    assert "git fetch origin" in upload().stderr  # the destination has no main either
+
+
+def test_upload_base_comes_from_the_destination_not_the_tracking_ref(repo, upload):
+    # A tracking ref moved past the branch makes its diff empty; the destination's main has not moved.
+    assert upload().returncode
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    stale = upload(mirror=False)
+    assert stale.returncode and "git fetch origin" in stale.stderr
+    assert upload().returncode == 0  # once the destination holds it, the push is plain
 
 
 def test_upload_docs_only_uses_the_pushed_tree_and_both_sides_of_renames(repo, upload):
@@ -969,62 +1001,24 @@ def test_upload_upper_layer_uses_the_parent_base(repo, tmp_path, upload):
     )
 
 
-def test_upload_native_stack_reversal_needs_review_against_its_parent(
+def test_upload_stacked_reversal_needs_review_against_its_parent(
     repo, tmp_path, upload
 ):
-    parent = git(repo, "rev-parse", "HEAD")
+    # A layer that undoes its parent's code has an empty diff against main; its commits do not.
     git(repo, "branch", "wt/parent")
+    git(repo, "update-ref", "refs/remotes/origin/wt/parent", "wt/parent")
     edit(repo, 1)
     assert git(repo, "diff", "main", "HEAD") == ""
-    trunk = {"branch": "main", "head": git(repo, "rev-parse", "main")}
-    layers = [
-        {"branch": "wt/parent", "base": trunk["head"]},
-        {"branch": "wt/demo", "base": parent},
-    ]
-    catalog = repo / ".git/gh-stack"
-    catalog.write_text(
-        json.dumps(
-            {"schemaVersion": 1, "stacks": [{"trunk": trunk, "branches": layers}]}
-        )
-    )
-    assert upload().returncode
+    refused = upload()
+    assert refused.returncode and "malformed" not in refused.stderr
+    assert "pr:review-prepush" in refused.stderr
     args = install(tmp_path)
-    assert run(repo, *args) == 0
-    assert last(repo)["key"].endswith(":" + parent)
-    git(repo, "update-ref", "refs/remotes/origin/wt/parent", parent)
-    assert upload().returncode == 0
-    catalog.write_text("broken")
-    assert "gh-stack" in upload().stderr
-    # Without stack metadata the empty diff against main is not docs: its history changed code.
-    catalog.unlink()
-    plain = upload()
-    assert plain.returncode and "malformed" not in plain.stderr
-    assert "pr:review-prepush" in plain.stderr
-
-
-def test_stack_parent_skips_layers_gh_stack_marks_merged(tmp_path):
-    # gh-stack 0.3.0 BranchRef.IsMerged reads pullRequest.merged; a top-level key is not its schema.
-    def parent(*layers):
-        stack = {"trunk": {"branch": "main"}, "branches": list(layers)}
-        (tmp_path / "gh-stack").write_text(
-            json.dumps({"schemaVersion": 1, "stacks": [stack]})
-        )
-        return pr.proof.stack_parent(tmp_path, "wt/c")
-
-    merged = {"branch": "wt/a", "pullRequest": {"number": 1, "merged": True}}
-    assert parent(merged, {"branch": "wt/c"}) == "main"
-    assert parent({"branch": "wt/a", "merged": True}, {"branch": "wt/c"}) == "wt/a"
-    assert (
-        parent(
-            {"branch": "wt/a", "pullRequest": None},
-            merged | {"branch": "wt/b"},
-            {"branch": "wt/c"},
-        )
-        == "wt/a"
-    )
-    for bad in ({"merged": "yes"}, []):
-        with pytest.raises(ValueError):
-            parent({"branch": "wt/a", "pullRequest": bad}, {"branch": "wt/c"})
+    assert run(repo, *args) == 0  # nothing to review against main, so no proof
+    assert last(repo)["status"] == "not_reviewed"
+    assert upload().returncode
+    assert run(repo, *args, "--base", "wt/parent") == 0
+    ship = {_guard().SHIP_PUSH_ENV: "1", "DOTFILES_PR_BASE": "wt/parent"}
+    assert upload(**ship).returncode == 0
 
 
 def test_upload_configured_base_matches_the_review_and_its_docs_scope(

@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[6]))
 from tasks.py import pr_ship_receipts as proof
 from tasks.py import prepush_review as review
-from tasks.py.push_leak_scan import is_zero, parse_push_records
+from tasks.py.push_leak_scan import is_zero, parse_push_records, server_branch
 from tasks.py.ref_publish import PROOF_BRANCH
 
 from project_harness_overrides import POLICY_HARNESSES, TRUSTED_HOSTS
@@ -136,7 +136,7 @@ def _raw_docs(diff: bytes) -> bool:
 
 
 def plain_docs(merge: str, head: str) -> bool:
-    """Exempt only when both the endpoint diff and every commit since main are plain docs."""
+    """Exempt only when the diff and every commit since main are plain docs (a stacked layer brings its parents)."""
     diff = proof._branch_diff(Path.cwd(), merge, head)
     if diff is None:
         refuse("cannot read changed paths and modes")
@@ -148,14 +148,7 @@ def plain_docs(merge: str, head: str) -> bool:
     return _raw_docs(history)
 
 
-def check(
-    repo: str,
-    ref: str,
-    head: str,
-    local: bytes,
-    pushed: dict[str, str],
-    deleted: set[str],
-) -> str:
+def check(repo: str, ref: str, head: str, local: bytes) -> str:
     directory, tree = git(
         "rev-parse",
         "--path-format=absolute",
@@ -171,27 +164,7 @@ def check(
         return "owner"
     if project(git("remote", "get-url", "origin")) != repo:
         refuse("origin does not identify the destination project's review base")
-    # proof:publish sends the checked-out commit by SHA to a throwaway name.
-    if (
-        local == head.encode()
-        and PROOF_BRANCH.fullmatch(ref.removeprefix("refs/heads/"))
-        and git("rev-parse", "HEAD") == head
-    ):
-        rc, sym = proof._git(Path.cwd(), "symbolic-ref", "HEAD")
-        if rc == 0 and sym.startswith("refs/heads/"):
-            ref = sym
-    branch = ref.removeprefix("refs/heads/")
     base = os.environ.get("DOTFILES_PR_BASE") if shipping else ""
-    if not base:
-        with reading("gh-stack metadata"):
-            base = proof.stack_parent(common, branch)
-            if local.startswith(b"refs/heads/"):
-                local_branch = local.decode().removeprefix("refs/heads/")
-                if local_branch != branch:
-                    local_base = proof.stack_parent(common, local_branch)
-                    if base and local_base and base != local_base:
-                        refuse("ambiguous gh-stack parent for renamed push")
-                    base = base or local_base
     if not base:
         # A push can send another branch or several commits. Ignore local edits.
         mode = git("ls-tree", "--format=%(objectmode)", head, "--", ".shipkit.toml")
@@ -201,21 +174,27 @@ def check(
             base = review.configured_base(
                 git("cat-file", "blob", f"{head}:.shipkit.toml") if mode else ""
             )
-    remote_target = "refs/remotes/origin/" + base
+    target = "refs/remotes/origin/" + base
     if base != "main":
-        git("check-ref-format", remote_target)
-        if "refs/heads/" + base in deleted:
-            refuse("base branch is being deleted in this push")
-    target = (
-        pushed.get("refs/heads/" + base, remote_target)
-        if base != "main"
-        else remote_target
-    )
+        git("check-ref-format", target)
+    # As in push_leak_scan: a tracking ref can be stale or moved locally, so the destination decides.
+    with reading(f"{base} on the destination"):
+        served = server_branch(sys.argv[2], base)
+    rc, tracked = proof._git(Path.cwd(), "rev-parse", "--verify", target + "^{commit}")
+    if rc or not served or served != tracked:
+        refuse(f"origin/{base} is not the destination's {base}; run git fetch origin")
     merge = git("merge-base", "--all", target, head)
     if not re.fullmatch("[a-f0-9]{40}", merge):
         refuse("no unique merge base")
     if base == "main" and plain_docs(merge, head):
         return ""
+    # proof:publish sends the checked-out commit by SHA to a throwaway name.
+    if (
+        local == head.encode()
+        and PROOF_BRANCH.fullmatch(ref.removeprefix("refs/heads/"))
+        and git("rev-parse", "HEAD") == head
+    ):
+        ref = git("symbolic-ref", "HEAD")
     rnd: dict = {}
     problems = guard["_prepush_review_problems"](
         common,
@@ -223,7 +202,7 @@ def check(
         tree,
         head,
         root=Path.cwd(),
-        target=(remote_target, merge),
+        target=(target, merge),
         selected=rnd,
         check_dispositions=shipping and repo == "dotfiles-v2",
     )
@@ -250,23 +229,11 @@ def main() -> None:
         return
     if sys.stdin.isatty():
         refuse("missing Git ref stream")
-    records = parse_push_records(sys.stdin.buffer.read())
-    pushed: dict[str, str] = {}
-    deleted: set[str] = set()
-    for _, oid, ref, _ in records:
-        if ref.startswith(b"refs/heads/"):
-            ref_name, oid_str = ref.decode(), oid.decode()
-            if ref_name in pushed or ref_name in deleted:
-                refuse("duplicate pushed branch ref")
-            if is_zero(oid_str):
-                deleted.add(ref_name)
-            else:
-                pushed[ref_name] = oid_str
     audit = []
-    for local, oid, ref, _ in records:
+    for local, oid, ref, _ in parse_push_records(sys.stdin.buffer.read()):
         if ref.startswith(b"refs/heads/") and not is_zero(oid.decode()):
             with reading(f"review evidence for {oid[:10].decode()}"):
-                kind = check(repo, ref.decode(), oid.decode(), local, pushed, deleted)
+                kind = check(repo, ref.decode(), oid.decode(), local)
             if kind:
                 from tasks.py.pc_update import ts_ns
 

@@ -336,25 +336,24 @@ def _check_origin_urls(run: Runner, top: str, repo: str) -> None:
             )
 
 
-# The managed pre-push hook: the global `[hook "hk-pre-push"]` that dotfiles-v2 declares in the user mise config
-# (it runs `hk run pre-push`, which holds the review-receipt, betterleaks and private-path steps).
-MANAGED_PRE_PUSH_HOOK = "hk-pre-push"
+# The managed pre-push hooks: the global `[hook "..."]` entries that dotfiles-v2 declares in the user mise config.
+# `hk-pre-push` runs `hk run pre-push` (betterleaks and private-path steps); `review-pre-push` checks the review.
+MANAGED_PRE_PUSH_HOOKS = ("hk-pre-push", "review-pre-push")
 
 
 def _check_pre_push_hooks(run: Runner, top: str) -> None:
-    """The managed pre-push hook is configured and enabled. Repo-scoped `hook.*` keys are refused earlier, so the
-    hook comes from global or system config and the repository cannot disable or replace it."""
+    """The managed pre-push hooks are configured and enabled. Repo-scoped `hook.*` keys are refused earlier, so the
+    hooks come from global or system config and the repository cannot disable or replace them."""
     listed = run(
         ["git", "-C", top, "hook", "list", "--show-scope", "pre-push"], check=False
     )
     # Lines read `<scope>\t<name>`, `<scope>\tdisabled\t<name>` or `hook from hookdir`.
-    managed = [
-        fields
+    enabled = {
+        fields[1]
         for fields in (line.split("\t") for line in listed.stdout.splitlines())
-        if len(fields) == 2
-        and fields[0] in {"global", "system"}
-        and fields[1] == MANAGED_PRE_PUSH_HOOK
-    ]
+        if len(fields) == 2 and fields[0] in {"global", "system"}
+    }
+    missing = [hook for hook in MANAGED_PRE_PUSH_HOOKS if hook not in enabled]
     if listed.returncode != 0:
         # A git without config-based hooks rejects `hook list` (usage error 129); name the git in use so the
         # refusal does not read as a disabled hook.
@@ -364,13 +363,13 @@ def _check_pre_push_hooks(run: Runner, top: str) -> None:
         )
         reason = (listed.stderr.strip().splitlines() or ["no output"])[0]
         raise Refused(
-            f"cannot confirm the managed pre-push hook {MANAGED_PRE_PUSH_HOOK!r}: "
+            f"cannot confirm the managed pre-push hooks {', '.join(MANAGED_PRE_PUSH_HOOKS)}: "
             f"`git hook list --show-scope pre-push` exited {listed.returncode} under {version} ({reason}); "
             "proof:publish needs a git that lists config-based hooks and the dotfiles-v2 global git hooks"
         )
-    if not managed:
+    if missing:
         raise Refused(
-            f"the managed pre-push hook {MANAGED_PRE_PUSH_HOOK!r} is not enabled (`git hook list pre-push`); "
+            f"the managed pre-push hook {missing[0]!r} is not enabled (`git hook list pre-push`); "
             "proof:publish pushes only with it on (restore the dotfiles-v2 global git hooks)"
         )
 
