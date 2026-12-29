@@ -534,7 +534,8 @@ asked: every engine this machine names must answer. An engine is named by a Dock
 `DOCKER_CONFIG` names), by `DOCKER_HOST` or by a socket where engines put theirs. If one does not answer within 10
 seconds per call, or its answer cannot be read, every scratch entry stays and the run fails with the reason, for example
 `OrbStack is installed but off` or a stopped Docker Desktop. The only exception is an engine whose program is no longer
-installed; a socket whose program cannot be told counts as installed. A `tcp` or `ssh` engine on another host is not
+installed; a socket whose program cannot be told counts as installed. A context without an address, or a list of
+contexts without `default`, keeps everything too. A `tcp` or `ssh` engine on another host is not
 asked. One on this machine (`localhost`, its own name, LAN or tailnet address) must answer, and a name that cannot be
 looked up keeps everything. An entry that is a mounted folder, holds one or lies inside one stays. On macOS, names that
 differ only in case or in how accents are stored count as the same folder.

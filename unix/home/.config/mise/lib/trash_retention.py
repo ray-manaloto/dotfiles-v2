@@ -902,13 +902,16 @@ ENGINE_PROGRAMS = (
         (),
     ),
     ("Docker Desktop", "/.docker/desktop/", ("/opt/docker-desktop",), ()),
-    ("Colima", "colima/", (), ("colima",)),
+    ("Colima", "/.colima/", (), ("colima",)),
+    ("Colima", "/.config/colima/", (), ("colima",)),
 )
 PLAIN_SOCKETS = (
     "/var/run/docker.sock",
     "/private/var/run/docker.sock",
     "/run/docker.sock",
 )
+# Where a Linux daemon keeps its data, from a package or from the snap.
+DAEMON_DATA = ("/var/lib/docker", "/var/snap/docker")
 # A service may run with a short PATH: also look where installers put programs.
 PROGRAM_DIRS = (
     "/opt/homebrew/bin",
@@ -960,7 +963,7 @@ def _engine_traces() -> list[str]:
             traces.append(meta)
     data = ["~/.orbstack", "~/.colima", "~/.config/colima", "~/.rd"]
     if sys.platform == "linux":
-        data += ["/var/lib/docker", "~/.local/share/docker"]
+        data += [*DAEMON_DATA, "~/.local/share/docker"]
     spots = map(os.path.expanduser, data)
     return traces + _known_sockets() + [s for s in spots if not _is_missing(s)]
 
@@ -994,18 +997,22 @@ def _listens(sock: str) -> bool:
 def _engine_off(sock: str) -> str | None:
     """Why the silent engine at *sock* must be reckoned with, None when its program is gone."""
     real = os.path.realpath(sock)  # a left-over link names the program it led to
-    for name, marker, apps, commands in ENGINE_PROGRAMS:
-        if marker in real:
-            there = any(os.path.exists(os.path.expanduser(a)) for a in apps)
-            return (
-                f"{name} is installed but off"
-                if there or any(map(_installed, commands))
-                else None
-            )
-    if real in PLAIN_SOCKETS:
-        daemon = _installed("dockerd")
-        if daemon or (sys.platform == "linux" and not _is_missing("/var/lib/docker")):
+    # On Linux ~/.docker/run holds the socket of a rootless dockerd, not of Docker Desktop.
+    rootless = sys.platform == "linux" and "/.docker/run/" in real
+    if not rootless:
+        for name, marker, apps, commands in ENGINE_PROGRAMS:
+            if marker in real:
+                there = any(os.path.exists(os.path.expanduser(a)) for a in apps)
+                return (
+                    f"{name} is installed but off"
+                    if there or any(map(_installed, commands))
+                    else None
+                )
+    if rootless or real in PLAIN_SOCKETS:
+        if _installed("dockerd"):
             return "Docker is installed but off"
+        if sys.platform == "linux" and not all(map(_is_missing, DAEMON_DATA)):
+            return "Docker's data folder is there, its program was not found"
         return None
     return "an engine is off and its program cannot be named"
 
@@ -1037,7 +1044,7 @@ def _this_machine(host: str) -> bool:
             with socket.socket(family, socket.SOCK_STREAM) as probe:
                 probe.bind((address[0], 0, *address[2:]))
         except OSError as exc:
-            if exc.errno == errno.EADDRNOTAVAIL:
+            if exc.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
                 continue
             raise ValueError(
                 f"cannot tell whose address {host!r} is: {exc.strerror}"
@@ -1063,7 +1070,10 @@ def _must_ask(end: str, env: dict[str, str]) -> bool:
         raise ValueError(f"cannot tell which engine {end!r} is")
     host = url.hostname or ""
     if url.scheme == "ssh":  # ssh's own settings can give the name another address
-        shown = _run_bounded(["ssh", "-G", "--", host], timeout=10.0, env=env)
+        address = (
+            f"ssh://{url.netloc}"  # `hostname` above is lower-cased and has no user
+        )
+        shown = _run_bounded(["ssh", "-G", "--", address], timeout=10.0, env=env)
         names = re.findall(r"(?m)^hostname (\S+)$", shown.stdout)
         if shown.returncode != 0 or len(names) != 1:
             raise ValueError(f"cannot tell whose address {host!r} is")
@@ -1091,11 +1101,14 @@ def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str]]]:
         listed = _run_bounded(argv, timeout=10.0, env=env)
         if listed.returncode != 0:
             raise ValueError("docker context ls failed")
-        for line in listed.stdout.split("\n"):
-            name, _, end = line.partition(" ")
-            if name:
-                names.add(name)
-                named.append((end, [*config, "--context", name]))
+        rows = [line.partition(" ") for line in listed.stdout.split("\n") if line]
+        if "default" not in (name for name, _, _ in rows):
+            raise ValueError("docker context ls does not list `default`")
+        for name, _, end in rows:
+            if not end:
+                raise ValueError(f"context {name!r} has no address")
+            names.add(name)
+            named.append((end, [*config, "--context", name]))
     context = os.environ.get("DOCKER_CONTEXT")
     if context and context not in names:
         raise ValueError(f"DOCKER_CONTEXT names {context!r}, which is not listed")
@@ -1107,9 +1120,7 @@ def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str]]]:
     found = []
     for end, args in named:
         key = _endpoint_key(end)
-        if (
-            end and key not in seen
-        ):  # a context for something else than Docker has no endpoint
+        if key not in seen:
             seen.add(key)
             if _must_ask(end, env):
                 found.append((end, args))
