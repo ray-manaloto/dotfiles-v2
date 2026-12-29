@@ -323,10 +323,13 @@ def _privacy_violations(value: Any, *, field: str = "") -> list[str]:
                     f"privacy check refused {where}contains disallowed {label}"
                 )
     elif isinstance(value, dict):
-        for k, v in value.items():
-            sub = f"{field}.{k}" if field else str(k)
-            violations.extend(_privacy_violations(str(k), field=f"{sub}<key>"))
-            violations.extend(_privacy_violations(v, field=sub))
+        for idx, (k, v) in enumerate(value.items()):
+            key_field = f"{field}.<key[{idx}]>" if field else f"<key[{idx}]>"
+            violations.extend(_privacy_violations(str(k), field=key_field))
+            val_field = f"{field}.[{idx}]" if field else f"[{idx}]"
+            if isinstance(k, str) and ROUTE_NAME_RE.fullmatch(k):
+                val_field = f"{field}.{k}" if field else k
+            violations.extend(_privacy_violations(v, field=val_field))
     elif isinstance(value, list):
         for idx, item in enumerate(value):
             violations.extend(_privacy_violations(item, field=f"{field}[{idx}]"))
@@ -605,8 +608,8 @@ def _evaluate_question(
             return (
                 False,
                 "Research gate refused this owner question: session receipt has "
-                f"unexpected key(s) {', '.join(extra_top)}. Overwrite it with a valid "
-                f"receipt. {_fix_hint(harness, session_id)}",
+                f"{len(extra_top)} unexpected top-level key(s). Overwrite it with a "
+                f"valid receipt. {_fix_hint(harness, session_id)}",
                 "invalid_schema",
                 None,
             )
@@ -1100,15 +1103,15 @@ def _check_hooks_json(path: Path) -> None:
         raise AssertionError(f"missing 'research-question-gate' in {path}")
     block = data["research-question-gate"]
     pre_handlers = block.get("PreToolUse") if isinstance(block, dict) else None
-    if not isinstance(pre_handlers, list) or not pre_handlers:
-        raise AssertionError(f"missing PreToolUse handlers in {path}")
+    if not isinstance(pre_handlers, list) or len(pre_handlers) != 1:
+        raise AssertionError(f"expected exactly 1 PreToolUse handler in {path}")
     first = pre_handlers[0]
     matcher = first.get("matcher", "") if isinstance(first, dict) else ""
-    if not isinstance(matcher, str) or "ask_question" not in matcher:
+    if matcher != "ask_question":
         raise AssertionError(f"unexpected PreToolUse matcher: {matcher!r}")
     inner = first.get("hooks") if isinstance(first, dict) else None
-    if not isinstance(inner, list) or not inner:
-        raise AssertionError(f"missing PreToolUse hooks list in {path}")
+    if not isinstance(inner, list) or len(inner) != 1:
+        raise AssertionError(f"expected exactly 1 PreToolUse inner hook in {path}")
     cmd = inner[0].get("command", "") if isinstance(inner[0], dict) else ""
     if (
         not isinstance(cmd, str)
@@ -1116,11 +1119,12 @@ def _check_hooks_json(path: Path) -> None:
         or "--harness agy" not in cmd
     ):
         raise AssertionError(f"unexpected hook command: {cmd!r}")
-    if (
-        cmd.removeprefix("/usr/bin/python3 ").startswith("/")
-        or "/Users/" in cmd
-        or "/home/" in cmd
-    ):
+    tokens = cmd.split()
+    script_tok = next(
+        (t for t in tokens if "research-question-gate.py" in t),
+        "",
+    )
+    if script_tok.startswith("/") or "/Users/" in cmd or "/home/" in cmd:
         raise AssertionError(f"hook command must be portable relative path: {cmd!r}")
 
 
