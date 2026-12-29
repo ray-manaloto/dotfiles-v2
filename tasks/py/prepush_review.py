@@ -69,9 +69,14 @@ def git(root: Path, *args: str) -> str:
 
 
 def resolve_base(root: Path, explicit: str) -> str:
-    """The one place the target branch is decided: --base, else `.shipkit.toml` [ship] base_branch (what shipkit uses), else main."""
+    """The one place the target branch is decided: --base, else gh-stack parent, else `.shipkit.toml` [ship] base_branch, else main."""
     if explicit:
         return explicit
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common:
+        parent = proof.stack_parent(Path(common), git(root, "branch", "--show-current"))
+        if parent:
+            return parent
     config = root / ".shipkit.toml"
     try:
         text = config.read_text(encoding="utf-8")
@@ -656,7 +661,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         base = resolve_base(root, args.base)
     except (OSError, ValueError):
-        say(f"{WHO}: cannot read .shipkit.toml [ship] base_branch", err=True)
+        say(f"{WHO}: cannot read base branch (.shipkit.toml or gh-stack)", err=True)
         return 3
     if args.print_base:
         say(base)

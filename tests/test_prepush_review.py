@@ -969,6 +969,39 @@ def test_upload_upper_layer_uses_the_parent_base(repo, tmp_path, upload):
     )
 
 
+def test_upload_native_stack_reversal_needs_review_against_its_parent(
+    repo, tmp_path, upload
+):
+    parent = git(repo, "rev-parse", "HEAD")
+    git(repo, "branch", "wt/parent")
+    edit(repo, 1)
+    assert git(repo, "diff", "main", "HEAD") == ""
+    trunk = {"branch": "main", "head": git(repo, "rev-parse", "main")}
+    layers = [
+        {"branch": "wt/parent", "base": trunk["head"]},
+        {"branch": "wt/demo", "base": parent},
+    ]
+    catalog = repo / ".git/gh-stack"
+    catalog.write_text(
+        json.dumps(
+            {"schemaVersion": 1, "stacks": [{"trunk": trunk, "branches": layers}]}
+        )
+    )
+    assert upload().returncode
+    args = install(tmp_path)
+    assert run(repo, *args) == 0
+    assert last(repo)["key"].endswith(":" + parent)
+    git(repo, "update-ref", "refs/remotes/origin/wt/parent", parent)
+    assert upload().returncode == 0
+    catalog.write_text("broken")
+    assert "gh-stack" in upload().stderr
+    # Without stack metadata the empty diff against main is not docs: its history changed code.
+    catalog.unlink()
+    plain = upload()
+    assert plain.returncode and "malformed" not in plain.stderr
+    assert "pr:review-prepush" in plain.stderr
+
+
 def test_upload_configured_base_matches_the_review_and_its_docs_scope(
     repo, tmp_path, upload
 ):

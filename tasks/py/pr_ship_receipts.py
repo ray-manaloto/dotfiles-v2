@@ -231,32 +231,123 @@ def newest_ancestor(
     return best
 
 
-def _branch_diff(root: Path, base: str, head: str) -> bytes | None:
-    """Compare complete old/new modes, object IDs and path bytes, including gitlinks."""
+def _git_raw(root: Path, *args: str) -> bytes | None:
     proc = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(root),
-            "--no-replace-objects",
-            "diff-tree",
-            "--no-commit-id",
-            "--raw",
-            "--no-renames",
-            "--no-abbrev",
-            "-r",
-            "-z",
-            "--ignore-submodules=none",
-            base,
-            head,
-            "--",
-        ],
+        ["git", "-C", str(root), "--no-replace-objects", *args],
         env=_git_env(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         check=False,
     )
     return proc.stdout if proc.returncode == 0 else None
+
+
+def _branch_diff(root: Path, base: str, head: str) -> bytes | None:
+    """Compare complete old/new modes, object IDs and path bytes, including gitlinks."""
+    return _git_raw(
+        root,
+        "diff-tree",
+        "--no-commit-id",
+        "--raw",
+        "--no-renames",
+        "--no-abbrev",
+        "-r",
+        "-z",
+        "--ignore-submodules=none",
+        base,
+        head,
+        "--",
+    )
+
+
+def _branch_history(root: Path, base: str, head: str) -> bytes | None:
+    """Raw changed entries across every commit in `base..head`."""
+    return _git_raw(
+        root,
+        "log",
+        "--raw",
+        "--no-renames",
+        "--no-abbrev",
+        "--cc",
+        "--root",
+        "--ignore-submodules=none",
+        "-z",
+        "--format=",
+        f"{base}..{head}",
+        "--",
+    )
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return out
+
+
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def stack_parent(common: Path, branch: str) -> str:
+    """Return the nearest unmerged parent branch from `<common>/gh-stack`, or empty string."""
+    catalog = common / "gh-stack"
+    try:
+        raw = catalog.read_bytes()
+    except FileNotFoundError:
+        if catalog.is_symlink():
+            raise
+        return ""
+    data = json.loads(
+        raw.decode("utf-8"),
+        object_pairs_hook=_unique_object,
+        parse_constant=_reject_constant,
+    )
+    if (
+        not isinstance(data, dict)
+        or type(data.get("schemaVersion")) is not int
+        or data["schemaVersion"] != 1
+        or not isinstance(data.get("stacks"), list)
+    ):
+        raise ValueError("invalid gh-stack metadata")
+    found = ""
+    for stack in data["stacks"]:
+        if not isinstance(stack, dict):
+            raise ValueError("invalid gh-stack entry")
+        trunk = stack.get("trunk")
+        branches = stack.get("branches")
+        trunk_branch = trunk.get("branch") if isinstance(trunk, dict) else None
+        if (
+            not isinstance(trunk_branch, str)
+            or not trunk_branch
+            or trunk_branch != trunk_branch.strip()
+            or not isinstance(branches, list)
+        ):
+            raise ValueError("invalid gh-stack trunk or branches")
+        parent = trunk_branch
+        seen_in_stack: set[str] = set()
+        for layer in branches:
+            if not isinstance(layer, dict):
+                raise ValueError("invalid gh-stack layer")
+            name = layer.get("branch")
+            merged = layer.get("merged", False)
+            if (
+                not isinstance(name, str)
+                or not name
+                or name != name.strip()
+                or type(merged) is not bool
+                or name == trunk_branch
+                or name in seen_in_stack
+            ):
+                raise ValueError("invalid gh-stack layer branch")
+            seen_in_stack.add(name)
+            if name == branch:
+                if found:
+                    raise ValueError(f"duplicate gh-stack branch {branch}")
+                found = parent
+            if not merged:
+                parent = name
+    return found
 
 
 def _same_inputs(root: Path, old: str, second: str, diff: bytes, suite: bool) -> bool:

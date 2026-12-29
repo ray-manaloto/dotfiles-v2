@@ -300,15 +300,17 @@ two-round cap still holds: at the cap, stop and report to the lead.
 ## Pre-push review
 
 `tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) once before the push. It reviews the committed tree
-against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, D237).
+against `--base`, else the active parent in `<git-common-dir>/gh-stack`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, D237).
 
 The managed Git hook `review-pre-push` checks each outgoing branch at `github.com/ray-manaloto/*`,
 including new projects. It runs independently of hk, `HK=0`, shipkit and the choice of wrapper.
 It ignores other destinations, tag updates and deletions. It uses the plain-documentation exemption
-below only against `origin/main` and only for ordinary, non-executable files on both sides of the diff.
+below only against `origin/main`, never for `gh stack` pushes, and only when both the outgoing diff
+and every commit since `origin/main` touch ordinary, non-executable documentation files.
 Symlinks, gitlinks and `.txt` files need review. Programs can read text files as build inputs or dependencies.
 The hook recognizes the managed GitHub host names and requires origin to name the destination project.
-It uses the target selected by `pr:ship`. Without that selection it reads `.shipkit.toml` from
+It uses the target selected by `pr:ship`. Without that selection it resolves the parent in
+`<git-common-dir>/gh-stack` (refusing unreadable metadata), else reads `.shipkit.toml` from
 each outgoing commit, so an edit in the current worktree cannot change the base for another branch.
 On refusal, commit any pending changes and run this in the outgoing branch's worktree, including in a project container.
 

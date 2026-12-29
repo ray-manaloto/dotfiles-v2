@@ -46,8 +46,10 @@ ship_help="$("${shipkit_bin}" pr ship --help </dev/null 2>/dev/null || true)"
 
 args=(--allow-docs-only-skips "Lint, Gates, and Tests" --allow-docs-only-skips "Bootstrap Convergence")
 base_args=()
-if [[ -z ${usage_base:-} && (-e .shipkit.toml || -L .shipkit.toml) ]]; then
-	usage_base="$(python3 -I -B "${here}/../py/prepush_review.py" --print-base </dev/null)"
+stack_catalog="$(git rev-parse --path-format=absolute --git-common-dir </dev/null)/gh-stack"
+if [[ -z ${usage_base:-} && (-e .shipkit.toml || -L .shipkit.toml || -e ${stack_catalog} || -L ${stack_catalog}) ]]; then
+	resolved_base="$(python3 -I -B "${here}/../py/prepush_review.py" --print-base </dev/null)"
+	[[ ${resolved_base} == main ]] || usage_base="${resolved_base}"
 fi
 if [[ -n ${usage_base:-} ]]; then
 	base_args=(--base "${usage_base}")
