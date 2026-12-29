@@ -111,7 +111,7 @@ _project_lock_close() {
 _project_lock_mark_over_new_ssh() {
 	local tries="${1:-3}" n
 	for ((n = 1; n <= tries; n++)); do
-		ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 "${host}" \
+		ssh -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 "${host}" \
 			"mkdir -p '${project_lock_path%/*}' && { ln -sT -- '${project_lock_owner}' '${project_lock_path}' || test -L '${project_lock_path}'; }" \
 			</dev/null 2>/dev/null && return 0
 		((n == tries)) || sleep 2
@@ -126,28 +126,46 @@ project_lock_quiesce() {
 }
 
 take_project_lock() {
-	local daemon reply b64 lock_file
+	# shellcheck disable=SC2154 # pc-docker.sh supplies the caller's Docker command.
+	take_project_lock_with_docker "${pc_docker[@]}"
+}
+
+# Only the daemon ID read takes the supplied command. Sync passes its bounded
+# read wrapper while up and down use the ordinary Docker client.
+take_project_lock_with_docker() {
+	local daemon reply b64 lock_file attempt ssh_rc
 	: "${host:?}" "${name:?}"
-	# pc-docker.sh supplies the same command array used by the lock's caller.
-	# shellcheck disable=SC2154
-	daemon="$("${pc_docker[@]}" info --format '{{.ID}}')" || {
+	daemon="$("$@" info --format '{{.ID}}')" || {
 		echo "could not inspect daemon; nothing changed" >&2; return 1
 	}
 	[[ ${daemon} =~ ^[a-zA-Z0-9:-]+$ ]] || return 1
 	project_lock_path="${project_lock_root}/${daemon}/${name}"
 	lock_file="${project_lock_path}.flock"
 	project_lock_owner="$(uuidgen)" || return 1
-	project_lock_dir="$(mktemp -d)" || return 1
-	project_lock_out="${project_lock_dir}/out"
-	: >"${project_lock_out}"
 	b64="$(printf '%s' "${_project_lock_remote}" | base64 | tr -d '\n')"
-	(
-		trap '' HUP INT TERM # inherited by ssh: it ends on stdin EOF (see _project_lock_watch) or SIGKILL only
-		exec ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "${host}" \
-			"sh -c \"\$(printf %s '${b64}' | base64 -d)\" sh '${project_lock_path%/*}' '${lock_file}' '${project_lock_path}' '${project_lock_owner}' 'pid $$ on $(hostname -s)'"
-	) < <(_project_lock_watch "$$" "${project_lock_dir}") >"${project_lock_out}" 2>>"${project_lock_dir}/err" &
-	project_lock_ssh_pid=$!
-	reply="$(_project_lock_wait_reply 'LOCKED BUSY RETAINED')" || reply=""
+	for attempt in 1 2; do
+		project_lock_dir="$(mktemp -d)" || return 1
+		project_lock_out="${project_lock_dir}/out"
+		: >"${project_lock_out}"
+		(
+			trap '' HUP INT TERM # inherited by ssh: it ends on stdin EOF (see _project_lock_watch) or SIGKILL only
+			# Losing the shared Docker connection must not drop every project's flock.
+			exec ssh -o ControlPath=none -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "${host}" \
+				"sh -c \"\$(printf %s '${b64}' | base64 -d)\" sh '${project_lock_path%/*}' '${lock_file}' '${project_lock_path}' '${project_lock_owner}' 'pid $$ on $(hostname -s)'"
+		) < <(_project_lock_watch "$$" "${project_lock_dir}") >"${project_lock_out}" 2>>"${project_lock_dir}/err" &
+		project_lock_ssh_pid=$!
+		reply="$(_project_lock_wait_reply 'LOCKED BUSY RETAINED')" || reply=""
+		# Only a dead SSH session with no reply can be retried. A second
+		# flock still excludes the first even if the peer has not seen EOF.
+		if [[ -n ${reply} || ${attempt} == 2 ]] || kill -0 "${project_lock_ssh_pid}" 2>/dev/null; then break; fi
+		ssh_rc=0
+		wait "${project_lock_ssh_pid}" || ssh_rc=$?
+		((ssh_rc == 255)) || break
+		cat "${project_lock_dir}/err" >&2
+		_project_lock_close
+		echo "SSH connection to ${host} dropped before lock reply; retrying once" >&2
+		sleep "1.$((RANDOM % 1000))"
+	done
 	case "${reply}" in
 	LOCKED)
 		# If the session dies while this run lives (network loss, sshd reset), the kernel has freed the lock under a live

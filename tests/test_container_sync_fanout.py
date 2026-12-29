@@ -73,6 +73,17 @@ exit 0
 FAKE_SSH = """#!/bin/bash
 echo "$*" >> "$FAKE_DIR/ssh"
 export HOME="$FAKE_DIR/pc-home"
+if [[ -n ${DROP_PHASE:-} && "$4" == *"'$DROP_PHASE'" && ! -e "$FAKE_DIR/dropped" ]]; then
+	touch "$FAKE_DIR/dropped"
+	if [[ $DROP_PHASE == apply || ${LOSE_REPLY:-} == 1 ]]; then
+		/bin/bash -c "$4" || exit 99
+		echo "client_loop: send disconnect: Broken pipe" >&2
+		exit 255
+	fi
+	echo "partial response"
+	echo "kex_exchange_identification: Connection reset by peer" >&2
+	exit 255
+fi
 exec /bin/bash -c "$4"
 """
 
@@ -377,7 +388,7 @@ def test_sync_detects_namespace_drift_and_rejects_a_bad_reference(rig: Rig) -> N
     (rig.proj / "docker/ubuntu/host-equivalent.jq").write_text("def x: true;\n")
     invalid = rig.run(target="pc")
     assert invalid.returncode == 1 and "container:up" not in invalid.stderr
-    assert "different or missing guest runtime policy" in invalid.stderr
+    assert "different guest runtime policy" in invalid.stderr
     assert not (rig.dir / "exec-pc").exists()
 
 
@@ -403,8 +414,7 @@ def test_sync_validates_selected_revision_before_checkout(
     _git("push", "-q", str(rig.seed.parent / "origin.git"), "main", cwd=rig.seed)
     rejected = rig.run(target=target)
     assert (
-        rejected.returncode == 1
-        and "different or missing guest runtime policy" in rejected.stderr
+        rejected.returncode == 1 and "different guest runtime policy" in rejected.stderr
     )
     assert not (rig.dir / f"exec-{target}").exists()
     dest_home = Path(rig.env["HOME"]) if target == "mac" else rig.dir / "pc-home"
@@ -420,6 +430,77 @@ def test_sync_validates_selected_revision_before_checkout(
     (rig.dir / ("started-mac" if target == "pc" else "started-pc")).touch()
     pinned = rig.run("--sha", accepted, target=target)
     assert pinned.returncode == 0, _combined(pinned)
+
+
+@pytest.mark.parametrize(
+    ("phase", "lose_reply", "retry"),
+    [
+        ("resolve", False, True),
+        ("resolve", True, False),
+        ("show", True, True),
+        ("apply", True, False),
+    ],
+)
+def test_ssh_retry_never_repeats_checkout(
+    rig: Rig, phase: str, lose_reply: bool, retry: bool
+) -> None:
+    (rig.dir / "started-mac").touch()
+    rig.env["DROP_PHASE"] = phase
+    rig.env["LOSE_REPLY"] = str(int(lose_reply))
+    result = rig.run(target="pc")
+    assert (result.returncode == 0) == retry, _combined(result)
+    assert (
+        "Broken pipe" if lose_reply else "Connection reset by peer"
+    ) in result.stderr
+    calls = (rig.dir / "ssh").read_text().splitlines()
+    assert sum(line.endswith(f"'{phase}'") for line in calls) == (2 if retry else 1)
+    assert "partial response" not in _combined(result)
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_failed_policy_read_is_not_a_content_mismatch(rig: Rig, target: str) -> None:
+    git = shutil.which("git")
+    assert git
+    _exe(
+        rig.seed.parent / "bin/git",
+        f"""#!/bin/bash
+case " $* " in
+  *" rev-parse --verify "*":docker/ubuntu/host-equivalent.jq "*)
+    echo "fatal: unable to read object" >&2
+    exit 128 ;;
+esac
+exec "{git}" "$@"
+""",
+    )
+    result = rig.run(target=target)
+    assert result.returncode == 1
+    assert "fatal: unable to read object" in result.stderr
+    assert "could not read" in result.stderr and "host-equivalent.jq" in result.stderr
+    assert "rc=128" in result.stderr
+    assert "different" not in result.stderr
+    assert not (rig.dir / f"exec-{target}").exists()
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_ancestry_timeout_is_not_a_bad_pin(rig: Rig, target: str) -> None:
+    timeout = shutil.which("timeout")
+    assert timeout
+    _exe(
+        rig.seed.parent / "bin/timeout",
+        f"""#!/bin/bash
+case " $* " in
+  *" 30 git -C "*" merge-base --is-ancestor "*) exit 124 ;;
+esac
+exec "{timeout}" "$@"
+""",
+    )
+    valid = subprocess.check_output(
+        ["git", "-C", rig.seed, "rev-parse", "HEAD"], text=True
+    ).strip()
+    result = rig.run("--sha", valid, target=target)
+    assert result.returncode == 1 and "ancestry check timed out" in result.stderr
+    assert "not on origin" not in result.stderr
+    assert not (rig.dir / f"exec-{target}").exists()
 
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
