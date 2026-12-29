@@ -33,11 +33,13 @@ if [[ ${usage_check:-false} == true ]]; then
 		servers="$(find -L "${plugins}" \( -name plugin.json -o -name marketplace.json \) \
 			-exec sh -c 'grep -l "\"mcpServers\"" "$@" || [ $? -eq 1 ]' _ {} +)" || fail "cannot read every plugin.json and marketplace.json below ${plugins}"
 		[[ -z ${servers} ]] || fail "a plugin declares an MCP server: ${servers}"
+		# apm writes the name first below native_plugin; any other order gives no name and fails here.
+		names="$(sed -n '/^  native_plugin:/{n;s/^    name: //p;}' "${apm_home}/apm.lock.yaml")"
 		# false is the switch for one machine: `claude plugin disable` writes it, and an install keeps it.
-		off="$(jq -enr --argjson count "${count}" --slurpfile market "${plugins}/.claude-plugin/marketplace.json" \
+		off="$(jq -enr --arg names "${names}" --slurpfile market "${plugins}/.claude-plugin/marketplace.json" \
 			--slurpfile settings "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json" \
-			'$market[0] as $m | [$m.plugins[].name + "@" + $m.name] | if length == $count and all(.[]; $settings[0].enabledPlugins[.] | type == "boolean") then map(select($settings[0].enabledPlugins[.] == false)) | join(" ") else false end')" ||
-			fail "Claude's settings do not list every plugin that apm installed (enabledPlugins in its settings.json)"
+			'$market[0] as $m | [$m.plugins[].name + "@" + $m.name] | if ($names | split("\n") | sort) == ([$m.plugins[].name] | sort) and all(.[]; $settings[0].enabledPlugins[.] | type == "boolean") then map(select($settings[0].enabledPlugins[.] == false)) | join(" ") else false end')" ||
+			fail "apm's lock, ${plugins}/.claude-plugin/marketplace.json and enabledPlugins in Claude's settings.json do not name the same plugins"
 	fi
 	echo "apm-plugins: OK, ${count:-0} plugin(s) installed as the manifest says${off:+; switched off on this machine: ${off}}"
 	exit 0
