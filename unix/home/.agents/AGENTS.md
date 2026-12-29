@@ -194,8 +194,7 @@ findings.
 
 ## Context7 docs lookup
 
-When looking up library, framework, SDK, API, or CLI syntax/configuration, use
-the `find-docs` skill: resolve the library with the `ctx7` CLI
-(`ctx7 library <name>`) first, then run focused `ctx7 docs <id> "<topic>"` calls
-per concept rather than relying on stale memory or generic web search. The
-Context7 MCP servers are denied by `unix/home/.config/mise/assets/mcp-policy.json`.
+When looking up library, framework, SDK, API, or CLI syntax/configuration, use the `find-docs` skill: resolve the
+library with the `ctx7` CLI (`ctx7 library <name>`) first, then run focused `ctx7 docs <id> "<topic>"` calls per concept
+rather than relying on stale memory or generic web search. The Context7 MCP servers are denied by
+`unix/home/.config/mise/assets/mcp-policy.json`.
