@@ -536,7 +536,7 @@ inside one stays. On macOS, names that differ only in case or in how accents are
 Docker does not answer within 10 seconds per call or its answer cannot be read, every scratch entry stays and the run
 fails. That includes a Mac where Docker Desktop is stopped. A machine with only the `docker` command, such as the VM,
 goes on as if there were no Docker. For that, the context must not exist (on Linux its socket may be missing instead),
-`docker context ls` must list only `default`, and `/var/run/docker.sock`, `~/.docker/run/docker.sock` and, on Linux,
+`docker context ls` (also for `DOCKER_CONFIG`) must list only `default`, and `/var/run/docker.sock`, `~/.docker/run/docker.sock` and, on Linux,
 `/var/lib/docker` must not exist. A machine with one of these traces but no `docker` command keeps every
 scratch entry, and the run fails and names the trace. If Docker was uninstalled, remove what it left there.
 

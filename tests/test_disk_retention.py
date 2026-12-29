@@ -2336,6 +2336,29 @@ exit 1
     assert bool(problem) is engine, problem
 
 
+def test_a_stopped_engine_in_a_second_config_is_still_an_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    config = tmp_path / "config"
+    path = _stub_docker(
+        tmp_path / "bin",
+        f"""case "$*" in
+  "context inspect "*) echo 'context "desktop-linux": {_NOT_FOUND}' >&2; exit 1 ;;
+  "context ls "*) echo default; exit 0 ;;
+  "--config {config} context ls -q") printf '%s\\n' default colima; exit 0 ;;
+  "--config {config} context ls "*) exit 0 ;;
+esac
+exit 1
+""",
+    )
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    _engine_paths_below(monkeypatch, tmp_path)
+    assert mod._collect_docker_binds() == (set(), None)
+    monkeypatch.setenv("DOCKER_CONFIG", str(config))
+    assert mod._collect_docker_binds() == (set(), "docker ps failed")
+
+
 def test_folders_mounted_through_a_volume_keep_scratch_entries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
 ) -> None:

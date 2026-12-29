@@ -888,6 +888,15 @@ def _engine_traces() -> list[str]:
     return [trace for trace in traces if not _is_missing(trace)]
 
 
+def _context_configs() -> list[list[str]]:
+    """docker's first arguments for each folder that can hold contexts."""
+    other = os.environ.get("DOCKER_CONFIG", "")
+    usual = os.path.expanduser("~/.docker")
+    if other and os.path.realpath(other) != os.path.realpath(usual):
+        return [[], ["--config", other]]
+    return [[]]
+
+
 def _only_docker_command(context: str, env: dict[str, str]) -> bool:
     """True when this machine has the `docker` command but no trace of an engine."""
     host = "{{.Endpoints.docker.Host}}"
@@ -900,12 +909,12 @@ def _only_docker_command(context: str, env: dict[str, str]) -> bool:
             return False
         if not _is_missing(sock[1]):
             return False
-    names = _run_bounded(["docker", "context", "ls", "-q"], timeout=10.0, env=env)
-    return (
-        names.returncode == 0
-        and names.stdout.split() == ["default"]
-        and not _engine_traces()
-    )
+    for config in _context_configs():
+        argv = ["docker", *config, "context", "ls", "-q"]
+        names = _run_bounded(argv, timeout=10.0, env=env)
+        if names.returncode != 0 or names.stdout.split() != ["default"]:
+            return False
+    return not _engine_traces()
 
 
 def _docker_inspect(
@@ -1025,14 +1034,9 @@ def _other_engines(context: str, env: dict[str, str]) -> list[tuple[str, list[st
     A context is asked by its name, so that its TLS settings are used.
     """
     show = "{{.Name}} {{.DockerEndpoint}}"
-    configs: list[list[str]] = [[]]
-    other = os.environ.get("DOCKER_CONFIG", "")
-    usual = os.path.expanduser("~/.docker")
-    if other and os.path.realpath(other) != os.path.realpath(usual):
-        configs.append(["--config", other])
     seen: set[str] = set()
     known: list[tuple[str, list[str]]] = []
-    for config in configs:
+    for config in _context_configs():
         argv = ["docker", *config, "context", "ls", "--format", show]
         listed = _run_bounded(argv, timeout=10.0, env=env)
         if listed.returncode != 0:
