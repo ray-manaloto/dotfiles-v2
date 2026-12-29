@@ -13,8 +13,9 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 sys.path.insert(
@@ -29,6 +30,7 @@ FILTERS = Path(__file__).resolve().parent
 REPO = FILTERS.parents[1]
 SHOWN_FINDINGS = 5
 LISTING_TIMEOUT_S = 30
+SIGNAL_CHECK_S = 1
 LAUNCH_GRACE_S = 2
 REAP_TIMEOUT_S = 1
 # The command gave no verdict: that fails whatever the row's severity. An unexpected exit code is a verdict.
@@ -74,6 +76,21 @@ class Command(subprocess.Popen[bytes]):
             if STOP_SIGNAL:
                 stop(STOP_SIGNAL, None)
 
+    def output(self, timeout: float) -> bytes:
+        # A signal can arrive just before poll blocks. Python dispatches its
+        # handler on the main thread only when that thread gets control back.
+        if threading.current_thread() is not threading.main_thread():
+            return self.communicate(timeout=timeout)[0]
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                return self.communicate(timeout=min(timeout, SIGNAL_CHECK_S))[0]
+            except subprocess.TimeoutExpired:
+                # communicate resumes with the output it already collected.
+                timeout = deadline - time.monotonic()
+                if timeout <= 0:
+                    raise
+
 
 def run(argv: list[str], timeout: float) -> tuple[int | None, str, str]:
     """(exit code, stdout, failure). The whole process group ends with the time limit."""
@@ -88,7 +105,7 @@ def run(argv: list[str], timeout: float) -> tuple[int | None, str, str]:
     except OSError:
         return None, "", "missing-tool"
     try:
-        out, _ = proc.communicate(timeout=timeout)
+        out = proc.output(timeout)
     except subprocess.TimeoutExpired:
         kill_group(proc.pid)
         proc.wait()
@@ -273,12 +290,18 @@ def main() -> int:
     with ThreadPoolExecutor(6) as pool:
         # Each row is printed when it ends, so an outer time limit cannot hide the others.
         jobs = {pool.submit(check_row, r, REPO, here): r["id"] for r in active}
-        for job in as_completed(jobs):
-            passed, lines = job.result()
-            sys.stdout.write(f"{lines}\n")
-            sys.stdout.flush()
-            if not passed:
-                failed.append(jobs[job])
+        pending = set(jobs)
+        while pending:
+            # Let the main thread dispatch a stop that arrived just before the wait.
+            done, pending = wait(
+                pending, timeout=SIGNAL_CHECK_S, return_when=FIRST_COMPLETED
+            )
+            for job in done:
+                passed, lines = job.result()
+                sys.stdout.write(f"{lines}\n")
+                sys.stdout.flush()
+                if not passed:
+                    failed.append(jobs[job])
     if failed:
         sys.stderr.write(f"native-health: failed: {', '.join(failed)}\n")
     return 1 if failed else 0

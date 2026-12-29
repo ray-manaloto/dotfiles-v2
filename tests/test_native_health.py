@@ -101,7 +101,21 @@ def test_a_tool_outside_path_is_found_in_its_installer_folder(
     assert ok, lines
 
 
-def test_timeout_fails_and_ends_the_whole_group() -> None:
+def test_signal_checks_preserve_partial_command_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(nh, "SIGNAL_CHECK_S", 0.02)
+    assert nh.run(["sh", "-c", "printf before; sleep 0.1; printf after"], 10) == (
+        0,
+        "beforeafter",
+        "",
+    )
+
+
+def test_timeout_fails_and_ends_the_whole_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(nh, "SIGNAL_CHECK_S", 0.1)
     started = time.monotonic()
     ok, lines = nh.check_row(
         ROW | {"timeout_s": 1, "argv": ["sh", "-c", "sleep 30 & sleep 30"]}, nh.REPO
