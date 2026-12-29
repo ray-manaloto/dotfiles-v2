@@ -1214,26 +1214,22 @@ def _default_cache_dir(home: str) -> str:
 
 
 def _resolve_scratch_root(home: str, override: str | None) -> str | None:
-    raw = os.environ.get("DOTFILES_SCRATCH_ROOT", "").strip()
-    used = os.path.normpath(raw or f"{home}/dev/tmp") if override is None else override
+    name, raw = "--scratch-root", override
+    if raw is None:
+        name = "DOTFILES_SCRATCH_ROOT"
+        raw = os.environ.get(name, "").strip() or os.path.join(home, "dev", "tmp")
+    used = os.path.normpath(raw)
+    if not os.path.isabs(raw) or len([p for p in used.split("/") if p]) < 2:
+        raise ValueError(
+            f"scratch root {name}={raw!r} must be absolute with at least two components"
+        )
     real = os.path.realpath(used)
     repos = os.environ.get("DOTFILES_REPOS_ROOT") or f"{home}/dev/github"
     trees = os.environ.get("DOTFILES_WORKTREE_ROOT") or f"{home}/dev/worktrees.noindex"
     for kept in (home, repos, trees):
         if real == "/" or _path_matches_boundary(os.path.realpath(kept), real):
             raise ValueError(f"scratch root {used!r} must not be or contain {kept}")
-    if override is not None:
-        return override if os.path.isdir(override) else None
-    if raw:
-        norm = os.path.normpath(raw)
-        parts = [p for p in norm.split("/") if p]
-        if not os.path.isabs(raw) or len(parts) < 2:
-            raise ValueError(
-                f"DOTFILES_SCRATCH_ROOT={raw!r} must be absolute with at least two components"
-            )
-        return norm if os.path.isdir(norm) else None
-    candidate = os.path.join(home, "dev", "tmp")
-    return candidate if os.path.isdir(candidate) else None
+    return used if os.path.isdir(used) else None
 
 
 def move_noreplace(src: int, dst: int, name: str) -> None:
@@ -2434,8 +2430,7 @@ class ScratchRetention:
                         f"WOULD TRASH {label}/{name} (unused for {age_days}d, limit {self.days}d)\n"
                     )
                     continue
-                # Re-check live processes, leases, flock, deepest mtime and last Docker right before moving.
-                self._refresh_runtime_context()
+                # Look again right before moving: tree, flock, Git, Docker, and last processes and leases.
                 if is_dir:
                     fresh_newest, fresh_git, fresh_reason = self._scan_dir_tree(
                         parent_fd, name, item, raw_path
@@ -2457,6 +2452,8 @@ class ScratchRetention:
                 if docker_reason:
                     self._keep(label, name, docker_reason)
                     continue
+                walked_inodes = self._lease_inodes
+                self._refresh_runtime_context()
                 proc_reason = self._active_proc_reason(raw_path, real_path)
                 if proc_reason:
                     self._keep(label, name, proc_reason)
@@ -2464,6 +2461,10 @@ class ScratchRetention:
                 lease_reason = self._active_lease_reason(raw_path, real_path)
                 if lease_reason:
                     self._keep(label, name, lease_reason)
+                    continue
+                # The walk knew only the older leases; a newer inode may lie anywhere in this tree.
+                if self._lease_inodes.keys() - walked_inodes.keys():
+                    self._keep(label, name, "a lease started during the check")
                     continue
                 self._move_to_trash(parent_fd, name, item, raw_path, label)
             except Unusable as exc:

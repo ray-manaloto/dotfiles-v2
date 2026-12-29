@@ -2155,6 +2155,66 @@ esac
     assert f"KEEP scratch/old ({reason}" in res.stdout
 
 
+@pytest.mark.parametrize("later", ["process", "lease path", "lease inode"])
+def test_processes_and_leases_are_read_after_docker_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType, later: str
+) -> None:
+    home = tmp_path / "home"
+    old = home / "dev/tmp/old"
+    inner = old / "inner"
+    inner.mkdir(parents=True)
+    leases = home / ".local/state/dotfiles-v2/leases"
+    leases.mkdir(parents=True)
+    # lease.py names its worktrees only by inode.
+    st = inner.stat()
+    used = (
+        {"cwd": str(old)}
+        if later == "lease path"
+        else {"worktrees": [f"{st.st_dev}:{st.st_ino}"]}
+    )
+    record = tmp_path / "lease.json"
+    record.write_text(json.dumps({"id": "late", "pgid": os.getpgrp(), **used}))
+    scanned, started = tmp_path / "scanned", tmp_path / "started"
+    scans: list[str] = []
+    scan = mod.ScratchRetention._scan_dir_tree
+
+    def scan_then_mark(self, fd, name, *args):
+        got = scan(self, fd, name, *args)
+        scans.append(name)
+        if scans.count("old") == 2:
+            scanned.touch()
+        return got
+
+    # The process or lease appears only while Docker answers after the last walk.
+    monkeypatch.setattr(mod.ScratchRetention, "_scan_dir_tree", scan_then_mark)
+    start = f"touch '{started}'" if later == "process" else f"cp '{record}' '{leases}/'"
+    path = _stub_docker(
+        tmp_path / "bin",
+        f"""case " $* " in
+  *" ps "*) if [ -e '{scanned}' ]; then {start}; fi ;;
+esac
+""",
+    )
+
+    def processes() -> tuple[list[tuple[str, str]], list[str]]:
+        return ([("4242", str(old))] if started.exists() else []), []
+
+    monkeypatch.setattr(mod, "_collect_mac_proc_paths", processes)
+    monkeypatch.setattr(mod, "_collect_linux_proc_paths", processes)
+    monkeypatch.setattr(
+        mod, "_mac_date_added_batch", lambda ps: ({p: None for p in ps}, None)
+    )
+    res = _run_inproc(mod, monkeypatch, home, "--apply", env_extra={"PATH": path})
+    assert scanned.exists() and old.is_dir(), res.stdout + res.stderr
+    assert res.returncode == 0, res.stdout + res.stderr
+    reason = {
+        "process": "in use by PID 4242",
+        "lease path": "in use by active lease late",
+        "lease inode": "a lease started during the check",
+    }[later]
+    assert f"KEEP scratch/old ({reason})" in res.stdout
+
+
 def test_scratch_is_cleaned_with_only_the_docker_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
 ) -> None:
@@ -2256,6 +2316,34 @@ def test_scratch_root_must_not_hold_home_repositories_or_worktrees(
     res = _dry_run(mod, monkeypatch, home, env_extra=from_env)
     assert res.returncode == 1 and "scratch root" in res.stderr
     assert _dry_run(mod, monkeypatch, home, env_extra=roots).returncode == 0
+
+
+# The one-component root must not exist: without the check, --apply would clean it.
+@pytest.mark.parametrize("root", [".", "/no-such-scratch-root-1348"])
+def test_scratch_root_option_must_be_absolute_with_two_components(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType, root: str
+) -> None:
+    home = tmp_path / "home"
+    old = home / "dev/tmp/old"
+    old.mkdir(parents=True)
+    monkeypatch.chdir(old.parent)
+    res = _run_inproc(mod, monkeypatch, home, "--apply", "--scratch-root", root)
+    assert old.is_dir() and res.stdout == "", res.stdout + res.stderr
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert f"--scratch-root={root!r} must be absolute" in res.stderr
+
+
+def test_scratch_root_option_with_a_trailing_slash_is_normalized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    old = home / "dev/tmp/old"
+    old.mkdir(parents=True)
+    root = f"{old.parent}/"
+    assert mod._resolve_scratch_root(str(home), root) == str(old.parent)
+    res = _dry_run(mod, monkeypatch, home, "--scratch-root", root)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "WOULD TRASH scratch/old " in res.stdout
 
 
 def test_gate_remote_own_bundle_and_dependency_pems_do_not_keep_it(
