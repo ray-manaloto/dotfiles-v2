@@ -608,9 +608,11 @@ def upload(repo, tmp_path):
     git(repo, "update-ref", "refs/remotes/origin/main", "main")
     refs = tmp_path / "refs"
 
-    def check(url="git@github.com:ray-manaloto/example.git", lines=None, **env):
+    def check(
+        url="git@github.com:ray-manaloto/example.git", lines=None, origin=None, **env
+    ):
         head = git(repo, "rev-parse", "HEAD")
-        git(repo, "config", "remote.origin.url", url)
+        git(repo, "config", "remote.origin.url", origin or url)
         if lines is None:
             lines = f"{REF} {head} {REF} {'0' * 40}\n"
         refs.write_text(lines)
@@ -765,6 +767,7 @@ def test_upload_scope_uses_destination_and_updates(repo, upload):
         "https://github.com/RAY-MANALOTO/new-project",
         "ssh://git@ssh.github.com:443/ray-manaloto/new-project.git",
         "github.com:ray-manaloto/new-project/",
+        "https://x%2Fy@github.com/ray-manaloto/%6Eew-project.git",
         "https://" + "user:private" + "@github.com/ray-manaloto/new-project.git",
     ):
         result = upload(url)
@@ -795,6 +798,8 @@ def test_upload_docs_only_uses_the_pushed_tree_and_both_sides_of_renames(repo, u
     git(repo, "checkout", "-q", "-B", "wt/demo", "main")
     edit(repo, 3, name="docs/plain.md")
     assert upload().returncode == 0
+    assert upload(origin="https://github.com/ray-manaloto/example.git").returncode == 0
+    assert "origin" in upload(origin="https://github.com/other/project.git").stderr
     edit(repo, 3, name="skills/a/SKILL.md")
     assert upload().returncode
     git(repo, "checkout", "-q", "-B", "wt/demo", "main")

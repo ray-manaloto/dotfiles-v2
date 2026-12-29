@@ -21,6 +21,10 @@ fi
 # Compare the commands as Git parses them. A named hook can run a no-op.
 config_dir=$(cd "$(dirname "$0")/.." && pwd -P)
 managed=$(mise -C / config get --file "$config_dir/conf.d/dotfiles.toml" 'dotfiles."~/.gitconfig/hk".block')
+if [[ ! -r "$config_dir/assets/hooks/review-receipt.py" ]]; then
+	echo "FAIL git-hooks-effective: cannot read the managed review-pre-push hook" >&2
+	exit 1
+fi
 
 # A checkout with core.bare=true also reports "bare". Skip it only when
 # Git places us inside the Git directory itself.

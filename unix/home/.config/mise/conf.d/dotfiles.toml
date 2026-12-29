@@ -223,7 +223,7 @@ exclude = ["*"]
 	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run pre-merge-commit --from-hook
 	event = pre-merge-commit
 [hook "review-pre-push"]
-	command = exec /usr/bin/python3 -I -S -B \"$HOME/.config/mise/assets/hooks/review-receipt.py\"
+	command = exec /usr/bin/python3 -I -S -X pycache_prefix=\"$HOME/.cache/dotfiles-v2/pre-push\" \"$HOME/.config/mise/assets/hooks/review-receipt.py\"
 	event = pre-push
 [hook "hk-pre-push"]
 	command = "test \"${HK:-1}\" = \"0\" && exit 0; /usr/bin/python3 -I -S -c 'import os; os.set_blocking(2, True); os.set_blocking(1, True)' </dev/null || :; exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run pre-push --from-hook"

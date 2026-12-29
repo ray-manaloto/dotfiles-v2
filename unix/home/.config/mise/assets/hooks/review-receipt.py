@@ -9,22 +9,19 @@ import runpy
 import signal
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NoReturn
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[6]))
 from tasks.py import pr_ship_receipts as proof
 from tasks.py import prepush_review as review
 from tasks.py.push_leak_scan import is_zero, parse_push_records
+from tasks.py.ref_publish import GITHUB_HOST, PROOF_BRANCH
 
 DOTFILES = review.TASKS.parent
 guard = runpy.run_path(str(DOTFILES / proof.GUARD_REL))
-TARGET = re.compile(
-    r"(?:(?:https?|git|(?:git\+)?ssh|ssh\+git)://(?:[^/]*@)?(?:ssh\.)?github\.com\.?(?::\d+)?/|"
-    r"(?:[^/@:]+@)?(?:ssh\.)?github\.com\.?:)/*ray-manaloto/([a-z0-9_.-]+?)(?:\.git)?/*",
-    re.I | re.ASCII,
-)
 COMMAND = 'mise -C "$(git -C "$HOME/.config/mise" rev-parse --show-toplevel)" run pr:review-prepush --repo "$PWD"'
 
 
@@ -32,6 +29,29 @@ def refuse(reason: str) -> NoReturn:
     sys.exit(
         f"review-pre-push: {reason}. Review the outgoing branch in its worktree:\n  {COMMAND}"
     )
+
+
+@contextmanager
+def reading(what: str):
+    try:
+        yield
+    except Exception as exc:
+        # Git input, process arguments and service replies may contain credentials.
+        refuse(f"cannot read {what} ({type(exc).__name__})")
+
+
+def project(url: str) -> str:
+    if "://" not in url:
+        url = re.sub(r"^([^/:]+):", r"ssh://\1/", url)
+    remote = urlsplit(url)
+    if remote.scheme == "file" or (remote.hostname or "").rstrip(".") not in (
+        GITHUB_HOST,
+        "ssh." + GITHUB_HOST,
+    ):
+        return ""
+    path = unquote(remote.path).strip("/").lower().removesuffix(".git")
+    match = re.fullmatch(r"ray-manaloto/+([a-z0-9_.-]+)", path)
+    return match[1] if match else ""
 
 
 def git(*args: str) -> str:
@@ -52,11 +72,16 @@ def owner(common: Path, head: str, shipping: bool) -> None:
             timeout=2,
         )
         parent, args = row.split(None, 1)
+        if not args.strip():
+            refuse("cannot read owner process ancestry")
         if AGENT_PROCESS.search(args):
             refuse("owner marker inside an agent harness")
         pid = int(parent)
     if shipping:
-        waiver = json.loads(proof.no_ai_record(common, head).read_bytes())
+        waiver = json.loads(
+            proof.no_ai_record(common, head).read_bytes(),
+            object_pairs_hook=guard["_strict_json_object"],
+        )
         if waiver["commit"] != head or not waiver["reason"].strip():
             refuse("missing owner waiver for this commit")
 
@@ -67,7 +92,8 @@ def exhausted(passes: list) -> bool:
         p["reason"].startswith("no allowance (") for p in passes
     ):
         return False
-    live = review.read_allowance(DOTFILES, live=True)
+    with reading("live env:quota evidence"):
+        live = review.read_allowance(DOTFILES, live=True)
     return all(live[name][0] == "no" for name in names)
 
 
@@ -82,25 +108,34 @@ def check(repo: str, ref: str, head: str, local: bytes) -> str:
     common = Path(directory)
     shipping = os.environ.get(guard["SHIP_PUSH_ENV"]) == "1"
     if os.environ.get(guard["OWNER_PUSH_ENV"]) == "1":
-        owner(common, head, shipping)
+        with reading("owner process ancestry or waiver"):
+            owner(common, head, shipping)
         return "owner"
+    if project(git("remote", "get-url", "origin")) != repo:
+        refuse("origin does not identify the destination project's review base")
     base = os.environ.get("DOTFILES_PR_BASE", "main") if shipping else "main"
     target = "refs/remotes/origin/" + base
     merge = git("merge-base", "--all", target, head)
     if not re.fullmatch("[a-f0-9]{40}", merge):
         refuse("no unique merge base")
-    paths = git("diff", "--name-only", "--no-renames", "-z", merge, head)
+    paths = git(
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "-z",
+        merge,
+        head,
+    )
     if base == "main" and all(guard["_is_doc_path"](p) for p in paths.split("\0") if p):
         return ""
     # proof:publish sends the checked-out commit by SHA to a throwaway name.
-    if local == head.encode() and ref.endswith("-proof"):
-        from tasks.py.ref_publish import PROOF_BRANCH
-
-        if (
-            PROOF_BRANCH.fullmatch(ref.removeprefix("refs/heads/"))
-            and git("rev-parse", "HEAD") == head
-        ):
-            ref = git("symbolic-ref", "HEAD")
+    if (
+        local == head.encode()
+        and PROOF_BRANCH.fullmatch(ref.removeprefix("refs/heads/"))
+        and git("rev-parse", "HEAD") == head
+    ):
+        ref = git("symbolic-ref", "HEAD")
     rnd: dict = {}
     problems = guard["_prepush_review_problems"](
         common,
@@ -125,16 +160,16 @@ def check(repo: str, ref: str, head: str, local: bytes) -> str:
 def main() -> None:
     if len(sys.argv) != 3 or not sys.argv[2]:
         refuse("missing Git destination")
-    match = TARGET.fullmatch(unquote(sys.argv[2]))
-    if not match:
+    repo = project(sys.argv[2])
+    if not repo:
         return
     if sys.stdin.isatty():
         refuse("missing Git ref stream")
-    repo = match[1].lower()
     audit = []
     for local, oid, ref, _ in parse_push_records(sys.stdin.buffer.read()):
         if ref.startswith(b"refs/heads/") and not is_zero(oid.decode()):
-            kind = check(repo, ref.decode(), oid.decode(), local)
+            with reading(f"review evidence for {oid[:10].decode()}"):
+                kind = check(repo, ref.decode(), oid.decode(), local)
             if kind:
                 from tasks.py.pc_update import ts_ns
 
@@ -143,27 +178,17 @@ def main() -> None:
                 )
     if audit:
         log = Path.home() / ".local/state/dotfiles-v2/review-exceptions.tsv"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with log.open("a") as out:
-            out.writelines(audit)
+        with reading("or append to the review exception log"):
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with log.open("a") as out:
+                out.writelines(audit)
         for line in audit:
             sys.stderr.write("review-pre-push: NOT REVIEWED " + line)
+        sys.stderr.write("Report this exception and its reason on the pull request.\n")
 
 
 if __name__ == "__main__":
     signal.signal(signal.SIGALRM, lambda *_: refuse("timed out after 30 seconds"))
     signal.alarm(30)
-    try:
+    with reading("Git destination or pre-push ref stream"):
         main()
-    except (
-        OSError,
-        ValueError,
-        TypeError,
-        LookupError,
-        AttributeError,
-        subprocess.SubprocessError,
-        review.Unproven,
-    ) as exc:
-        refuse(
-            f"cannot read Git input, review evidence or exception record ({type(exc).__name__})"
-        )
