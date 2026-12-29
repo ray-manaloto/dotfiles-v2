@@ -130,7 +130,6 @@ def test_no_post_when_rejected_events_reach_the_github_search_limit(api):
     "row",
     [
         run(44.99),
-        run(5, conclusion="failure"),
         run(180, status="in_progress", conclusion=None),
         run(180, status="queued", conclusion=None, run_started_at=None),
         run(180, status="waiting", conclusion=None, run_started_at=None),
@@ -161,7 +160,9 @@ def test_rerun_created_before_the_first_page_still_counts(api, queued, days):
     assert not api.posts
 
 
-@pytest.mark.parametrize("conclusion", ["startup_failure", "cancelled"])
+@pytest.mark.parametrize(
+    "conclusion", ["startup_failure", "cancelled", "failure", "timed_out"]
+)
 def test_a_timestamp_without_a_job_is_not_a_start(api, conclusion):
     api.rows = [run(5, id=42, run_attempt=3, conclusion=conclusion), run(190)]
     assert not hourly.process(**TARGET, check=True, now=NOW)[0]
@@ -169,9 +170,23 @@ def test_a_timestamp_without_a_job_is_not_a_start(api, conclusion):
     assert len(api.posts) == 1
 
 
-def test_cancelled_attempt_needs_a_runner_and_complete_job_evidence(api):
-    api.rows = [run(5, id=42, run_attempt=3, conclusion="cancelled")]
-    job = {"started_at": NOW.isoformat(), "conclusion": "cancelled", "runner_id": 17}
+def test_waiting_run_blocks_duplicates_but_needs_a_started_job_for_doctor(api):
+    api.rows = [run(5, id=42, run_attempt=3, status="waiting", conclusion=None)]
+    assert hourly.process(**TARGET, check=False, now=NOW)[0]
+    assert not any("/attempts/" in path for path in api.calls)
+    assert not hourly.process(**TARGET, check=True, now=NOW)[0]
+    job = {"started_at": None, "conclusion": None, "runner_id": 17}
+    api.jobs = {"jobs": [job], "total_count": 1}
+    assert not hourly.process(**TARGET, check=True, now=NOW)[0]
+    job["started_at"] = NOW.isoformat()
+    assert hourly.process(**TARGET, check=True, now=NOW)[0]
+    assert not api.posts
+
+
+@pytest.mark.parametrize("conclusion", ["cancelled", "failure"])
+def test_unsuccessful_attempt_needs_a_runner_and_complete_job_evidence(api, conclusion):
+    api.rows = [run(5, id=42, run_attempt=3, conclusion=conclusion)]
+    job = {"started_at": NOW.isoformat(), "conclusion": conclusion, "runner_id": 17}
     api.jobs = {"jobs": [job], "total_count": 1}
     assert hourly.process(**TARGET, check=True, now=NOW)[0]
     assert hourly.process(**TARGET, check=False, now=NOW)[0]

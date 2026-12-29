@@ -36,7 +36,7 @@ def recent_runs(
 def started(
     row: dict, *, since: datetime, fetch_jobs: Callable[[int, int], str]
 ) -> datetime | None:
-    """Return a start in the requested interval, checking cancelled attempts for work."""
+    """Return a recent start, checking for a runner when the run state is ambiguous."""
     if row["status"] not in ACTIVE | {"completed"}:
         raise ValueError
     if row["status"] in {"queued", "pending", "requested"} or row["conclusion"] in {
@@ -54,19 +54,23 @@ def started(
         raise ValueError
     if value < since:
         return None
-    if row["conclusion"] == "cancelled":
-        # GitHub can stamp a queued cancellation even when no runner got a job.
-        # Other attempts of this run can have jobs, so inspect this attempt alone.
-        run_id, attempt = row["id"], row["run_attempt"]
-        if any(type(n) is not int or n < 1 for n in (run_id, attempt)):
-            raise ValueError
-        data = json.loads(fetch_jobs(run_id, attempt))
-        jobs = data["jobs"]
-        if not isinstance(jobs, list) or len(jobs) != data["total_count"]:
-            raise ValueError
-        if not any(
-            job["conclusion"] != "skipped" and job["runner_id"] and job["started_at"]
-            for job in jobs
-        ):
-            return None
-    return value
+    if row["status"] == "in_progress" or (
+        row["status"] == "completed" and row["conclusion"] == "success"
+    ):
+        return value
+
+    # GitHub can stamp a waiting or unsuccessful run before a runner gets work.
+    # Jobs from a previous attempt of the same run cannot prove this one started.
+    run_id, attempt = row["id"], row["run_attempt"]
+    if any(type(n) is not int or n < 1 for n in (run_id, attempt)):
+        raise ValueError
+    data = json.loads(fetch_jobs(run_id, attempt))
+    jobs = data["jobs"]
+    if not isinstance(jobs, list) or len(jobs) != data["total_count"]:
+        raise ValueError
+    if any(
+        job["conclusion"] != "skipped" and job["runner_id"] and job["started_at"]
+        for job in jobs
+    ):
+        return value
+    return None
