@@ -93,7 +93,7 @@ class LockstepCheckReason(BaseModel):
     """
     message: StrictStr
     """
-    Without home folders and tokens. The message of mise (exit status or time limit), then the line of one second run that names the failure, or that it passed, timed out or never ran.
+    Without home folders, tailnet names and known token shapes. The message of mise (exit status or time limit), then the line of one second run that names the failure, or that it passed, timed out or never ran.
     """
     at: StrictStr
     """

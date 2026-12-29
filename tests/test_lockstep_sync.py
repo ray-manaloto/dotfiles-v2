@@ -3653,6 +3653,14 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
             "echo 'shell: sh -c'; echo 'FAIL  nested'; echo 'mise ERROR mise run timed out after 9s'; echo end; exit 1",
             "second run: FAIL  nested",
         ),
+        (
+            "echo 'doctor:explain x (from y)'; echo 'mise WARN old'; python3 -c '{}[1]'; exit 1",
+            "no second run: KeyError: 1",
+        ),
+        (
+            "echo 'shell: sh -c'; echo stuck; exit 124",
+            "second run timed out (exit 124): stuck",
+        ),
         # The check itself never ran.
         (
             "echo \"doctor:explain: unknown check 'x'\"; echo other-check; exit 2",
@@ -3696,7 +3704,7 @@ def test_a_second_run_is_summed_up_in_one_line(tmp_path: Path, script, reason) -
             "half\nsync:all: step timed out and was killed",
             "step timed out and was killed",
         ),
-        ("[x] ERROR task failed", "exit 1"),
+        ("PASS  a: fine\n[x] $ run\n[x] ERROR task failed", "exit 1"),
     ],
 )
 def test_a_failed_health_step_is_summed_up_in_one_line(said: str, reason: str) -> None:
@@ -3721,7 +3729,7 @@ def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
     with (lk.fake / "env-doctor-out-vm").open("a") as out:
         out.write("{'errors': ['x']}\nFAIL  vm      guest verification failed\n")
     (lk.fake / "env-doctor-out-pc-ctr").write_text(
-        f"N/A   pc      not here\nerror: /home/someone/a refused {tokens}\n"
+        f"N/A   pc      not here\nerror: /home/someone/a refused {tokens} https://{'a1' * 9}@x/-Users-b-c\n"
     )
     (lk.fake / "env-doctor-out-mac-ctr").write_text(
         "PASS  mac     drift: none\n"
@@ -3755,7 +3763,7 @@ def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
         "ctr-pc": [
             (
                 "env:doctor",
-                "exit 1: error: ~/a refused <redacted> <redacted> <redacted> <redacted>",
+                "exit 1: error: ~/a refused <redacted> <redacted> <redacted> <redacted> https://<redacted>@x/-~-c",
             )
         ],
         "ctr-mac": [

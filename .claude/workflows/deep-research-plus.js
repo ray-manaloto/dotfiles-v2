@@ -149,8 +149,8 @@ const CONTROL_OPERATION = {
 const EXTERNAL_ROUTES = ["github", "ctx7", "exa", "firecrawl", "last30days"];
 // Private detail that must never reach an external route. Generic forms of the repo's own patterns:
 // privacy:scan PRIVATE_PATTERNS in mise.toml (home dir, /Users/<user>/, /home/<user>/), the tailnet
-// IP check in tasks/hub/mac-pull-key, and the redaction regexes in env_inventory/collector.py
-// (_HOME_PATH_RE, _TS_NET_HOST_RE, tskey-/dp.st. from _SECRET_TOKEN_RE) and project_harness_overrides.py
+// IP check in tasks/hub/mac-pull-key, and the redaction regexes in lib/privacy_patterns.py
+// (HOME_PATH_RE, TS_NET_HOST_RE, tskey-/dp.st. from SECRET_TOKEN_RE) and project_harness_overrides.py
 // (_TOKEN_SHAPES: its credential-shaped lengths, so prose such as "Bearer authentication" passes).
 // A pattern cannot recognize a private project name: pass args.publicQuery for that.
 const PRIVATE_DETAIL = [
