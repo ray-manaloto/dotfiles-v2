@@ -277,6 +277,7 @@ depends = [
   "bootstrap:codex",
   "bootstrap:agy",
   "bootstrap:reviewer-plugins",
+  "bootstrap:apm",
   "bootstrap:repowise-guard",
   "bootstrap:herdr-app",
   "bootstrap:herdr-core",
