@@ -276,6 +276,37 @@ def test_learn_line_covers_all_proposals_in_this_checkout(tmp_path, monkeypatch)
         check(tmp_path, dict(view, body=line))
 
 
+def test_count_only_review_needs_a_later_complete_addendum(tmp_path, monkeypatch):
+    check = load_module("pr_ship_receipts").require_learn_checklist
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("PLAN_ID", PLAN)
+    view = {
+        "commits": [{"committedDate": "2026-01-01T00:00:00Z"}],
+        "body": "- [x] post-task-learn rev-fixed | prop-a applied here | prop-b queued",
+    }
+    seed_learn(os.environ, tmp_path, outcome="proposed", proposal_ids=["prop-a"])
+    seed_learn(os.environ, tmp_path, outcome="applied", survivor_count=2)
+    correction = dict(
+        review_id="rev-fixed", outcome="applied", proposal_ids=["prop-a", "prop-b"]
+    )
+    seed_learn(os.environ, tmp_path / "other", **correction)
+    seed_learn(
+        os.environ, tmp_path, timestamp_unix_ns=1_770_000_000_000_000_000, **correction
+    )
+    seed_learn(os.environ, tmp_path, outcome="proposed", proposal_ids=["prop-b"])
+    seed_learn(os.environ, tmp_path, review_id="rev-empty")
+    with pytest.raises(ValueError, match="surviving proposal ID"):
+        check(tmp_path, view)
+
+    seed_learn(os.environ, tmp_path, **correction)
+    check(tmp_path, view)
+    with pytest.raises(ValueError, match="missing proposal dispositions for prop-a"):
+        check(
+            tmp_path,
+            dict(view, body=view["body"].replace(" prop-a applied here |", "")),
+        )
+
+
 @pytest.mark.parametrize(
     ("source", "elapsed", "ready"),
     [

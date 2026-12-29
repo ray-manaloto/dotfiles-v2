@@ -277,14 +277,25 @@ def _learn_review(root: Path, since: int | None) -> tuple[str, set[str]]:
         raise ValueError(
             "record a finished review for this plan after its first commit"
         )
-    latest = max(reversed(reviews), key=lambda row: row["timestamp_unix_ns"])
-    review_id = latest.get("review_id")
+    reviews.sort(key=lambda row: row["timestamp_unix_ns"])
+    review_id = reviews[-1].get("review_id")
     if not isinstance(review_id, str) or not re.fullmatch(r"rev-[\w.-]+", review_id):
         raise ValueError("the finished review needs a review ID")
     proposals = set()
+    unnamed = 0
     for review in reviews:
         ids = review.get("proposal_ids", [])
         count = review.get("survivor_count", 0)
+        # record-review accepts a count without IDs. A later addendum can
+        # supply them, but must retain every ID already named on this plan.
+        if (
+            ids == []
+            and type(count) is int
+            and count > 0
+            and review["outcome"] in {"proposed", "applied"}
+        ):
+            unnamed = max(unnamed, count)
+            continue
         if (
             not isinstance(ids, list)
             or not all(
@@ -297,7 +308,11 @@ def _learn_review(root: Path, since: int | None) -> tuple[str, set[str]]:
             or (review["outcome"] == "no_new_proposals") != (not ids)
         ):
             raise ValueError("record each surviving proposal ID on the review")
+        if unnamed and len(ids) >= unnamed and proposals.issubset(ids):
+            unnamed = 0
         proposals.update(ids)
+    if unnamed:
+        raise ValueError("record an addendum with each surviving proposal ID")
     return review_id, proposals
 
 
