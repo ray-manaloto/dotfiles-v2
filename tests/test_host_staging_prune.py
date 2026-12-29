@@ -1282,6 +1282,8 @@ def test_host_prune_untracks_scratch_copies_and_nothing_else(tmp_path: Path) -> 
         config.parent.mkdir(parents=True)
         config.write_text(text)
         (tracked / name).symlink_to(config)
+    (home / "dev/tmp/a/.tool-versions").write_text("jq 2\n")
+    (tracked / "not-toml").symlink_to(home / "dev/tmp/a/.tool-versions")
     (home / "declared.toml").write_text("")
     (home / "dev/tmp/linked.toml").symlink_to(home / "declared.toml")
     (tracked / "linked").symlink_to(home / "dev/tmp/linked.toml")
@@ -1289,7 +1291,11 @@ def test_host_prune_untracks_scratch_copies_and_nothing_else(tmp_path: Path) -> 
 
     for apply, said, left in (
         ("false", "WOULD UNTRACK", everything),
-        ("true", "UNTRACKED", ["near", "own-tool", "own-wrapper", "project"]),
+        (
+            "true",
+            "UNTRACKED",
+            ["near", "not-toml", "own-tool", "own-wrapper", "project"],
+        ),
     ):
         done = subprocess.run(
             ["bash", str(_repo_root() / "unix/home/.config/mise/tasks/host/prune")],
