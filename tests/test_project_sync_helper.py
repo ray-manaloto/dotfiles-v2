@@ -602,6 +602,8 @@ stop)
 		exit 1
 	fi
 	printf 'stopped\n' >"${FAKE_STATE}/containers/${cid}"
+	# The helper has exited, but the stop client may time out awaiting its reply.
+	[[ ${FAKE_STOP_RC:-0} == 0 ]] || exit "${FAKE_STOP_RC}"
 	printf '%s\n' "${cid}"
 	exit 0
 	;;
@@ -879,9 +881,12 @@ class ProjectSyncRig:
         return [line for line in out.splitlines() if line]
 
 
-def test_sync_starts_one_helper_and_removes_it_before_unpause(tmp_path: Path) -> None:
+@pytest.mark.parametrize("stop_rc", ["0", "124", "137"])
+def test_sync_starts_one_helper_and_removes_it_before_unpause(
+    tmp_path: Path, stop_rc: str
+) -> None:
     rig = ProjectSyncRig(tmp_path)
-    res = rig.run_sync()
+    res = rig.run_sync(FAKE_STOP_RC=stop_rc)
     assert res.returncode == 0, res.stderr
     assert rig.workspace_head() == rig.commit_b
     assert not rig.guest_paused()
@@ -1513,6 +1518,22 @@ def test_helper_cannot_be_removed_keeps_guest_paused_and_lock_retained(
     assert f"original HEAD {rig.commit_a}" in res.stderr
 
 
+@pytest.mark.parametrize(
+    "fault",
+    [{"FAKE_RM_SILENT": "1"}, {"FAKE_DROP_SSH_AT": "rm-after-remove"}],
+)
+def test_stop_timeout_requires_confirmed_removal(
+    tmp_path: Path, fault: dict[str, str]
+) -> None:
+    rig = ProjectSyncRig(tmp_path)
+    res = rig.run_sync(FAKE_STOP_RC="124", **fault)
+    assert res.returncode != 0
+    assert rig.guest_paused()
+    assert rig.lock_retained()
+    assert sum(c.startswith("rm ") for c in rig.docker_calls()) == 1
+    assert not any(c.startswith("unpause ") for c in rig.docker_calls())
+
+
 def test_checkout_failure_rolls_back_and_unpauses(tmp_path: Path) -> None:
     rig = ProjectSyncRig(tmp_path)
     res = rig.run_sync(FAKE_FAIL_CHECKOUT="1")
@@ -1647,6 +1668,7 @@ pc_docker=(/bin/bash -c '
         if [[ $1 == git ]]; then break; fi
         shift
     done
+    [[ "$*" == "git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false "* ]] || exit 97
     (cd "{ws}" && "$@")
 ' bash)
 project_workspace_helper=""

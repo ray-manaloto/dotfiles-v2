@@ -137,6 +137,7 @@ exclude_tools = [
   "http:webclaw",
   "chrome-headless-shell",
   "http:chrome-headless-shell",
+  "lychee",                     # Re-enable when a release restores the Apple Silicon build missing from 0.25.0.
 ]
 bump = true
 
