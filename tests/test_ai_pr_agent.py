@@ -463,6 +463,17 @@ def test_our_app_may_start_a_review(run: Any, monkeypatch: pytest.MonkeyPatch) -
         "password=notareal[" + "password1",
         "password=notareal(1)" + "password",
         "password=notareal(" + "password1 # see (docs)",
+        "password=ab(" + "cd",
+        "password=ab(" + "cd)",
+        "X(user=a, password=notareal(" + "password1, port=1)",
+        "login failed (password=notareal(" + "password1)",
+        "args: [--password=notareal[" + "password1, --port=1]",
+        "password=$not-a-" + "real!one",
+        "password=<notareal" + "password1",
+        "password={notareal" + "password1",
+        'password: "ab1' + '!x"',
+        # A call looks the same, so it is held too, and the comment names the file.
+        "token = resolve_token(env)",
     ],
 )
 def test_a_named_secret_is_not_sent(line: str) -> None:
@@ -482,6 +493,17 @@ def test_a_named_secret_is_not_sent(line: str) -> None:
         "glpat" + "-" + "a1B2" * 5,
         "hf" + "_" + "aBcD" * 9,
         "sk" + "_live_" + "a1B2" * 6,
+        "sk" + "_test_" + "a1B2" * 6,
+        "wh" + "sec_" + "a1B2" * 8,
+        "gl" + "dt-" + "a1B2" * 5,
+        "gs" + "k_" + "a1B2" * 13,
+        "xa" + "i-" + "a1B2" * 20,
+        "tv" + "ly-" + "a1B2" * 8,
+        "dckr" + "_pat_" + "a1B2" * 7,
+        "f" + "c-" + "a1b2" * 8,
+        "S" + "G." + "a1B2" * 5 + "ab." + "a1B2" * 10,
+        "https://hooks.slack.com/" + "services/T0A1/B0A1/" + "a1B2" * 6,
+        "https://discord.com/api/" + "webhooks/123456/" + "a1B2" * 17,
         "eyJ" + "hbGciOiJub25lIn0." + "eyJ" + "zdWIiOiJub2JvZHkifQ",
         "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----",
         "---- BEGIN SSH2 ENCRYPTED " + "PRIVATE KEY ----",
@@ -497,14 +519,10 @@ def test_a_known_key_format_is_not_sent(key: str) -> None:
 @pytest.mark.parametrize(
     "code",
     [
-        "token = resolve_token(env)",
-        "token = resolve_token(env or name)",
-        "f(secret=read_the_secret(env), x=1)",
-        "private_key = str(read_the_key(path))",
-        "secret = settings_map[0].value",
-        "secret = load_the_secret(",
-        "token = re.compile(rb'(x'",
-        "api_key = os.environ['SOME_NAME']",
+        "token = None",
+        "def f(token: str, secret: str | None) -> None:",
+        "password=$DB_PASSWORD",
+        "password={db_password}",
         'token = "${SOME_TOKEN_NAME}"',
         'token = "<your-token-goes-here>"',
         "token: ${{ secrets.SOME_TOKEN_NAME }}",
@@ -515,6 +533,26 @@ def test_code_about_secrets_is_reviewed(code: str) -> None:
     patch = f"@@ -1 +1 @@\n+{code}"
     sent, _, left_out = agent.pick_patches([{"filename": "a.py", "patch": patch}])
     assert len(sent) == 1 and left_out == []
+
+
+def test_every_held_diff_is_named(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    held = {"filename": "z.py", "patch": f"@@ -1 +1 @@\n+k = '{FAKE_KEY}'"}
+    locks = [{"filename": f"{n}/uv.lock", "patch": PATCH} for n in range(20)]
+    held_many = [{**held, "filename": f"h{n}.py"} for n in range(20)]
+    asked = provide(monkeypatch, Claude={"findings": []})
+    answers = pr_answers()
+    files = next(k for k in answers if k.endswith("/files"))
+    answers[files] = [*answers[files], *locks, *held_many]
+    out, _, _ = run("review", answers)
+    body = out["review"]["body"]
+    assert asked == ["Claude"]
+    assert all(f"`h{n}.py` (looks like a secret)" in body for n in range(20))
+    # Nothing to read: no paid call, but the PR is told.
+    answers[files] = [held]
+    out, _, _ = run("review", answers)
+    body = out["review"]["body"]
+    assert asked == ["Claude"] and "`z.py` (looks like a secret)" in body
+    assert "read by no one" in body and "No findings" not in body
 
 
 def test_limit_keeps_risky_files() -> None:
@@ -699,6 +737,28 @@ def test_fix_from_failed_check_to_commit(
         == b"x = 1\ny = 3\n"
     )
     assert "dddddddddd" in summary
+
+
+@pytest.mark.parametrize(
+    ("line", "value"),
+    [
+        ("secret: postgres_password: hunter" + "hunter22", "hunter22"),
+        ("SECRET=DB_PASSWORD='correct horse " + "battery'", "battery"),
+        ("secret=Server=db.example;Password='correct horse " + "battery'", "battery"),
+        ("X(user=a, password=notareal(" + "password1, port=1)", "password1"),
+        ("password=ab(" + "cd", "cd"),
+        (f"{FAKE_KEY} pass" + "word hunter22", "hunter22"),
+    ],
+)
+def test_a_log_line_ends_at_a_secret(
+    monkeypatch: pytest.MonkeyPatch, line: str, value: str
+) -> None:
+    jobs = [{"id": 3, "name": "CI", "conclusion": "failure"}]
+    monkeypatch.setattr(agent, "gh_all", lambda *_: jobs)
+    monkeypatch.setattr(agent, "gh_text", lambda *_: f"one\n12:00 {line}\nthree")
+    got = agent.failure_report({"REQUIRED_CHECKS": "CI", "RUN_ID": "9"}, REPO)
+    assert value not in got and got.endswith("[secret]\nthree")
+    assert "one\n12:00 " in got
 
 
 @pytest.mark.parametrize(

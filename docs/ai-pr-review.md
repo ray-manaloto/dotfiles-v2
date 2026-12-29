@@ -10,8 +10,9 @@ updates it after each push, and never blocks a merge.
 - **No credit:** a provider that does not answer, for whatever reason, is skipped and the next one is asked. If none
   answers there is no comment. The same goes for a `REVIEW.md` that exists but cannot be read. The reason is in the
   summary of the workflow run.
-- **Limits:** 200 KB of diff per PR, risky files first. The comment names what was not read, and counts findings
-  that it leaves out. The monthly
+- **Limits:** 200 KB of diff per PR, risky files first. The comment names what was not read (up to 200
+  files), and counts findings that it leaves out. A file with something that looks like a password or a key is not
+  sent. A call such as `token = read(env)` looks the same, so it counts too. The monthly
   limit is set at the provider: the spend limit of the Anthropic workspace `github-reviews`, and the hard limit
   of the OpenAI project.
 - **Fixer:** after a failed `Lint and gates` or Python test job of a ready PR, or on `/ai-fix` or `/ai-fix F1`, it proposes a small change,

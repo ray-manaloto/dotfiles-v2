@@ -64,6 +64,7 @@ LOCK_FILES = frozenset(
         "actions.lock",
     )
 )
+HELD = ("(looks like a secret)", "(may hold a key)")
 KEY_FILES = (".pem", ".key", ".p12", ".pfx", ".kdbx", ".tfstate", ".age")
 # The end of a private key's first line: OpenSSL, OpenSSH, PGP and SSH2 write it differently.
 KEY_MARK = r"PRIVATE KEY(?: BLOCK)? ?----"
@@ -71,20 +72,20 @@ SECRET_RE = re.compile(
     r"----[- ](?:BEGIN|END) [A-Z0-9 ]*"
     + KEY_MARK
     + r"|\b(?:sk-(?:proj-|svcacct-)?|sk-ant-|gh[pousr]_|github_pat_|A[KS]IA|xox[baprs]-|npm_|AIza)[A-Za-z0-9_-]{12,}"
-    r"|\b(?:AGE-SECRET-KEY-|glpat-|pypi-AgE|xapp-|GOCSPX-|[rs]k_live_|eyJ[\w-]{8,400}\.eyJ)[A-Za-z0-9_-]{12,}"
-    r"|\bhf_[A-Za-z0-9]{30,}"
+    r"|\b(?:AGE-SECRET-KEY-|gl(?:pat|dt|rt|cbt|ptt)-|pypi-AgE|xapp-|GOCSPX-|[rs]k_(?:live|test)_|whsec_|eyJ[\w-]{8,400}\.eyJ"
+    r"|gsk_|xai-|tvly-|dckr_[a-z]{3}_|SG\.[\w-]{16,64}\.)[A-Za-z0-9_-]{12,}"
+    r"|\b(?:hf_[A-Za-z0-9]{30,}|fc-[0-9a-f]{32})"
+    r"|(?:hooks\.slack\.com/services|discord(?:app)?\.com/api/webhooks)/[\w/-]{12,}"
     r"|\btskey-[A-Za-z0-9_-]{4,}"
     r"|\bdp\.(?:st|ct|pt|sa|scim|audit)\.[A-Za-z0-9_.-]{4,}"
     r"|\bBearer\s+(?!\$|\{|<)[A-Za-z0-9._~+/=-]{20,}"
     r"|://[^/\s:@]{1,64}:[^/\s@]{8,}@"
     # The name may end a longer one, as in DB_PASSWORD or dbPassword. In quotes every character up to the closing quote
-    # counts, spaces too, except in a placeholder such as "${TOKEN}". Without quotes the value ends at a space.
+    # counts, spaces too, except in a placeholder such as "${TOKEN}". Without quotes the value ends at a space. A call
+    # such as `token = read(env)` looks like a password with a bracket, so it counts as one.
     r"|(?:password|passwd|secret|(?:api|private)[-_]?key|secret[-_]?(?:access[-_]?)?key|token)"
-    r'["\']?\s*[:=]\s*(?:(?P<q>["\'])(?!\$?\{[^"\'\n]*\}(?P=q)|<[^"\'\n]*>(?P=q)|\$\()(?:\\.|(?!(?P=q))[^\n\\]){12,}'
-    # Code is no value: a name and a bracket that ends the word, as in `read(` or `environ["X"]`, or that is closed
-    # again before the word ends, as in `read_token(env, str(x))`. In `abc(def` or `abc(1)def` it is part of a value.
-    r"|(?![a-z_][\w.]*[(\[](?:[bfru]{0,2}[\"'`]|\s|$|[^()\[\]\n]{0,200}(?:[(\[][^()\[\]\n]{0,200}[)\]][^()\[\]\n]{0,200}){0,9}[)\]]"
-    r"(?:[\s.,;:()\[\]}\"'`]|$))|\$[A-Za-z_{(]|[<{])[^\s\"'`]{12,})",
+    r'["\']?\s*[:=]\s*(?:(?P<q>["\'])(?!\$?\{[^"\'\n]*\}(?P=q)|<[^"\'\n]*>(?P=q)|\$\()(?:\\.|(?!(?P=q))[^\n\\]){5,}'
+    r"|(?!\$[({]|\$[a-z_]\w*(?:[\s\"'`,;:)/.]|$)|<[^>\n]{0,200}>|\{[^}\n]{0,200}\})[^\s\"'`]{5,})",
     re.IGNORECASE,
 )
 ACCOUNT_RE = re.compile(
@@ -551,7 +552,7 @@ def render_review(
     left_out: list[str],
     allowed: list[str],
 ) -> str:
-    who = " and ".join(name for name, _ in answers)
+    who = " and ".join(name for name, _ in answers) or "no one"
     out = [f"{HEADING}\n{MARK} head:{head} -->\nCommit `{head[:10]}`, read by {who}."]
     if missing:
         out.append(
@@ -577,13 +578,19 @@ def render_review(
             f"{dropped} more finding(s) left out: not on a changed line, without a clear trigger and consequence, "
             f"or more than {MAX_FINDINGS} from one reviewer."
         )
-    elif not count:
+    elif answers and not count:
         out.append(
             "No findings" + (" in the files that were read." if left_out else ".")
         )
     if left_out:
-        more = f" and {len(left_out) - 15} more" if len(left_out) > 15 else ""
-        out.append(f"Not read ({len(left_out)}): {', '.join(left_out[:15])}{more}.")
+        # Files that are held back come first. GitHub takes 65,536 characters.
+        rows = sorted(left_out, key=lambda x: not x.endswith(HELD))[:200]
+        more = (
+            f" and {len(left_out) - len(rows)} more"
+            if len(left_out) > len(rows)
+            else ""
+        )
+        out.append(f"Not read ({len(left_out)}): {', '.join(rows)}{more}.")
     ask_fix = (
         f" `/ai-fix` asks for a fix of {', '.join(fixable)}, `/ai-fix {fixable[0]}` for one."
         if fixable
@@ -601,8 +608,14 @@ def review(env: Any) -> None:
     unlisted = max(pr["changed_files"] - len(files), 0)  # GitHub lists at most 3000
     if unlisted:
         left_out.insert(0, f"{unlisted} file(s) that GitHub did not list")
+    head = pr["head"]["sha"]
+    allowed = split_list(env.get("FIX_FILES", ""))
     if not patches:
-        raise Skip(f"nothing to read ({len(left_out)} file(s) left out).")
+        if not any(x.endswith(HELD) for x in left_out):
+            raise Skip(f"nothing to read ({len(left_out)} file(s) left out).")
+        body = render_review(head, [], [], lines, left_out, allowed)
+        output("review", {"pr": pr["number"], "head": head, "body": body})
+        return
     try:
         rules = file_text(repo, "REVIEW.md", pr["base"]["sha"])[:16_000]
     except Missing:  # any other error stops the review: without its rules it would look like a normal one
@@ -612,8 +625,6 @@ def review(env: Any) -> None:
     answers, missing = ask(env, want, REVIEW_PROMPT + rules, data, REVIEW_SCHEMA)
     if not answers:
         raise Skip("no provider was available.")
-    head = pr["head"]["sha"]
-    allowed = split_list(env.get("FIX_FILES", ""))
     body = render_review(head, answers, missing, lines, left_out, allowed)
     output("review", {"pr": pr["number"], "head": head, "body": body})
 
@@ -693,7 +704,11 @@ def failure_report(env: Any, repo: str) -> str:
     log = ANSI_RE.sub("", raw)
     if re.search(KEY_MARK, log):
         raise Skip("the log contains a private key.")
-    return f"Failed check: {job['name']}\n{SECRET_RE.sub('[secret]', log)[-12_000:]}"
+    # To the end of the line: what follows a secret may belong to it.
+    log = re.sub(
+        rf"(?:{SECRET_RE.pattern})[^\n]*", "[secret]", log, flags=re.IGNORECASE
+    )
+    return f"Failed check: {job['name']}\n{log[-12_000:]}"
 
 
 def finding_report(repo: str, pr: dict[str, Any], finding: str) -> str:
