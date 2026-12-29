@@ -250,12 +250,16 @@ stop_project_workspace_helper() {
 		# Stop the idle helper, then remove it without --force: non-forced `docker rm` succeeds
 		# only when the daemon confirms the container is stopped and removed.
 		stop_err="$("${docker[@]}" stop -t 5 "${id}" 2>&1 >/dev/null </dev/null)" || stop_rc=$?
-		if ((stop_rc == 124 || stop_rc == 137)); then
-			echo "project guest: workspace helper stop timed out for ${id}" >&2
+	fi
+	# The helper may have exited before the stop reply timed out. Never repeat
+	# stop. Only a confirmed non-forced removal of this ID resolves that timeout.
+	state="$("${docker[@]}" rm "${id}" 2>"${err_file}" </dev/null)" || rm_rc=$?
+	if ((stop_rc == 124 || stop_rc == 137)); then
+		echo "project guest: workspace helper stop timed out for ${id}" >&2
+		if ((rm_rc != 0)) || [[ ${state} != "${id}" ]]; then
 			return 124
 		fi
 	fi
-	state="$("${docker[@]}" rm "${id}" 2>"${err_file}" </dev/null)" || rm_rc=$?
 	if ((rm_rc != 0)); then
 		rm_err="$(<"${err_file}")"
 		if ((rm_rc == 124 || rm_rc == 137)); then
@@ -300,7 +304,7 @@ project_workspace_git_helper() {
 	# shellcheck disable=SC2154
 	"${pc_docker[@]}" "${launch[@]}" --init -e container=docker --ipc private \
 		--mount "type=volume,src=${name}-workspace,dst=/workspace,${project_mount_options}" -w /workspace \
-		"${rollback_image}" git -c core.hooksPath=/dev/null "$@" </dev/null
+		"${rollback_image}" git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false "$@" </dev/null
 }
 
 workspace_target_tip() {
