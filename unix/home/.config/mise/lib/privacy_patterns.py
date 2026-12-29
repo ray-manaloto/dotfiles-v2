@@ -30,10 +30,8 @@ _TAILNET_RE = re.compile(
     r"|\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2}\b",
     re.IGNORECASE,
 )
-# All that stands before the host of a URL, and its whole query.
-# A password may hold an unescaped `/` or `@`, so after `user:` everything up to the last `@` of the word goes.
-_URL_USER_RE = re.compile(r"(?<=://)(?:[^/\s:@]*:\S+|[^/\s]+)(?=@)")
-_URL_QUERY_RE = re.compile(r"(?<=://)([^\s?]*\?)\S+")
+# The word after `://`, matched once, so a long hostile word costs no more than a short one.
+_URL_REST_RE = re.compile(r"(?<=://)\S+")
 _MORE_TOKENS_RE = re.compile(
     r"\bdp\.(?:ct|pt|sa|scim|audit)\.[A-Za-z0-9_.-]{4,}\b"
     r"|\bAGE-SECRET-KEY-[A-Z0-9]+"
@@ -43,13 +41,17 @@ _MORE_TOKENS_RE = re.compile(
 )
 
 
+def _mask_url(word: re.Match[str]) -> str:
+    """An address with `@`, `?` or `#` can hold a secret anywhere after `://`: all of it goes (D524, #1654)."""
+    return "<redacted>" if set("@?#") & set(word[0]) else word[0]
+
+
 def redact(text: str) -> str:
     """`text` of a local report without home folders, tailnet names and the token shapes known here."""
     from project_harness_overrides import redact as redact_credentials
 
     for pattern, instead in (
-        (_URL_USER_RE, "<redacted>"),
-        (_URL_QUERY_RE, r"\1<redacted>"),
+        (_URL_REST_RE, _mask_url),
         (USERS_PATH_RE, "~"),
         (_HOME_BUT_REPO_RE, "~"),
         (_ENCODED_HOME_RE, "-~"),

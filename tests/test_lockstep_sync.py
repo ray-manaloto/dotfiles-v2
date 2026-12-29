@@ -3741,13 +3741,28 @@ def test_the_receipt_gets_no_private_detail(monkeypatch) -> None:
     )
     for shape in shapes:
         assert ls.redact(f"x {shape}{word} y") == "x <redacted> y"
+    # D524: an address that holds `@`, `?` or `#` can hold a secret anywhere after `://`, so all of it goes.
+    for said in (
+        f"https://{word}@host/r",
+        f"https://u:p@{word}'@host/r",
+        f"https://u:p@ss/{word}@host/r",
+        f"https://u:ab/{word}@host/r",
+        f"https://host:8080/r?user=ann@example.com&sig={word}",
+        "https://u:" + "pw@host/cb?email=a@b.com&co" + f"de={word}",
+        f"https://u:a/b?{word}@host/r",
+        f"https://u:a#{word}@host/r",
+        f"https://host/r?sig={word}",
+        f"https://host/r#access_token={word}",
+        f"https://u:a@b@{word}@host",
+        f"see <https://u:x/{word}@host/r>, then go on",
+        f"'postgres://u:{word}/x@db/n'",
+    ):
+        assert word not in ls.redact(said), said
     for said, kept in {
-        f"https://{word}@host/r": "https://<redacted>@host/r",
-        f"https://u:p@{word}'@host/r": "https://<redacted>@host/r",
-        f"https://u:p@ss/{word}@host/r": "https://<redacted>@host/r",
-        f"https://u:ab/{word}@host/r": "https://<redacted>@host/r",
-        "https://host.example/@scope/pkg": "https://host.example/@scope/pkg",
-        f"get https://host/r?token={word}&b=1 failed": "get https://host/r?<redacted> failed",
+        f"get https://host/r?token={word}&b=1 failed": "get https://<redacted> failed",
+        "https://host.example/@scope/pkg": "https://<redacted>",
+        "https://github.com/o/r/pull/12 failed": "https://github.com/o/r/pull/12 failed",
+        "https://host:8080/healthz: 503": "https://host:8080/healthz: 503",
         "/srv/ann-lee/a /srv/ann-lee-2 /Users/bob/a /home/bob": "~/a ~-2 ~/a ~",
         "/x/-srv-ann-lee/a /x/-Users-bob/a -home-bob": "/x/-~/a /x/-~/a -~",
         "/x/unix/home/.config/a": "/x/unix/home/.config/a",
@@ -3809,7 +3824,7 @@ def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
         "ctr-pc": [
             (
                 "env:doctor",
-                "exit 1: error: ~/a refused <redacted> <redacted> <redacted> <redacted> https://<redacted>@x/-~-c",
+                "exit 1: error: ~/a refused <redacted> <redacted> <redacted> <redacted> https://<redacted>",
             )
         ],
         "ctr-mac": [
