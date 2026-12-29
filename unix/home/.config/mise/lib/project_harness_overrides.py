@@ -72,8 +72,6 @@ _TOKEN_SHAPES = (
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"),
-    re.compile(r"\btskey-[A-Za-z0-9-]{16,}"),
-    re.compile(r"\bdp\.(?:st|sa|pt|ct|scim|audit)\.[A-Za-z0-9_.-]{16,}"),
     re.compile(r"\bBearer\s+(?!\$|\{|<)[A-Za-z0-9._~+/=-]{20,}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(r"://[^/\s:@$]+:(?!\$|\{)[^/\s@$]{3,}@"),
@@ -110,7 +108,7 @@ class Findings:
         )
 
     def add(self, rel: str, rule: str, detail: str, warn: bool = False) -> None:
-        detail = redact(detail)  # last line of defence for every diagnostic
+        detail = _redact(detail)  # last line of defence for every diagnostic
         text = f"{PREFIX}: {rel}: {rule}: {detail}; fix with `${{EDITOR:-vi}} {rel}`"
         (self.warnings if warn else self.lines).append(text)
 
@@ -210,7 +208,7 @@ def load_file(path: Path, kind: str) -> Any:
     return json.loads(raw)
 
 
-def redact(text: str) -> str:
+def _redact(text: str) -> str:
     """Replace credential-shaped substrings so a pasted secret never reaches output."""
     for pat in _TOKEN_SHAPES:
         text = pat.sub("<redacted>", text)

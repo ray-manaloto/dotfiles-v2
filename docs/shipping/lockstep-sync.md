@@ -86,7 +86,7 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
     (#1654): mise's message (an exit status or a time limit), the line of the
     re-run that names the failure (or that it passed, timed out or never ran) and the time.
     A health step that fails without naming a check gets an entry under its own name, and a row of `env:doctor` itself
-    one under its target. Home folders become `~` and tokens `<redacted>`; the leaf log keeps the raw output.
+    one under its target. Home folders, tailnet names and tokens are replaced; the leaf log keeps the raw output.
     `sync:all --status` prints the entries below the target.
 
   - Drift (origin moved mid-sync) is a health row. Its one retry never replaces a rollout that passed at the verified

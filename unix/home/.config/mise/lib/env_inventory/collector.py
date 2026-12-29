@@ -41,6 +41,10 @@ from dotfiles_py.generated.env_inventory_schema import (
 )
 from dotfiles_py.logging import get_logger
 from dotfiles_py.time_ns import now_ns_pair
+from privacy_patterns import HOME_PATH_RE as _HOME_PATH_RE
+from privacy_patterns import SECRET_TOKEN_RE as _SECRET_TOKEN_RE
+from privacy_patterns import TS_NET_HOST_RE as _TS_NET_HOST_RE
+from privacy_patterns import USERS_PATH_RE as _USERS_PATH_RE
 
 type CommandRunner = Callable[
     [list[str], float, dict[str, str] | None], tuple[int, str, str]
@@ -75,24 +79,6 @@ CANONICAL_HOSTNAMES = frozenset(
     }
 )
 SAFE_GENERIC_USERS = frozenset({"dev", "root", "admin", "nobody"})
-
-_USERS_PATH_RE = re.compile(r"/Users/[A-Za-z0-9._-]+")
-_HOME_PATH_RE = re.compile(r"/home/[A-Za-z0-9._-]+")
-_TS_NET_HOST_RE = re.compile(
-    r"\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.ts\.net\b", re.IGNORECASE
-)
-_SECRET_TOKEN_RE = re.compile(
-    r"(?:"
-    r"\bgh[pousr]_[A-Za-z0-9_]{4,}\b"
-    r"|\bgithub_pat_[A-Za-z0-9_]{4,}\b"
-    r"|\bsk-[A-Za-z0-9_-]{6,}\b"
-    r"|\btskey-[A-Za-z0-9_-]{4,}\b"
-    r"|\bdp\.st\.[A-Za-z0-9_.-]{4,}\b"
-    r"|\bxox[baprs]-[A-Za-z0-9-]{4,}\b"
-    r"|\bBearer\s+[A-Za-z0-9._~+/=-]{4,}"
-    r"|(?<=://)[^/\s:@\"']+?:[^/\s@\"']+?(?=@)"
-    r")"
-)
 
 _CONTAINER_ARCH_MAP = {
     "amd64": "x86_64",

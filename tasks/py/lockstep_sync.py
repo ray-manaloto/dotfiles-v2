@@ -1081,19 +1081,17 @@ def step_reason(text: str, code: int) -> str:
 
 
 def redact(text: str) -> str:
-    """No home folder, of this machine or a target, and no token goes into the receipt."""
+    """No home folder, of this machine or a target, no tailnet name and no token goes into the receipt."""
     # Imported here: only a failed check needs it, and the land-time `trigger` must not depend on it.
     lib = str(HERE.parents[2] / "unix/home/.config/mise/lib")
     if lib not in sys.path:
         sys.path.append(lib)
     try:
-        from project_harness_overrides import redact as redact_tokens
+        from privacy_patterns import redact as redact_private
     except ImportError:  # a reason is never worth the rollout's result
-        return "reason withheld: project_harness_overrides.py is missing, see the log"
-    text = text.replace(str(Path.home()), "~")
-    # `unix/home/` is a folder of this repo.
-    text = re.sub(r"(?<!unix)/(?:Users|home)/[A-Za-z0-9._-]+", "~", text)
-    return redact_tokens(text)
+        return "reason withheld: privacy_patterns.py is missing, see the log"
+    # This machine's home folder last: it can be the start of another user's.
+    return redact_private(text).replace(str(Path.home()), "~")
 
 
 def rerun_reason(text: str) -> str:

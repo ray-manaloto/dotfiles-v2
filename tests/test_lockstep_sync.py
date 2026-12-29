@@ -3687,7 +3687,7 @@ def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
     )
     (lk.fake / "env-doctor-out-mac-ctr").write_text(
         "PASS  mac     drift: none\n"
-        "mise ERROR cannot read /home/dev/x\n"
+        "mise ERROR cannot read /home/dev/x on a.b" + ".ts" + ".net\n"
         "FAIL  mac     mise doctor project failed\n"
     )
     broken = lk.tmp / "broken.json"
@@ -3718,7 +3718,10 @@ def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
             )
         ],
         "ctr-mac": [
-            ("mac", "mise doctor project failed; mise ERROR cannot read ~/x"),
+            (
+                "mac",
+                "mise doctor project failed; mise ERROR cannot read ~/x on <tailnet-host>",
+            ),
         ],
         "proj-alpha": [
             (
