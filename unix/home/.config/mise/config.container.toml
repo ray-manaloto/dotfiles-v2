@@ -237,6 +237,28 @@ owner = "dev"
 group = "dev"
 mode = "0700"
 
+# mise creates a folder without an owner through sudo, so it would belong to root. Every folder that
+# conf.d/dotfiles.toml declares below the home for Linux therefore needs an entry with an owner here too.
+[bootstrap.directories."/home/dev/.codex/agents"]
+owner = "dev"
+group = "dev"
+mode = "0700"
+
+[bootstrap.directories."/home/dev/.codex/rules"]
+owner = "dev"
+group = "dev"
+mode = "0700"
+
+[bootstrap.directories."/home/dev/.hermes"]
+owner = "dev"
+group = "dev"
+mode = "0700"
+
+[bootstrap.directories."/home/dev/.config/last30days"]
+owner = "dev"
+group = "dev"
+mode = "0700"
+
 [bootstrap.directories."/home/dev/.config/agentsview"]
 owner = "dev"
 group = "dev"
@@ -309,6 +331,16 @@ owner = "root"
 group = "root"
 mode = "0644"
 
+[bootstrap.directories."/home/dev/.local/share/last30days"]
+owner = "dev"
+group = "dev"
+mode = "0755"
+
+[bootstrap.directories."/home/dev/.local/share/last30days/briefings"]
+owner = "dev"
+group = "dev"
+mode = "0755"
+
 [bootstrap.directories."/home/dev/.local/share/opencode"]
 owner = "dev"
 group = "dev"
@@ -340,6 +372,11 @@ group = "dev"
 mode = "0700"
 
 [bootstrap.directories."/home/dev/.local/state/tailscale"]
+owner = "dev"
+group = "dev"
+mode = "0700"
+
+[bootstrap.directories."/home/dev/.local/state/vercel-board"]
 owner = "dev"
 group = "dev"
 mode = "0700"

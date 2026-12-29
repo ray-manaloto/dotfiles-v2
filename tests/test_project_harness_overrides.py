@@ -818,6 +818,7 @@ def test_remote_owner_parsing() -> None:
     assert phc.remote_owner("https://github.com/o/r.git") == "o"
     assert phc.remote_owner("git@github.com:O/r") == "o"
     assert phc.remote_owner("ssh://git@github.com:22/o/r/") == "o"
+    assert phc.remote_owner("git+ssh://git@github.com/o/r.git") == "o"
     for bad in ("not a url", "https://gitlab.com/o/r", "https://github.com/a%2Fb/r"):
         assert phc.remote_owner(bad) is None
 

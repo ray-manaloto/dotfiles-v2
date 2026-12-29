@@ -18,7 +18,7 @@ fi
 if [[ -z ${MISE_DATA_DIR:-} ]]; then
 	mise_home_data="${XDG_DATA_HOME:-${HOME}/.local/share}/mise"
 	if [[ -d /opt/mise/installs && "$(readlink -f "${mise_home_data}" 2>/dev/null)" != /opt/mise ]]; then
-		echo "pr:land: MISE_DATA_DIR is unset in this container guest; using /opt/mise (recreate the guest to get the ~/.local/share/mise link)" >&2
+		echo "pr:land: MISE_DATA_DIR is unset in this container guest; using /opt/mise (container:sync makes the ~/.local/share/mise link)" >&2
 		export MISE_DATA_DIR=/opt/mise MISE_CACHE_DIR="${MISE_CACHE_DIR:-/opt/mise/cache}"
 	elif [[ -e ${mise_home_data} && ! -w ${mise_home_data} ]]; then
 		echo "pr:land: ERROR: MISE_DATA_DIR is unset and ${mise_home_data} is not writable; mise would fail installing tools." \

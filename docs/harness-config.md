@@ -32,6 +32,16 @@ Every start through a mise shim reads all config files and resolves the whole to
   in one step on every install or upgrade, so a running session uses the new version at its next hook.
 - `TE_PYTHON` and `PWF_TRUSTED_PYTHON` in `env-common.json.tera` give the tokeneconomizer and planning-with-files
   plugins the same link for python.
+- Codex reads `~/.codex/.env` at start and hands it to its hooks. mise keeps one block there with `TE_PYTHON`, and leaves
+  the rest of the file alone. Codex sets each name in that file even when its environment already has one, so this
+  value also replaces the `TE_PYTHON=python3` of the guest launcher. planning-with-files names `python3` itself in its
+  Codex hooks, so those still use the shim, except where Codex was started through `mise exec`.
+- The `agentsview`, `vb` and `board` wrappers in `~/.local/bin` run the tool through the same link. mise drops the link
+  while the selected version is not installed, for example when its download failed or another tool was installed first.
+  The wrappers then run mise's `latest` link, the newest installed version, and say so on stderr.
+- mise makes and moves the `global` link after the `postinstall` hook. So `agentsview` first asks `mise which` when the link
+  is missing, which `bootstrap:skills` needs on a first install, and right after an agentsview update `bootstrap:skills`
+  still writes the previous version's skill text; `mise run bootstrap:skills` refreshes it.
 - A shim also passes mise's `[env]` on. The only value a managed Claude hook needs from it is `DOTFILES_SCRATCH_ROOT`
   (`gh-flag-guard`), so the same file sets it.
 - The dcg hooks start dcg once and treat every exit code except 0 and 2 as a broken dcg, which blocks the command.
@@ -356,7 +366,8 @@ after a stop. If the guest starts later, the pc tab waits. A replacement contain
 For Claude, Codex and Antigravity, the guest runs [`mise exec --no-deps`](https://mise.jdx.dev/cli/exec.html)
 once in the launch directory when starting a client or resuming a stopped conversation. Hooks inherit the
 checkout's tool directories and project settings. TokenEconomizer defaults to `TE_PYTHON=python3` there,
-which skips its interpreter probe. An explicit setting still wins. Reattaching to a live client keeps
+which skips its interpreter probe. An explicit setting still wins, except in Codex, which takes the value from
+`~/.codex/.env` (see "Hooks skip the mise shims"). Reattaching to a live client keeps
 its existing environment. Start a fresh client to pick up changed tool versions or a different checkout.
 Before the launch the guest checks the configuration with `mise config ls`. If that check fails or the
 guest still has the older recovery hook, Herdr warns and starts the original command with all its
