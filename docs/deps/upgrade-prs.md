@@ -28,8 +28,12 @@ without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommen
 | `gha-runner` | the pc runner image pins (`RUNNER_VERSION@digest`, `SCCACHE_VERSION`, `UV_VERSION`) | scheduled | no: the CI runner's image waits for a yes (D198); a major opens its own pull request |
 | `images` | the scrutiny unit and the mac-agent compose image (tag and digest) | scheduled | no: service files wait for a yes (D198); a major opens its own pull request |
 | `macos-images` | the Tart macOS VM image digest in `tasks/vm/up` (`ghcr.io/cirruslabs/macos-golden-gate-xcode`) and the newest GitHub `macos-arm64` runner label in `.github/workflows/webclaw-browser-release.yml` | scheduled | no: Tart VM and macOS runner bumps need live verification on the Mac and workflow; a major opens its own pull request |
-| `codex-marketplaces` | the three commit-pinned Codex marketplaces in `reviewer-plugins.json` | monthly (every run on the 1st) | no: every bump re-prompts Codex hook approval |
-| `apm-catalog` | the `ray-manaloto/skills/catalog` semver tag in `unix/home/.config/mise/assets/apm/apm.yml` (own repo, no cooldown) | scheduled | no: the catalog brings plugins with hooks and MCP servers, which wait for a yes (D198); a major opens its own pull request (`breaking = "separate"`) |
+| `codex-marketplaces` | all commit-pinned Codex marketplaces in `reviewer-plugins.json`, including Gemini Skills | monthly (every run on the 1st) | no, review new plugin code and renew affected hook approvals |
+| `apm-catalog` | the `ray-manaloto/skills` release tag of `catalog` in `unix/home/.config/mise/assets/apm/apm.yml`, and of `catalog-live` in `live/apm.yml` beside it (own repo, no cooldown) | scheduled | yes, when only the tag in `apm.yml` moves up (D441): the skills repository releases a plugin update only after it was read; a pull request that also changes `live/apm.yml` waits for a yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
+
+When pinning a Codex marketplace, add its repository and branch to `COMMIT_SITES` in
+`tasks/py/deps_upgrade_providers.py`. The `upgrade-prs-groups` doctor check matches the monthly updater to
+the pins in both directions. Removing a pin requires removing its updater entry in the same change.
 
 Preview what each group would open: `MISE_EXPERIMENTAL=1 mise upgrade --pr --dry-run --json`. Run a held group
 by dispatching the workflow with `group` set to its name (a glob also works).
@@ -95,6 +99,9 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
 - **Cadence.** The workflow requests an hourly run (cron `7 * * * *`, owner ruling 2026-12-19,
   "i want the dependency update to run hourly (make configurable)"). The repository variable
   `MISE_UPGRADE_EVERY_HOURS` (default `1`) controls how often it runs. The
+  [pc timer](../mise-services.md#hourly-github-workflows) sends `hourly-mise-upgrade` when a run is due.
+  That event follows the schedule's cadence, rebase boxes, groups and auto-merge policy. Only manual dispatch
+  bypasses the cadence and takes inputs. The
   `gate` job runs the groups only in UTC hours that are a multiple of it. `codex-marketplaces` runs with every scheduled
   run on the 1st of the month (UTC). "scheduled" in the table above means every run the gate lets
   through. All runs share one concurrency queue, so only one run at a time moves branches and decides auto-merge;
@@ -116,7 +123,8 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   the job's OIDC token), so the pull requests it opens start CI. The App is `ray-manaloto-mise-upgrade`, installed
   on this repository only; its client ID is the repository variable `MISE_UPGRADE_APP_CLIENT_ID`. Its
   workload-federation policy `mise-upgrade-main` trusts only this workflow file on `main`, for schedule and
-  dispatch runs, in the `mise-upgrade` environment (deployment branches: `main`). The token requests contents,
+  `workflow_dispatch` runs, in the `mise-upgrade` environment (deployment branches: `main`). The timer needs
+  separate trust for `repository_dispatch` with the same constraints and the agents App actor. The token requests contents,
   pull requests and Workflows write: the `actions`, `docker` and `mise` groups edit `.github/workflows/*`. A
   permission the installation lacks fails token creation (HTTP 422), and with it every group.
 - **mise version.** The mise-action step sets `version` (moved by the `mise` group) and `min_version` (the
@@ -159,6 +167,10 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   a workflow that a pull request does not start (`mise-upgrade`, `apt-mirror`, `health`, `webclaw-browser-release`),
   shows only after the merge. `Verify actions.lock`, the job that checks each action commit against its repository, is
   not a required check: the merge does not wait for it, and a red one does not stop it.
+- **The skills catalog (D441).** The tag of `ray-manaloto/skills/catalog` in `apm.yml` follows the same rule through
+  `CI_PIN_LINES`: a pull request in which only this tag moves to a higher minor or patch release merges by itself. Its
+  plugins were read before that release, by an AI or a person, in the skills repository. Any other line in `apm.yml`,
+  another repository and a major version still wait.
 - **Tool entries.** A `[tools.<name>]` table comes last in the file and so on `PATH`: before moving an entry between
   the inline and the table form, check that no other tool ships the same command.
 - **Failures.** `mise-upgrade-report.yml` lists every open upgrade pull request whose checks failed, and a failed

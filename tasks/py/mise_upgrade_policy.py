@@ -70,7 +70,7 @@ NO_AUTOMERGE = {
 # and the machine sync wait for a person's yes. So a pull request may merge itself only when every changed path is one
 # of these version pins and lockfiles, or when it only moves pins in CI files (CI_PIN_LINES); any other path, a new one
 # included, holds it. `*` also matches `/`. Left out on purpose: Dockerfiles (they build the CI runner and the guest that
-# runs the gates) and apm.yml (its catalog tag brings plugins with hooks and MCP servers).
+# runs the gates) and apm.yml (any other line in it can add a plugin; its catalog tag is in CI_PIN_LINES).
 VERSION_FILES = [
     "unix/home/.config/mise/config.toml",
     "unix/home/.config/mise/config.*.toml",
@@ -107,6 +107,11 @@ CI_PIN_LINES = {
     "docker/ubuntu/Dockerfile": _MISE_IMAGE_LINES,
     "docker/apt-mirror/Dockerfile": _MISE_IMAGE_LINES,
     "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile": _MISE_IMAGE_LINES,
+    # D441 (owner, 2026-12-28): no CI file, but the same rule. The skills repository releases a plugin update only after
+    # an AI or a person read it, so moving to its next release needs no second yes.
+    "unix/home/.config/mise/assets/apm/apm.yml": [
+        rf" +- ray-manaloto/skills/catalog#{_V}"
+    ],
 }
 
 # The other exception to VERSION_FILES (owner, D287): an `apt` pull request also changes the snapshot date and the
@@ -516,6 +521,31 @@ def check(mise_toml, workflow=None):
         for name in providers
         if not any(isinstance(g, dict) and name in g for g in groups.values())
     ]
+    if "codex-marketplaces" in groups:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            from deps_upgrade_providers import MARKETPLACES, marketplace_pin_errors
+        finally:
+            sys.path.pop(0)
+        group = groups["codex-marketplaces"]
+        provider = config.get("deps", {}).get("codex-marketplaces", {})
+        files = provider.get("upgrade", {}).get("files", [])
+        if (
+            group.get("codex-marketplaces") != ["*"]
+            or not isinstance(files, list)
+            or MARKETPLACES not in files
+        ):
+            problems.append(
+                "codex-marketplaces: include every marketplace pin and its source file"
+            )
+        if (
+            "codex-marketplaces" not in MONTHLY
+            or "codex-marketplaces" not in NO_AUTOMERGE
+        ):
+            problems.append(
+                "codex-marketplaces: keep monthly updates and manual approval"
+            )
+        problems.extend(marketplace_pin_errors(Path(mise_toml).parent))
     if workflow is not None:
         with open(workflow, encoding="utf-8") as handle:
             text = handle.read()

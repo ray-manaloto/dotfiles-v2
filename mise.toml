@@ -105,7 +105,10 @@ plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" herdr
 apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" herdr-mods apply'
 
 [deps.apm-catalog.upgrade]
-files = ["unix/home/.config/mise/assets/apm/apm.yml"]
+files = [
+  "unix/home/.config/mise/assets/apm/apm.yml",
+  "unix/home/.config/mise/assets/apm/live/apm.yml",
+]
 plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" apm-catalog plan'
 apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" apm-catalog apply'
 
@@ -134,6 +137,7 @@ exclude_tools = [
   "http:webclaw",
   "chrome-headless-shell",
   "http:chrome-headless-shell",
+  "lychee",                     # Re-enable when a release restores the Apple Silicon build missing from 0.25.0.
 ]
 bump = true
 
@@ -237,7 +241,7 @@ breaking = "separate"
 [upgrade_prs.groups.codex-marketplaces]
 codex-marketplaces = ["*"]
 
-# Moves the pinned ray-manaloto/skills/catalog semver tag in unix/home/.config/mise/assets/apm/apm.yml (owner repo, no age wait).
+# Moves the pinned ray-manaloto/skills release tag in assets/apm/apm.yml and assets/apm/live/apm.yml (owner repo, no age wait).
 [upgrade_prs.groups.apm-catalog]
 apm-catalog = ["*"]
 minimum_release_age = "0s"

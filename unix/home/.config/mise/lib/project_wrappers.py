@@ -3,7 +3,8 @@
 A wrapper in `command-wrappers/bin` shadows the real command for every shell. It is declared state when the
 global config declares it, or when a live tracked config of an owned project declares it (a lead's project or
 worktree still in use). A tracked config in any other repository (a third-party clone someone ran mise in) never
-owns a wrapper: that wrapper is residue (#140). Ownership is the repository's `origin` remote, never its path. This
+owns a wrapper: that wrapper is residue (#140), and host:prune also makes mise ignore a stranger's config,
+because every reshim would write the wrapper again (#1606). Ownership is the repository's `origin` remote, never its path. This
 is a convention for telling residue from live state, not a security boundary.
 
 `ownership` is three-valued: a probe that cannot decide (git timed out, refused the checkout, or is missing) is
@@ -19,10 +20,13 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-PROJECT_OWNER = "ray-manaloto"
+from project_harness_overrides import is_owned
+
+# Every GitHub account of the owner, in lower case; keep it in step with owner_re in tasks/host/trust.
+_OWNER_ACCOUNTS = ("ray-manaloto", "sortakool")
 _OWNED_ORIGIN = re.compile(
     # Matched against shown_origin(), which drops userinfo (git@, tokens), so the forms carry no user part.
-    rf"^(?:https://github\.com/|github\.com:|ssh://github\.com/){PROJECT_OWNER}/[^/]+?(?:\.git)?/?$",
+    rf"^(?:https://(?:www\.)?github\.com/|github\.com:|(?:git\+)?ssh://github\.com/)(?:{'|'.join(_OWNER_ACCOUNTS)})/[^/]+?(?:\.git)?/?$",
     re.IGNORECASE,
 )
 OWNED, NOT_OWNED, UNKNOWN = "owned", "not-owned", "unknown"
@@ -38,6 +42,7 @@ def _git(config: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
             },  # the classification reads git's English messages
             capture_output=True,
             text=True,
+            errors="replace",
             stdin=subprocess.DEVNULL,
             timeout=30,
             check=False,
@@ -88,6 +93,17 @@ def shown_origin(url: str | None) -> str:
     # Cut at the LAST '@': a password may itself hold '@' or '/'. Over-redacting a path '@' is the safe side.
     scheme, sep, _ = url.partition("://")
     return (scheme + sep if sep else "") + url.rsplit("@", 1)[-1]
+
+
+def is_foreign_checkout(config: Path) -> bool:
+    """True when the checkout holding *config* has an origin and all its remotes are someone else's on GitHub.
+
+    A fork of ours as a second remote means that somebody works there. `is_owned` counts anything undecided as ours.
+    """
+    top = _git(config, "rev-parse", "--show-toplevel")
+    if top is None or top.returncode != 0 or config_origin(config)[1] is None:
+        return False
+    return not is_owned(Path(top.stdout.rstrip("\n")), set(_OWNER_ACCOUNTS))
 
 
 def config_wrappers(config: Path) -> set[str]:

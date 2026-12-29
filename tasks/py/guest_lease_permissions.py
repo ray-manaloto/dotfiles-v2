@@ -4,7 +4,8 @@ GitHub mints an installation token with exactly the permissions a lease requests
 asks for more than the installation grants. Three layers must therefore agree: the App registration, the
 installation (accepted by an org owner), and the per-lease tables in unix/home/.config/fnox/agents.toml.
 
-- `static` (mise doctor project, offline): every `[leases.gh-*]` has the reference lease's app_id, installation_id
+- `static` (mise doctor project, offline): every registered project has its own single-repository lease.
+  Every `[leases.gh-*]` has the reference lease's app_id, installation_id
   and duration and the same permissions table, which grants at least REQUIRED (lead rulings 2026-12-06).
 - `live` (mise run doctor:online, needs an org-owner gh login for the installation layer):
   (a) the declared set asks for no more than the installation grants (else every mint fails with 422);
@@ -28,6 +29,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 CONFIG_REL = "unix/home/.config/fnox/agents.toml"
+PROJECTS_REL = "docker/ubuntu/guest-ports.json"
 REFERENCE_LEASE = "gh-dotfiles-v2"
 # Lead rulings 2026-12-06 and D151: guests write issues (comments), and read the Actions runs, check runs and commit statuses pr:ship waits on.
 REQUIRED = {"issues": "write", "actions": "read", "checks": "read", "statuses": "read"}
@@ -64,6 +66,22 @@ def load_leases(config: Path) -> tuple[dict[str, dict], list[str]]:
     if not leases:
         return {}, [f"{LABEL}: {config.name} has no [leases.gh-*] tables"]
     return leases, []
+
+
+def check_projects(leases: dict[str, dict], registry: Path) -> list[str]:
+    """Check the project onboarding registry independently of the lease declarations."""
+    try:
+        guests = json.loads(registry.read_text(encoding="utf-8"))
+        if not isinstance(guests, list) or not guests:
+            raise ValueError
+        repos = [row["guest"].removeprefix("proj-") for row in guests]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return [f"{LABEL}: invalid {registry.name} ({type(exc).__name__})"]
+    return [
+        f'{LABEL}: {registry.name} requires [leases.gh-{repo}] with repositories = ["{repo}"]'
+        for repo in repos
+        if leases.get(f"gh-{repo}", {}).get("repositories") != [repo]
+    ]
 
 
 def check_static(leases: dict[str, dict]) -> list[str]:
@@ -343,11 +361,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "static":
         leases, errors = load_leases(Path.cwd() / CONFIG_REL)
         errors = errors or check_static(leases)
+        if not errors:
+            errors = check_projects(leases, Path.cwd() / PROJECTS_REL)
         if errors:
             sys.stderr.write("\n".join(errors) + "\n")
             return 1
+        minimum = ", ".join(f"{scope} {level}" for scope, level in REQUIRED.items())
         sys.stdout.write(
-            f"{LABEL}: {len(leases)} guest leases grant the same permissions, including issues write and actions, checks and statuses read\n"
+            f"{LABEL}: all registered projects covered, {len(leases)} guest leases "
+            f"grant the same permissions, including {minimum}\n"
         )
         return 0
     config = args.config or Path(__file__).resolve().parents[2] / CONFIG_REL

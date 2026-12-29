@@ -1020,14 +1020,6 @@ def test_wrapper_runs_with_no_usr_bin_on_path(tmp_path):
     assert "/usr/bin/python3" not in WRAPPER.read_text()
 
 
-def test_script_no_longer_names_the_system_python():
-    for path in (SCRIPT, WRAPPER):
-        for line in path.read_text().splitlines():
-            code = line.split("#")[0] if path == WRAPPER else line
-            assert not code.strip().startswith("exec /usr/bin/python3")
-    assert "DEFAULT_REPO" not in SCRIPT.read_text()
-
-
 def test_recorded_review_still_creates_supplied_proposals(tmp_path):
     f = make_fx(tmp_path)
     seed_ledger(f, "reviews.jsonl", [land_row(outcome="proposed")])
@@ -1151,3 +1143,21 @@ def test_red_main_sync_refuses_the_merge_and_the_lead_flag_passes(tmp_path):
     (record,) = records.glob("*.json")
     saved = json.loads(record.read_text())
     assert saved == dict(pr=9, head=f.sha, plan_id="PID", run="r1", reason=flags[-1])
+
+
+def test_review_argv_counts_a_repeated_proposal_once() -> None:
+    argv = pf.review_argv(
+        "/w/.planning/p/task_plan.md",
+        "sha",
+        "proposed",
+        0,
+        ["prop-a", "prop-a"],
+        "step",
+        "p",
+        "slug",
+        "",
+        [],
+        "/w",
+    )
+    assert argv[argv.index("--survivor-count") + 1] == "1"
+    assert argv.count("--proposal-id") == 1

@@ -30,6 +30,7 @@ UNIT_PREFIX = (
 RECURRING_TIMER_KEYS = ("on_calendar", "on_unit_active_sec", "on_unit_inactive_sec")
 # Deployed from assets/pc/disk-health.conf; hw-watch and scrutiny.service read the same file.
 DISK_HEALTH_CONF = Path("/etc/disk-health.conf")
+CPU_ROOT = Path("/sys/devices/system/cpu")
 # Source: cpp-standard python/pctools/src/pctools/data/pc-kernel.json.
 KERNEL = {
     "kernel.kptr_restrict": "0",
@@ -69,6 +70,8 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/etc/systemd/system/acu-trial.service",
     "file:/etc/modules-load.d/nct6775.conf",
     "file:/etc/modules-load.d/br_netfilter.conf",
+    "file:/etc/default/cpupower-service.conf",
+    "service:cpupower.service",
     "file:/etc/snapper/configs/root",
     "file:/etc/systemd/system/h1-pump-full.service",
     "file:/etc/systemd/system/h1-radfan-curve.service",
@@ -298,6 +301,36 @@ def kernel_watch() -> str:
     if changed:
         raise ValueError("kernel settings differ: " + ", ".join(changed))
     return f"{len(KERNEL)} kernel settings match"
+
+
+def cpu_limit() -> str:
+    # is-enabled also exits zero for enabled-runtime, which does not survive boot.
+    state = run("systemctl", "is-enabled", "cpupower.service", accepted=(0, 1))
+    if state.returncode or state.stdout.strip() != "enabled":
+        raise ValueError("cpupower.service is not enabled at boot")
+
+    # Compare with the managed source even if the deployed file has drifted.
+    config = MISE_CONFIG_DIR / "assets/pc/cpupower-service.conf"
+    try:
+        setting = re.fullmatch(r"MAX_FREQ=([1-9][0-9]*)\n?", config.read_text())
+        if not setting:
+            raise ValueError(f"expected only MAX_FREQ in kHz in {config}")
+        limit = int(setting[1])
+        cpus = list(CPU_ROOT.glob("cpu[0-9]*"))
+        if not cpus:
+            raise ValueError(f"no CPUs found under {CPU_ROOT}")
+        for cpu in cpus:
+            path = cpu / "cpufreq/scaling_max_freq"
+            value = path.read_text().strip()
+            if not re.fullmatch(r"[1-9][0-9]*", value):
+                raise ValueError(f"invalid frequency in {path}")
+            if int(value) > limit:
+                raise ValueError(
+                    f"{cpu.name} scaling_max_freq {value} kHz exceeds MAX_FREQ={limit} kHz"
+                )
+    except OSError as error:
+        raise ValueError(f"cannot read CPU frequency limit: {error}") from error
+    return f"cpupower.service enabled, {len(cpus)} CPUs at or below {limit} kHz"
 
 
 def rr_zen() -> str:
@@ -1137,6 +1170,7 @@ def main() -> int:
         ("dead-mise-shims", dead_shims),
         ("reviewer-plugins", reviewer_plugins),
         ("kernel-watch", kernel_watch),
+        ("cpu-limit", cpu_limit),
         ("rr-zen", rr_zen),
         ("docker-privileged-flag", privileged),
         ("gpu-cdi", gpu_cdi),
