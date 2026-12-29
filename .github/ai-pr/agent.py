@@ -65,19 +65,26 @@ LOCK_FILES = frozenset(
     )
 )
 KEY_FILES = (".pem", ".key", ".p12", ".pfx", ".kdbx", ".tfstate", ".age")
+# The end of a private key's first line: OpenSSL, OpenSSH, PGP and SSH2 write it differently.
+KEY_MARK = r"PRIVATE KEY(?: BLOCK)? ?----"
 SECRET_RE = re.compile(
-    r"-----(?:BEGIN|END) [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
-    r"|\b(?:sk-(?:proj-|svcacct-)?|sk-ant-|gh[pousr]_|github_pat_|A[KS]IA|xox[baprs]-|npm_|AIza)[A-Za-z0-9_-]{12,}"
+    r"----[- ](?:BEGIN|END) [A-Z0-9 ]*"
+    + KEY_MARK
+    + r"|\b(?:sk-(?:proj-|svcacct-)?|sk-ant-|gh[pousr]_|github_pat_|A[KS]IA|xox[baprs]-|npm_|AIza)[A-Za-z0-9_-]{12,}"
+    r"|\b(?:AGE-SECRET-KEY-|glpat-|pypi-AgE|xapp-|GOCSPX-|[rs]k_live_|eyJ[\w-]{8,400}\.eyJ)[A-Za-z0-9_-]{12,}"
+    r"|\bhf_[A-Za-z0-9]{30,}"
     r"|\btskey-[A-Za-z0-9_-]{4,}"
-    r"|\bdp\.st\.[A-Za-z0-9_.-]{4,}"
+    r"|\bdp\.(?:st|ct|pt|sa|scim|audit)\.[A-Za-z0-9_.-]{4,}"
     r"|\bBearer\s+(?!\$|\{|<)[A-Za-z0-9._~+/=-]{20,}"
     r"|://[^/\s:@]{1,64}:[^/\s@]{8,}@"
-    # Not `\b`: the name may follow an underscore, as in DB_PASSWORD. In quotes every character up to the closing quote
-    # counts, spaces too, except in a placeholder such as "${TOKEN}". Without quotes the value ends at a space; a call
-    # such as `token = read_token(env)` is code.
-    r"|(?<![A-Za-z0-9])(?:password|passwd|client[-_]secret|api[-_]?key|(?:access|auth)[-_]token|secret[-_](?:access[-_])?key|token)"
+    # The name may end a longer one, as in DB_PASSWORD or dbPassword. In quotes every character up to the closing quote
+    # counts, spaces too, except in a placeholder such as "${TOKEN}". Without quotes the value ends at a space.
+    r"|(?:password|passwd|secret|(?:api|private)[-_]?key|secret[-_]?(?:access[-_]?)?key|token)"
     r'["\']?\s*[:=]\s*(?:(?P<q>["\'])(?!\$?\{[^"\'\n]*\}(?P=q)|<[^"\'\n]*>(?P=q)|\$\()(?:\\.|(?!(?P=q))[^\n\\]){12,}'
-    r"|(?![\w.]+[(\[]|\$[A-Za-z_{(]|[<{])[^\s\"'`]{12,})",
+    # Code is no value: a name and a bracket that ends the word, as in `read(` or `environ["X"]`, or that is closed
+    # again before the word ends, as in `read_token(env, str(x))`. In `abc(def` or `abc(1)def` it is part of a value.
+    r"|(?![a-z_][\w.]*[(\[](?:[bfru]{0,2}[\"'`]|\s|$|[^()\[\]\n]{0,200}(?:[(\[][^()\[\]\n]{0,200}[)\]][^()\[\]\n]{0,200}){0,9}[)\]]"
+    r"(?:[\s.,;:()\[\]}\"'`]|$))|\$[A-Za-z_{(]|[<{])[^\s\"'`]{12,})",
     re.IGNORECASE,
 )
 ACCOUNT_RE = re.compile(
@@ -330,6 +337,7 @@ def ask_claude(
                 "format": {"type": "json_schema", "schema": schema},
             },
         },
+        # The latest one at https://platform.claude.com/docs/en/api/versioning
         anthropic_version="2026-10-21",
     )
     if got.get("stop_reason") != "end_turn":
@@ -683,7 +691,7 @@ def failure_report(env: Any, repo: str) -> str:
         "--allow-escape-sequences", f"repos/{repo}/actions/jobs/{job['id']}/logs"
     )
     log = ANSI_RE.sub("", raw)
-    if "PRIVATE KEY-----" in log:
+    if re.search(KEY_MARK, log):
         raise Skip("the log contains a private key.")
     return f"Failed check: {job['name']}\n{SECRET_RE.sub('[secret]', log)[-12_000:]}"
 

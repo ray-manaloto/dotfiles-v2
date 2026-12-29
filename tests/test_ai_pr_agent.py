@@ -270,8 +270,11 @@ def test_claude_sign_in_and_answer(monkeypatch: pytest.MonkeyPatch) -> None:
         "content": [{"type": "thinking"}, {"type": "text", "text": "{}"}],
     }
 
-    def http(url: str, token: str, body: Any = None, **_: str) -> dict[str, Any]:
+    headers: list[dict[str, str]] = []
+
+    def http(url: str, token: str, body: Any = None, **more: str) -> dict[str, Any]:
         calls.append((url, token, body))
+        headers.append(more)
         return [{"value": "jwt"}, {"access_token": "short"}, reply][len(calls) - 1]
 
     monkeypatch.setattr(agent, "http", http)
@@ -295,6 +298,7 @@ def test_claude_sign_in_and_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert calls[1][2]["assertion"] == "jwt" and calls[2][1] == "short"
     assert "tools" not in calls[2][2]
+    assert headers[2] == {"anthropic_version": "2026-10-21"}
     reply["stop_reason"] = "max_tokens"
     calls.clear()
     with pytest.raises(agent.Unavailable, match="max_tokens"):
@@ -449,6 +453,16 @@ def test_our_app_may_start_a_review(run: Any, monkeypatch: pytest.MonkeyPatch) -
         "password=not@a!" + "real#one",
         "password=$2b$12$not" + "arealhash",
         "api-key: not-a-" + "real-one",
+        "accesstoken=not-a-" + "real-one",
+        '"accessToken": "not-a-' + 'real-one"',
+        "WEBHOOK_SECRET=not-a-" + "real-one",
+        "clientSecret: not-a-" + "real-one",
+        "private_key = 'not-a-" + "real-one'",
+        "dbPassword=not-a-" + "real-one",
+        "password=notareal(" + "password1",
+        "password=notareal[" + "password1",
+        "password=notareal(1)" + "password",
+        "password=notareal(" + "password1 # see (docs)",
     ],
 )
 def test_a_named_secret_is_not_sent(line: str) -> None:
@@ -458,9 +472,38 @@ def test_a_named_secret_is_not_sent(line: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "key",
+    [
+        "AGE-SECRET-" + "KEY-1" + "Q" * 58,
+        "AGE-SECRET-" + "KEY-PQ-1" + "Q" * 58,
+        "dp." + "pt." + "a1B2" * 10,
+        "dp." + "ct." + "a1B2" * 10,
+        "dp." + "sa." + "a1B2" * 10,
+        "glpat" + "-" + "a1B2" * 5,
+        "hf" + "_" + "aBcD" * 9,
+        "sk" + "_live_" + "a1B2" * 6,
+        "eyJ" + "hbGciOiJub25lIn0." + "eyJ" + "zdWIiOiJub2JvZHkifQ",
+        "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----",
+        "---- BEGIN SSH2 ENCRYPTED " + "PRIVATE KEY ----",
+    ],
+)
+def test_a_known_key_format_is_not_sent(key: str) -> None:
+    patch = f"@@ -1 +1 @@\n+run {key}"
+    sent, _, left_out = agent.pick_patches([{"filename": "a.py", "patch": patch}])
+    assert sent == [] and "secret" in left_out[0]
+    assert key not in agent.plain(f"leaks {key}")
+
+
+@pytest.mark.parametrize(
     "code",
     [
         "token = resolve_token(env)",
+        "token = resolve_token(env or name)",
+        "f(secret=read_the_secret(env), x=1)",
+        "private_key = str(read_the_key(path))",
+        "secret = settings_map[0].value",
+        "secret = load_the_secret(",
+        "token = re.compile(rb'(x'",
         "api_key = os.environ['SOME_NAME']",
         'token = "${SOME_TOKEN_NAME}"',
         'token = "<your-token-goes-here>"',
@@ -656,6 +699,23 @@ def test_fix_from_failed_check_to_commit(
         == b"x = 1\ny = 3\n"
     )
     assert "dddddddddd" in summary
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "-----BEGIN RSA " + "PRIVATE KEY-----",
+        "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----",
+        "---- BEGIN SSH2 ENCRYPTED " + "PRIVATE KEY ----",
+    ],
+)
+def test_a_log_with_a_private_key_is_not_sent(
+    run: Any, monkeypatch: pytest.MonkeyPatch, marker: str
+) -> None:
+    asked = provide(monkeypatch, Claude={"summary": "x", "edits": [EDIT]})
+    answers = {**fix_answers(), "jobs/3/logs": f"{marker}\n\nZm9vYmFy\n"}
+    out, summary, _ = run("propose", answers, RUN_ID="9", RUN_SHA=HEAD)
+    assert asked == [] and "private key" in summary and "fix" not in out
 
 
 @pytest.mark.parametrize(
