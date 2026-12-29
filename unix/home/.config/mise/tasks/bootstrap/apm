@@ -28,9 +28,10 @@ if [[ ${usage_check:-false} == true ]]; then
 		! grep -q '^ *- ' "${manifest}" || fail "the manifest lists packages, but ${apm_home}/apm.lock.yaml names no plugin"
 	else
 		plugins="${HOME}/.agents/plugins"
-		# apm 1.0.2 does not see a server in the marketplace file, nor one that plugin.json declares as a list or as an
-		# .mcpb bundle. find follows links on macOS too, where grep -R does not; grep's status 1 only means no match.
-		servers="$(find -L "${plugins}" \( -name plugin.json -o -name marketplace.json \) \
+		# apm 1.0.2 does not see a server in the marketplace file, one in an .mcp.json below a plugin's top folder, nor one
+		# that plugin.json declares as a list or as an .mcpb bundle. So any .mcp.json is refused, whatever is in it. find
+		# follows links on macOS too, where grep -R does not; grep's status 1 only means no match.
+		servers="$(find -L "${plugins}" -name .mcp.json -print -o \( -name plugin.json -o -name marketplace.json \) \
 			-exec sh -c 'grep -l "\"mcpServers\"" "$@" || [ $? -eq 1 ]' _ {} +)" || fail "cannot read every plugin.json and marketplace.json below ${plugins}"
 		[[ -z ${servers} ]] || fail "a plugin declares an MCP server: ${servers}"
 		# apm writes the name first below native_plugin; any other order gives no name and fails here.

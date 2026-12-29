@@ -44,7 +44,9 @@ def home(tmp_path: Path) -> Path:
     (tmp_path / ".apm/apm.yml").write_bytes(
         (MISE / "assets/apm/live/apm.yml").read_bytes()
     )
-    (tmp_path / ".apm/apm.lock.yaml").write_text("  native_plugin:\n")
+    (tmp_path / ".apm/apm.lock.yaml").write_text(
+        "  native_plugin:\n    name: mise\n    root: .agents/plugins/mise\n"
+    )
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin/apm").write_text(FAKE_APM)
     (tmp_path / "bin/apm").chmod(0o755)
@@ -80,6 +82,30 @@ def test_check_refuses_a_linked_server_file(home: Path) -> None:
     res = _check(home)
     assert res.returncode == 1
     assert "mcp-self-defined: denied" in res.stderr
+
+
+@pytest.mark.parametrize("content", [SERVER, SERVER["mcpServers"]])
+def test_check_refuses_a_server_file_that_apm_does_not_report(
+    home: Path, content: dict[str, object]
+) -> None:
+    # The stand-in for apm looks only at the plugin's top folder.
+    (home / ".agents/plugins/mise/sub").mkdir()
+    (home / ".agents/plugins/mise/sub/.mcp.json").write_text(json.dumps(content))
+    res = _check(home)
+    assert res.returncode == 1
+    assert "declares an MCP server" in res.stderr
+
+
+def test_check_refuses_another_plugin_than_the_lock_names(home: Path) -> None:
+    (home / ".agents/plugins/.claude-plugin/marketplace.json").write_text(
+        '{"name": "m", "plugins": [{"name": "other"}]}'
+    )
+    (home / ".claude/settings.json").write_text(
+        '{"enabledPlugins": {"mise@m": true, "other@m": true}}'
+    )
+    res = _check(home)
+    assert res.returncode == 1
+    assert "do not name the same plugins" in res.stderr
 
 
 def test_check_refuses_a_server_in_a_linked_marketplace_file(home: Path) -> None:
