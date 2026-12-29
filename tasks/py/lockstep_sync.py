@@ -1025,17 +1025,20 @@ def env_doctor_own_messages(text: str) -> list[tuple[str, str]]:
 def env_doctor_messages(text: str) -> dict[str, str]:
     """Message of each nested doctor row in one env:doctor step's output.
 
-    mise prints it on the next line, indented deeper than the row; a pc:doctor row carries it itself.
+    mise prints it on the next line, indented deeper than the row; a pc:doctor row carries it itself, and one check
+    can have several (a row for each stale shim).
     """
     lines = text.splitlines()
-    messages: dict[str, str] = {}
+    messages: dict[str, list[str]] = {}
     for line, below in zip(lines, [*lines[1:], ""], strict=True):
         if m := _DOCTOR_ROW.match(line):
             indent = len(line) - len(line.lstrip())
             deeper = len(below) - len(below.lstrip()) > indent
             message = below if deeper else line.split(":", 1)[1]
-            messages.setdefault(m.group(1), message.strip() or "no message")
-    return messages
+            said = messages.setdefault(m.group(1), [])
+            if (message := message.strip() or "no message") not in said:
+                said.append(message)
+    return {check: "; ".join(said) for check, said in messages.items()}
 
 
 # Lines of a check's output that never say why it failed: rows that are fine, uv's progress, and mise's header of a
@@ -1088,7 +1091,9 @@ def redact(text: str) -> str:
     except ImportError:  # a reason is never worth the rollout's result
         return "reason withheld: project_harness_overrides.py is missing, see the log"
     text = text.replace(str(Path.home()), "~")
-    return redact_tokens(re.sub(r"/(?:Users|home)/[A-Za-z0-9._-]+", "~", text))
+    # `unix/home/` is a folder of this repo.
+    text = re.sub(r"(?<!unix)/(?:Users|home)/[A-Za-z0-9._-]+", "~", text)
+    return redact_tokens(text)
 
 
 def rerun_reason(text: str) -> str:
@@ -1483,7 +1488,9 @@ def cmd_target(args: argparse.Namespace) -> int:
                 nonlocal cleanup_reason
                 steps.append({"name": label, "rc": 1, "seconds": 0})
                 said = output_lines(log_since(cleanup_start))[-1:]  # logged just before
-                cleanup_reason = ": ".join([label, *said])
+                cleanup_reason = ": ".join(
+                    [label, *(line.removeprefix("sync:all: ") for line in said)]
+                )
                 return 1
 
             def cleanup_step(label: str, argv: list[str]) -> int:

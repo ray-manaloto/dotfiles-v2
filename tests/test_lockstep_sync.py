@@ -3534,6 +3534,8 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
         "FAIL  pc-host  pc:doctor failed; failure and trailing lines follow\n"
         "        FAIL  bootstrap-status: pc resources differ: file:/etc/smartd.conf (update)\n"
         "        FAIL  bootstrap-plan: pc resources differ: file:/etc/smartd.conf (update)\n"
+        "        FAIL  mise-shim: a has no installed tool\n"
+        "        FAIL  mise-shim: b has no installed tool\n"
         "        FAIL  pc:doctor (pc)\n"
         "FAIL  pc-host  reviewer plugins: x is missing\n",
         encoding="utf-8",
@@ -3555,6 +3557,7 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
     assert targets["pc"]["health"]["failed_checks"] == [
         "bootstrap-status",
         "bootstrap-plan",
+        "mise-shim",
         "pc-host: reviewer plugins: x is missing",
     ]
     # pc:doctor rows carry their message themselves and have no doctor:explain.
@@ -3562,6 +3565,7 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
     assert [(r["check"], r["message"]) for r in targets["pc"]["health"]["reasons"]] == [
         ("bootstrap-status", drift),
         ("bootstrap-plan", drift),
+        ("mise-shim", "a has no installed tool; b has no installed tool"),
         ("pc-host", "reviewer plugins: x is missing"),
     ]
     assert targets["ctr-pc"]["health"]["failed_checks"] == [
@@ -3576,9 +3580,15 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
     log = Path(targets["ctr-pc"]["log"]).read_text(encoding="utf-8")
     assert "env:doctor failed; failed rows: mise-prune-health, git-index-locks" in log
     # #1654: a container's checks get a second run too, and the reason names a time limit as such.
-    assert [
+    # The fixture's pc has no fleet registry, so its image housekeeping fails as well.
+    reasons = [
         (r["check"], r["message"]) for r in targets["ctr-pc"]["health"]["reasons"]
-    ] == [
+    ]
+    housekeeping, why = reasons.pop()
+    assert housekeeping == "image housekeeping"
+    assert why.startswith("prune build cache: ") and "sync:all: " not in why
+    assert "/unix/home/.config/mise/assets/fleet-registry.json" in why
+    assert reasons == [
         (
             "mise-prune-health",
             "Command exited with exit status: 1; second run: FAIL  explained: the check output",
@@ -3693,7 +3703,11 @@ def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
     receipt = lk.last()
     LockstepReceipt.model_validate(receipt)
     assert {
-        name: [(r["check"], r["message"]) for r in target["health"]["reasons"]]
+        name: [
+            (r["check"], r["message"])
+            for r in target["health"]["reasons"]
+            if r["check"] != "image housekeeping"
+        ]
         for name, target in receipt["targets"].items()
     } == {
         "vm": [("vm", state.replace("/Users/someone", "~"))],
