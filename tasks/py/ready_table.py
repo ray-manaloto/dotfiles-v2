@@ -347,7 +347,7 @@ def ship_cell(
         return cell("fail", "gh is not authenticated on this host")
     return cell(
         "ok",
-        "launcher, mise, git, managed hk hooks and the credential route are present"
+        "launcher, mise, git and the credential route are present. Doctor reports git-hooks-effective as pass"
         + (", guest-ship-route passes" if guest else ""),
     )
 
