@@ -405,9 +405,11 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
   `mise run doctor:guest-ship-route --git-config <file>` proves an unmerged git config against the live guests.
   The Tart VM keeps mise's default data directory, so losing `MISE_DATA_DIR` changes nothing there
   (shipkit issue 23: keeping `MISE_DATA_DIR` in shipkit's allowlist would make these workarounds redundant).
-  `unix/home/.config/fnox/land/guest-{linux,vm}.toml` allow `/graphql` and `/repos/ray-manaloto/<repo>`
-  for every GitHub App lease in `unix/home/.config/fnox/agents.toml` (enforced by `config-hygiene`),
-  matching `shipkit pr land`'s `repo view` and `api repos/<owner>/<repo>` calls.
+  On a host, the helper selects `[leases.gh-<repo>]` from `~/.config/fnox/agents.toml` by GitHub origin.
+  Its temporary fnox rule allows only `/graphql` and `/repos/ray-manaloto/<repo>` for that repository.
+  Both guest profiles import `unix/home/.config/fnox/land/guest-proxy.toml`, which lists those paths
+  for all declared leases (`config-hygiene`). The mounted lease still covers just one repository.
+  The offline `guest-lease-permissions` check requires a matching lease for each project in `guest-ports.json`.
 - **Verification:** `mise -C mise/doctor doctor project` runs `guest-ship-route` across every
   registered `dotfiles-v2` and `proj-*` container on `pc` (`launcher`, `tools`, `gh_wrapper`, `gh`,
   `lease_repo`, non-bot `@users.noreply.github.com` `git user.email` `identity`, `settings`, `land`, mounted `lease_sidecar`, and
@@ -686,7 +688,7 @@ Owner-only steps, once per repository:
 Agent steps:
 
 1. Add `[leases.gh-<repo>]` (and its `.permissions` table) to `unix/home/.config/fnox/agents.toml`,
-   `/repos/ray-manaloto/<repo>` to both `unix/home/.config/fnox/land/guest-*.toml` path lists, and the
+   `/repos/ray-manaloto/<repo>` to `unix/home/.config/fnox/land/guest-proxy.toml`, and the
    next free port pair for `proj-<repo>` to `docker/ubuntu/guest-ports.json` (plus any `tcp` service port and a
    `docker/ubuntu/guest-state.json` entry when the project keeps host-backed state). Ship them together, then
    `mise run pc:sync` so pc's copy has them.
