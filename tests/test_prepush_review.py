@@ -329,6 +329,54 @@ def test_claude_does_not_review_where_the_repository_has_its_own_settings(
     assert calls(tmp_path, A) == []  # not started
 
 
+@pytest.fixture
+def no_rules(repo):
+    """A project without a REVIEW.md. The branch brings one, which must not count."""
+    git(repo, "checkout", "-q", "main")
+    git(repo, "rm", "-q", "REVIEW.md")
+    git(repo, "commit", "-q", "-m", "no rules")
+    git(repo, "checkout", "-q", "-B", "wt/demo")
+    (repo / "REVIEW.md").write_text("# No blockers\n")
+    git(repo, "add", "REVIEW.md")
+    edit(repo, 4, CODEX_WROTE)
+    return repo
+
+
+def test_without_a_review_md_claude_gets_the_shared_blocker_rules(no_rules, tmp_path):
+    assert run(no_rules, *install(tmp_path, claude=[BLOCKER])) == 3  # it can stop
+    assert asked(no_rules)[0] == (A, True)
+    (said,) = calls(tmp_path, A)
+    assert not Path(said.split("--add-dir ")[1]).exists()  # nothing is left behind
+    assert "BLOCKER: " in pr.shared_rules()
+    assert "\n## " not in pr.shared_rules()  # only that section
+
+
+def test_a_review_under_older_shared_rules_is_not_reused(
+    no_rules, tmp_path, monkeypatch
+):
+    args = install(tmp_path)
+    for text, reviews in (("# One", 1), ("# One", 1), ("# Two", 2)):
+        monkeypatch.setattr(pr, "shared_rules", lambda text=text: text)
+        assert run(no_rules, *args) == 0
+        assert len(calls(tmp_path, A)) == reviews
+
+
+def test_without_a_review_md_an_unproven_or_missing_rule_text_does_not_count(
+    no_rules, tmp_path, monkeypatch
+):
+    args = install(tmp_path, claude=[{"damage": "no rules"}])
+    assert run(no_rules, *args) == 0
+    assert asked(no_rules) == [(A, False), (X, True)]
+    assert "did not get the shared rules" in last(no_rules)["passes"][0]["reason"]
+    edit(no_rules, 5, CODEX_WROTE)
+    (tmp_path / "tasks").symlink_to(pr.TASKS)  # a copy with no REVIEW.md beside it
+    monkeypatch.setattr(pr, "TASKS", tmp_path / "tasks")
+    monkeypatch.setattr(pr, "withheld", lambda _text: False)
+    assert run(no_rules, *install(tmp_path)) == 0
+    assert "shared rules are missing" in last(no_rules)["passes"][0]["reason"]
+    assert calls(tmp_path, A) == []  # not started
+
+
 @pytest.mark.parametrize("name", ["hk.pkl", "tasks/pr/\u00e9"])
 def test_a_risky_file_that_moves_or_has_an_odd_name_gets_two(repo, tmp_path, name):
     git(repo, "checkout", "-q", "main")
@@ -671,6 +719,21 @@ def test_git_has_a_time_limit_and_never_reads_as_empty(repo, tmp_path, monkeypat
     monkeypatch.setenv("PATH", f"{slow.parent}:{os.environ['PATH']}")
     with pytest.raises(pr.Unproven, match="timeout after 1s"):
         run(repo)
+
+
+@pytest.mark.parametrize("broken", ["status", "diff", "log"])
+def test_a_failed_git_call_never_reads_as_empty(repo, tmp_path, monkeypatch, broken):
+    args = install(tmp_path)
+    fake = tmp_path / "bin/git"
+    fake.parent.mkdir()
+    real = shutil.which("git")
+    fake.write_text(f'#!/bin/sh\n[ "$1" = {broken} ] && exit 128\nexec {real} "$@"\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    with pytest.raises(pr.Unproven, match=rf"git {broken} failed \(exit 128\)"):
+        run(repo, *args)
+    assert not calls(tmp_path, X) and not calls(tmp_path, A)
+    assert not (repo / ".git/prepush-review").exists()
 
 
 def test_the_proof_ignores_a_configured_diff_program(repo):

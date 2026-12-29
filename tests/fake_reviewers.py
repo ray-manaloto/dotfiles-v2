@@ -139,12 +139,21 @@ def claude(step: dict, damage: str, patch: str, args: list[str]) -> int:
     if damage == "read by the Read tool":
         patch = "".join(f"{n:6}\t{x}\n" for n, x in enumerate(patch.split("\n"), 1))
     read = {"type": "tool_result", "tool_use_id": "t", "content": patch}
-    log = [
+    log: list[dict] = [
         {"type": "user", "message": {"role": "user", "content": "the prompt"}},
         {"type": "assistant", "message": {"content": [{"type": "tool_use"}]}},
         {"type": "user", "message": {"role": "user", "content": [read]}},
     ]
-    if damage != "no rules":
+    settings = json.loads(args[args.index("--settings") + 1])["env"]
+    if settings.get("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD") == "1":
+        added = Path(args[args.index("--add-dir") + 1], "CLAUDE.md").read_text()
+        if damage == "no rules":  # a command printed them; requests repeat its output
+            row = {"message": {"content": [{"type": "tool_result", "content": added}]}}
+            log += [{"type": "user"} | row, {"type": "api-request-blob"} | row]
+        else:
+            given = {"type": "instructions", "files": [{"content": added}]}
+            log.insert(1, {"type": "attachment", "attachment": given})
+    elif damage != "no rules":
         which = "HEAD" if damage == "own rules" else "main"
         rules = subprocess.run(
             ["git", "show", f"{which}:REVIEW.md"], capture_output=True
