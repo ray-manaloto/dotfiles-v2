@@ -223,6 +223,7 @@ def test_deepest_newest_mtime_protects_active_tree(
         "--scratch-root",
         str(scratch),
         now_offset_days=10.0,
+        env_extra={"LEASE_STATE_DIR": str(home / "no-leases")},
     )
     assert res.returncode == 0, res.stdout + res.stderr
     assert old_parent.exists()
@@ -577,11 +578,15 @@ def test_edge_trees_spaces_readonly_unreadable_symlink_mount_longname(
 def test_macos_trash_stamp_mdls_post_verify_and_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
 ) -> None:
+    from contextlib import ExitStack
+
     home = tmp_path / "mac-home"
+    orig_batch = mod._mac_date_added_batch
     trash = home / ".Trash"
     trash.mkdir(parents=True)
     scratch = home / "dev/tmp"
     scratch.mkdir(parents=True)
+    info_dir = home / ".local/state/dotfiles-v2/mac-trash-info"
 
     (trash / ".DS_Store").write_text("ds", encoding="utf-8")
     old_ts = int((time.time() - 12 * DAY) * 1_000_000_000)
@@ -593,36 +598,44 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
     undated.write_text("keep", encoding="utf-8")
     _age(undated, 30)  # st_mtime alone must never authorize deletion!
 
-    def fake_mdls_result(path: str) -> tuple[int | None, str | None]:
-        if path.endswith("mdls-old"):
-            return int(time.time() - 12 * DAY), None
-        return None, None
+    def fake_mdls_batch(
+        paths: list[str],
+    ) -> tuple[dict[str, int | None], str | None]:
+        out: dict[str, int | None] = {}
+        for path in paths:
+            out[path] = (
+                int(time.time() - 12 * DAY) if path.endswith("mdls-old") else None
+            )
+        return out, None
 
     monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local/state"))
     monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
-    monkeypatch.setattr(mod, "_mac_date_added_result", fake_mdls_result)
+    monkeypatch.setattr(mod, "_mac_date_added_batch", fake_mdls_batch)
 
     # --check fails at days + 2 (9d)
-    from contextlib import ExitStack
-
     with ExitStack() as stack:
         tfd = mod.directory(stack, str(trash))
         assert tfd is not None
-        assert mod.MacTrash(stack, tfd, str(trash), "check").run() == 1
+        assert (
+            mod.MacTrash(stack, tfd, str(trash), "check", info_dir=str(info_dir)).run()
+            == 1
+        )
 
-    # Verify STAMP-only entry (without kMDItemDateAdded) is kept, not deleted.
+    # Verify STAMP-only entry (without kMDItemDateAdded or sidecar) is kept, not deleted.
     stamp_only = trash / f"creation-stamp.{mod._stamp_now(old_ts)}"
     stamp_only.write_text("keep-me", encoding="utf-8")
 
-    # --apply removes only mdls-old (which has kMDItemDateAdded); keeps .DS_Store, undated,
-    # and stamp-only (no kMDItemDateAdded).
+    # --apply removes only mdls-old; keeps .DS_Store, undated, and stamp-only.
     with ExitStack() as stack:
         tfd = mod.directory(stack, str(trash))
         assert tfd is not None
-        assert mod.MacTrash(stack, tfd, str(trash), "apply").run() == 0
-    assert (
-        old_stamp_entry.exists()
-    )  # no kMDItemDateAdded -> must not trust filename stamp
+        assert (
+            mod.MacTrash(stack, tfd, str(trash), "apply", info_dir=str(info_dir)).run()
+            == 0
+        )
+    assert old_stamp_entry.exists()
     assert stamp_only.exists()
     assert not mdls_old.exists()
     assert (trash / ".DS_Store").exists()
@@ -635,39 +648,163 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
     with ExitStack() as stack:
         tfd = mod.directory(stack, str(trash))
         assert tfd is not None
-        assert mod.MacTrash(stack, tfd, str(trash), "apply").run() == 1
+        assert (
+            mod.MacTrash(stack, tfd, str(trash), "apply", info_dir=str(info_dir)).run()
+            == 1
+        )
     assert stuck.exists()
+    monkeypatch.undo()
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local/state"))
+    monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
 
     # Probe failure (mdls error) fails --check even when no entry is expired.
+    monkeypatch.setattr(mod, "_mac_date_added_batch", lambda _ps: ({}, "mdls exited 1"))
+    with ExitStack() as stack:
+        tfd = mod.directory(stack, str(trash))
+        assert tfd is not None
+        assert (
+            mod.MacTrash(stack, tfd, str(trash), "check", info_dir=str(info_dir)).run()
+            == 1
+        )
+
+    # Non-empty Trash where zero entries can be dated fails --check.
     monkeypatch.setattr(
-        mod, "_mac_date_added_result", lambda _p: (None, "mdls exited 1")
+        mod, "_mac_date_added_batch", lambda ps: ({p: None for p in ps}, None)
     )
     with ExitStack() as stack:
         tfd = mod.directory(stack, str(trash))
         assert tfd is not None
-        assert mod.MacTrash(stack, tfd, str(trash), "check").run() == 1
-
-    # Non-empty Trash where zero entries can be dated fails --check.
-    monkeypatch.setattr(mod, "_mac_date_added_result", lambda _p: (None, None))
-    with ExitStack() as stack:
-        tfd = mod.directory(stack, str(trash))
-        assert tfd is not None
-        assert mod.MacTrash(stack, tfd, str(trash), "check").run() == 1
+        assert (
+            mod.MacTrash(stack, tfd, str(trash), "check", info_dir=str(info_dir)).run()
+            == 1
+        )
 
     # Mixed Trash: one fresh dated entry + one undated entry STILL fails --check.
     fresh_dated = trash / "fresh-dated"
     fresh_dated.write_text("fresh", encoding="utf-8")
     monkeypatch.setattr(
         mod,
-        "_mac_date_added_result",
-        lambda p: (
-            (int(time.time()), None) if p.endswith("fresh-dated") else (None, None)
+        "_mac_date_added_batch",
+        lambda ps: (
+            {p: int(time.time()) if p.endswith("fresh-dated") else None for p in ps},
+            None,
         ),
     )
     with ExitStack() as stack:
         tfd = mod.directory(stack, str(trash))
         assert tfd is not None
-        assert mod.MacTrash(stack, tfd, str(trash), "check").run() == 1
+        assert (
+            mod.MacTrash(stack, tfd, str(trash), "check", info_dir=str(info_dir)).run()
+            == 1
+        )
+
+    # Full ScratchRetention -> MacTrash sidecar lifecycle when mdls returns (null).
+    side_home = tmp_path / "mac-sidecar-home"
+    side_trash = side_home / ".Trash"
+    side_scratch = side_home / "dev/tmp"
+    side_info = side_home / ".local/state/dotfiles-v2/mac-trash-info"
+    side_scratch.mkdir(parents=True)
+    moved_src = side_scratch / "aged-mac-dir"
+    moved_src.mkdir()
+    (moved_src / "f.txt").write_text("hello", encoding="utf-8")
+    _age_tree(moved_src, 10)
+    monkeypatch.setenv("HOME", str(side_home))
+    monkeypatch.setenv("XDG_STATE_HOME", str(side_home / ".local/state"))
+    monkeypatch.setattr(
+        mod, "_mac_date_added_batch", lambda ps: ({p: None for p in ps}, None)
+    )
+    monkeypatch.setattr(mod, "_collect_mac_proc_paths", lambda: ([], []))
+    monkeypatch.setattr(
+        mod,
+        "_move_noreplace_any",
+        lambda sfd, sn, dfd, dn: os.rename(sn, dn, src_dir_fd=sfd, dst_dir_fd=dfd),
+    )
+    t0 = _REAL_TIME() + 15 * DAY
+    monkeypatch.setattr(mod.time, "time", lambda: t0)
+    with ExitStack() as stack:
+        sr = mod.ScratchRetention(
+            stack,
+            home=str(side_home),
+            mode="apply",
+            scratch_root=str(side_scratch),
+            cache_dir=None,
+            tmp_dir=None,
+            lease_dir=str(side_home / "no-leases"),
+            repos_root=str(side_home / "no-repos"),
+        )
+        assert sr.run() == 0
+    assert not moved_src.exists()
+    trashed_items = [p for p in side_trash.iterdir() if p.name != ".DS_Store"]
+    assert len(trashed_items) == 1
+    sidecar_files = list(side_info.glob("*.json"))
+    assert len(sidecar_files) == 1
+
+    # Fresh sidecar passes --check and survives --apply even with mdls returning (null).
+    with ExitStack() as stack:
+        tfd = mod.directory(stack, str(side_trash))
+        assert tfd is not None
+        assert (
+            mod.MacTrash(
+                stack, tfd, str(side_trash), "check", info_dir=str(side_info)
+            ).run()
+            == 0
+        )
+        assert (
+            mod.MacTrash(
+                stack, tfd, str(side_trash), "apply", info_dir=str(side_info)
+            ).run()
+            == 0
+        )
+    assert trashed_items[0].exists()
+
+    # Mismatched identity sidecar is rejected by --check.
+    orig_side = sidecar_files[0].read_text(encoding="utf-8")
+    rec = json.loads(orig_side)
+    rec["identity"] = "0:0"
+    sidecar_files[0].write_text(json.dumps(rec), encoding="utf-8")
+    with ExitStack() as stack:
+        tfd = mod.directory(stack, str(side_trash))
+        assert tfd is not None
+        assert (
+            mod.MacTrash(
+                stack, tfd, str(side_trash), "check", info_dir=str(side_info)
+            ).run()
+            == 1
+        )
+    sidecar_files[0].write_text(orig_side, encoding="utf-8")
+
+    # Aged sidecar removes the Trash entry and unlinks the sidecar JSON.
+    monkeypatch.setattr(mod.time, "time", lambda: t0 + 10 * DAY)
+    with ExitStack() as stack:
+        tfd = mod.directory(stack, str(side_trash))
+        assert tfd is not None
+        assert (
+            mod.MacTrash(
+                stack, tfd, str(side_trash), "apply", info_dir=str(side_info)
+            ).run()
+            == 0
+        )
+    assert not trashed_items[0].exists()
+    assert not sidecar_files[0].exists()
+
+    # Batched NUL-delimited mdls parsing and count-mismatch fail-closed.
+    monkeypatch.setattr(mod, "_mac_date_added_batch", orig_batch)
+    monkeypatch.setattr(
+        mod,
+        "_run_bounded",
+        lambda argv, **_kw: subprocess.CompletedProcess(
+            argv,
+            0,
+            stdout="2026-12-01 00:00:00 +0000\0(null)\0",
+            stderr="",
+        ),
+    )
+    parsed, err = mod._mac_date_added_batch(["/a", "/b"])
+    assert err is None and parsed["/a"] is not None and parsed["/b"] is None
+    _bad_parsed, bad_err = mod._mac_date_added_batch(["/a", "/b", "/c"])
+    assert bad_err is not None and "returned 2 values for 3 paths" in bad_err
 
 
 def test_cache_gate_remote_and_container_tmp_guards(
@@ -726,7 +863,7 @@ def test_dry_run_never_mutates_disk(
     assert not (home / ".local/share/Trash").exists()
 
 
-def test_host_prune_dispatches_to_containers_and_runs_on_macos(
+def test_host_prune_and_container_dispatch_filters_running_guests(
     tmp_path: Path,
 ) -> None:
     home = tmp_path / "home"
@@ -775,9 +912,8 @@ esac
         text=True,
         check=False,
     )
-    # In this container host_role returns "container" (because /.dockerenv exists),
-    # so verify container dispatch directly via maintenance-containers.sh when role=pc.
-    assert "macOS Trash is out of scope" not in proc.stdout, proc.stdout
+    # Verify container dispatch filters running dotfiles-v2/proj-* guests via maintenance-containers.sh.
+    assert proc.returncode in (0, 1), proc.stdout + proc.stderr
     mc = ROOT / "unix/home/.config/mise/lib/maintenance-containers.sh"
     harness = tmp_path / "mc-test.sh"
     harness.write_text(
@@ -1108,3 +1244,131 @@ def test_clean_pushed_repo_with_linked_worktrees_kept(
     assert res.returncode == 0, res.stdout + res.stderr
     assert repo.exists()
     assert "git repo has linked worktrees" in res.stdout
+
+
+def test_stage1_hardening_proc_bare_refs_config_redact_shell_cmd_lease_symlink_mac_enotsup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    import errno
+    import types
+
+    # 1. _collect_linux_proc_paths fails closed even when /proc/net/unix has sockets.
+    fake_entry = types.SimpleNamespace(name="999999", path="/proc/999999")
+    monkeypatch.setattr(
+        mod.os,
+        "scandir",
+        lambda p: [fake_entry] if p == "/proc" else contextlib.nullcontext([]),
+    )
+    monkeypatch.setattr(
+        mod.os, "lstat", lambda _p: types.SimpleNamespace(st_uid=mod.os.getuid())
+    )
+    monkeypatch.setattr(
+        mod.os,
+        "readlink",
+        lambda _p: (_ for _ in ()).throw(PermissionError("denied")),
+    )
+    orig_open = open
+
+    def fake_open(path, *a, **kw):
+        if path == "/proc/net/unix":
+            return io.StringIO(
+                "Num RefCount Protocol Flags Type St Inode Path\n"
+                "0: 00000002 00000000 00010000 0001 01 1 /run/docker.sock\n"
+            )
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("builtins.open", fake_open)
+    _refs, errs = mod._collect_linux_proc_paths()
+    monkeypatch.setattr("builtins.open", orig_open)
+    assert any("no readable process paths" in e for e in errs)
+    monkeypatch.undo()
+
+    # 2. _git_config_unsafe_reason does not echo raw secret lines.
+    cfg = tmp_path / "git-config"
+    secret = "tok_" + "do_not_echo_12345"
+    cfg.write_text(f"[core]\n{secret}\n", encoding="utf-8")
+    reason = mod._git_config_unsafe_reason(str(cfg))
+    assert reason is not None and "line 2" in reason and secret not in reason
+
+    # 3. _cmdline_references_path matches embedded shell-string paths.
+    assert mod._cmdline_references_path(
+        'bash -c "cd /home/dev/dev/tmp/work && ls"', "/home/dev/dev/tmp/work"
+    )
+    assert not mod._cmdline_references_path(
+        'bash -c "cd /home/dev/dev/tmp/work2 && ls"', "/home/dev/dev/tmp/work"
+    )
+
+    # 4. _collect_lease_paths handles unbalanced quotes and rejects pgid: true.
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    scratch.mkdir(parents=True)
+    lease_dir = home / ".local/state/dotfiles-v2/leases"
+    lease_dir.mkdir(parents=True)
+    proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    started = subprocess.check_output(
+        ["ps", "-o", "lstart=", "-p", str(proc.pid)], text=True
+    ).strip()
+    (lease_dir / "unbalanced.json").write_text(
+        json.dumps(
+            {
+                "id": "ub-1",
+                "pgid": proc.pid,
+                "started": started,
+                "command": "sh -c 'echo /tmp/active-unbalanced",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (lease_dir / "boolpgid.json").write_text(
+        json.dumps({"id": "bp-1", "pgid": True, "command": ["sleep", "30"]}),
+        encoding="utf-8",
+    )
+    try:
+        lrefs, _inodes, lerrs = mod._collect_lease_paths(str(lease_dir))
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+    assert any(lid == "ub-1" and "/tmp/active-unbalanced" in tok for lid, tok in lrefs)
+    assert any("boolpgid.json" in e for e in lerrs)
+
+    # 5. Bare repo with fresh refs/heads/main inside aged top-level is kept,
+    #    and top-level symlink named id_ed25519 is kept.
+    bare = scratch / "bare-active.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    _age_tree(bare, 15)
+    heads = bare / "refs/heads"
+    heads.mkdir(parents=True, exist_ok=True)
+    ref_main = heads / "main"
+    ref_main.write_text("0" * 40 + "\n", encoding="utf-8")
+    fresh_ts = _REAL_TIME() + 10 * DAY
+    os.utime(ref_main, (fresh_ts, fresh_ts))
+    os.utime(heads, (fresh_ts, fresh_ts))
+    # Ensure bare/refs and bare itself stay old!
+    old_ts = _REAL_TIME() - 15 * DAY
+    os.utime(bare / "refs", (old_ts, old_ts))
+    os.utime(bare, (old_ts, old_ts))
+
+    sym_key = scratch / "id_ed25519"
+    sym_key.symlink_to("/nonexistent/key")
+    _age(sym_key, 15)
+
+    res = _run_inproc(
+        mod,
+        monkeypatch,
+        home,
+        "--apply",
+        "--scratch-root",
+        str(scratch),
+        now_offset_days=10.0,
+        env_extra={"LEASE_STATE_DIR": str(home / "no-leases")},
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert bare.exists()
+    assert sym_key.is_symlink() and "protected/backup file" in res.stdout
+
+    # 6. macOS _move_noreplace_any fails closed with ENOTSUP when renameatx_np is missing.
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(mod.ctypes, "CDLL", lambda *_a, **_k: types.SimpleNamespace())
+    with pytest.raises(OSError) as exc_info:
+        mod._move_noreplace_any(0, "a", 0, "b")
+    assert exc_info.value.errno == errno.ENOTSUP

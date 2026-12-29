@@ -218,19 +218,17 @@ def _move_noreplace_any(src_fd: int, src_name: str, dst_fd: int, dst_name: str) 
     if sys.platform == "darwin":
         libc = ctypes.CDLL(None, use_errno=True)
         renameatx = getattr(libc, "renameatx_np", None)
-        if renameatx is not None:
-            # RENAME_EXCL = 4 on macOS
-            if renameatx(src_fd, src_raw, dst_fd, dst_raw, 4) == 0:
-                return
-            code = ctypes.get_errno()
-            if code == errno.EEXIST:
-                raise FileExistsError(code, os.strerror(code), dst_name)
-            if code not in (errno.ENOSYS, errno.ENOTSUP):
-                raise OSError(code, os.strerror(code), src_name)
-        if lookup(dst_fd, dst_name) is not None:
-            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dst_name)
-        os.rename(src_name, dst_name, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
-        return
+        if renameatx is None:
+            raise OSError(errno.ENOTSUP, "atomic no-replace rename unavailable")
+        # RENAME_EXCL = 4 on macOS
+        if renameatx(src_fd, src_raw, dst_fd, dst_raw, 4) == 0:
+            return
+        code = ctypes.get_errno()
+        if code == errno.EEXIST:
+            raise FileExistsError(code, os.strerror(code), dst_name)
+        if code in (errno.ENOSYS, errno.ENOTSUP):
+            raise OSError(errno.ENOTSUP, "atomic no-replace rename unavailable")
+        raise OSError(code, os.strerror(code), src_name)
     try:
         move = ctypes.CDLL(None, use_errno=True).renameat2
     except AttributeError as exc:
@@ -277,24 +275,56 @@ def _ensure_dir(stack: ExitStack, parent_fd: int, name: str, mode: int = 0o700) 
     return fd
 
 
+def _mac_date_added_batch(paths: list[str]) -> tuple[dict[str, int | None], str | None]:
+    """Batch-query macOS Spotlight kMDItemDateAdded via mdls (chunks <= 100, NUL-delimited)."""
+    results: dict[str, int | None] = {}
+    if not paths:
+        return results, None
+    for i in range(0, len(paths), 100):
+        chunk = paths[i : i + 100]
+        try:
+            proc = _run_bounded(
+                [
+                    "mdls",
+                    "-raw",
+                    "-nullMarker",
+                    "(null)",
+                    "-name",
+                    "kMDItemDateAdded",
+                    *chunk,
+                ],
+                timeout=15.0,
+            )
+        except (OSError, TimeoutError) as exc:
+            return {}, f"mdls failed: {exc}"
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()
+            return {}, f"mdls exited {proc.returncode}: {detail or 'error'}"
+        body = proc.stdout[:-1] if proc.stdout.endswith("\0") else proc.stdout
+        parts = body.split("\0") if body else []
+        if len(parts) != len(chunk):
+            return {}, f"mdls returned {len(parts)} values for {len(chunk)} paths"
+        for path, raw_part in zip(chunk, parts, strict=True):
+            raw = raw_part.strip()
+            if not raw:
+                return {}, f"empty mdls value for {path}"
+            if raw == "(null)":
+                results[path] = None
+                continue
+            try:
+                epoch = int(datetime.strptime(raw, "%Y-%m-%d %H:%M:%S %z").timestamp())
+            except (ValueError, OverflowError, OSError):
+                return {}, f"unparsable mdls date: {raw!r}"
+            results[path] = epoch if epoch >= MIN_EPOCH else None
+    return results, None
+
+
 def _mac_date_added_result(path: str) -> tuple[int | None, str | None]:
     """Query macOS Spotlight kMDItemDateAdded via mdls; returns (epoch_or_None, probe_error_or_None)."""
-    try:
-        proc = _run_bounded(
-            ["mdls", "-raw", "-name", "kMDItemDateAdded", path], timeout=5.0
-        )
-    except (OSError, TimeoutError) as exc:
-        return None, f"mdls failed: {exc}"
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip()
-        return None, f"mdls exited {proc.returncode}: {detail or 'error'}"
-    raw = proc.stdout.strip()
-    if not raw or raw == "(null)":
-        return None, None
-    with suppress(ValueError, OverflowError, OSError):
-        epoch = int(datetime.strptime(raw, "%Y-%m-%d %H:%M:%S %z").timestamp())
-        return (epoch, None) if epoch >= MIN_EPOCH else (None, None)
-    return None, f"unparsable mdls date: {raw!r}"
+    batch, err = _mac_date_added_batch([path])
+    if err is not None:
+        return None, err
+    return batch.get(path), None
 
 
 def _mac_date_added(path: str) -> int | None:
@@ -303,18 +333,31 @@ def _mac_date_added(path: str) -> int | None:
     return epoch
 
 
-def _mac_deletion_epoch(name: str, path: str) -> tuple[int | None, str | None]:
-    """Later trustworthy epoch from kMDItemDateAdded and STAMP suffix.
+def _mac_deletion_epoch(
+    name: str,
+    path: str,
+    *,
+    mdls_epoch: int | None = None,
+    sidecar_epoch: int | None = None,
+    use_mdls: bool = True,
+) -> tuple[int | None, str | None]:
+    """Later trustworthy epoch from kMDItemDateAdded, verified sidecar, and STAMP suffix.
 
-    Returns (epoch_or_None, probe_error_or_None). Requires kMDItemDateAdded so a
+    Requires kMDItemDateAdded or a verified identity-matched ScratchRetention sidecar so a
     creation-time suffix alone can never authorize deleting a newly trashed item.
     """
-    added, err = _mac_date_added_result(path)
-    if err is not None:
-        return None, err
-    if added is None:
+    added: int | None = mdls_epoch
+    if use_mdls and mdls_epoch is None:
+        added, err = _mac_date_added_result(path)
+        if err is not None:
+            return None, err
+    times: list[int] = []
+    if added is not None and added >= MIN_EPOCH:
+        times.append(added)
+    if sidecar_epoch is not None and sidecar_epoch >= MIN_EPOCH:
+        times.append(sidecar_epoch)
+    if not times:
         return None, None
-    times: list[int] = [added]
     suffix = STAMP.search(name)
     if suffix:
         with suppress(ValueError, OverflowError, OSError):
@@ -326,10 +369,25 @@ def _mac_deletion_epoch(name: str, path: str) -> tuple[int | None, str | None]:
     return max(times), None
 
 
+def _default_mac_trash_info_dir(home: str) -> str:
+    xdg = os.environ.get("XDG_STATE_HOME", "")
+    base = xdg if os.path.isabs(xdg) else os.path.join(home, ".local", "state")
+    return os.path.join(base, "dotfiles-v2", "mac-trash-info")
+
+
+def _entry_recent(st: os.stat_result) -> float:
+    return max(st.st_mtime, st.st_ctime)
+
+
 def _clean_git_env() -> dict[str, str]:
     env = os.environ.copy()
-    for key in CLEAN_GIT_ENV_DROP:
-        env.pop(key, None)
+    for key in list(env):
+        if (
+            key in CLEAN_GIT_ENV_DROP
+            or key in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
+            or key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+        ):
+            env.pop(key, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
@@ -379,15 +437,16 @@ def _path_matches_boundary(text: str, prefix: str) -> bool:
 
 
 def _cmdline_references_path(token: str, target: str) -> bool:
-    """True when a command-line token equals *target* or references inside it (handles --flag=/path)."""
-    if not token:
+    """True when a command-line token or embedded shell string references *target* at a boundary."""
+    if not token or "/" not in token:
         return False
-    candidates = [token]
-    if "=" in token:
-        candidates.append(token.split("=", 1)[1])
-    for part in candidates:
-        if part.startswith("/") and _path_matches_boundary(part, target):
-            return True
+    for sub in re.split(r"""[\s'"`;&|()<>]+""", token):
+        if not sub:
+            continue
+        candidates = (sub, sub.split("=", 1)[1]) if "=" in sub else (sub,)
+        for part in candidates:
+            if part.startswith("/") and _path_matches_boundary(part, target):
+                return True
     return False
 
 
@@ -429,7 +488,7 @@ def _collect_worktrees(
             os.environ.get("DOTFILES_WORKTREE_ROOT")
             or os.path.join(home, "dev", "worktrees.noindex")
         ]
-        if _is_container():
+        if _is_container() and not os.environ.get("DOTFILES_WORKTREE_ROOT"):
             wt_roots.append("/build/worktrees")
             if os.path.lexists(os.path.join("/workspace", ".git")):
                 roots.append("/workspace")
@@ -460,7 +519,16 @@ def _collect_worktrees(
     for repo in unique_roots:
         try:
             proc = _run_bounded(
-                ["git", "-C", repo, "worktree", "list", "--porcelain", "-z"],
+                [
+                    "git",
+                    *SAFE_GIT_ARGS,
+                    "-C",
+                    repo,
+                    "worktree",
+                    "list",
+                    "--porcelain",
+                    "-z",
+                ],
                 timeout=15.0,
                 env=env,
             )
@@ -498,6 +566,7 @@ def _collect_linux_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
     refs: list[tuple[str, str]] = []
     errors: list[str] = []
     saw_readable_proc = False
+    saw_other_own_proc = False
     for entry in entries:
         if not entry.name.isdecimal() or entry.name == self_pid:
             continue
@@ -518,6 +587,7 @@ def _collect_linux_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
                         break
             if not matched_uid:
                 continue
+        saw_other_own_proc = True
         for field in ("cwd", "exe"):
             with suppress(FileNotFoundError, PermissionError, OSError):
                 target = os.readlink(f"{pid_dir}/{field}")
@@ -563,8 +633,13 @@ def _collect_linux_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
                     refs.append(("unix-socket", parts[7].strip()))
     except OSError as exc:
         errors.append(f"cannot read /proc/net/unix: {exc}")
-    if not saw_readable_proc and not refs:
+    if saw_other_own_proc and not saw_readable_proc:
         errors.append("Linux /proc returned no readable process paths")
+    elif not saw_other_own_proc:
+        try:
+            os.readlink("/proc/self/cwd")
+        except OSError as exc:
+            errors.append(f"cannot read /proc/self/cwd: {exc}")
     return refs, errors
 
 
@@ -720,7 +795,7 @@ def _collect_lease_paths(
         lease_id = str(rec.get("id") or entry.name.removesuffix(".json"))
         pgid = rec.get("pgid")
         started = rec.get("started")
-        if not isinstance(pgid, int) or pgid <= 0:
+        if type(pgid) is not int or pgid <= 0:
             errors.append(f"invalid lease record {entry.name}: missing pgid")
             continue
         if not _lease_group_live(pgid, started if isinstance(started, str) else None):
@@ -733,10 +808,13 @@ def _collect_lease_paths(
         for key in ("command", "cmd"):
             cmd = rec.get(key)
             if isinstance(cmd, str):
-                with suppress(ValueError):
-                    for tok in shlex.split(cmd):
-                        if "/" in tok:
-                            refs.append((lease_id, tok))
+                try:
+                    tokens = shlex.split(cmd)
+                except ValueError:
+                    tokens = cmd.split()
+                for tok in tokens:
+                    if "/" in tok:
+                        refs.append((lease_id, tok))
             elif isinstance(cmd, list):
                 for tok in cmd:
                     if isinstance(tok, str) and "/" in tok:
@@ -766,20 +844,22 @@ def _git_config_unsafe_reason(config_path: str) -> str | None:
     if len(content) >= 131072:
         return "oversized git config"
     section = ""
-    for line in content.splitlines():
+    for lineno, line in enumerate(content.splitlines(), 1):
         stripped = line.strip()
         if not stripped or stripped.startswith(("#", ";")):
             continue
         if stripped.startswith("["):
             match = re.fullmatch(r'\[\s*([A-Za-z0-9-]+)(?:\s+"[^"]*")?\s*\]', stripped)
             if not match:
-                return f"unrecognized git config section ({stripped})"
+                return f"unrecognized git config section at line {lineno}"
             section = match.group(1).lower()
             if section not in SAFE_GIT_CONFIG_KEYS:
                 return f"git config defines non-allowlisted section ({section})"
             continue
         if "=" not in stripped:
-            return f"git config defines valueless or unrecognized entry ({stripped})"
+            return (
+                f"git config defines valueless or unrecognized entry at line {lineno}"
+            )
         key = stripped.split("=", 1)[0].strip().lower()
         allowed = SAFE_GIT_CONFIG_KEYS.get(section)
         if not allowed or key not in allowed:
@@ -1314,18 +1394,173 @@ class Trash:
         return int(self.failed)
 
 
-class MacTrash:
-    """macOS ~/.Trash retention using STAMP suffix and Spotlight kMDItemDateAdded (never st_mtime)."""
+def _git_metadata_recent(
+    base_dir: str,
+    top_dev: int,
+    uid: int,
+    lease_inodes: dict[str, str],
+    *,
+    is_bare: bool,
+) -> tuple[float, str | None]:
+    """Screen Git metadata dirs/files for safety and return newest max(mtime, ctime)."""
+    newest = 0.0
+    for rel in (
+        "",
+        "HEAD",
+        "index",
+        "config",
+        "packed-refs",
+        "FETCH_HEAD",
+        "ORIG_HEAD",
+    ):
+        target = base_dir if not rel else os.path.join(base_dir, rel)
+        try:
+            st = os.lstat(target)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            return newest, f"cannot inspect git metadata ({exc.strerror})"
+        if stat.S_ISLNK(st.st_mode):
+            return newest, "contains symlinked git metadata"
+        if st.st_uid != uid:
+            return newest, "contains foreign-owned git metadata"
+        if st.st_dev != top_dev:
+            return newest, "crosses filesystem boundary"
+        key = f"{st.st_dev}:{st.st_ino}"
+        if key in lease_inodes:
+            return newest, f"in use by active lease {lease_inodes[key]}"
+        newest = max(newest, _entry_recent(st))
+    walk_subs = ("refs",) if is_bare else ("refs", "logs")
+    for sub in walk_subs:
+        sub_path = os.path.join(base_dir, sub)
+        if not os.path.lexists(sub_path):
+            continue
+        try:
+            sst = os.lstat(sub_path)
+        except OSError as exc:
+            return newest, f"cannot inspect git metadata ({exc.strerror})"
+        if stat.S_ISLNK(sst.st_mode):
+            return newest, "contains symlinked git metadata"
+        if sst.st_uid != uid:
+            return newest, "contains foreign-owned git metadata"
+        if sst.st_dev != top_dev:
+            return newest, "crosses filesystem boundary"
+        newest = max(newest, _entry_recent(sst))
+        unreadable: list[OSError] = []
+        for wroot, wdirs, wfiles in os.walk(
+            sub_path, followlinks=False, onerror=unreadable.append
+        ):
+            for entry_name in (*wdirs, *wfiles):
+                epath = os.path.join(wroot, entry_name)
+                try:
+                    est = os.lstat(epath)
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    return newest, f"cannot inspect git metadata ({exc.strerror})"
+                if stat.S_ISLNK(est.st_mode):
+                    return newest, "contains symlinked git metadata"
+                if est.st_uid != uid:
+                    return newest, "contains foreign-owned git metadata"
+                if est.st_dev != top_dev:
+                    return newest, "crosses filesystem boundary"
+                ekey = f"{est.st_dev}:{est.st_ino}"
+                if ekey in lease_inodes:
+                    return newest, f"in use by active lease {lease_inodes[ekey]}"
+                newest = max(newest, _entry_recent(est))
+        if unreadable:
+            return newest, f"unreadable git metadata ({unreadable[0].strerror})"
+    obj_path = os.path.join(base_dir, "objects")
+    if os.path.lexists(obj_path):
+        try:
+            ost = os.lstat(obj_path)
+        except OSError as exc:
+            return newest, f"cannot inspect git metadata ({exc.strerror})"
+        if stat.S_ISLNK(ost.st_mode):
+            return newest, "contains symlinked git metadata"
+        if ost.st_uid != uid:
+            return newest, "contains foreign-owned git metadata"
+        if ost.st_dev != top_dev:
+            return newest, "crosses filesystem boundary"
+        okey = f"{ost.st_dev}:{ost.st_ino}"
+        if okey in lease_inodes:
+            return newest, f"in use by active lease {lease_inodes[okey]}"
+        newest = max(newest, _entry_recent(ost))
+        try:
+            with os.scandir(obj_path) as it:
+                for oent in it:
+                    if not (
+                        oent.name == "pack"
+                        or (
+                            len(oent.name) == 2
+                            and all(c in "0123456789abcdef" for c in oent.name)
+                        )
+                    ):
+                        continue
+                    try:
+                        est = oent.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        return newest, f"cannot inspect git metadata ({exc.strerror})"
+                    if stat.S_ISLNK(est.st_mode):
+                        return newest, "contains symlinked git metadata"
+                    if est.st_uid != uid:
+                        return newest, "contains foreign-owned git metadata"
+                    if est.st_dev != top_dev:
+                        return newest, "crosses filesystem boundary"
+                    ekey = f"{est.st_dev}:{est.st_ino}"
+                    if ekey in lease_inodes:
+                        return newest, f"in use by active lease {lease_inodes[ekey]}"
+                    newest = max(newest, _entry_recent(est))
+        except OSError as exc:
+            return newest, f"unreadable git objects ({exc.strerror})"
+    return newest, None
 
-    def __init__(self, stack: ExitStack, trash_fd: int, trash_path: str, mode: str):
+
+class MacTrash:
+    """macOS ~/.Trash retention using kMDItemDateAdded or verified sidecar (never bare stamps or st_mtime)."""
+
+    def __init__(
+        self,
+        stack: ExitStack,
+        trash_fd: int,
+        trash_path: str,
+        mode: str,
+        *,
+        info_dir: str | None = None,
+    ):
         self.stack = stack
         self.trash_fd = trash_fd
         self.trash_path = trash_path
         self.mode = mode
+        self.info_dir = info_dir
+        self.info_fd = directory(stack, info_dir) if info_dir else None
         self.failed = False
         self.now = _check_clock()
         self.days = _retention_days(mode)
         self.cutoff = self.now - self.days * DAY
+
+    def _sidecar_epoch(self, name: str, item: os.stat_result) -> int | None:
+        if self.info_fd is None:
+            return None
+        rec_name = f"{name}.json"
+        rec_item = lookup(self.info_fd, rec_name)
+        if rec_item is None:
+            return None
+        try:
+            raw = read_owned(self.info_fd, rec_name, rec_item)
+            rec = json.loads(raw)
+        except (OSError, ValueError, Unusable):
+            return None
+        if not isinstance(rec, dict):
+            return None
+        if rec.get("name") != name or rec.get("identity") != identity(item):
+            return None
+        deleted = rec.get("deleted_epoch")
+        if type(deleted) is not int or deleted < MIN_EPOCH:
+            return None
+        return deleted
 
     def _remove(self, name: str, item: os.stat_result) -> None:
         if identity(lookup(self.trash_fd, name)) != identity(item):
@@ -1339,6 +1574,9 @@ class MacTrash:
             os.unlink(name, dir_fd=self.trash_fd)
         if lookup(self.trash_fd, name) is not None:
             raise ValueError("entry still present in Trash after removal")
+        if self.info_fd is not None:
+            with suppress(FileNotFoundError):
+                os.unlink(f"{name}.json", dir_fd=self.info_fd)
         after_free = _free_bytes(self.trash_fd)
         freed_note = ""
         if before_free is not None and after_free is not None:
@@ -1346,25 +1584,71 @@ class MacTrash:
             freed_note = f" (freed_bytes={delta})"
         sys.stdout.write(f"REMOVED Trash entry: {name}{freed_note}\n")
 
+    def _cleanup_orphan_sidecars(self) -> None:
+        if self.info_fd is None or self.mode != "apply":
+            return
+        for rec_name in sorted(os.listdir(self.info_fd)):
+            if not rec_name.endswith(".json"):
+                continue
+            stem = rec_name.removesuffix(".json")
+            if not stem or lookup(self.trash_fd, stem) is not None:
+                continue
+            rec_item = lookup(self.info_fd, rec_name)
+            if rec_item is None:
+                continue
+            try:
+                raw = read_owned(self.info_fd, rec_name, rec_item)
+                rec = json.loads(raw)
+            except (OSError, ValueError, Unusable):
+                continue
+            deleted = rec.get("deleted_epoch") if isinstance(rec, dict) else None
+            if (
+                type(deleted) is int
+                and deleted >= MIN_EPOCH
+                and deleted < self.cutoff
+                and identity(lookup(self.info_fd, rec_name)) == identity(rec_item)
+                and lookup(self.trash_fd, stem) is None
+            ):
+                with suppress(FileNotFoundError):
+                    os.unlink(rec_name, dir_fd=self.info_fd)
+
     def run(self) -> int:
         if self.mode == "apply":
             if not shutil.rmtree.avoids_symlink_attacks:
                 raise ValueError("symlink-safe rmtree required")
             fcntl.flock(self.trash_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        owned: list[tuple[str, str, os.stat_result]] = []
         saw_entries = 0
-        dated_entries = 0
         for name in sorted(os.listdir(self.trash_fd)):
             if name == ".DS_Store":
                 continue
             saw_entries += 1
+            item = lookup(self.trash_fd, name)
+            if item is None:
+                continue
+            if item.st_uid != os.getuid():
+                sys.stderr.write(
+                    f"WARN trash-retention: Trash/{name}: not owned by you, left in place\n"
+                )
+                continue
+            owned.append((name, os.path.join(self.trash_path, name), item))
+        mdls_map: dict[str, int | None] = {}
+        if owned:
+            mdls_map, batch_err = _mac_date_added_batch([p for _, p, _ in owned])
+            if batch_err is not None:
+                fail(f"Trash: {batch_err}")
+                self.failed = True
+                return 1
+        dated_entries = 0
+        for name, full_path, item in owned:
             try:
-                item = lookup(self.trash_fd, name)
-                if item is None:
-                    continue
-                if item.st_uid != os.getuid():
-                    raise Unusable("not owned by you")
+                sidecar_ep = self._sidecar_epoch(name, item)
                 epoch, probe_err = _mac_deletion_epoch(
-                    name, os.path.join(self.trash_path, name)
+                    name,
+                    full_path,
+                    mdls_epoch=mdls_map.get(full_path),
+                    sidecar_epoch=sidecar_ep,
+                    use_mdls=False,
                 )
                 if probe_err is not None:
                     fail(f"Trash/{name}: {probe_err}")
@@ -1392,8 +1676,9 @@ class MacTrash:
             except (OSError, ValueError) as exc:
                 fail(f"Trash/{name}: {exc}")
                 self.failed = True
+        self._cleanup_orphan_sidecars()
         if self.mode == "check" and saw_entries > 0 and dated_entries == 0:
-            fail("Trash contains entries but none could be dated via mdls")
+            fail("Trash contains entries but none could be dated via mdls or sidecar")
             self.failed = True
         return int(self.failed)
 
@@ -1478,7 +1763,22 @@ class ScratchRetention:
             raise ValueError("HOME directory missing")
         if sys.platform == "darwin":
             trash_fd = _ensure_dir(self.stack, home_fd, ".Trash", 0o700)
-            self._trash_target = (trash_fd, None)
+            info_dir = _default_mac_trash_info_dir(self.home)
+            home_norm = os.path.normpath(self.home)
+            info_norm = os.path.normpath(info_dir)
+            if info_norm.startswith(home_norm + os.sep):
+                cur_fd = home_fd
+                for part in info_norm[len(home_norm) + 1 :].split(os.sep):
+                    if part:
+                        cur_fd = _ensure_dir(self.stack, cur_fd, part, 0o700)
+                mac_info_fd = cur_fd
+            else:
+                os.makedirs(info_norm, mode=0o700, exist_ok=True)
+                opened_info = directory(self.stack, info_norm)
+                if opened_info is None:
+                    raise OSError(errno.ENOENT, f"cannot open {info_norm}")
+                mac_info_fd = opened_info
+            self._trash_target = (trash_fd, mac_info_fd)
             return self._trash_target
         local_fd = _ensure_dir(self.stack, home_fd, ".local", 0o755)
         share_fd = _ensure_dir(self.stack, local_fd, "share", 0o755)
@@ -1533,7 +1833,7 @@ class ScratchRetention:
         top_path: str,
     ) -> tuple[float, list[tuple[str, str, bool, bool]], str | None]:
         """Single os.fwalk pass: return (newest_mtime_or_ctime, git_entries, keep_reason)."""
-        top_recent = max(top.st_mtime, top.st_ctime)
+        top_recent = _entry_recent(top)
         if sys.platform.startswith("linux") and mounted_at_or_under(name, parent_fd):
             return top_recent, [], "mount point inside or at entry"
         newest = top_recent
@@ -1565,18 +1865,19 @@ class ScratchRetention:
                     git_entries,
                     f"in use by active lease {self._lease_inodes[here_key]}",
                 )
-            if here.st_mtime > newest:
-                newest = here.st_mtime
+            newest = max(newest, _entry_recent(here))
             # Detect bare/mirror Git repositories (HEAD file + objects/ + refs/).
             if "HEAD" in files and "objects" in dirs and "refs" in dirs:
                 repo_dir = os.path.join(os.path.dirname(top_path), root)
+                meta_newest, meta_err = _git_metadata_recent(
+                    repo_dir, top.st_dev, uid, self._lease_inodes, is_bare=True
+                )
+                if meta_err:
+                    return newest, git_entries, meta_err
+                newest = max(newest, meta_newest)
                 git_entries.append((repo_dir, repo_dir, True, True))
-                for sub in ("objects", "refs"):
-                    with suppress(OSError):
-                        sst = os.stat(sub, dir_fd=dirfd, follow_symlinks=False)
-                        if sst.st_mtime > newest:
-                            newest = sst.st_mtime
-                    dirs.remove(sub)
+                dirs.remove("objects")
+                dirs.remove("refs")
             for d in list(dirs):
                 if d in PROTECTED_DIR_NAMES:
                     # Never open or read inside .planning or _backups.
@@ -1585,24 +1886,12 @@ class ScratchRetention:
                 if d == ".git":
                     repo_dir = os.path.join(os.path.dirname(top_path), root)
                     git_path = os.path.join(repo_dir, d)
-                    for probe_rel in (
-                        "",
-                        "HEAD",
-                        "index",
-                        "FETCH_HEAD",
-                        "ORIG_HEAD",
-                        "refs",
-                        "logs",
-                    ):
-                        target = (
-                            git_path
-                            if not probe_rel
-                            else os.path.join(git_path, probe_rel)
-                        )
-                        with suppress(OSError):
-                            gst = os.lstat(target)
-                            if gst.st_mtime > newest:
-                                newest = gst.st_mtime
+                    meta_newest, meta_err = _git_metadata_recent(
+                        git_path, top.st_dev, uid, self._lease_inodes, is_bare=False
+                    )
+                    if meta_err:
+                        return newest, git_entries, meta_err
+                    newest = max(newest, meta_newest)
                     git_entries.append((repo_dir, git_path, True, False))
                     dirs.remove(d)
                     continue
@@ -1616,16 +1905,14 @@ class ScratchRetention:
                 if stat.S_ISLNK(dst.st_mode):
                     if dst.st_uid != uid:
                         return newest, git_entries, "contains foreign-owned symlink"
-                    if dst.st_mtime > newest:
-                        newest = dst.st_mtime
+                    newest = max(newest, _entry_recent(dst))
                     dirs.remove(d)
                     continue
                 if dst.st_dev != top.st_dev:
                     return newest, git_entries, "crosses filesystem boundary"
                 if dst.st_uid != uid:
                     return newest, git_entries, "contains foreign-owned directory"
-                if dst.st_mtime > newest:
-                    newest = dst.st_mtime
+                newest = max(newest, _entry_recent(dst))
             for f in files:
                 low = f.lower()
                 if (
@@ -1658,8 +1945,7 @@ class ScratchRetention:
                         git_entries,
                         f"in use by active lease {self._lease_inodes[f_key]}",
                     )
-                if fst.st_mtime > newest:
-                    newest = fst.st_mtime
+                newest = max(newest, _entry_recent(fst))
         if unreadable:
             return newest, git_entries, f"unreadable subtree ({unreadable[0].strerror})"
         return newest, git_entries, None
@@ -1694,23 +1980,55 @@ class ScratchRetention:
         now_ns = int(self.now * 1_000_000_000)
         stamp = _stamp_now(now_ns)
         base = _trash_dest_base(name, stamp)
-        if info_fd is None:
-            # macOS ~/.Trash
+        if sys.platform == "darwin":
+            # macOS ~/.Trash: reserve identity-matched sidecar exclusively before atomic move.
+            assert info_fd is not None
+            deleted_epoch = now_ns // 1_000_000_000
             for n in range(100):
                 dest_name = f"{base}.{stamp}" if n == 0 else f"{base}.{stamp}.{n}"
                 if lookup(files_fd, dest_name) is not None:
                     continue
-                if identity(lookup(parent_fd, name)) != identity(item):
-                    raise Unusable("changed before moving to Trash")
+                info_name = f"{dest_name}.json"
                 try:
-                    _move_noreplace_any(parent_fd, name, files_fd, dest_name)
+                    fd = os.open(
+                        info_name,
+                        os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                        0o600,
+                        dir_fd=info_fd,
+                    )
                 except FileExistsError:
                     continue
+                try:
+                    payload = json.dumps(
+                        {
+                            "name": dest_name,
+                            "identity": identity(item),
+                            "deleted_epoch": deleted_epoch,
+                            "source": raw_path,
+                        }
+                    )
+                    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                        stream.write(payload)
+                        stream.flush()
+                        os.fsync(fd)
+                    os.fsync(info_fd)
+                    if identity(lookup(parent_fd, name)) != identity(item):
+                        raise Unusable("changed before moving to Trash")
+                    _move_noreplace_any(parent_fd, name, files_fd, dest_name)
+                except FileExistsError:
+                    with suppress(OSError):
+                        os.unlink(info_name, dir_fd=info_fd)
+                    continue
+                except Exception:
+                    with suppress(OSError):
+                        os.unlink(info_name, dir_fd=info_fd)
+                    raise
                 if lookup(parent_fd, name) is not None:
                     raise ValueError("source still present after move to Trash")
                 sys.stdout.write(f"TRASHED {label}/{name} -> Trash/{dest_name}\n")
                 return
             raise ValueError(f"no free Trash name for {name}")
+        assert info_fd is not None
         # Linux freedesktop Trash: reserve .trashinfo exclusively first.
         deletion_date = (
             datetime.fromtimestamp(now_ns // 1_000_000_000)
@@ -1823,7 +2141,7 @@ class ScratchRetention:
                 else:
                     newest = top_recent
                     git_entries = []
-                    if is_reg and label in ("scratch", "tmp"):
+                    if (is_reg or is_lnk) and label in ("scratch", "tmp"):
                         low = name.lower()
                         if (
                             name in PROTECTED_FILE_NAMES
@@ -2006,7 +2324,13 @@ def main() -> int:
                 directory(stack, ".Trash", home_fd) if home_fd is not None else None
             )
             if trash_fd is not None:
-                rc |= MacTrash(stack, trash_fd, trash_path, mode).run()
+                rc |= MacTrash(
+                    stack,
+                    trash_fd,
+                    trash_path,
+                    mode,
+                    info_dir=_default_mac_trash_info_dir(home),
+                ).run()
         else:
             # pc:trash always writes here, regardless of XDG_DATA_HOME.
             data = directory(stack, os.path.join(home, ".local", "share"))
