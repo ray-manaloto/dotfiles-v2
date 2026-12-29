@@ -1115,8 +1115,10 @@ def redact(text: str) -> str:
         from privacy_patterns import redact as redact_private
     except Exception:  # a reason is never worth the rollout's result
         return "reason withheld: privacy_patterns.py cannot be loaded, see the log"
-    # This machine's home folder last: it can be the start of another user's.
-    return redact_private(text).replace(str(Path.home()), "~")
+    home = str(Path.home())
+    # Written with dashes, a name that has one itself is only known here.
+    text = redact_private(text.replace(home.replace("/", "-"), "-~"))
+    return text.replace(home, "~")  # last: it can be the start of another user's
 
 
 def rerun_reason(text: str) -> str:

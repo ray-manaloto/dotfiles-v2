@@ -3717,6 +3717,40 @@ def test_a_failed_health_step_is_summed_up_in_one_line(said: str, reason: str) -
     assert ls.step_reason(said, 1) == reason
 
 
+def test_the_receipt_gets_no_private_detail(monkeypatch) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_redact", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    monkeypatch.setenv("HOME", "/srv/ann-lee")
+    word = "a1" * 18
+    shapes = (
+        "gh" + "p_",
+        "tskey" + "-auth-",
+        "dp" + ".st.",
+        "dp" + ".pt.",
+        "AI" + "za",
+    )
+    for shape in shapes:
+        assert ls.redact(f"x {shape}{word} y") == "x <redacted> y"
+    for said, kept in {
+        f"https://{word}@host/r": "https://<redacted>@host/r",
+        f"https://u:p@{word}'@host/r": "https://<redacted>@host/r",
+        f"get https://host/r?token={word}&b=1 failed": "get https://host/r?<redacted> failed",
+        "/srv/ann-lee/a /srv/ann-lee-2 /Users/bob/a /home/bob": "~/a ~-2 ~/a ~",
+        "/x/-srv-ann-lee/a /x/-Users-bob/a -home-bob": "/x/-~/a /x/-~/a -~",
+        "/x/unix/home/.config/a": "/x/unix/home/.config/a",
+        "on tail1"
+        + ".ts"
+        + ".net, 100."
+        + "64.1.2": "on <tailnet-host>, <tailnet-host>",
+        "Command exited with exit status: 1": "Command exited with exit status: 1",
+    }.items():
+        assert ls.redact(said) == kept
+
+
 def test_a_health_failure_that_names_no_check_keeps_its_reason(lk: Env) -> None:
     """#1654: also a row of env:doctor itself, a step without any row and a doctor without a report say why, and no
     home folder or token of any machine reaches the receipt."""
