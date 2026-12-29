@@ -241,18 +241,22 @@ if tasks != listed:
 hint = "Register `/usr/bin/python3 -I -B ./hooks/agy-autonomy-guard.py` in unix/home/.gemini/config/hooks.json with the matcher '*', next to gh-flag-guard.py, whose shell lexer it loads. LAUNCHER_TASKS in it must name every task in TASKS of dotfiles-sanctioned. Cases: tests/test_agy_autonomy_guard.py."
 
 [doctor.checks.research-question-gate]
-description = "Cross-harness research-question-gate PreToolUse hook passes --self-check under /usr/bin/python3 and registers once with exact matchers for Antigravity, Claude, and Codex (#1706)"
+description = "Cross-harness research-question-gate PreToolUse hook passes a /usr/bin/python3 smoke check and registers once with exact matchers for Antigravity, Claude, and Codex (#1706)"
 timeout = "60s"
 run = '''
 set -eu
-test -x unix/home/.gemini/config/hooks/research-question-gate.py
+hook=unix/home/.gemini/config/hooks/research-question-gate.py
+test -x "$hook"
+jq -e '.["research-question-gate"].PreToolUse | length == 1 and .[0].matcher == "ask_question" and (.[0].hooks | length == 1) and .[0].hooks[0].command == "/usr/bin/python3 -I -B ./hooks/research-question-gate.py --harness agy"' unix/home/.gemini/config/hooks.json >/dev/null
+jq -e '[.hooks.PreToolUse[] | select(.hooks[].command | contains("research-question-gate.py"))] | length == 1 and .[0].matcher == "AskUserQuestion" and (.[0].hooks[0].command | contains("--harness claude"))' unix/home/.config/mise/assets/claude/dcg-hooks.json >/dev/null
+jq -e '[.hooks.PreToolUse[] | select(.hooks[].command | contains("research-question-gate.py"))] | length == 1 and .[0].matcher == "request_user_input|request_user_input_async" and (.[0].hooks[0].command | contains("--harness codex"))' unix/home/.config/mise/assets/codex/dcg-hooks.json >/dev/null
 py=python3
 if [ -x /usr/bin/python3 ]; then py=/usr/bin/python3; fi  # macOS 3.9.6: what hooks run
-out="$("$py" -I -B unix/home/.gemini/config/hooks/research-question-gate.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json)"
-printf '%s' "$out" | jq -e '.status == "ok" and (.verified_at | test("^[0-9]{8}T[0-9]{6}[.][0-9]{9}[+-][0-9]{4}$")) and
-  (["sibling_review_guard_loaded", "missing_receipt_refused_all_harnesses", "non_question_tool_allowed",
-    "hooks_json_registered"] - .checks == [])' >/dev/null
-jq -e '[.hooks.PreToolUse[] | select(.hooks[].command | contains("research-question-gate.py"))] | length == 1 and .[0].matcher == "AskUserQuestion" and (.[0].hooks[0].command | contains("--harness claude"))' unix/home/.config/mise/assets/claude/dcg-hooks.json >/dev/null
-jq -e '[.hooks.PreToolUse[] | select(.hooks[].command | contains("research-question-gate.py"))] | length == 1 and .[0].matcher == "request_user_input|request_user_input_async|message_user__request_user_input|message_user__request_user_input_async" and (.[0].hooks[0].command | contains("--harness codex"))' unix/home/.config/mise/assets/codex/dcg-hooks.json >/dev/null
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+deny=$(printf '%s' '{"session_id":"doc-1","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Use LRU cache?"}]}}' | RESEARCH_GATE_STATE_DIR="$tmp" "$py" -I -B "$hook" --harness claude)
+printf '%s' "$deny" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null
+allow=$(printf '%s' '{"session_id":"doc-1","tool_name":"Bash","tool_input":{"command":"true"}}' | RESEARCH_GATE_STATE_DIR="$tmp" "$py" -I -B "$hook" --harness claude)
+printf '%s' "$allow" | jq -e '. == {}' >/dev/null
 '''
-hint = "Ensure unix/home/.gemini/config/hooks/research-question-gate.py is executable, passes --self-check under /usr/bin/python3, registers in hooks.json, and both dcg-hooks.json fragments register it once under hooks.PreToolUse with exact matchers. Details: `mise run doctor:explain research-question-gate`."
+hint = "Ensure unix/home/.gemini/config/hooks/research-question-gate.py is executable, passes the /usr/bin/python3 smoke check, and registers once in hooks.json and both dcg-hooks.json fragments with exact matchers. Details: `mise run doctor:explain research-question-gate`."

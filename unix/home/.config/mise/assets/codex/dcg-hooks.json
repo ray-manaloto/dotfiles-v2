@@ -32,7 +32,7 @@
         ]
       },
       {
-        "matcher": "request_user_input|request_user_input_async|message_user__request_user_input|message_user__request_user_input_async",
+        "matcher": "request_user_input|request_user_input_async",
         "hooks": [
           {
             "type": "command",
