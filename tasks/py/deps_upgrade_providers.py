@@ -391,24 +391,15 @@ def images(mode, request):
     return None
 
 
+MARKETPLACES = "unix/home/.config/mise/assets/reviewer-plugins.json"
+
 # Commit pins that follow a branch. published_at is the commit date, so the cooldown holds for them too.
 COMMIT_SITES = {
     "codex-marketplaces": [
-        (
-            "unix/home/.config/mise/assets/reviewer-plugins.json",
-            "OthmanAdi/planning-with-files",
-            "master",
-        ),
-        (
-            "unix/home/.config/mise/assets/reviewer-plugins.json",
-            "repowise-dev/repowise",
-            "main",
-        ),
-        (
-            "unix/home/.config/mise/assets/reviewer-plugins.json",
-            "microsoft/TokenEconomizer",
-            "main",
-        ),
+        (MARKETPLACES, "google-gemini/gemini-skills", "main"),
+        (MARKETPLACES, "OthmanAdi/planning-with-files", "master"),
+        (MARKETPLACES, "repowise-dev/repowise", "main"),
+        (MARKETPLACES, "microsoft/TokenEconomizer", "main"),
     ],
     "hk-config": [("hk.pkl", "ray-manaloto/hk-config", "main")],
     "herdr-mods": [
@@ -421,6 +412,42 @@ COMMIT_SITES = {
 }
 # Private repositories: the workflow mints a read-only App token for each and passes it in this variable.
 PRIVATE_READ_TOKENS = {"ray-manaloto/herdr-mods": "DEPS_UPGRADE_HERDR_MODS_TOKEN"}
+
+
+def marketplace_pin_errors(root):
+    """Every Codex commit pin needs a branch, including marketplaces without hooks."""
+    sources = json.loads((root / MARKETPLACES).read_text(encoding="utf-8"))
+    try:
+        marketplaces = sources["codex"]["marketplaces"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"{MARKETPLACES}: missing codex.marketplaces") from exc
+    if not isinstance(marketplaces, dict) or not marketplaces:
+        raise ValueError(
+            f"{MARKETPLACES}: expected a nonempty codex.marketplaces table"
+        )
+    sites = {
+        repo
+        for path, repo, branch in COMMIT_SITES["codex-marketplaces"]
+        if path == MARKETPLACES and branch
+    }
+    errors = []
+    pins = set()
+    for name, source in marketplaces.items():
+        if not isinstance(source, str):
+            errors.append(f"{name}: expected a Codex marketplace source")
+            continue
+        repo, separator, ref = source.partition("@")
+        if not separator:
+            continue
+        if not re.fullmatch("[0-9a-f]{40}", ref):
+            errors.append(f"{name}: expected a full Codex marketplace commit")
+        elif repo not in sites:
+            errors.append(f"{name}: no updater for pinned Codex marketplace")
+        pins.add(repo)
+    errors.extend(
+        f"{repo}: no Codex marketplace pin for updater" for repo in sites - pins
+    )
+    return errors
 
 
 def _commit_pattern(repo):

@@ -28,8 +28,12 @@ without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommen
 | `gha-runner` | the pc runner image pins (`RUNNER_VERSION@digest`, `SCCACHE_VERSION`, `UV_VERSION`) | scheduled | no: the CI runner's image waits for a yes (D198); a major opens its own pull request |
 | `images` | the scrutiny unit and the mac-agent compose image (tag and digest) | scheduled | no: service files wait for a yes (D198); a major opens its own pull request |
 | `macos-images` | the Tart macOS VM image digest in `tasks/vm/up` (`ghcr.io/cirruslabs/macos-golden-gate-xcode`) and the newest GitHub `macos-arm64` runner label in `.github/workflows/webclaw-browser-release.yml` | scheduled | no: Tart VM and macOS runner bumps need live verification on the Mac and workflow; a major opens its own pull request |
-| `codex-marketplaces` | the three commit-pinned Codex marketplaces in `reviewer-plugins.json` | monthly (every run on the 1st) | no: every bump re-prompts Codex hook approval |
+| `codex-marketplaces` | all commit-pinned Codex marketplaces in `reviewer-plugins.json`, including Gemini Skills | monthly (every run on the 1st) | no, review new plugin code and renew affected hook approvals |
 | `apm-catalog` | the `ray-manaloto/skills/catalog` semver tag in `unix/home/.config/mise/assets/apm/apm.yml` (own repo, no cooldown) | scheduled | yes, when only this tag moves up (D441): the skills repository releases a plugin update only after it was read; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
+
+When pinning a Codex marketplace, add its repository and branch to `COMMIT_SITES` in
+`tasks/py/deps_upgrade_providers.py`. The `upgrade-prs-groups` doctor check matches the monthly updater to
+the pins in both directions. Removing a pin requires removing its updater entry in the same change.
 
 Preview what each group would open: `MISE_EXPERIMENTAL=1 mise upgrade --pr --dry-run --json`. Run a held group
 by dispatching the workflow with `group` set to its name (a glob also works).
