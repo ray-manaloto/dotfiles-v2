@@ -861,8 +861,8 @@ def test_privacy_rejects_home_paths_private_hosts_and_secrets(tmp_path: Path) ->
     assert "privacy" in exc_res.stderr.lower()
     assert fake_gh not in exc_res.stderr
 
-    # Secret-shaped dict key must be refused without echoing the key verbatim.
-    bad_key_entry = {fake_gh: "val"}
+    # Secret-shaped dict key paired with a violating value must never echo either verbatim.
+    bad_key_entry = {fake_gh: fake_home}
     key_res = _run_cli(
         [
             "--record",
@@ -881,6 +881,7 @@ def test_privacy_rejects_home_paths_private_hosts_and_secrets(tmp_path: Path) ->
     assert key_res.returncode != 0
     assert "privacy" in key_res.stderr.lower()
     assert fake_gh not in key_res.stderr
+    assert fake_home not in key_res.stderr
 
 
 def test_stats_filters_by_days_window(tmp_path: Path) -> None:

@@ -24,6 +24,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import sys
 import tempfile
 from collections.abc import Generator
@@ -55,6 +56,7 @@ ALLOWED_RECEIPT_KEYS = frozenset(
         "retry_count",
     }
 )
+SAFE_FIELD_KEYS = ALLOWED_RECEIPT_KEYS | ALLOWED_RESEARCH_KEYS | frozenset({"session"})
 ROUTE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SAFE_SESSION_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -327,7 +329,7 @@ def _privacy_violations(value: Any, *, field: str = "") -> list[str]:
             key_field = f"{field}.<key[{idx}]>" if field else f"<key[{idx}]>"
             violations.extend(_privacy_violations(str(k), field=key_field))
             val_field = f"{field}.[{idx}]" if field else f"[{idx}]"
-            if isinstance(k, str) and ROUTE_NAME_RE.fullmatch(k):
+            if isinstance(k, str) and k in SAFE_FIELD_KEYS:
                 val_field = f"{field}.{k}" if field else k
             violations.extend(_privacy_violations(v, field=val_field))
     elif isinstance(value, list):
@@ -1119,12 +1121,19 @@ def _check_hooks_json(path: Path) -> None:
         or "--harness agy" not in cmd
     ):
         raise AssertionError(f"unexpected hook command: {cmd!r}")
-    tokens = cmd.split()
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError as exc:
+        raise AssertionError(f"hook command could not be parsed: {cmd!r}") from exc
     script_tok = next(
         (t for t in tokens if "research-question-gate.py" in t),
         "",
     )
-    if script_tok.startswith("/") or "/Users/" in cmd or "/home/" in cmd:
+    if (
+        script_tok != "./hooks/research-question-gate.py"
+        or "/Users/" in cmd
+        or "/home/" in cmd
+    ):
         raise AssertionError(f"hook command must be portable relative path: {cmd!r}")
 
 
