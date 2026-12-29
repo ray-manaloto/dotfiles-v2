@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
-import os
 import re
 import signal
 import subprocess
@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import psutil
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tasks/py/native_health.py"
@@ -153,29 +154,69 @@ def test_no_verdict_fails_a_warn_row() -> None:
         assert not nh.check_row(row | {"argv": argv}, nh.REPO)[0]
 
 
-def test_a_stopped_runner_ends_its_commands(tmp_path: Path) -> None:
+def _live_state(child: psutil.Process) -> str | None:
+    # A zombie still has a PID until its parent reaps it. is_running also checks for PID reuse.
+    with contextlib.suppress(psutil.NoSuchProcess):
+        if child.is_running():
+            state = child.status()
+            if state != psutil.STATUS_ZOMBIE:
+                return state
+    return None
+
+
+@pytest.mark.parametrize("phase", ["running", "starting"])
+def test_a_stopped_runner_ends_its_commands(tmp_path: Path, phase: str) -> None:
     pid_file = tmp_path / "pid"
-    code = (
-        "import signal, sys; sys.path.insert(0, sys.argv[1]); import native_health as n;"
-        "signal.signal(signal.SIGTERM, n.stop);"
-        "n.run(['sh', '-c', 'echo $$ > ' + sys.argv[2] + '; exec sleep 60'], 60)"
-    )
-    argv = [sys.executable, "-B", "-c", code, str(SCRIPT.parent), str(pid_file)]
+    code = """\
+import signal, subprocess, sys, threading
+from concurrent.futures import ThreadPoolExecutor
+sys.path.insert(0, sys.argv[1])
+import native_health as n
+
+argv = ["sh", "-c", 'echo $$ > "$1"; exec sleep 60', "sh", sys.argv[2]]
+if sys.argv[3] == "starting":
+    # Hold the worker inside Popen until the main thread has handled SIGTERM.
+    popen = subprocess.Popen
+    handled = threading.Event()
+    def launch(*args, **kwargs):
+        proc = popen(*args, **kwargs)
+        assert handled.wait(10)
+        return proc
+    def stop(signum, frame):
+        n.stop(signum, frame)
+        handled.set()
+    subprocess.Popen = launch
+    signal.signal(signal.SIGTERM, stop)
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(n.run, argv, 60).result()
+else:
+    signal.signal(signal.SIGTERM, n.stop)
+    n.run(argv, 60)
+"""
+    argv = [sys.executable, "-B", "-c", code, str(SCRIPT.parent), str(pid_file), phase]
     runner = subprocess.Popen(argv)
-    deadline = time.monotonic() + 10
-    while not (pid_file.is_file() and pid_file.read_text().strip()):
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
-    runner.terminate()
-    assert runner.wait(10) == 128 + signal.SIGTERM
-    child = int(pid_file.read_text())
-    while time.monotonic() < deadline:
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.05)
-    raise AssertionError("the command outlived the runner")
+    child = None
+    try:
+        deadline = time.monotonic() + 10
+        while not (pid_file.is_file() and pid_file.read_text().strip()):
+            assert runner.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+        child = psutil.Process(int(pid_file.read_text()))
+        runner.terminate()
+        assert runner.wait(10) == 128 + signal.SIGTERM
+        deadline = time.monotonic() + 5
+        while (state := _live_state(child)) is not None:
+            assert time.monotonic() < deadline, (
+                f"command {child.pid} outlived the runner ({state})"
+            )
+            time.sleep(0.05)
+    finally:
+        if runner.poll() is None:
+            runner.kill()
+            runner.wait(10)
+        if child is not None and _live_state(child) is not None:
+            with contextlib.suppress(psutil.NoSuchProcess):
+                child.kill()
 
 
 def codex(status: str = "ok", overall: str = "ok", **fields: Any) -> dict:

@@ -29,11 +29,14 @@ FILTERS = Path(__file__).resolve().parent
 REPO = FILTERS.parents[1]
 SHOWN_FINDINGS = 5
 LISTING_TIMEOUT_S = 30
+REAP_TIMEOUT_S = 1
 # The command gave no verdict: that fails whatever the row's severity. An unexpected exit code is a verdict.
 NO_VERDICT = re.compile(
     r"(.*: )?(missing-tool|timeout-.*|empty-output|invalid-json|unrecognised-output)"
 )
+STARTING: set[object] = set()
 RUNNING: set[int] = set()
+STOP_SIGNAL = 0
 
 
 def environment() -> str:
@@ -52,7 +55,13 @@ def run(argv: list[str], timeout: float) -> tuple[int | None, str, str]:
     # Guests store agy's token in a file (D324); non-login doctor probes (docker/tart exec, launcher) do not source env.sh.
     if environment() in ("container", "vm"):
         env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+    # A worker's child may already be running before Popen returns its pid.
+    # Mark the launch before checking for a stop, so neither side can miss the other.
+    launch = object()
+    STARTING.add(launch)
     try:
+        if STOP_SIGNAL:
+            raise SystemExit(128 + STOP_SIGNAL)
         proc = subprocess.Popen(
             argv,
             cwd=Path.home(),
@@ -62,9 +71,13 @@ def run(argv: list[str], timeout: float) -> tuple[int | None, str, str]:
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
+        RUNNING.add(proc.pid)
     except OSError:
         return None, "", "missing-tool"
-    RUNNING.add(proc.pid)
+    finally:
+        STARTING.remove(launch)
+        if STOP_SIGNAL:
+            stop(STOP_SIGNAL, None)
     try:
         out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -84,8 +97,23 @@ def kill_group(pid: int) -> None:
 
 def stop(signum: int, _frame: object) -> None:
     """Each command has a session of its own, so a stopped runner must end them itself."""
-    for pid in list(RUNNING):
+    global STOP_SIGNAL
+    STOP_SIGNAL = signum
+    # Check for unfinished launches before taking the snapshot. A launch that
+    # finishes meanwhile will call stop again with its group registered.
+    starting = bool(STARTING)
+    pids = list(RUNNING)
+    for pid in pids:
         kill_group(pid)
+    if starting:
+        return  # The handler may have interrupted Popen itself. Never wait for it here.
+    # Reap the leaders within one shared deadline. The handler can interrupt
+    # Popen.wait() while it holds its own lock, so don't re-enter it.
+    deadline = time.monotonic() + REAP_TIMEOUT_S
+    for pid in pids:
+        with contextlib.suppress(ChildProcessError):  # a worker may have reaped it
+            while os.waitpid(pid, os.WNOHANG)[0] == 0 and time.monotonic() < deadline:
+                time.sleep(0.01)
     os._exit(128 + signum)
 
 
