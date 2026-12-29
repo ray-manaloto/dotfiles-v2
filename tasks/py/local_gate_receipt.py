@@ -761,7 +761,13 @@ def main(mode: str, pytest_args: list[str] | None = None) -> int:
         and git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo_root).startswith("wt/")
     ):
         proof = runpy.run_path(str(Path(__file__).with_name("pr_ship_receipts.py")))
-        if problem := proof["worktree_plan_error"](repo_root):
+        problem = proof["worktree_plan_error"](repo_root)
+        if not problem:
+            try:
+                proof["require_gate_review"](repo_root, pytest_scope().base_from_env())
+            except ValueError as exc:
+                problem = f"post-task-learn: {exc}"
+        if problem:
             sys.stderr.write(f"pr:ship-gates: REFUSED before gates: {problem}\n")
             return 1
     if mode == "run":

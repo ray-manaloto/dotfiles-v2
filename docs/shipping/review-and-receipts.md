@@ -85,14 +85,16 @@ The remaining steps are in [PR finish](pr-finish.md#pr-finish).
    ```
 
    With zero proposals use `- [x] post-task-learn rev-123 | no new proposals`. Keep private paths and proposal text out.
-   `pr:ship` checks the live body for the pushed head against the plan's latest finished review before promoting a draft or
-   accepting an existing PR. Update the existing PR directly because `--body-file` only sets the body on creation.
+   Use the latest finished review ID and list each proposal once across all finished reviews of this checkout's plan
+   since the PR's first commit. A later empty review leaves earlier proposals on the list.
+   `pr:ship` checks the live body for the pushed head before promoting a draft or accepting an existing PR.
+   Update the existing PR directly because `--body-file` only sets the body on creation.
    If final review or tests reveal a new lesson, make one short addendum with the original and new IDs, update the line
    and continue. No second learning pass. Give the lead each applied ID for `pr:finish --closes-proposal`.
 
 2. **Gates on the exact head**, in order:
-   On a `wt/*` branch in a repo with `.mode`, `pr:ship-gates` checks the plan and attestation before either
-   the local or remote run. `pr:ship` checks them again before pushing.
+   On a `wt/*` branch in a repo with `.mode`, `pr:ship-gates` checks the plan, attestation and finished learning
+   review before either the local or remote run. For a stack set `DOTFILES_PR_BASE` to the parent branch.
    1. Run `MISE_YES=1 mise run pr:ship-gates </dev/null` on the clean commit (no lane: the default remote legs use no
       Mac CPU; the explicit all-Mac form is `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates --local </dev/null`). This runs
       `hk check --all` (including the pytest modules of [the focused run](#which-tests-run-before-the-push)) and repo-scoped `mise doctor project`. It checks hk's effective plan for exclusions, its JUnit result for pytest

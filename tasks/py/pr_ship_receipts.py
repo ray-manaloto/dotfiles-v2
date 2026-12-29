@@ -229,13 +229,36 @@ def _learn_lines(body: str) -> Iterator[list[str]]:
             yield line.split("|")
 
 
-def require_learn_checklist(root: Path, view: dict) -> None:
-    """Check GitHub's actual PR body, including reships where --body-file has no effect."""
+def _belongs_to_plan(row: dict, roots: set[Path], plan_id: str) -> bool:
+    """The ledger is shared. An ID alone cannot identify a checkout."""
+    key, repo = row.get("plan_key"), row.get("repo_root")
+    if repo and (
+        not isinstance(repo, str)
+        or not Path(repo).is_absolute()
+        or Path(repo).resolve() not in roots
+    ):
+        return False
+    if not key:
+        return bool(repo)
+    if not isinstance(key, str):
+        return False
+    suffix = Path(".planning") / plan_id / "task_plan.md"
+    path = Path(key)
+    if not path.is_absolute():
+        return bool(repo) and path == suffix
+    return any(path.resolve() == base / suffix for base in roots)
+
+
+def _learn_review(root: Path, since: int | None) -> tuple[str, set[str]]:
+    """Name the latest review, keeping proposals from every review of this PR."""
     plan_id = worktree_plan_id(root)
-    since = first_commit_ns(view)
     if not plan_id or since is None:
         raise ValueError("need a worktree plan and the PR's first commit time")
-    review = None
+    roots = {root.resolve()}
+    rc, listing = _git(root, "worktree", "list", "--porcelain", "-z")
+    if not rc and listing.startswith("worktree "):
+        roots.add(Path(listing.split("\0", 1)[0].removeprefix("worktree ")).resolve())
+    reviews = []
     try:
         with (state_dir() / "reviews.jsonl").open(encoding="utf-8") as ledger:
             for line in ledger:
@@ -244,20 +267,58 @@ def require_learn_checklist(root: Path, view: dict) -> None:
                 row = json.loads(line)
                 if not isinstance(row, dict):
                     raise ValueError
-                if matches_land(row, plan_id, "", since) and (
-                    review is None
-                    or row["timestamp_unix_ns"] >= review["timestamp_unix_ns"]
+                if matches_land(row, plan_id, "", since) and _belongs_to_plan(
+                    row, roots, plan_id
                 ):
-                    review = row
-    except (OSError, ValueError) as exc:
+                    reviews.append(row)
+    except (OSError, ValueError, RuntimeError) as exc:
         raise ValueError("cannot read reviews.jsonl, check the learn ledger") from exc
-    if review is None:
+    if not reviews:
         raise ValueError(
             "record a finished review for this plan after its first commit"
         )
-    review_id = review.get("review_id")
+    latest = max(reversed(reviews), key=lambda row: row["timestamp_unix_ns"])
+    review_id = latest.get("review_id")
     if not isinstance(review_id, str) or not re.fullmatch(r"rev-[\w.-]+", review_id):
         raise ValueError("the finished review needs a review ID")
+    proposals = set()
+    for review in reviews:
+        ids = review.get("proposal_ids", [])
+        count = review.get("survivor_count", 0)
+        if (
+            not isinstance(ids, list)
+            or not all(
+                isinstance(pid, str) and re.fullmatch(r"prop-[\w.-]+", pid)
+                for pid in ids
+            )
+            or len(set(ids)) != len(ids)
+            or type(count) is not int
+            or count not in (0, len(ids))
+            or (review["outcome"] == "no_new_proposals") != (not ids)
+        ):
+            raise ValueError("record each surviving proposal ID on the review")
+        proposals.update(ids)
+    return review_id, proposals
+
+
+def require_gate_review(root: Path, base: str) -> None:
+    """Check learning before local or remote shipping tests using this PR's commit window."""
+    head_rc, head = _git(root, "rev-parse", "HEAD")
+    rc, common = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if head_rc or rc or not head or not common:
+        raise ValueError("cannot identify the shipping worktree")
+    if _no_ai_waiver(Path(common), head):
+        return
+    ref = f"refs/remotes/origin/{base}"
+    rc, dates = _git(root, "log", "--format=%ct", f"{ref}..{head}", "--")
+    if rc or not dates:
+        raise ValueError(f"need a commit on this branch after {ref} before final gates")
+    _learn_review(root, min(map(int, dates.splitlines())) * 1_000_000_000)
+
+
+def require_learn_checklist(root: Path, view: dict) -> None:
+    """Check GitHub's actual PR body, including reships where --body-file has no effect."""
+    review_id, missing = _learn_review(root, first_commit_ns(view))
     body = view.get("body")
     if not isinstance(body, str):
         raise ValueError("GitHub returned no PR body")
@@ -265,23 +326,10 @@ def require_learn_checklist(root: Path, view: dict) -> None:
     if len(lines) != 1 or lines[0][0].strip() != f"- [x] post-task-learn {review_id}":
         raise ValueError(f"add one checked line for {review_id} to the PR body")
     entries = [item.strip() for item in lines[0][1:]]
-    ids = review.get("proposal_ids", [])
-    count = review.get("survivor_count", 0)
-    if review["outcome"] == "no_new_proposals":
-        if ids != [] or count != 0 or entries != ["no new proposals"]:
+    if not missing:
+        if entries != ["no new proposals"]:
             raise ValueError(f"expected {review_id} | no new proposals")
         return
-    if (
-        not isinstance(ids, list)
-        or not ids
-        or not all(
-            isinstance(pid, str) and re.fullmatch(r"prop-[\w.-]+", pid) for pid in ids
-        )
-        or len(set(ids)) != len(ids)
-        or count not in (0, len(ids))
-    ):
-        raise ValueError("record each surviving proposal ID on the review")
-    missing = set(ids)
     for item in entries:
         pid, _, action = item.partition(" ")
         if pid not in missing or not (
@@ -820,6 +868,18 @@ def no_ai_record(common: Path, head: str) -> Path:
     return common / "prepush-review" / f"no-ai-{head}.json"
 
 
+def _no_ai_waiver(common: Path, head: str) -> bool:
+    waived = no_ai_record(common, head)
+    try:
+        return json.loads(waived.read_bytes())["commit"] == head
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, LookupError, TypeError) as exc:
+        raise ValueError(
+            f"unreadable --no-ai record {waived.name}: run the same pr:ship again"
+        ) from exc
+
+
 def draft_receipt_error(
     root: Path,
     common: Path,
@@ -829,15 +889,11 @@ def draft_receipt_error(
     base: str | None = MAIN,
 ) -> str:
     """Verify the Stage 1 report and its review route at promotion and merge."""
-    waived = no_ai_record(common, head)
-    if waived.exists():
-        try:
-            if json.loads(waived.read_bytes())["commit"] == head:
-                return ""
-        except (ValueError, LookupError, TypeError):
-            return (
-                f"unreadable --no-ai record {waived.name}: run the same pr:ship again"
-            )
+    try:
+        if _no_ai_waiver(common, head):
+            return ""
+    except ValueError as exc:
+        return str(exc)
     receipts = load_receipts(common)
     head = stage_source(root, receipts, head, base)
     entry = receipts.get(head, {})

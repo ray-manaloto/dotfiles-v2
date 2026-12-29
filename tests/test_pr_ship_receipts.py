@@ -198,12 +198,13 @@ def repo(tmp_path: Path, repo_seed: Repo) -> Repo:
 LEARN_LINE = "- [x] post-task-learn rev-demo | no new proposals"
 
 
-def seed_learn(env, **changes):
+def seed_learn(env, root, **changes):
     state = Path(env["XDG_STATE_HOME"]) / "agy-learn"
     state.mkdir(parents=True, exist_ok=True)
     row = {
         "review_id": "rev-demo",
         "plan_id": PLAN,
+        "repo_root": str(root),
         "worktree_slug": "demo",
         "timestamp_unix_ns": 1_800_000_000_000_000_000,
         "outcome": "no_new_proposals",
@@ -211,27 +212,34 @@ def seed_learn(env, **changes):
         "proposal_ids": [],
     }
     with (state / "reviews.jsonl").open("a") as reviews:
-        reviews.write(json.dumps(row | changes) + "\n")
+        row.update(changes)
+        row.setdefault(
+            "plan_key", str(root / ".planning" / row["plan_id"] / "task_plan.md")
+        )
+        reviews.write(json.dumps(row) + "\n")
 
 
-def test_learn_line_covers_only_the_latest_finished_reviews_proposals(
-    tmp_path, monkeypatch
-):
+def test_learn_line_covers_all_proposals_in_this_checkout(tmp_path, monkeypatch):
     check = load_module("pr_ship_receipts").require_learn_checklist
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     monkeypatch.setenv("PLAN_ID", "different-plan")
     (tmp_path / "mise.local.toml").write_text(f'[env]\nPLAN_ID = "{PLAN}"\n')
     view = {"commits": [{"committedDate": "2026-01-01T00:00:00Z"}]}
-    seed_learn(os.environ, plan_id="different-plan")
-    seed_learn(os.environ, timestamp_unix_ns=1)
-    seed_learn(os.environ, outcome="owing_learn")
+    seed_learn(os.environ, tmp_path, plan_id="different-plan")
+    seed_learn(os.environ, tmp_path, timestamp_unix_ns=1)
+    seed_learn(os.environ, tmp_path, outcome="owing_learn")
+    seed_learn(os.environ, tmp_path / "another")
     with pytest.raises(ValueError, match="finished review"):
         check(tmp_path, dict(view, body=LEARN_LINE))
     seed_learn(
-        os.environ, review_id="rev-before", timestamp_unix_ns=1_770_000_000_000_000_000
+        os.environ,
+        tmp_path,
+        review_id="rev-before",
+        timestamp_unix_ns=1_770_000_000_000_000_000,
     )
     seed_learn(
         os.environ,
+        tmp_path,
         outcome="proposed",
         survivor_count=3,
         proposal_ids=["prop-a", "prop-b", "prop-c"],
@@ -252,7 +260,14 @@ def test_learn_line_covers_only_the_latest_finished_reviews_proposals(
     ):
         with pytest.raises(ValueError):
             check(tmp_path, dict(view, body=bad))
-    seed_learn(os.environ, outcome="applied", survivor_count=1)
+    seed_learn(os.environ, tmp_path, review_id="rev-later")
+    seed_learn(os.environ, tmp_path / "another", review_id="rev-other")
+    with pytest.raises(ValueError, match="missing proposal"):
+        check(
+            tmp_path, dict(view, body="- [x] post-task-learn rev-later | prop-b queued")
+        )
+    check(tmp_path, dict(view, body=line.replace("rev-demo", "rev-later")))
+    seed_learn(os.environ, tmp_path, outcome="applied", survivor_count=1)
     with pytest.raises(ValueError, match="surviving proposal ID"):
         check(tmp_path, dict(view, body=line))
     (tmp_path / "agy-learn/reviews.jsonl").write_text("{")
@@ -350,7 +365,7 @@ def test_ship_creates_draft_and_promotes_only_reviewed_head(
     calls = tmp_path / "gh.log"
     gh = tmp_path / "gh"
     if not source.startswith("no-ai"):
-        seed_learn(repo.env)
+        seed_learn(repo.env, repo.work)
     view = {
         "state": "OPEN",
         "commits": [{"committedDate": "2026-01-01T00:00:00Z"}],
@@ -710,6 +725,23 @@ def gate_tools(repo: Repo, tmp_path: Path):
     )
     uv.chmod(0o755)
     return run, call, env, count, junit, plan, env_plan, tools
+
+
+def test_learning_preflight_uses_the_target_branch(repo, monkeypatch):
+    proof = load_module("pr_ship_receipts")
+    monkeypatch.setenv("PLAN_ID", PLAN)
+    monkeypatch.setenv("XDG_STATE_HOME", repo.env["XDG_STATE_HOME"])
+    repo.commit("work", "reviewed")
+    seed_learn(repo.env, repo.work, timestamp_unix_ns=1)
+    seed_learn(repo.env, repo.work / "another")
+    with pytest.raises(ValueError, match="finished review"):
+        proof.require_gate_review(repo.work, "main")
+    stamp = int(repo.git("log", "-1", "--format=%ct")) * 1_000_000_000
+    seed_learn(repo.env, repo.work, timestamp_unix_ns=stamp)
+    proof.require_gate_review(repo.work, "main")
+    repo.git("update-ref", "refs/remotes/origin/wt/parent", "HEAD")
+    with pytest.raises(ValueError, match="need a commit"):
+        proof.require_gate_review(repo.work, "wt/parent")
 
 
 @pytest.mark.parametrize("mode", ["run", "remote"])
@@ -1419,6 +1451,7 @@ def test_behind_mergeable_enqueues_the_ready_head(repo, tmp_path, gate_tools):
     # Between the two commits in make_fx. Shipping and landing must agree on this review.
     seed_learn(
         env,
+        f.wt,
         plan_id="PID",
         worktree_slug="fixture",
         timestamp_unix_ns=1_767_268_800_000_000_000,
