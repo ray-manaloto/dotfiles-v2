@@ -827,6 +827,38 @@ def test_upload_docs_only_uses_the_pushed_tree_and_both_sides_of_renames(repo, u
     assert upload().returncode
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "CMakeLists.txt",
+        "tests/cmakelists.txt",
+        "constraints.txt",
+        "requirements-dev.txt",
+        "requirements/prod.txt",
+    ],
+)
+def test_upload_build_inputs_are_not_plain_docs(repo, upload, name):
+    git(repo, "checkout", "-q", "-B", "wt/demo", "main")
+    edit(repo, 4, name="notes.txt")
+    assert upload().returncode == 0
+    edit(repo, 5, name=name)
+    assert upload().returncode
+
+
+@pytest.mark.parametrize("mode", ["120000", "160000", "100755"])
+def test_upload_doc_name_cannot_exempt_other_modes(repo, upload, mode):
+    git(repo, "checkout", "-q", "-B", "wt/demo", "main")
+    name = "reference.md"
+    oid = git(repo, "rev-parse", "HEAD" if mode == "160000" else "HEAD:a.py")
+    git(repo, "update-index", "--add", "--cacheinfo", f"{mode},{oid},{name}")
+    git(repo, "commit", "-qm", "non-document")
+    assert upload().returncode
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(repo, "update-index", "--force-remove", name)
+    git(repo, "commit", "-qm", "drop non-document")
+    assert upload().returncode
+
+
 def test_upload_same_tree_different_base_needs_new_proof(repo, tmp_path, upload):
     assert run(repo, *install(tmp_path)) == 0
     tree = git(repo, "rev-parse", "HEAD^{tree}")

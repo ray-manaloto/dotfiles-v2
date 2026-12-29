@@ -77,6 +77,12 @@ def _is_doc_path(path: str | Path) -> bool:
     ):
         return False
     dirs = [part.lower() for part in pp.parts[:-1]]
+    if name.endswith(".txt") and (
+        name == "cmakelists.txt"
+        or name.startswith(("requirements", "constraints"))
+        or any(part in ("requirements", "constraints") for part in dirs)
+    ):
+        return False
     if any(part in AGENT_INSTRUCTION_DIRS for part in dirs):
         return False
     # A skill lives in skills/<name>/...; a flat docs/skills/*.md page stays a doc.

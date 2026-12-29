@@ -105,6 +105,21 @@ def exhausted(passes: list) -> bool:
     return all(live[name][0] == "no" for name in names)
 
 
+def plain_docs(merge: str, head: str) -> bool:
+    """Each raw diff record has old and new modes, then one NUL-delimited path."""
+    diff = proof._branch_diff(Path.cwd(), merge, head)
+    if diff is None:
+        refuse("cannot read changed paths and modes")
+    fields = diff.split(b"\0")
+    if fields[-1] or len(fields) % 2 == 0:
+        refuse("malformed Git diff")
+    return all(
+        re.match(rb":(000000|100644) (000000|100644) ", record)
+        and guard["_is_doc_path"](os.fsdecode(path))
+        for record, path in zip(fields[:-1:2], fields[1::2])
+    )
+
+
 def check(repo: str, ref: str, head: str, local: bytes) -> str:
     directory, tree = git(
         "rev-parse",
@@ -126,16 +141,7 @@ def check(repo: str, ref: str, head: str, local: bytes) -> str:
     merge = git("merge-base", "--all", target, head)
     if not re.fullmatch("[a-f0-9]{40}", merge):
         refuse("no unique merge base")
-    paths = git(
-        "diff",
-        "--name-only",
-        "--no-renames",
-        "--ignore-submodules=none",
-        "-z",
-        merge,
-        head,
-    )
-    if base == "main" and all(guard["_is_doc_path"](p) for p in paths.split("\0") if p):
+    if base == "main" and plain_docs(merge, head):
         return ""
     # proof:publish sends the checked-out commit by SHA to a throwaway name.
     if (

@@ -305,7 +305,9 @@ against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, 
 The managed Git hook `review-pre-push` checks each outgoing branch at `github.com/ray-manaloto/*`,
 including new projects. It runs independently of hk, `HK=0`, shipkit and the choice of wrapper.
 It ignores other destinations, tag updates and deletions. It uses the plain-documentation exemption
-below only against `origin/main`. It requires origin to name the destination project.
+below only against `origin/main` and only for ordinary, non-executable files on both sides of the diff.
+Symlinks, gitlinks, `CMakeLists.txt` and pip requirements or constraints files need review.
+The hook recognizes the managed GitHub host names and requires origin to name the destination project.
 On refusal, commit any pending changes and run this in the outgoing branch's worktree, including in a project container.
 
 ```sh
@@ -362,7 +364,8 @@ flag again, and a normal `pr:ship` of the same commit removes it. Then run `~/.l
 The owner's direct push requires the explicit `DOTFILES_OWNER_PUSH=1` marker. The sanctioned command sets that marker
 and must also supply the record above. The dcg rule `ship-marker-forgery` rejects agent commands that set the marker.
 Git refuses the marker when a known agent is in the process ancestry or the ancestry is unreadable. This check cannot
-identify a renamed harness or an unrelated process running as the same user.
+identify a renamed harness or an unrelated process running as the same user. It checks the six managed
+harnesses through PID 1, including Hermes and the OpenCode service.
 
 The hook logs both exceptions locally with time, project, commit and reason. Count accepted branch updates with
 `cut -f4 ~/.local/state/dotfiles-v2/review-exceptions.tsv | sort | uniq -c`. Delivery can still fail later.
@@ -374,7 +377,7 @@ Until 2026-11-28 these steps were voluntary in Claude and Codex: the receipt gua
 stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent review.
 
 - **Managed Git hook** `review-pre-push` checks the outgoing commit as described above. The doctor check
-  `git-hooks-effective` checks its registration and command. Remote APIs, website edits, GitHub bots and clients
+  `git-hooks-effective` checks its registration and command. Remote APIs, website edits, GitHub bots, custom SSH host aliases and clients
   that do not run managed Git hooks are outside its reach. For an emergency rollback the lead can replace only
   the `command` line under `[hook "review-pre-push"]` in `unix/home/.config/mise/conf.d/dotfiles.toml` with
   `command = true` and roll out that change through the usual sync. Restore the original line and sync after repair.
