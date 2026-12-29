@@ -121,7 +121,12 @@ def test_check_refuses_a_package_that_installs_more_than_plugins(home: Path) -> 
     )
     res = _check(home)
     assert res.returncode == 1
-    assert "something besides plugins" in res.stderr
+    assert "installs files outside the plugins" in res.stderr
+
+
+def test_check_says_that_apm_named_no_reason(home: Path) -> None:
+    report = json.dumps(GOOD | {"schema_version": 2})
+    assert "apm named no reason" in _check(home, report).stderr
 
 
 def test_check_says_that_apm_gave_no_answer(home: Path) -> None:

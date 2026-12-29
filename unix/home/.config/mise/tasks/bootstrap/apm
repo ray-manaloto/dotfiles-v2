@@ -19,7 +19,7 @@ if [[ ${usage_check:-false} == true ]]; then
 	if ! audit="$(cd "${apm_home}" && timeout 60 apm audit --ci --no-fail-fast -f json --policy "${manifest%/*}/apm-policy.yml" </dev/null)" ||
 		! jq -e '.schema_version == 1 and .passed and .policy.enforced and .policy.enforcement == "block"' <<<"${audit}" >/dev/null; then
 		[[ -n ${audit} ]] || fail "apm audit --ci failed: apm gave no answer"
-		fail "apm audit --ci failed: $(jq -r '[(.checks[]? | select(.passed | not) | .name + ": " + .message), .errors[]?.message, (select((.policy.enforced and .policy.enforcement == "block") | not) | "apm-policy.yml was not enforced")] | join("; ")' <<<"${audit}" 2>/dev/null || echo "${audit}")"
+		fail "apm audit --ci failed: $(jq -r '[(.checks[]? | select(.passed | not) | .name + ": " + .message), .errors[]?.message, (select((.policy.enforced and .policy.enforcement == "block") | not) | "apm-policy.yml was not enforced")] | join("; ") | if . == "" then "apm named no reason" else . end' <<<"${audit}" 2>/dev/null || echo "${audit}")"
 	fi
 	# The audit passes for a plugin that Claude's settings do not list, and `claude plugin list` never shows apm's
 	# plugins (microsoft/apm#7125), so read the settings. Only an empty manifest may leave no plugin.
@@ -36,8 +36,9 @@ if [[ ${usage_check:-false} == true ]]; then
 			-exec jq -r 'if any(..; type == "object" and has("mcpServers")) then input_filename else empty end' {} +)" || fail "cannot read every plugin.json and marketplace.json below ${plugins}"
 		[[ -z ${servers} ]] || fail "a plugin declares an MCP server: ${servers}"
 		# An ordinary package can bring a server in its apm.yml, in a skill folder or in an agent file, where this check does
-		# not look. apm lists whatever such a package installs here; the list is empty when there are only plugins.
-		grep -qx 'deployments: \[\]' "${apm_home}/apm.lock.yaml" || fail "a package installs something besides plugins, where this check does not look for MCP servers"
+		# not look. apm lists those here. It does not list a hook that a package writes as a command without a script file;
+		# a hook is no MCP server, and plugins may bring hooks too.
+		grep -qx 'deployments: \[\]' "${apm_home}/apm.lock.yaml" || fail "a package installs files outside the plugins, where this check does not look for MCP servers"
 		# apm writes the name first below native_plugin; any other order gives no name and fails here.
 		names="$(sed -n '/^  native_plugin:/{n;s/^    name: //p;}' "${apm_home}/apm.lock.yaml")"
 		# false is the switch for one machine: `claude plugin disable` writes it, and an install keeps it.
