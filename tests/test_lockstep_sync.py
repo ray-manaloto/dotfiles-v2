@@ -212,6 +212,22 @@ class Env:
         helper = self.root / "tasks/pr/land-dotfiles"
         helper.parent.mkdir(parents=True)
         helper.write_bytes((REPO / "tasks/pr/land-dotfiles").read_bytes())
+        # The names a printed doctor row may have (#1764): declared checks and pc:doctor's own rows.
+        declared = self.root / "mise/conf.d/doctor-fixture.toml"
+        declared.parent.mkdir(parents=True)
+        declared.write_text(
+            "".join(
+                f'[doctor.checks.{name}]\nrun = "true"\n'
+                for name in (
+                    "git-index-locks",
+                    "mise-lock-integrity",
+                    "mise-prune-health",
+                )
+            )
+        )
+        rows = self.root / "tasks/pc/doctor"
+        rows.parent.mkdir(parents=True)
+        rows.write_bytes((REPO / "tasks/pc/doctor").read_bytes())
         (self.home / ".config").mkdir()
         (self.home / ".config/mise").symlink_to(self.root / "unix/home/.config/mise")
         self.set_pin("2026.12.0")
@@ -3528,6 +3544,9 @@ def test_a_red_guest_doctor_is_health_only_and_its_checks_are_rerun_into_the_log
 def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
     """#1233: env:doctor targets name the doctor rows that failed inside the step, not only `env:doctor`."""
     # The 5a704a8 sync's shapes: pc-host wraps pc:doctor (indented rows), pc-ctr prints mise doctor text.
+    stack = lk.root / "tasks/py/pc_stack_doctor.py"
+    stack.parent.mkdir(parents=True)
+    stack.write_bytes((REPO / "tasks/py/pc_stack_doctor.py").read_bytes())
     (lk.fake / "env-doctor-out-pc-host").write_text(
         "PASS  pc-host  drift: checkout is main@5a704a8 (origin/main), clean\n"
         "FAIL  pc-host  pc:doctor failed; failure and trailing lines follow\n"
@@ -3591,6 +3610,49 @@ def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
         (name, "failed; second run: exit 1")
         for name in ("mise-prune-health", "git-index-locks")
     ]
+
+
+def test_a_word_from_a_printed_row_is_a_name_only_when_it_is_declared(lk: Env) -> None:
+    """#1764: a printed line shaped like a doctor row can hold a secret where the name goes."""
+    word = "sk" + "-proj-" + "a1" * 18
+    (lk.fake / "env-doctor-out-pc-ctr").write_text(
+        f"FAIL {word}: said\nERROR git-index-locks: timed out after 30s\n"
+        "FAIL  pc      mise doctor project failed\n",
+        encoding="utf-8",
+    )
+    (lk.fake / "env-doctor-out-vm").write_text(
+        f"FAIL  {word}  said\n", encoding="utf-8"
+    )
+    proc = lk.run("run", "--targets", "ctr-pc,vm")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    targets = lk.last()["targets"]
+    assert targets["ctr-pc"]["health"]["failed_checks"] == [
+        "unnamed check",
+        "git-index-locks",
+    ]
+    assert targets["vm"]["health"]["failed_checks"] == ["unnamed check"]
+    assert word not in json.dumps(lk.last())
+    assert word not in lk.run("status").stdout
+    # Nor is it asked for again with doctor:explain.
+    calls = [f.read_text(errors="replace") for f in lk.fake.iterdir() if f.is_file()]
+    assert not [c for c in calls if f"doctor:explain {word}" in c]
+
+
+def test_every_kind_of_pc_doctor_row_name_is_known() -> None:
+    """#1764: pc:doctor's rows come from three files; a name the reading misses shows as `unnamed check`."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_names", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    assert {
+        "mise-shim",
+        "bootstrap-status",
+        "cooling",
+        "apt-cache-route",
+        "dev.mise.hourly-dispatch-timer.timer",
+    } <= ls.declared_checks(REPO)
 
 
 def test_no_text_that_a_check_printed_reaches_the_receipt(lk: Env) -> None:
