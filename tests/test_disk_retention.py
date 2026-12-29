@@ -1290,13 +1290,32 @@ def test_stage1_hardening_proc_bare_refs_config_redact_shell_cmd_lease_symlink_m
     reason = mod._git_config_unsafe_reason(str(cfg))
     assert reason is not None and "line 2" in reason and secret not in reason
 
-    # 3. _cmdline_references_path matches embedded shell-string paths.
+    # 3. _cmdline_references_path matches embedded shell-string and Docker bind-mount paths.
     assert mod._cmdline_references_path(
         'bash -c "cd /home/dev/dev/tmp/work && ls"', "/home/dev/dev/tmp/work"
+    )
+    assert mod._cmdline_references_path(
+        "-v /home/dev/dev/tmp/work:/data", "/home/dev/dev/tmp/work"
+    )
+    assert mod._cmdline_references_path(
+        "type=bind,src=/home/dev/dev/tmp/work,dst=/data", "/home/dev/dev/tmp/work"
     )
     assert not mod._cmdline_references_path(
         'bash -c "cd /home/dev/dev/tmp/work2 && ls"', "/home/dev/dev/tmp/work"
     )
+
+    # 3b. _git_metadata_recent checks lease_inodes on refs dir itself.
+    leased_repo = tmp_path / "leased-refs-repo"
+    (leased_repo / ".git/refs").mkdir(parents=True)
+    rst = (leased_repo / ".git/refs").stat()
+    _m_newest, m_err = mod._git_metadata_recent(
+        str(leased_repo / ".git"),
+        rst.st_dev,
+        os.getuid(),
+        {f"{rst.st_dev}:{rst.st_ino}": "refs-lease-1"},
+        is_bare=False,
+    )
+    assert m_err == "in use by active lease refs-lease-1"
 
     # 4. _collect_lease_paths handles unbalanced quotes and rejects pgid: true.
     home = tmp_path / "home"

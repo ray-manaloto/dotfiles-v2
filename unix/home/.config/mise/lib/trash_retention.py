@@ -440,7 +440,7 @@ def _cmdline_references_path(token: str, target: str) -> bool:
     """True when a command-line token or embedded shell string references *target* at a boundary."""
     if not token or "/" not in token:
         return False
-    for sub in re.split(r"""[\s'"`;&|()<>]+""", token):
+    for sub in re.split(r"""[\s'"`;&|()<>:,]+""", token):
         if not sub:
             continue
         candidates = (sub, sub.split("=", 1)[1]) if "=" in sub else (sub,)
@@ -488,13 +488,18 @@ def _collect_worktrees(
             os.environ.get("DOTFILES_WORKTREE_ROOT")
             or os.path.join(home, "dev", "worktrees.noindex")
         ]
-        if _is_container() and not os.environ.get("DOTFILES_WORKTREE_ROOT"):
+        if _is_container() and _is_real_home(home):
             wt_roots.append("/build/worktrees")
             if os.path.lexists(os.path.join("/workspace", ".git")):
                 roots.append("/workspace")
+        seen_wt_roots: set[str] = set()
         for wt_root in wt_roots:
             if not wt_root or not os.path.isdir(wt_root):
                 continue
+            wt_real = os.path.realpath(wt_root)
+            if wt_real in seen_wt_roots:
+                continue
+            seen_wt_roots.add(wt_real)
             try:
                 for owner in os.scandir(wt_root):
                     if not owner.is_dir(follow_symlinks=False):
@@ -1445,6 +1450,9 @@ def _git_metadata_recent(
             return newest, "contains foreign-owned git metadata"
         if sst.st_dev != top_dev:
             return newest, "crosses filesystem boundary"
+        skey = f"{sst.st_dev}:{sst.st_ino}"
+        if skey in lease_inodes:
+            return newest, f"in use by active lease {lease_inodes[skey]}"
         newest = max(newest, _entry_recent(sst))
         unreadable: list[OSError] = []
         for wroot, wdirs, wfiles in os.walk(
