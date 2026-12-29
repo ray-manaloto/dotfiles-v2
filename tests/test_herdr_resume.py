@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 HOME_SRC = Path(__file__).parents[1] / "unix/home"
+GUEST_MISE = ["/usr/local/bin/mise", "exec", "--no-deps", "--"]
 
 
 @pytest.fixture
@@ -168,7 +169,12 @@ def test_same_tool_descendant_cannot_report_as_its_ancestor(resume, terminal):
     resume.report.assert_not_called()
 
 
-def test_child_with_its_own_foreground_group_cannot_replace_root(resume, terminal):
+@pytest.mark.parametrize("guest", [False, True])
+def test_child_with_its_own_foreground_group_cannot_replace_root(
+    resume, terminal, guest
+):
+    if guest:
+        terminal["argv"][:0] = GUEST_MISE
     terminal["foreground"] = {"pid": 234, "argv": ["claude", "--name", "child"]}
     resume.os.getppid = lambda: 234
     resume.hook("claude", {"session_id": "child-id"})
@@ -199,9 +205,12 @@ def test_foreground_agent_under_a_shell_must_be_the_outer_client(
 
 
 @pytest.mark.parametrize("rewritten", [False, True])
+@pytest.mark.parametrize("guest", [False, True])
 def test_unknown_restriction_never_writes_a_partial_command(
-    resume, terminal, rewritten
+    resume, terminal, rewritten, guest
 ):
+    if guest:
+        terminal["argv"][:0] = GUEST_MISE
     terminal["argv"].extend(["--name", "one", "--settings", "restricted"])
     if rewritten:
         terminal["foreground"] = {"pid": 321, "argv": ["claude"]}
@@ -210,7 +219,10 @@ def test_unknown_restriction_never_writes_a_partial_command(
     resume.report.assert_not_called()
 
 
-def test_launch_permissions_survive_foreground_argv_rewrite(resume, terminal):
+@pytest.mark.parametrize("guest", [False, True])
+def test_launch_permissions_survive_foreground_argv_rewrite(resume, terminal, guest):
+    if guest:
+        terminal["argv"][:0] = GUEST_MISE
     terminal["argv"].extend(["--permission-mode", "plan"])
     terminal["foreground"] = {"pid": 321, "argv": ["claude"]}
     resume.hook("claude", {"session_id": "root-id"})
@@ -378,6 +390,15 @@ def test_reconnect_to_same_tab_across_docker_and_core_startup(resume, monkeypatc
     monkeypatch.setenv("OSC7577_TOKEN", "test" + "-only")
     resume.capture = Mock(return_value=json.dumps({"address": "t1"}))
     assert resume.guest("proj-example", "/build", "codex", "--no-daemon") == 0
+    start = resume.capture.call_args.args
+    assert start[start.index("--cwd") :] == (
+        "--cwd",
+        "/build",
+        "--",
+        *GUEST_MISE,
+        "codex",
+        "--no-daemon",
+    )
     resume.rearm.assert_called_once_with("attach", cid, "t1", "codex")
 
     # Closing just the pc tab leaves the original guest running. Replaying the
@@ -612,13 +633,14 @@ def test_only_tabs_predating_first_install_are_advisory(
     assert "NOTE" in capsys.readouterr().err
 
 
-def test_exec_without_agent_metadata_reports_the_right_tool(resume, capsys):
+@pytest.mark.parametrize("guest", [False, True])
+def test_exec_without_agent_metadata_reports_the_right_tool(resume, capsys, guest):
     cmd = ["herdr-resume", "exec", "codex", "resume", "session-id"]
     item = {"address": "t1", "state": "live"}
     resume.capture = Mock(return_value=json.dumps({"terminals": [item]}))
     row = {
         "keep": True,
-        "argv": cmd,
+        "argv": [*GUEST_MISE, "codex"] if guest else cmd,
         "resume": {"words": {"1": {"record": {"argv": cmd}}}},
     }
     resume.registry = Mock(return_value={"t1": row})
@@ -626,6 +648,15 @@ def test_exec_without_agent_metadata_reports_the_right_tool(resume, capsys):
     row["keep"] = False
     assert resume.check() == 1
     assert capsys.readouterr().err == "t1 codex has no kept resume command\n"
+
+
+@pytest.mark.parametrize("tool", ["agy", "claude", "codex"])
+def test_recovery_activates_tools_only_for_the_guest(resume, monkeypatch, tool):
+    args = [tool, resume.RESUME[tool], "session-id"]
+    monkeypatch.delenv("container", raising=False)
+    assert resume.launch(args) == args
+    monkeypatch.setenv("container", "docker")
+    assert resume.launch(args) == [*GUEST_MISE, *args]
 
 
 def test_wrong_or_departed_owner_has_no_coverage(resume):

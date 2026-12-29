@@ -18,6 +18,7 @@ HC = HOME / ".local/bin/hc"
 BIN = "herdr-resume"
 RECOVERY_SECONDS = 120
 PAID = ["mise", "run", "--global", "--raw", "--quiet", "opencode:paid"]
+GUEST_MISE = ["/usr/local/bin/mise", "exec", "--no-deps", "--"]
 RESUME = {
     "claude": "--resume",
     "codex": "resume",
@@ -99,10 +100,23 @@ def options(tool, args):
             raise ValueError("unsupported launch option")
 
 
+def guest_command(args):
+    # hc selects the checkout before mise resolves tools. OpenCode has its own launcher.
+    return args if args[0] == "opencode" else [*GUEST_MISE, *args]
+
+
+def client_argv(argv):
+    # The original hc command survives exec and a later rewrite of the process title.
+    n = len(GUEST_MISE)
+    return argv[n:] if len(argv) > n and argv[:n] == GUEST_MISE else argv
+
+
 def launch(args):
     # The paid launcher supplies authentication only when it reconnects.
     if args[0] == "opencode" and "--server" in args:
         return [*PAID, "--session", args[-1]]
+    if os.environ.get("container") == "docker":  # noqa: SIM112 - systemd uses lowercase
+        return guest_command(args)
     return args
 
 
@@ -168,14 +182,15 @@ def hook(tool, event):
     if not row["keep"] or not resume or current["pid"] != row["pid"]:
         return
     fg = current.get("foreground") or current
-    program, *args = fg["argv"]
+    program, *args = client_argv(fg["argv"])
     if Path(program).name != tool:
         return
     # A direct client may rewrite its process title. Trust its original launch.
-    if Path(row["argv"][0]).name == tool:
+    original = client_argv(row["argv"])
+    if Path(original[0]).name == tool:
         if fg["pid"] != row["pid"]:
             return
-        args = row["argv"][1:]
+        args = original[1:]
     else:
         # Herdr records the shell's argv on recovery, too. Keep the launch
         # options saved by rearm() or the first hook across client title changes.
@@ -265,8 +280,7 @@ def guest(container, cwd, tool, *args):
         "--cwd",
         cwd,
         "--",
-        tool,
-        *args,
+        *guest_command([tool, *args]),
     ]
     while True:
         if running(cid, deadline):
@@ -337,7 +351,7 @@ def check(target=None, expected=None):
         row = rows[address]
         agent = item.get("agent")
         tool = NAMES.get(agent, agent)
-        argv = row.get("argv") or [""]
+        argv = client_argv(row.get("argv") or [""])
         if tool not in RESUME:
             tool = Path(argv[0]).name
             if tool == BIN and len(argv) > 2:
