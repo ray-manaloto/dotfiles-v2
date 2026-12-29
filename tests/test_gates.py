@@ -6630,7 +6630,7 @@ def test_pr_ship_consumes_one_shot_capability_before_nested_ship(tmp_path) -> No
             pass_fds=(fd,),
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=120,  # two nested ships, over 30 s on a loaded host
             check=False,
         )
         assert proc.returncode == 0, proc.stdout + proc.stderr

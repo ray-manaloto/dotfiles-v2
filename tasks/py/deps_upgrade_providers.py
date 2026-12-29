@@ -485,40 +485,48 @@ def commits(provider):
 
 
 APM_CATALOG_FILE = "unix/home/.config/mise/assets/apm/apm.yml"
+# What bootstrap:apm installs. It may name no release tag: deleting its catalog-live line switches the plugins off (#1610).
+APM_LIVE_FILE = "unix/home/.config/mise/assets/apm/live/apm.yml"
 APM_CATALOG_REPO = "ray-manaloto/skills"
-APM_CATALOG_PATTERN = r"(ray-manaloto/skills/catalog#)v(\d+\.\d+\.\d+)(?=\s|$)"
+APM_CATALOG_PATTERN = (
+    r"(ray-manaloto/skills/catalog(?:-live)?#)v(\d+\.\d+\.\d+)(?=\s|$)"
+)
 
 
-def apm_catalog_plan(text, latest):
+def apm_catalog_plan(texts, latest):
     """latest: (version, published_at) for the newest published skills release."""
-    current = set(m.group(2) for m in re.finditer(APM_CATALOG_PATTERN, text))
-    if len(current) != 1:
-        raise RuntimeError(
-            f"{APM_CATALOG_FILE}: expected one pinned tag of {APM_CATALOG_REPO}/catalog, found {sorted(current)}"
-        )
-    (pin,) = current
     version, published = latest
-    if version_key(version) > version_key(pin):
-        return [_change(APM_CATALOG_FILE, APM_CATALOG_REPO, pin, version, published)]
-    return []
+    changes = []
+    for path, text in texts.items():
+        pins = {m.group(2) for m in re.finditer(APM_CATALOG_PATTERN, text)}
+        if len(pins) != 1 and (pins or path != APM_LIVE_FILE):
+            raise RuntimeError(
+                f"{path}: expected one pinned tag of {APM_CATALOG_REPO}, found {sorted(pins)}"
+            )
+        changes += [
+            _change(path, APM_CATALOG_REPO, pin, version, published)
+            for pin in pins
+            if version_key(version) > version_key(pin)
+        ]
+    return changes
 
 
-def apm_catalog_apply(text, changes):
+def apm_catalog_apply(texts, changes):
     for change in changes:
         if change["name"] != APM_CATALOG_REPO:
             continue
         to = change["to"]
-        text = replace_once(
-            text,
+        texts[change["path"]] = replace_once(
+            texts[change["path"]],
             APM_CATALOG_PATTERN,
             lambda m, to=to: m.group(1) + f"v{to}",
-            f"{APM_CATALOG_REPO}/catalog tag",
+            f"{APM_CATALOG_REPO} tag",
         )
-    return text
+    return texts
 
 
 def apm_catalog(mode, request):
-    text = read(APM_CATALOG_FILE)
+    texts = {path: read(path) for path in (APM_CATALOG_FILE, APM_LIVE_FILE)}
     if mode == "plan":
         found = releases(APM_CATALOG_REPO, r"v(\d+\.\d+\.\d+)")
         if not found:
@@ -526,8 +534,9 @@ def apm_catalog(mode, request):
                 f"no published vX.Y.Z release found for {APM_CATALOG_REPO}"
             )
         version, release = found[0]
-        return apm_catalog_plan(text, (version, release["published_at"]))
-    write(APM_CATALOG_FILE, apm_catalog_apply(text, request["changes"]))
+        return apm_catalog_plan(texts, (version, release["published_at"]))
+    for path, text in apm_catalog_apply(texts, request["changes"]).items():
+        write(path, text)
     return None
 
 

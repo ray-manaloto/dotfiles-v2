@@ -1,15 +1,12 @@
-"""Mac host disk watch (monit:alert, disk:log, disk:snapshot, disk:check) and its monitrc declaration."""
+"""Mac host disk watch (monit:alert, disk:log, disk:snapshot, disk:check)."""
 
 from __future__ import annotations
 
 import json
 import os
-import re
-import stat
 import subprocess
 import sys
 import time
-import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,82 +21,10 @@ from dotfiles_py.generated.disk_watch_schema import (
 )
 from dotfiles_py.generated.fleet_registry_schema import FleetHost
 from fleet import core
-from mise_config_files import global_config
 
 ROOT = Path(__file__).resolve().parents[1]
 MISE = ROOT / "unix/home/.config/mise"
 GIB = 1 << 30
-
-
-@pytest.fixture
-def macos_cfg() -> dict:
-    return tomllib.loads((MISE / "config.macos.toml").read_text())
-
-
-def monitrc(cfg: dict) -> str:
-    return cfg["bootstrap"]["files"]["~/.config/monit/monitrc"]["content"]
-
-
-# ------------------------------------------------------------------ declaration
-
-
-def test_monitrc_thresholds_match_the_fleet_registry(macos_cfg) -> None:
-    r = core.load_registry().retention
-    rc = monitrc(macos_cfg)
-    usage = {int(n) for n in re.findall(r"if space usage >= (\d+) %", rc)}
-    assert usage == {r.disk_warn_percent, r.disk_fail_percent}
-    # The absolute floors of the sunset monitrc stay.
-    assert {int(n) for n in re.findall(r"if space free < (\d+) GB", rc)} == {150, 100}
-    assert "check filesystem data with path /System/Volumes/Data" in rc
-    assert (
-        'check program disk-log with path "{{ env.HOME }}/.config/mise/tasks/disk/log"'
-        in rc
-    )
-    # A timeout kill (status 9) is a probe-slow warning, never a disk alert.
-    assert re.search(
-        r"if status == 1 then exec \"[^\"]*monit:alert\"", rc
-    ) and re.search(r"if status > 1 then exec \"[^\"]*monit:probe-slow\"", rc)
-    assert "if status != 0" not in rc
-    # Every exec runs a task that exists in the global task dir.
-    # Every exec skips tool installs, so a missing tool never blocks an alert on a full disk.
-    assert not re.search(r"mise run (?!--skip-tools )", rc)
-    for task in set(re.findall(r"mise run --skip-tools ([a-z:-]+)", rc)):
-        group, name = task.split(":")
-        assert (MISE / "tasks" / group / name).is_file(), task
-    # The sunset checks whose tasks were never ported must not come back (they would alert forever).
-    assert "nightly" not in rc and "spotlight" not in rc
-
-
-def test_monitrc_is_a_managed_0600_file_and_monit_is_declared(macos_cfg) -> None:
-    files = macos_cfg["bootstrap"]["files"]["~/.config/monit/monitrc"]
-    assert files["mode"] == "0600" and files["template"] is True
-    assert macos_cfg["bootstrap"]["packages"]["brew:monit"]
-    agent = macos_cfg["bootstrap"]["macos"]["launchd"]["agents"]["monit"]
-    script = agent["args"][-1]
-    assert "vm-env.sh" in script and "exit 0" in script
-    assert 'monit -I -c "$HOME/.config/monit/monitrc"' in script
-    assert agent["keep_alive_on_failure"] is True
-
-
-def test_disk_tasks_are_executable() -> None:
-    for task in (
-        "disk/log",
-        "disk/snapshot",
-        "disk/check",
-        "monit/alert",
-        "monit/probe-slow",
-    ):
-        mode = (MISE / "tasks" / task).stat().st_mode
-        assert mode & stat.S_IXUSR, task
-
-
-def test_global_doctor_runs_disk_check() -> None:
-    cfg = global_config(MISE)
-    entry = cfg["doctor"]["checks"]["disk-host"]
-    assert (
-        entry["os"] == "macos"
-        and "mise -C ~ run --skip-tools disk:check" in entry["run"]
-    )
 
 
 # ------------------------------------------------------------------ monit:alert

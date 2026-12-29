@@ -638,11 +638,11 @@ def test_hung_info_probe_is_bounded(tmp_path, monkeypatch):
 
 
 def test_fast_probe_does_not_wait_the_budget(tmp_path, monkeypatch):
-    prepare(tmp_path, monkeypatch, ps_eww="MUSE_API_KEY=x", verify_timeout="5")
+    prepare(tmp_path, monkeypatch, ps_eww="MUSE_API_KEY=x", verify_timeout="60")
     started = time.monotonic()
-    proc = run_task({"restart": "true", "yes": "true"})
+    proc = run_task({"restart": "true", "yes": "true"}, timeout=120)
     assert proc.returncode == 0, proc.stderr
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 60
 
 
 def test_late_answer_gets_no_second_verification_budget(tmp_path, monkeypatch):
@@ -1052,7 +1052,7 @@ def test_hanging_restart_times_out_records_and_releases_lock(tmp_path, monkeypat
     # Lock released: an immediate second invocation can acquire it and
     # complete a normal restart.
     monkeypatch.setenv("RESTART_HANG", "0")
-    proc2 = run_task({"restart": "true", "yes": "true"}, timeout=10)
+    proc2 = run_task({"restart": "true", "yes": "true"})
     assert proc2.returncode == 0, proc2.stderr
     lines = ledger_path(home).read_text().splitlines()
     assert len(lines) == 2

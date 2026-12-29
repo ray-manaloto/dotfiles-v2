@@ -12,7 +12,7 @@ walks the governed live files and fails on any key that nothing here renders.
 | `~/.claude/settings.json` | `assets/claude/{dcg-hooks,learn-hooks,repeat-error-hooks,prompt-hooks,settings-common,ui-common}.json`, `assets/claude/env-common.json.tera` (merge entries in `conf.d/dotfiles.toml`) | every target |
 | `~/.claude/settings.json` | `assets/claude/hooks-preskill.json` (`macos-host` group in `config.macos.toml`) | Mac host only <!-- env-policy: ok PreSkillShellCommand opens a blocking startup dialog before Claude Code 2.1.332, a version gate (a mechanism) until the guests reach that version -->|
 | `~/.claude/settings.json` | `assets/claude/{ui-mac,settings-mac}.json` (`macos-host` group in `config.macos.toml`) | Mac host only; terminal and notification UI keys only <!-- env-policy: ok Mac GUI terminal UI keys, the UI parity class in docs/project-containers.md (a mechanism) -->|
-| `~/.claude/settings.json` `enabledPlugins`, `extraKnownMarketplaces` | `assets/reviewer-plugins.json` through `claude plugin` (`mise run bootstrap:reviewer-plugins`) | every target |
+| `~/.claude/settings.json` `enabledPlugins`, `extraKnownMarketplaces` | `assets/reviewer-plugins.json` through `claude plugin` (`mise run bootstrap:reviewer-plugins`); `assets/apm/live/apm.yml` through `apm install -g` (`mise run bootstrap:apm`, doctor check `apm-plugins`) for plugins that no other installer writes | every target |
 | `~/.claude.json` `mcpServers` (guests: `~/.claude/.claude.json`, because the image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`) | `assets/claude/mcp-browse.json`, `assets/claude/mcp-claude.json` | every target |
 | `~/.claude.json` Global config keys (guests: `~/.claude/.claude.json`) | `assets/claude/global-config-common.json`; `assets/claude/global-config-mac.json` (IDE and AgentsView UI keys only) | every target; Mac host only <!-- env-policy: ok Mac GUI IDE and app UI keys, the UI parity class in docs/project-containers.md (a mechanism) -->|
 | `~/.claude.json` `hasCompletedOnboarding` (guests: `~/.claude/.claude.json`) | `assets/claude/onboarding.json` | every target |
@@ -36,7 +36,8 @@ Every start through a mise shim reads all config files and resolves the whole to
   (`gh-flag-guard`), so the same file sets it.
 - The dcg hooks start dcg once and treat every exit code except 0 and 2 as a broken dcg, which blocks the command.
 
-The image keeps the shims first on `PATH`. In a project that pins another python and sets one `[env]` value (pc):
+The image keeps the shims first on `PATH` for ordinary shells. These timings come from a project on pc
+that pins another Python version and sets one `[env]` value.
 
 | Way to start `python3` | Time | Project pin and `[env]` | After a tool update (#921) |
 | --- | --- | --- | --- |
@@ -351,6 +352,15 @@ The helper runs the client in a kept guest terminal as `dev` and attaches throug
 The pc record names the original container ID and guest tab. The conversation stays in the guest.
 Recovery only attaches to that guest tab. Guest Herdr reuses its live process or resumes its saved conversation
 after a stop. If the guest starts later, the pc tab waits. A replacement container needs a new launch.
+
+For Claude, Codex and Antigravity, the guest runs [`mise exec --no-deps`](https://mise.jdx.dev/cli/exec.html)
+once in the launch directory when starting a client or resuming a stopped conversation. Hooks inherit the
+checkout's tool directories and project settings. TokenEconomizer defaults to `TE_PYTHON=python3` there,
+which skips its interpreter probe. An explicit setting still wins. Reattaching to a live client keeps
+its existing environment. Start a fresh client to pick up changed tool versions or a different checkout.
+Before the launch the guest checks the configuration with `mise config ls`. If that check fails or the
+guest still has the older recovery hook, Herdr warns and starts the original command with all its
+options. It never starts a second client in response to an exit from the first.
 
 Closing just the pc tab can leave the guest agent and a viewer running. Exit the agent inside the guest
 to end the session. Before handing off an older raw Docker launch, check for a surviving agent in the guest.

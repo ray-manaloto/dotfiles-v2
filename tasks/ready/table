@@ -12,24 +12,10 @@
 # Thin shim over tasks/py/ready_table.py. Read-only unless --refresh. Exit 1 unless every target is ready.
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
-venv_py="${root}/.venv/bin/python"
-if [[ ! -x ${venv_py} ]]; then
-	common_dir="$(git -C "${root}" rev-parse --git-common-dir 2>/dev/null || true)"
-	if [[ -n ${common_dir} ]]; then
-		if [[ ${common_dir} == /* ]]; then
-			common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
-		else
-			common_root="$(cd "${root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
-		fi
-		[[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]] && venv_py="${common_root}/.venv/bin/python"
-	fi
-fi
-if [[ ! -x ${venv_py} ]]; then
-	echo "ready:table: missing .venv/bin/python; run 'mise deps uv'" >&2
-	exit 1
-fi
-args=(table --root "${root}")
+# shellcheck source=unix/home/.config/mise/lib/venv.sh
+. "$(cd "$(dirname "$0")/../.." && pwd -P)/unix/home/.config/mise/lib/venv.sh"
+need_venv ready:table
+args=(table --root "${repo_root}")
 [[ ${usage_json:-false} == "true" ]] && args+=(--json)
 [[ ${usage_no_deep:-false} == "true" ]] && args+=(--no-deep)
 [[ ${usage_no_save:-false} == "true" ]] && args+=(--no-save)
@@ -39,4 +25,4 @@ args=(table --root "${root}")
 [[ -n ${usage_refresh_if_changed:-} ]] && args+=(--refresh-if-changed "${usage_refresh_if_changed}")
 [[ -n ${usage_preset:-} ]] && args+=(--preset "${usage_preset}")
 [[ -n ${usage_shipkit:-} ]] && args+=(--shipkit "${usage_shipkit}")
-exec "${venv_py}" -I -B "${root}/tasks/py/ready_table.py" "${args[@]}"
+exec "${venv_py}" -I -B "${repo_root}/tasks/py/ready_table.py" "${args[@]}"

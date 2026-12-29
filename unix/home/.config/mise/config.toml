@@ -67,7 +67,7 @@ fzf = "0.77.0"
 "github:google-gemini/gemini-api-cli" = { version = "0.8.0", bin = "gemini-api" }
 "github:kenn-io/agentsview" = { version = "0.52.0", minimum_release_age = "0s" }
 "github:openai/openai-cli" = { version = "1.66.1", bin = "openai", asset_pattern = '{% raw %}openai_*_{{ os() }}_{{ arch(x64="amd64") }}.{{ os(macos="zip", linux="tar.gz") }}{% endraw %}' }
-"github:ray-manaloto/shipkit" = { version = "0.1.9", minimum_release_age = "0s" }
+"github:ray-manaloto/shipkit" = { version = "0.1.10", minimum_release_age = "0s" }
 ghalint = "1.6.0"
 github-cli = "2.108.0"
 hadolint = "2.17.0"
@@ -277,6 +277,7 @@ depends = [
   "bootstrap:codex",
   "bootstrap:agy",
   "bootstrap:reviewer-plugins",
+  "bootstrap:apm",
   "bootstrap:repowise-guard",
   "bootstrap:herdr-app",
   "bootstrap:herdr-core",

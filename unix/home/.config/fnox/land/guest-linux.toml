@@ -1,5 +1,7 @@
 #:schema https://fnox.jdx.dev/schema.json
 
+import = ["guest-proxy.toml"]
+
 # Rotating mounted gh-token.env leases must bypass the fnox daemon cache.
 [daemon]
 enabled = false
@@ -11,31 +13,3 @@ file = "/run/agent-secrets/gh-token.env"
 
 [profiles.agents.secrets]
 GH_TOKEN = { provider = "mounted_lease", value = "GH_TOKEN", env = false }
-
-[proxy]
-egress = "strict"
-
-[[proxy.rules]]
-secret = "GH_TOKEN"
-domain = "api.github.com"
-header = "authorization"
-methods = ["GET", "POST"]
-paths = [
-  "/graphql",
-  "/repos/ray-manaloto/agent-pipelines",
-  "/repos/ray-manaloto/cpp-core",
-  "/repos/ray-manaloto/cpp-standard",
-  "/repos/ray-manaloto/dotfiles-v2",
-  "/repos/ray-manaloto/herdr-mods",
-  "/repos/ray-manaloto/hk-config",
-  "/repos/ray-manaloto/knowledge-base-v2",
-  "/repos/ray-manaloto/opencode-utils",
-  "/repos/ray-manaloto/pc-hub",
-  "/repos/ray-manaloto/renovate-config",
-  "/repos/ray-manaloto/runner-proof-private",
-  "/repos/ray-manaloto/runner-proof-scratch",
-  "/repos/ray-manaloto/shared-memory-utils",
-  "/repos/ray-manaloto/shipkit",
-  "/repos/ray-manaloto/skills",
-  "/repos/ray-manaloto/toolchains",
-]
