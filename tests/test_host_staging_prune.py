@@ -1256,6 +1256,85 @@ def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
     assert {p.name for p in wrappers.iterdir()} == {"bat", "jq"}, out
 
 
+def test_host_prune_untracks_scratch_copies_and_nothing_else(tmp_path: Path) -> None:
+    """A scratch copy loses only its record, and keeps it while it declares a tool or wrapper of its own (#1563)."""
+    home, tracked = tmp_path / "home", tmp_path / "xdg/mise/tracked-configs"
+    tracked.mkdir(parents=True)
+    (home / ".config/mise").mkdir(parents=True)
+    (home / "retired").mkdir()
+    (home / ".config/mise/miserc.toml").write_text(
+        'ignored_config_paths = ["~/retired"]\n'
+    )
+    (home / ".config/mise/config.toml").write_text(
+        '[tools]\njq = "1"\n[wrappers.gh]\ncommand = "gh"\n'
+    )
+    for name, place, text in (
+        ("copy", "dev/tmp/a", '[tools]\njq = "1"\n[wrappers.gh]\ncommand = "x"\n'),
+        ("probe", "dev/tmp/b", ""),
+        ("gate", ".cache/gate-remote.x", ""),
+        ("ignored", "retired/r", '[tools]\nown = "1"\n'),
+        ("own-tool", "dev/tmp/c", '[tools]\n"vfox:x/y" = "1"\n'),
+        ("temp", "../temp/x", ""),
+        ("own-version", "dev/tmp/e", '[tools]\njq = "2"\n'),
+        ("other-host", "dev/tmp/h", '[tools]\njq = "3"\n'),
+        ("broken", "dev/tmp/f", "[tools\n"),
+        ("no-table", "dev/tmp/g", "tools = 1\n"),
+        ("own-wrapper", "dev/tmp/d", '[wrappers.cargo]\ncommand = "cargo"\n'),
+        ("project", "dev/github/p", ""),
+        ("near", "dev/tmpfiles", ""),
+    ):
+        config = home / place / "mise.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(text)
+        (tracked / name).symlink_to(config)
+    (home / ".config/mise/config.pc.toml").write_text('[tools]\njq = "3"\n')
+    for name, file in (("not-toml", ".tool-versions"), ("rust", "rust-toolchain.toml")):
+        (home / "dev/tmp/a" / file).write_text("")
+        (tracked / name).symlink_to(home / "dev/tmp/a" / file)
+    (home / "declared.toml").write_text("")
+    (home / "dev/tmp/mise.toml").symlink_to(home / "declared.toml")
+    (tracked / "linked").symlink_to(home / "dev/tmp/mise.toml")
+    everything = sorted(p.name for p in tracked.iterdir())
+
+    for apply, said, left in (
+        ("false", "WOULD UNTRACK", everything),
+        (
+            "true",
+            "UNTRACKED",
+            [
+                "broken",
+                "near",
+                "no-table",
+                "not-toml",
+                "other-host",
+                "own-tool",
+                "own-version",
+                "own-wrapper",
+                "project",
+                "rust",
+            ],
+        ),
+    ):
+        done = subprocess.run(
+            ["bash", str(_repo_root() / "unix/home/.config/mise/tasks/host/prune")],
+            env={
+                "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+                "HOME": str(home),
+                "MISE_DATA_DIR": str(tmp_path / "data"),
+                "XDG_STATE_HOME": str(tmp_path / "xdg"),
+                "TMPDIR": str(tmp_path / "temp"),
+                "usage_apply": apply,
+                "usage_staging_only": "true",
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert f"\n{said} scratch configs: 1 in {home}/dev/tmp/a\n" in done.stdout
+        assert sorted(p.name for p in tracked.iterdir()) == left
+    assert (home / "dev/tmp/b/mise.toml").is_file()
+
+
 def test_host_hygiene_probe_timeout_fails_and_says_it_timed_out(
     tmp_path: Path, monkeypatch
 ) -> None:

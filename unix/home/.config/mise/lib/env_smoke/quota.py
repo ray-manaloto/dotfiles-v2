@@ -555,7 +555,7 @@ def _collect_codex_bucket(
 
 
 def parse_codex_rate_limits(
-    result: Json, *, now: datetime, model: str = CODEX_SMOKE_MODEL
+    result: Json, *, now: datetime, model: str | None = CODEX_SMOKE_MODEL
 ) -> EnvSmokeQuotaReading:
     """Read `account/rateLimits/read`: its windows, its own verdict and the saved free resets."""
     by_id = result.get("rateLimitsByLimitId")
@@ -565,6 +565,9 @@ def parse_codex_rate_limits(
     complete = True
     if buckets is not None:
         for key, bucket in buckets.items():
+            if model is None and key != "codex":
+                # A shared balance alone cannot clear an unidentified model's limit.
+                complete = False
             if not isinstance(bucket, dict) or not re.fullmatch(
                 r"[A-Za-z0-9_. -]{1,64}", str(key)
             ):
@@ -621,33 +624,84 @@ def _format_codex_rpc_error(err: Any) -> str:
     return sanitize_diagnostic(str(err))[:160]
 
 
+def _codex_configured_model(reply: Json) -> str | None:
+    """Keep only the model. Never include config contents or errors in a reading."""
+    result = reply.get("result")
+    config = result.get("config") if isinstance(result, dict) else None
+    value = _label(config.get("model")) if isinstance(config, dict) else None
+    return value if value and value == value.strip() else None
+
+
 def probe_codex(
-    binary: str, *, now: datetime | None = None, rpc_fn: RpcFn | None = None
+    binary: str,
+    *,
+    now: datetime | None = None,
+    rpc_fn: RpcFn | None = None,
+    configured_model: bool = False,
 ) -> EnvSmokeQuotaReading:
+    """Read the session's configured model for env:quota. Smoke prompts pin their own."""
     now = now or now_utc()
     call = rpc_fn or (lambda a, m, acc: rpc(a, m, acc))
     try:
-        reply = call(
-            [binary, "app-server"],
-            [
+        messages: list[Json] = [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "clientInfo": {"name": "dotfiles-v2-env-smoke", "version": "1"}
+                },
+            },
+            {"jsonrpc": "2.0", "method": "initialized"},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "account/rateLimits/read",
+                "params": {},
+            },
+        ]
+        model: str | None = CODEX_SMOKE_MODEL
+        if configured_model:
+            messages.append(
                 {
                     "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "clientInfo": {"name": "dotfiles-v2-env-smoke", "version": "1"}
-                    },
-                },
-                {"jsonrpc": "2.0", "method": "initialized"},
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "account/rateLimits/read",
-                    "params": {},
-                },
-            ],
-            lambda item: item.get("id") == 2,
-        )
+                    "id": 3,
+                    "method": "config/read",
+                    "params": {"includeLayers": False},
+                }
+            )
+            # Both replies use the same client and can arrive in either order.
+            # Keep only the model from the settings response.
+            limits: Json | None = None
+            config_seen = False
+
+            def received(item: Json) -> bool:
+                nonlocal limits, config_seen, model
+                if item.get("id") == 2:
+                    limits = item
+                elif item.get("id") == 3:
+                    model = _codex_configured_model(item)
+                    config_seen = True
+                return limits is not None and config_seen
+
+            try:
+                call([binary, "app-server"], messages, received)
+            except (OSError, ValueError):
+                # The settings reply may be what failed. Ask for the limits alone if none came.
+                if limits is None:
+                    limits = call(
+                        [binary, "app-server"],
+                        messages[:-1],
+                        lambda item: item.get("id") == 2,
+                    )
+            if limits is None:
+                raise ValueError("incomplete Codex session reading")
+            model = model if config_seen else None
+            reply = limits
+        else:
+            reply = call(
+                [binary, "app-server"], messages, lambda item: item.get("id") == 2
+            )
         if "error" in reply:
             raise ValueError(
                 f"rateLimits/read error: {_format_codex_rpc_error(reply['error'])}"
@@ -655,7 +709,7 @@ def probe_codex(
         result = reply["result"]
         if not isinstance(result, dict):
             raise TypeError("rateLimits result is not an object")
-        return parse_codex_rate_limits(result, now=now)
+        return parse_codex_rate_limits(result, now=now, model=model)
     except (
         AttributeError,
         OSError,
