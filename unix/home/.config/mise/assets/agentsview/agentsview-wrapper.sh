@@ -12,7 +12,7 @@ if [[ ! -x ${bin} ]]; then
 		# mise drops the link while the selected version is not installed, e.g. after its download failed in a sync.
 		found="${installs}/latest/agentsview"
 		if [[ ! -x ${found} ]]; then
-			echo "agentsview-wrapper: ${bin} is missing (run: mise -C ~ install github:kenn-io/agentsview)" >&2
+			echo "agentsview-wrapper: ${bin} is missing (with mise on PATH run: mise -C ~ install github:kenn-io/agentsview)" >&2
 			exit 127
 		fi
 		echo "agentsview-wrapper: the selected version is not installed, using the newest installed one (run: mise -C ~ install github:kenn-io/agentsview)" >&2

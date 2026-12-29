@@ -149,7 +149,7 @@ from mise_staging_prune import (
     prune_staging,
     install_reference_reasons,
 )
-from project_wrappers import NOT_OWNED, UNKNOWN, config_origin, config_wrappers, is_foreign_remote
+from project_wrappers import NOT_OWNED, UNKNOWN, config_wrappers, is_foreign_checkout, ownership
 
 mise_dir = home / ".config" / "mise"
 state_dir = Path(os.environ.get("MISE_STATE_DIR", str(home / ".local" / "state" / "mise")))
@@ -381,10 +381,10 @@ def _collect_tools_from_toml(cfg_path: Path, used_tools: set[str], declared_wrap
             used_tools.add(str(tool_name))
 
 
-def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str], list[tuple[Path, Path, set[str], str | None]]]:
+def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str], list[tuple[Path, Path, set[str]]]]:
     declared_wrappers: set[str] = set()
     used_tools: set[str] = set()
-    foreign: list[tuple[Path, Path, set[str], str | None]] = []  # not ours: tracked link, config, wrappers, origin
+    foreign: list[tuple[Path, Path, set[str]]] = []  # not ours: tracked link, config, wrappers
     for cfg_path in sorted(mise_dir.glob("config*.toml")):
         _collect_tools_from_toml(cfg_path, used_tools, declared_wrappers)
     conf_d = mise_dir / "conf.d"
@@ -408,14 +408,14 @@ def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str], list[tuple
             names = config_wrappers(target)  # git runs only for a config that declares [wrappers]
             if not names:
                 continue
-            state, origin = config_origin(target)
+            state = ownership(target)
             if state == UNKNOWN:
                 # Never delete on an undecided state: keep the wrappers of a config whose origin git cannot read.
                 print(f"SKIP  wrapper ownership unknown (git could not read the origin of {target}); keeping {sorted(names)}")
             if state != NOT_OWNED:
                 declared_wrappers.update(names)
             else:
-                foreign.append((link, target, names, origin))
+                foreign.append((link, target, names))
     return declared_wrappers, used_tools, foreign
 
 
@@ -425,8 +425,9 @@ declared_wrappers, used_tools, foreign_wrappers = load_declared_wrappers_and_plu
 # Every reshim writes the wrappers of all tracked configs, so removing the file alone brings it back (#1606). mise's
 # own ignore list takes a clone out of that for good; a trusted_config_paths entry for its folder undoes that for good
 # (after a plain `mise trust <config>` the next prune ignores it again). Only the tracked link goes, until
-# mise runs there again, when the tree may be an export or copy of our own repo that must keep working (its
-# origin is missing or on no public forge), and when trusted_config_paths covers it, because that overrides the list.
+# mise runs there again, when the tree may be an export or copy of our own repo that must keep working (no origin, or
+# a remote outside GitHub), when a remote names an account of ours (somebody works there, #1716), and when
+# trusted_config_paths covers it, because that overrides the list.
 def trusted_roots() -> list[Path] | None:
     try:
         cmd = ["mise", "-C", str(home), "settings", "get", "trusted_config_paths"]
@@ -439,14 +440,14 @@ def trusted_roots() -> list[Path] | None:
 
 
 restoring = [
-    (link, config, orphans, origin)
-    for link, config, names, origin in foreign_wrappers
+    (link, config, orphans)
+    for link, config, names in foreign_wrappers
     if (orphans := sorted(n for n in names - declared_wrappers if os.path.lexists(wrappers_dir / n)))
 ]
 roots = trusted_roots() if restoring else None
-for link, config, orphans, origin in restoring:
-    ignore = is_foreign_remote(origin) and roots is not None and not any(config.is_relative_to(r) for r in roots)
-    detail = f"{config} (wrappers {orphans})"  # no origin: it may name a private host
+for link, config, orphans in restoring:
+    ignore = roots is not None and not any(config.is_relative_to(r) for r in roots) and is_foreign_checkout(config)
+    detail = f"{config} (wrappers {orphans})"  # no remote: it may name a private host
     if not apply:
         print(f"WOULD {'IGNORE' if ignore else 'UNTRACK'} mise config: {detail}")
     elif not ignore:
