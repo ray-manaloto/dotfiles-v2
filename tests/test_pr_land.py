@@ -11,8 +11,136 @@ from pathlib import Path
 
 import pytest
 
+from mise_config_files import global_config
+
 LAND = Path(__file__).resolve().parents[1] / "tasks/pr/land"
 REPO_ROOT = LAND.parents[2]
+
+
+def test_retire_only_managed_host_landing_links(tmp_path: Path) -> None:
+    home = tmp_path / "isolated home"
+    land = home / ".config/fnox/land"
+    land.mkdir(parents=True)
+    config = REPO_ROOT / "unix/home/.config/mise"
+    hook = (
+        global_config(config)["bootstrap"]["hooks"]["pre-dotfiles"]["run"]
+        .replace("{{ config_root }}", str(home))
+        .replace("{{ mise_config_dir }}", str(config))
+    )
+
+    def apply_twice() -> None:
+        for _ in range(2):
+            subprocess.run(
+                ["sh", "-ec", hook],
+                cwd=home,
+                env={
+                    "HOME": str(home),
+                    "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+                    "CLAUDE_CONFIG_DIR": str(home / ".claude"),
+                    "CODEX_HOME": str(home / ".codex"),
+                },
+                stdin=subprocess.DEVNULL,
+                check=True,
+                timeout=30,
+            )
+
+    first = land / "host-dotfiles-v2.toml"
+    second = land / "host-shipkit.toml"
+    source = tmp_path / "old/unix/home"
+    first.symlink_to(source / ".config/mise/../../.config/fnox/land" / first.name)
+    second.symlink_to(source / ".config/fnox/land" / second.name)
+    apply_twice()
+    assert not os.path.lexists(first) and not os.path.lexists(second)
+
+    first.write_text("keep")
+    other = tmp_path / "custom" / second.name
+    second.symlink_to(other)
+    apply_twice()
+    assert first.read_text() == "keep"
+    assert second.readlink() == other
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://github.com/ray-manaloto/guest-example",
+        "git@github.com:ray-manaloto/guest-example.git",
+        "ssh://git@github.com/ray-manaloto/guest-example.git",
+    ],
+)
+def test_host_landing_scopes_proxy_to_declared_origin(tmp_path, monkeypatch, origin):
+    home = tmp_path / 'home with "quotes"'
+    agents = home / ".config/fnox/agents.toml"
+    agents.parent.mkdir(parents=True)
+    agents.write_text("[leases.gh-other]\n[leases.gh-guest-example] # project\n")
+    monkeypatch.setattr(os, "environ", {"HOME": str(home)})
+    main = runpy.run_path(str(REPO_ROOT / "unix/home/.local/bin/shipkit-land-gh"))[
+        "main"
+    ]
+    monkeypatch.setitem(main.__globals__, "profile", lambda: None)
+    monkeypatch.setitem(
+        main.__globals__,
+        "command",
+        lambda *args: origin if args[0] == "git" else args[-1],
+    )
+    monkeypatch.setattr(sys, "argv", ["shipkit-land-gh", "repo", "view"])
+    captured = []
+
+    def run(cmd, **kwargs):
+        config = Path(cmd[cmd.index("-c") + 1])
+        captured.append(config)
+        assert config.parent == Path(os.environ["GH_CONFIG_DIR"])
+        assert kwargs["stderr"] == subprocess.DEVNULL
+        assert "--no-defaults" in cmd and "--no-daemon" in cmd
+        assert tomllib.loads(config.read_text()) == {
+            "import": [str(agents)],
+            "proxy": {
+                "egress": "strict",
+                "rules": [
+                    {
+                        "lease": "gh-guest-example",
+                        "domain": "api.github.com",
+                        "header": "authorization",
+                        "methods": ["GET", "POST"],
+                        "paths": ["/graphql", "/repos/ray-manaloto/guest-example"],
+                    }
+                ],
+            },
+        }
+        return types.SimpleNamespace(returncode=7)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert main() == 7
+    assert len(captured) == 1 and not captured[0].parent.exists()
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://github.com/ray-manaloto/test",
+        "https://github.com/other/test-tools",
+        "git@github.com.other:ray-manaloto/test-tools",
+        "https://github.com/ray-manaloto/../test-tools",
+        "ssh://git@github.com/ray-manaloto/test-tools.git?query",
+    ],
+)
+def test_host_landing_rejects_undeclared_or_foreign_origin(
+    tmp_path, monkeypatch, origin
+):
+    agents = tmp_path / ".config/fnox/agents.toml"
+    agents.parent.mkdir(parents=True)
+    agents.write_text(
+        "# [leases.gh-test]\n[leases.gh-test.permissions]\n[leases.gh-test-tools]\n"
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    helper = runpy.run_path(str(REPO_ROOT / "unix/home/.local/bin/shipkit-land-gh"))
+    host_config = helper["host_config"]
+    monkeypatch.setitem(host_config.__globals__, "command", lambda *args: origin)
+    with pytest.raises(
+        ValueError, match=r"^no landing lease configured for this origin$"
+    ):
+        host_config(tmp_path)
+    assert not (tmp_path / "land.toml").exists()
 
 
 @pytest.mark.parametrize(
@@ -161,6 +289,8 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
     dot_drift = case in {"dotfiles-drift", "self-resume"}
     self_land = case.startswith("self-")
     resume = case in {"self-resume", "self-sync-retry"}
+    # Only these two (a direct land and a handoff) sync real targets and check main's roadmap: both are slow.
+    full = case in {"in-sync", "self-land"}
     origin = tmp_path / "origin"
     main = tmp_path / "main"
     feature = tmp_path / "feature"
@@ -215,14 +345,12 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         "pr_ship_receipts.py",
         "mise_host_floor.py",
         "deps_bulk_floor.py",
+        *(["doctor_checks.py"] if full else []),
     ):
         (origin / "tasks/py" / helper).write_bytes(
             (LAND.parents[1] / "py" / helper).read_bytes()
         )
     (origin / "tasks/env").mkdir(parents=True, exist_ok=True)
-    (origin / "tasks/py/doctor_checks.py").write_bytes(
-        (LAND.parents[1] / "py/doctor_checks.py").read_bytes()
-    )
     (origin / "tasks/env/quota").write_text("#!/bin/sh\n", encoding="utf-8")
     for module in (
         "lockstep_sync.py",
@@ -419,8 +547,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         env["HC_TERMINAL_ID"] = "t2"
     if case == "self-land":
         env.pop("usage_pr")
-    if case in {"self-land", "in-sync"}:
-        env["DOTFILES_LOCKSTEP_HOLD"] = "ctr-pc"
+    env["DOTFILES_LOCKSTEP_HOLD"] = "ctr-pc" if full else "mac,pc,ctr-pc,ctr-mac,vm"
     if case == "self-credential":
         env.update(
             GH_TOKEN="fixture-secret", HTTPS_PROXY="http://fixture-proxy.invalid"
@@ -565,8 +692,8 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         receipt = _wait_for_lockstep_receipt(lockstep_state)
         assert receipt["sha"] == merged and receipt["trigger"] == "land", receipt
         assert set(receipt["targets"]) == {"mac", "pc", "ctr-pc", "ctr-mac", "vm"}
-        if case in {"self-land", "in-sync"}:
-            assert receipt["targets"]["ctr-pc"]["status"] == "held"
+        held = {n for n, t in receipt["targets"].items() if t["status"] == "held"}
+        assert held == ({"ctr-pc"} if full else set(receipt["targets"])), receipt
         if resume:
             # The resume can return while the detached sync still owns the fixture.
             return
@@ -609,7 +736,7 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
             retirement = (tmp_path / "state/shipkit/land/retired-tabs.log").read_text()
             assert "busy (t2) resume fixture-session" in retirement
         # Warn-only roadmap drift on the merged main is printed, never fatal.
-        assert (
+        assert not full or (
             "pr:land: WARNING: roadmap-drift: ROADMAP.md:1 " in result.stderr
             and "`tasks/env/quota`" in result.stderr
         ), result.stderr

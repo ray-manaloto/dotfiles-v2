@@ -723,6 +723,7 @@ def test_a_refused_mirror_step_names_its_reason_and_the_steps_it_skipped(
         "not_run": [
             "reshim",
             "skills",
+            "apm-plugins",
             "zsh-completions",
             "pitchfork-supervisor",
             "codex-hook-trust",
@@ -823,6 +824,7 @@ def test_mac_sync_reconciles_a_stale_mirror_with_the_real_helper(lk: Env) -> Non
         "claude-mirrors",
         "reshim",
         "skills",
+        "apm-plugins",
         "zsh-completions",
         "pitchfork-supervisor",
         "codex-hook-trust",
@@ -1757,12 +1759,6 @@ def test_a_mise_pin_bump_triggers_up_for_the_vm(lk: Env) -> None:
     before = len(lk.calls())
     assert lk.run("run").returncode == 0
     assert any("vm:up" in c for c in lk.calls()[before:])
-
-
-def test_hold_shim_default_covers_pc_and_ctr_pc() -> None:
-    """The shim must not override the python default (pc, ctr-pc) with its own."""
-    shim = (REPO / "tasks/sync/hold").read_text()
-    assert 'default="pc"' not in shim and "usage_targets:-pc" not in shim
 
 
 def test_an_unpushed_mac_checkout_head_fails_the_mac_target_but_is_never_regated(

@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+#MISE description="Install the plugins of assets/apm/live/apm.yml at user scope with `apm install -g`; --check verifies them"
+#MISE wait_for=["bootstrap:claude", "bootstrap:reviewer-plugins"]
+#USAGE flag "--check" help="Verify the installed plugins against the manifest without changing files; exit 1 on a difference"
+set -euo pipefail
+
+manifest="$(cd "$(dirname "$0")/../.." && pwd)/assets/apm/live/apm.yml"
+apm_home="${APM_HOME:-${HOME}/.apm}"
+installed="${apm_home}/apm.yml"
+
+if [[ ${usage_check:-false} == true ]]; then
+	fail() {
+		printf 'apm-plugins: %s\n' "$1" >&2
+		exit 1
+	}
+	cmp -s "${manifest}" "${installed}" || fail "${installed} is missing or is not the manifest of this checkout"
+	# Compares the lock with the manifest and the deployed files with the lock.
+	audit="$(cd "${apm_home}" && timeout 60 apm audit --ci </dev/null 2>&1)" || fail "apm audit --ci failed: ${audit}"
+	# The audit passes for a plugin that Claude's settings do not list, and `claude plugin list` never shows apm's
+	# plugins (microsoft/apm#7125), so read the settings. Only an empty manifest may leave no plugin.
+	off=""
+	count="$(grep -cs '^  native_plugin:' "${apm_home}/apm.lock.yaml" || true)"
+	if ((${count:-0} == 0)); then
+		! grep -q '^ *- ' "${manifest}" || fail "the manifest lists packages, but ${apm_home}/apm.lock.yaml names no plugin"
+	else
+		# The mcp-policy check does not see apm's plugins, so none may bring an MCP server.
+		plugins="${HOME}/.agents/plugins"
+		mcp="$(find "${plugins}" -type f -name .mcp.json && find "${plugins}" -type f -name plugin.json -exec grep -l '"mcpServers"' {} \;)"
+		[[ -z ${mcp} ]] || fail "a plugin brings an MCP server, which the mcp-policy check does not see: ${mcp}"
+		# false is the switch for one machine: `claude plugin disable` writes it, and an install keeps it.
+		off="$(jq -enr --argjson count "${count}" --slurpfile market "${plugins}/.claude-plugin/marketplace.json" \
+			--slurpfile settings "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json" \
+			'$market[0] as $m | [$m.plugins[].name + "@" + $m.name] | if length == $count and all(.[]; $settings[0].enabledPlugins[.] | type == "boolean") then map(select($settings[0].enabledPlugins[.] == false)) | join(" ") else false end')" ||
+			fail "Claude's settings do not list every plugin that apm installed (enabledPlugins in its settings.json)"
+	fi
+	echo "apm-plugins: OK, ${count:-0} plugin(s) installed as the manifest says${off:+; switched off on this machine: ${off}}"
+	exit 0
+fi
+
+# The image build (phase1b) has no user config yet, and offline or CI runs skip network installs like
+# bootstrap:reviewer-plugins.
+[[ ${MISE_CONFIG_DIR:-} == /tmp/phase1b ]] && exit 0
+if [[ ${MISE_OFFLINE:-0} =~ ^(1|true)$ || ${CI:-false} == true ]]; then
+	echo "SKIP: bootstrap:apm (offline/CI)"
+	exit 0
+fi
+if [[ -e ${installed} ]] && ! grep -qx 'name: dotfiles-v2-live' "${installed}"; then
+	echo "bootstrap:apm: ${installed} is not ours; move its entries to ${manifest} and remove it" >&2
+	exit 1
+fi
+# A regular file, not a link: gemini_legacy_skills.py refuses a linked manifest. If the install below fails, the lock
+# no longer matches this file and --check reports it.
+mkdir -p "${apm_home}"
+cmp -s "${manifest}" "${installed}" || install -m 0644 "${manifest}" "${installed}"
+timeout 300 apm install -g </dev/null

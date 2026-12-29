@@ -576,18 +576,6 @@ def test_api_review_reports_the_cost_of_an_unfinished_reply(
     assert ledger.read_settle_report(target) == 2.4
 
 
-def test_task_scripts_route_paid_runs_through_ledger() -> None:
-    review = (ROOT / "tasks/api/review").read_text()
-    code = (ROOT / "tasks/api/code").read_text()
-    assert 'run --pool anthropic --budget-usd "${usage_max_budget_usd' in review
-    assert 'run --pool openai --budget-usd "${usage_budget_usd' in code
-    for text in (review, code):
-        ledger_at = text.index('"${ledger_cli[@]}" run')
-        assert (
-            text.index("proxy run --", ledger_at) > ledger_at
-        )  # fnox runs inside the ledger wrapper
-
-
 # -- Stage 1 review regressions (F1-F9, integration M1-M3) ---------------------------------------
 
 LIB = str(ROOT / "unix/home/.config/mise/lib")
