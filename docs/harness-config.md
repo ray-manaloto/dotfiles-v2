@@ -33,7 +33,9 @@ Every start through a mise shim reads all config files and resolves the whole to
 - `TE_PYTHON` and `PWF_TRUSTED_PYTHON` in `env-common.json.tera` give the tokeneconomizer and planning-with-files
   plugins the same link for python.
 - Codex reads `~/.codex/.env` at start and hands it to its hooks. mise keeps one block there with `TE_PYTHON`, and leaves
-  the rest of the file alone. planning-with-files names `python3` itself in its Codex hooks, so those still use the shim.
+  the rest of the file alone. Codex sets each name in that file even when its environment already has one, so this
+  value also replaces the `TE_PYTHON=python3` of the guest launcher. planning-with-files names `python3` itself in its
+  Codex hooks, so those still use the shim, except where Codex was started through `mise exec`.
 - The `agentsview`, `vb` and `board` wrappers in `~/.local/bin` run the tool through the same link. mise drops the link
   while the selected version is not installed, for example when its download failed or another tool was installed first.
   The wrappers then run mise's `latest` link, the newest installed version, and say so on stderr.

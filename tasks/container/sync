@@ -214,8 +214,12 @@ bootstrap_phase2() {
 		if [ -f /workspace/tasks/lib/link-mise-fallback.sh ]; then
 			bootstrap_parts="files,${bootstrap_parts}"
 			# The apply prints only a count, so name each change first.
-			mise -E container,linux bootstrap --from "$1" --from-dir /workspace --config-dir unix/home/.config/mise \
-				--only files --dry-run --yes </dev/null 2>&1 | grep "would " || true
+			if preview="$(mise -E container,linux bootstrap --from "$1" --from-dir /workspace \
+				--config-dir unix/home/.config/mise --only files --dry-run --yes </dev/null 2>&1)"; then
+				grep "would " <<<"${preview}" || true
+			else
+				printf "%s\n" "${preview}" "container:sync: WARN could not list the system file changes" >&2
+			fi
 		fi
 		bootstrap_rc=0
 		MISE_LOCKED=1 /bin/bash -c "$3" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
@@ -224,6 +228,12 @@ bootstrap_phase2() {
 			--config-dir unix/home/.config/mise \
 			--only "${bootstrap_parts}" \
 			--force-dotfiles --yes || bootstrap_rc=$?
+		# A guest from an older image still has an empty folder where ~/.local/share/mise is now a link (#1606).
+		# Also after a failed bootstrap: its dotfiles part may already have named a program below that folder.
+		if [ -f /workspace/tasks/lib/link-mise-fallback.sh ]; then
+			/bin/sh /workspace/tasks/lib/link-mise-fallback.sh ||
+				echo "container:sync: WARN could not repair ~/.local/share/mise (doctor mise-fallback-dir)" >&2
+		fi
 		# host:trust writes Claude folder trust only under a trust root. New images list /project in
 		# the ENV and profile.d; the ENV of an older image still lacks it: append /project here
 		# (both host:trust calls below) so sync grants it on every image.
@@ -236,11 +246,6 @@ bootstrap_phase2() {
 			# A failed bootstrap must not also leave the guest untrusted (harness-trust); keep its rc.
 			mise -E container,linux -C "${HOME}" run -q host:trust </dev/null || echo "container:sync: WARN host:trust failed after the failed bootstrap (task may be unlinked); run it by hand" >&2
 			exit "${bootstrap_rc}"
-		fi
-		# A guest from an older image still has an empty folder where ~/.local/share/mise is now a link (#1606).
-		if [ -f /workspace/tasks/lib/link-mise-fallback.sh ]; then
-			/bin/sh /workspace/tasks/lib/link-mise-fallback.sh ||
-				echo "container:sync: WARN could not repair ~/.local/share/mise (doctor mise-fallback-dir)" >&2
 		fi
 		# Existing guests need a first complete pass even when no tool triggered the postinstall hook.
 		mise -E container,linux -C "${HOME}" run host:harden-bins --quiet </dev/null

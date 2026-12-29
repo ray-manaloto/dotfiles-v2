@@ -3,7 +3,7 @@
 A wrapper in `command-wrappers/bin` shadows the real command for every shell. It is declared state when the
 global config declares it, or when a live tracked config of an owned project declares it (a lead's project or
 worktree still in use). A tracked config in any other repository (a third-party clone someone ran mise in) never
-owns a wrapper: that wrapper is residue (#140), and host:prune also makes mise forget or ignore the config,
+owns a wrapper: that wrapper is residue (#140), and host:prune also makes mise ignore a stranger's config,
 because every reshim would write the wrapper again (#1606). Ownership is the repository's `origin` remote, never its path. This
 is a convention for telling residue from live state, not a security boundary.
 
@@ -22,14 +22,13 @@ from pathlib import Path
 
 from project_harness_overrides import is_owned
 
-PROJECT_OWNER = "ray-manaloto"
+# Every GitHub account of the owner, in lower case; keep it in step with owner_re in tasks/host/trust.
+_OWNER_ACCOUNTS = ("ray-manaloto", "sortakool")
 _OWNED_ORIGIN = re.compile(
     # Matched against shown_origin(), which drops userinfo (git@, tokens), so the forms carry no user part.
-    rf"^(?:https://(?:www\.)?github\.com/|github\.com:|(?:git\+)?ssh://github\.com/){PROJECT_OWNER}/[^/]+?(?:\.git)?/?$",
+    rf"^(?:https://(?:www\.)?github\.com/|github\.com:|(?:git\+)?ssh://github\.com/)(?:{'|'.join(_OWNER_ACCOUNTS)})/[^/]+?(?:\.git)?/?$",
     re.IGNORECASE,
 )
-# Every GitHub account of the owner, in lower case; keep it in step with owner_re in tasks/host/trust.
-_OWNER_ACCOUNTS = (PROJECT_OWNER, "sortakool")
 OWNED, NOT_OWNED, UNKNOWN = "owned", "not-owned", "unknown"
 
 

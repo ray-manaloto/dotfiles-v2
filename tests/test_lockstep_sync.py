@@ -721,7 +721,6 @@ def test_a_refused_mirror_step_names_its_reason_and_the_steps_it_skipped(
         "reason": "Claude skills: shared skill jdx-usage resolves through skills/usage; "
         "refusing to remove it",
         "not_run": [
-            "reshim",
             "skills",
             "apm-plugins",
             "zsh-completions",
@@ -822,7 +821,6 @@ def test_mac_sync_reconciles_a_stale_mirror_with_the_real_helper(lk: Env) -> Non
     assert steps[steps.index("dotfiles") : steps.index("codex-hook-trust") + 1] == [
         "dotfiles",
         "claude-mirrors",
-        "reshim",
         "skills",
         "apm-plugins",
         "zsh-completions",

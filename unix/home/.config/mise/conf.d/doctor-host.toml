@@ -47,19 +47,26 @@ hint = "Run `mise run host:prune` to preview expired entries. Inspect any unfini
 timeout = "30s"
 
 [doctor.checks.mise-fallback-dir]
-description = "The program that TE_PYTHON and PWF_TRUSTED_PYTHON name exists; in containers, mise's fallback data dir is the link to /opt/mise and /etc/mise/miserc.toml selects the container env"
+description = "TE_PYTHON and PWF_TRUSTED_PYTHON are set and name a program (CI and repo scope: only where set); in containers, mise's fallback data dir is the link to /opt/mise and /etc/mise/miserc.toml selects the container env"
 os = "linux"
 run = '''
 rc=0; bad() { echo "mise-fallback-dir: $1" >&2; rc=1; }
 # Claude hooks read both names from settings.json, Codex hooks read TE_PYTHON from ~/.codex/.env.
-s="$HOME/.claude/settings.json"; e="$HOME/.codex/.env"; named=
-if [ -e "$s" ] || [ -L "$s" ]; then named=$(jq -nr 'input | .env // {} | to_entries[] | select(.key == "TE_PYTHON" or .key == "PWF_TRUSTED_PYTHON") | "\(.key)=\(.value)"' "$s") || bad "cannot read $s"; fi
-if [ -e "$e" ] || [ -L "$e" ]; then named="$named
-$(sed -n '/^TE_PYTHON=/p' "$e")" || bad "cannot read $e"; fi
+s="$HOME/.claude/settings.json"; e="$HOME/.codex/.env"; c=; x=
+missing() { [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ] || bad "$1"; }
+sets() { case "$1" in "$2="*|*"
+$2="*) ;; *) missing "$3 does not set $2" ;; esac; }
+if [ ! -e "$s" ] && [ ! -L "$s" ]; then missing "$s is missing"
+elif c=$(jq -nr 'input | .env // {} | to_entries[] | select(.key == "TE_PYTHON" or .key == "PWF_TRUSTED_PYTHON") | "\(.key)=\(.value)"' "$s"); then sets "$c" TE_PYTHON "$s"; sets "$c" PWF_TRUSTED_PYTHON "$s"
+else bad "cannot read $s"; fi
+if [ ! -e "$e" ] && [ ! -L "$e" ]; then missing "$e is missing"
+elif x=$(sed -n '/^TE_PYTHON=/p' "$e"); then sets "$x" TE_PYTHON "$e"
+else bad "cannot read $e"; fi
 while IFS= read -r l; do
   p=${l#*=}; [ -z "$l" ] || { [ -f "$p" ] && [ -x "$p" ]; } || bad "a hook setting names no program: $l"
 done <<EOF
-$named
+$c
+$x
 EOF
 [ "${container:-}" = docker ] && [ "${MISE_DATA_DIR:-}" = /opt/mise ] || exit $rc
 d="$HOME/.local/share/mise"
@@ -68,7 +75,7 @@ grep -Eq '^env *= *\["container"\]' /etc/mise/miserc.toml || bad "/etc/mise/mise
 awk '/^\[/ { s = ($0 == "[plugins.\"codex@repowise\".mcp_servers.repowise]") } s && /^enabled *= *false/ { f = 1 } END { exit !f }' "$HOME/.codex/config.toml" || bad "~/.codex/config.toml does not disable the repowise MCP server"
 exit $rc
 '''
-hint = "In a container run `mise run container:sync`: it writes the file and turns an empty or missing folder into the link (tasks/lib/link-mise-fallback.sh). ~/.local/share/mise must be the image's symlink to /opt/mise with /etc/mise/miserc.toml selecting env [\"container\"] (docker/ubuntu/Dockerfile, config.container.toml), so a launcher that drops MISE_DATA_DIR and MISE_ENV uses the same toolset. A real directory there means something built a second toolset: rename it aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`) and sync again. The repowise plugin MCP server stays disabled (assets/codex/config-common.toml)."
+hint = "`mise dot apply` writes a missing setting or settings file. In a container run `mise run container:sync`: it writes /etc/mise/miserc.toml and turns an empty or missing folder into the link (tasks/lib/link-mise-fallback.sh). ~/.local/share/mise must be the image's symlink to /opt/mise with /etc/mise/miserc.toml selecting env [\"container\"] (docker/ubuntu/Dockerfile, config.container.toml), so a launcher that drops MISE_DATA_DIR and MISE_ENV uses the same toolset. A real directory there means something built a second toolset: rename it aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`) and sync again. The repowise plugin MCP server stays disabled (assets/codex/config-common.toml)."
 
 # `skills.auto_sync` links a tool's skill into ~/.agents/skills after every install, for whichever data dir ran it. A
 # probe with a scratch MISE_DATA_DIR but the real HOME repoints the links into the scratch dir (2026-12-19), and

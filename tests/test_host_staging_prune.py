@@ -1169,7 +1169,7 @@ def test_host_hygiene_wrappers_from_live_tracked_configs_are_declared(
 def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
     tmp_path: Path, trusted_paths: str, ignored_repos: list[str]
 ) -> None:
-    """Only a clone whose every remote is another owner's is ignored; the rest is untracked (#1606, #1716)."""
+    """Only a clone whose every remote is another owner's is ignored; every record stays (#1606, #1716)."""
     home, state, bin_dir = tmp_path / "home", tmp_path / "state", tmp_path / "bin"
     wrappers = tmp_path / "data/command-wrappers/bin"
     tracked = state / "tracked-configs"
@@ -1184,6 +1184,7 @@ def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
         ("copy", "hk", "/workspace"),
         ("ssh", "uv", "pc:/workspace"),
         ("alias", "fnox", "gh-work:ray-manaloto/x.git"),
+        ("relative", "procs", "github.com/dalance/procs.git"),
         ("forkname", "sd", "https://github.com/someone/ray-manaloto-x.git"),
         ("www", "xh", "https://www.github.com/ducaale/xh.git"),
         ("gitssh", "jj", "git+ssh://git@github.com/jj-vcs/jj.git"),
@@ -1211,6 +1212,7 @@ def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
             subprocess.run([*git, "config", "remote.origin.pushurl", fork], check=True)
         (tracked / repo).symlink_to(config)
         (wrappers / name).write_text("")
+    records = {p.name for p in tracked.iterdir()}
     calls = tmp_path / "mise.calls"
     _write_exec(
         bin_dir / "mise",
@@ -1236,7 +1238,7 @@ def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
     preview = prune("false")
     assert ("WOULD IGNORE" in preview) == bool(ignored_repos), preview
     assert ("cannot read trusted_config_paths" in preview) != bool(ignored_repos)
-    assert "WOULD UNTRACK" in preview, preview
+    assert f"SKIP  mise config: {home}/export/mise.toml" in preview, preview
     assert "trust --ignore" not in calls.read_text()
     assert (tracked / "export").is_symlink() and (wrappers / "cargo").exists()
 
@@ -1245,8 +1247,9 @@ def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
     assert ignored == [
         f"-C {home} trust --ignore {home}/{r}/mise.toml" for r in ignored_repos
     ], out
-    assert {p.name for p in tracked.iterdir()} == {"ours", *ignored_repos}, out
-    assert [p.name for p in wrappers.iterdir()] == ["jq"], out
+    # mise prune counts a tree's tools by its record, so losing one can uninstall them.
+    assert {p.name for p in tracked.iterdir()} == records, out
+    assert {p.name for p in wrappers.iterdir()} == {"bat", "jq"}, out
 
 
 def test_host_hygiene_probe_timeout_fails_and_says_it_timed_out(
@@ -1283,6 +1286,7 @@ def test_host_hygiene_probe_timeout_fails_and_says_it_timed_out(
         ("ssh://git@github.com/Ray-Manaloto/cpp-core/", "owned"),
         ("git+ssh://git@github.com/ray-manaloto/cpp-core.git", "owned"),
         ("https://www.github.com/ray-manaloto/cpp-core.git", "owned"),
+        ("git@github.com:Sortakool/x.git", "owned"),
         ("https://github.com/thehumanworks/bootstrap.git", "not-owned"),
         (
             "https://x-access-"
