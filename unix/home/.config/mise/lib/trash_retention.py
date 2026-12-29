@@ -42,6 +42,12 @@ PROTECTED_SCRATCH_PATTERNS = (
     "wt-rescue.noindex",
     "wt-rescue*",
     "work-lead",
+    "foreign-hook-removal",
+    "agy-review-queue",
+    "agentsview-rebuild",
+    "research",
+    "lead-*",
+    "plan-backup*",
     "_backups",
     "backups",
     "gate-slots",
@@ -56,6 +62,30 @@ PROTECTED_SCRATCH_PATTERNS = (
     "*.age",
     "*.key",
     "*.pem",
+)
+UNSAFE_GIT_CONFIG_KEY_RE = re.compile(
+    r"^\s*(?:"
+    r"fsmonitor|hookspath|pager|editor|sshcommand|askpass|attributesfile|worktree|"
+    r"helper|command|external|driver|textconv|clean|smudge|process|uploadpack|receivepack|"
+    r"alternate|path"
+    r")\s*=",
+    re.IGNORECASE,
+)
+UNSAFE_GIT_CONFIG_SECTION_RE = re.compile(
+    r"^\s*\[\s*(?:filter|alias|include|includeif|credential|gpg)\b",
+    re.IGNORECASE,
+)
+SAFE_GIT_ARGS = (
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "diff.external=",
+    "-c",
+    "core.attributesFile=/dev/null",
 )
 PROTECTED_DIR_NAMES = frozenset({".planning", "_backups"})
 PROTECTED_FILE_NAMES = frozenset(
@@ -228,8 +258,15 @@ def _mac_date_added(path: str) -> int | None:
 
 
 def _mac_deletion_epoch(name: str, path: str) -> int | None:
-    """Later trustworthy epoch from STAMP suffix or kMDItemDateAdded (never st_mtime)."""
-    times: list[int] = []
+    """Later trustworthy epoch from kMDItemDateAdded and STAMP suffix.
+
+    Require kMDItemDateAdded from mdls: a failed or empty mdls result returns None
+    so a creation-time suffix alone can never authorize deleting a newly trashed item.
+    """
+    added = _mac_date_added(path)
+    if added is None:
+        return None
+    times: list[int] = [added]
     suffix = STAMP.search(name)
     if suffix:
         with suppress(ValueError, OverflowError, OSError):
@@ -238,10 +275,7 @@ def _mac_deletion_epoch(name: str, path: str) -> int | None:
             )
             if val >= MIN_EPOCH:
                 times.append(val)
-    added = _mac_date_added(path)
-    if added is not None:
-        times.append(added)
-    return max(times, default=None)
+    return max(times)
 
 
 def _clean_git_env() -> dict[str, str]:
@@ -249,6 +283,9 @@ def _clean_git_env() -> dict[str, str]:
     for key in CLEAN_GIT_ENV_DROP:
         env.pop(key, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    env["GIT_CONFIG_SYSTEM"] = "/dev/null"
     return env
 
 
@@ -389,7 +426,7 @@ def _collect_worktrees(
 
 
 def _collect_linux_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
-    """Return ([(pid, abs_path_or_token), ...], errors) for own-UID processes in same mnt ns."""
+    """Return ([(pid, abs_path_or_token), ...], errors) for own-UID processes and Unix sockets."""
     uid = os.getuid()
     self_pid = str(os.getpid())
     try:
@@ -401,6 +438,8 @@ def _collect_linux_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
     except OSError as exc:
         return [], [f"cannot read /proc: {exc}"]
     refs: list[tuple[str, str]] = []
+    errors: list[str] = []
+    saw_readable_proc = False
     for entry in entries:
         if not entry.name.isdecimal() or entry.name == self_pid:
             continue
@@ -426,6 +465,7 @@ def _collect_linux_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
                 target = target.removesuffix(" (deleted)")
                 if target.startswith("/"):
                     refs.append((entry.name, target))
+                    saw_readable_proc = True
         with (
             suppress(FileNotFoundError, PermissionError, OSError),
             os.scandir(f"{pid_dir}/fd") as fd_it,
@@ -435,6 +475,7 @@ def _collect_linux_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
                     target = os.readlink(fd_entry.path).removesuffix(" (deleted)")
                     if target.startswith("/"):
                         refs.append((entry.name, target))
+                        saw_readable_proc = True
         with (
             suppress(FileNotFoundError, PermissionError, OSError),
             open(f"{pid_dir}/maps", encoding="utf-8", errors="replace") as fh,
@@ -454,11 +495,22 @@ def _collect_linux_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
                 token = os.fsdecode(chunk)
                 if "/" in token:
                     refs.append((entry.name, token))
-    return refs, []
+    # Bound Unix domain sockets appear in /proc/<pid>/fd as socket:[inode], not paths.
+    try:
+        with open("/proc/net/unix", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = line.split(None, 7)
+                if len(parts) >= 8 and parts[7].startswith("/"):
+                    refs.append(("unix-socket", parts[7].strip()))
+    except OSError as exc:
+        errors.append(f"cannot read /proc/net/unix: {exc}")
+    if not saw_readable_proc and not refs:
+        errors.append("Linux /proc returned no readable process paths")
+    return refs, errors
 
 
 def _collect_mac_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
-    """Return ([(pid, abs_path_or_token), ...], errors) via lsof and ps on macOS."""
+    """Return ([(pid, abs_path_or_token), ...], errors) via lsof and ps -ww on macOS."""
     uid = str(os.getuid())
     self_pid = str(os.getpid())
     refs: list[tuple[str, str]] = []
@@ -472,24 +524,31 @@ def _collect_mac_proc_paths() -> tuple[list[tuple[str, str]], list[str]]:
     except (OSError, TimeoutError) as exc:
         errors.append(f"lsof failed: {exc}")
     else:
-        if lsof_proc.returncode not in (0, 1) and not lsof_proc.stdout:
+        lsof_err = lsof_proc.stderr.strip()
+        if lsof_proc.returncode != 0 or lsof_err:
             errors.append(
-                f"lsof exited {lsof_proc.returncode}: {lsof_proc.stderr.strip()}"
+                f"lsof exited {lsof_proc.returncode}: {lsof_err or 'incomplete listing'}"
             )
         else:
             pid = ""
+            saw_lsof_path = False
             for field in lsof_proc.stdout.split("\0"):
                 field = field.lstrip("\n")
                 if field.startswith("p"):
                     pid = field[1:]
                 elif field.startswith("n/") and pid and pid != self_pid:
                     refs.append((pid, field[1:]))
+                    saw_lsof_path = True
+            if not saw_lsof_path:
+                errors.append("lsof returned no open process paths")
     try:
-        ps_proc = _run_bounded(["ps", "-U", uid, "-o", "pid=,args="], timeout=10.0)
+        ps_proc = _run_bounded(
+            ["ps", "-ww", "-U", uid, "-o", "pid=,args="], timeout=10.0
+        )
     except (OSError, TimeoutError) as exc:
         errors.append(f"ps failed: {exc}")
     else:
-        if ps_proc.returncode != 0:
+        if ps_proc.returncode != 0 or not ps_proc.stdout.strip():
             errors.append(f"ps exited {ps_proc.returncode}: {ps_proc.stderr.strip()}")
         else:
             for line in ps_proc.stdout.splitlines():
@@ -545,15 +604,18 @@ def _lease_group_live(pgid: int, started: str | None) -> bool:
     return True if not saw_observer else live
 
 
-def _collect_lease_paths(lease_dir: str) -> tuple[list[tuple[str, str]], list[str]]:
-    """Return ([(lease_id, path_or_token), ...], errors) for live leases."""
+def _collect_lease_paths(
+    lease_dir: str,
+) -> tuple[list[tuple[str, str]], dict[str, str], list[str]]:
+    """Return (path_refs, worktree_inodes_to_lease_id, errors) for live leases."""
     try:
         entries = sorted(os.scandir(lease_dir), key=lambda e: e.name)
     except FileNotFoundError:
-        return [], []
+        return [], {}, []
     except OSError as exc:
-        return [], [f"cannot scan lease dir {lease_dir}: {exc}"]
+        return [], {}, [f"cannot scan lease dir {lease_dir}: {exc}"]
     refs: list[tuple[str, str]] = []
+    inodes: dict[str, str] = {}
     errors: list[str] = []
     for entry in entries:
         if not entry.name.endswith(".json"):
@@ -579,30 +641,59 @@ def _collect_lease_paths(lease_dir: str) -> tuple[list[tuple[str, str]], list[st
             val = rec.get(key)
             if isinstance(val, str) and os.path.isabs(val):
                 refs.append((lease_id, val))
-        cmd = rec.get("cmd")
-        if isinstance(cmd, str):
-            with suppress(ValueError):
-                for tok in shlex.split(cmd):
-                    if "/" in tok:
+        # tasks/py/lease.py writes "command"; older/synthetic records may write "cmd".
+        for key in ("command", "cmd"):
+            cmd = rec.get(key)
+            if isinstance(cmd, str):
+                with suppress(ValueError):
+                    for tok in shlex.split(cmd):
+                        if "/" in tok:
+                            refs.append((lease_id, tok))
+            elif isinstance(cmd, list):
+                for tok in cmd:
+                    if isinstance(tok, str) and "/" in tok:
                         refs.append((lease_id, tok))
-        elif isinstance(cmd, list):
-            for tok in cmd:
-                if isinstance(tok, str) and "/" in tok:
-                    refs.append((lease_id, tok))
         worktrees = rec.get("worktrees")
         if isinstance(worktrees, list):
             for wt in worktrees:
-                if isinstance(wt, str) and os.path.isabs(wt):
-                    refs.append((lease_id, wt))
+                if isinstance(wt, str):
+                    if re.fullmatch(r"[0-9]+:[0-9]+", wt):
+                        inodes.setdefault(wt, lease_id)
+                    elif os.path.isabs(wt):
+                        refs.append((lease_id, wt))
                 elif isinstance(wt, dict):
                     p = wt.get("path")
                     if isinstance(p, str) and os.path.isabs(p):
                         refs.append((lease_id, p))
-    return refs, errors
+    return refs, inodes, errors
 
 
-def _git_repo_reason(repo_path: str, git_entry: str, git_is_dir: bool) -> str | None:
-    """Return a keep reason when *repo_path* is linked, dirty, stashed, unpushed, or unreadable."""
+def _git_config_unsafe_reason(config_path: str) -> str | None:
+    """Return a keep reason if a repo's local config is unreadable or sets command/include keys."""
+    try:
+        with open(config_path, encoding="utf-8", errors="replace") as fh:
+            content = fh.read(131072)
+    except OSError as exc:
+        return f"unreadable git config ({exc})"
+    if len(content) >= 131072:
+        return "oversized git config"
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")):
+            continue
+        if UNSAFE_GIT_CONFIG_SECTION_RE.match(stripped):
+            return f"git config defines executable/include section ({stripped})"
+        if UNSAFE_GIT_CONFIG_KEY_RE.match(stripped):
+            key = stripped.split("=", 1)[0].strip()
+            return f"git config defines executable/override key ({key})"
+    return None
+
+
+def _git_repo_reason(
+    repo_path: str, git_entry: str, git_is_dir: bool, *, is_bare: bool = False
+) -> str | None:
+    """Return a keep reason when *repo_path* is linked, unsafe, dirty, stashed, unpushed, or unreadable."""
+    git_dir = git_entry
     if not git_is_dir:
         try:
             with open(git_entry, encoding="utf-8", errors="replace") as fh:
@@ -614,35 +705,39 @@ def _git_repo_reason(repo_path: str, git_entry: str, git_is_dir: bool) -> str | 
         gitdir = content.removeprefix("gitdir:").strip()
         if "/.git/worktrees/" in gitdir or "\\.git\\worktrees\\" in gitdir:
             return "linked git worktree"
+        git_dir = gitdir if os.path.isabs(gitdir) else os.path.join(repo_path, gitdir)
+    cfg_path = os.path.join(git_dir, "config")
+    if os.path.lexists(cfg_path):
+        unsafe = _git_config_unsafe_reason(cfg_path)
+        if unsafe:
+            return unsafe
     env = _clean_git_env()
-    checks = (
-        (
+    git_prefix = (
+        ["git", *SAFE_GIT_ARGS, "--git-dir", repo_path]
+        if is_bare
+        else ["git", *SAFE_GIT_ARGS, "-C", repo_path]
+    )
+    checks: list[tuple[list[str], str]] = []
+    if not is_bare:
+        checks.extend(
             [
-                "git",
-                "-C",
-                repo_path,
-                "status",
-                "--porcelain=v1",
-                "--untracked-files=normal",
-            ],
-            "uncommitted git work",
-        ),
-        (["git", "-C", repo_path, "stash", "list"], "git stash present"),
+                (
+                    [
+                        *git_prefix,
+                        "status",
+                        "--porcelain=v1",
+                        "--untracked-files=normal",
+                    ],
+                    "uncommitted git work",
+                ),
+                ([*git_prefix, "stash", "list"], "git stash present"),
+            ]
+        )
+    checks.append(
         (
-            [
-                "git",
-                "-C",
-                repo_path,
-                "log",
-                "--branches",
-                "--not",
-                "--remotes",
-                "--oneline",
-                "-n",
-                "1",
-            ],
-            "unpushed git branch commit",
-        ),
+            [*git_prefix, "log", "--all", "--not", "--remotes", "--oneline", "-n", "1"],
+            "unpushed git commit",
+        )
     )
     for argv, reason in checks:
         try:
@@ -655,7 +750,7 @@ def _git_repo_reason(repo_path: str, git_entry: str, git_is_dir: bool) -> str | 
             return reason
     try:
         head_proc = _run_bounded(
-            ["git", "-C", repo_path, "rev-parse", "--verify", "--quiet", "HEAD"],
+            [*git_prefix, "rev-parse", "--verify", "--quiet", "HEAD"],
             timeout=15.0,
             env=env,
         )
@@ -665,9 +760,7 @@ def _git_repo_reason(repo_path: str, git_entry: str, git_is_dir: bool) -> str | 
         try:
             log_head = _run_bounded(
                 [
-                    "git",
-                    "-C",
-                    repo_path,
+                    *git_prefix,
                     "log",
                     "HEAD",
                     "--not",
@@ -1179,36 +1272,44 @@ class ScratchRetention:
         self._proc_refs: list[tuple[str, str]] = []
         self._proc_err: str | None = None
         self._lease_refs: list[tuple[str, str]] = []
+        self._lease_inodes: dict[str, str] = {}
         self._lease_err: str | None = None
 
     def _keep(self, label: str, name: str, reason: str) -> None:
         sys.stdout.write(f"KEEP {label}/{name} ({reason})\n")
+
+    def _refresh_runtime_context(self) -> None:
+        if sys.platform == "darwin":
+            prefs, perrs = _collect_mac_proc_paths()
+        else:
+            prefs, perrs = _collect_linux_proc_paths()
+        self._proc_refs = prefs
+        self._proc_err = "; ".join(perrs) if perrs else None
+        if perrs:
+            self.failed = True
+            sys.stderr.write(
+                f"WARN trash-retention: process probe failed: {self._proc_err}\n"
+            )
+        lrefs, linodes, lerrs = _collect_lease_paths(self.lease_dir)
+        self._lease_refs = lrefs
+        self._lease_inodes = linodes
+        self._lease_err = "; ".join(lerrs) if lerrs else None
+        if lerrs:
+            self.failed = True
+            sys.stderr.write(
+                f"WARN trash-retention: lease probe failed: {self._lease_err}\n"
+            )
 
     def _load_context(self) -> None:
         wts, wt_errs = _collect_worktrees(self.home, self.repos_root)
         self._worktrees = wts
         if wt_errs:
             self._worktree_err = "; ".join(wt_errs)
+            self.failed = True
             sys.stderr.write(
                 f"WARN trash-retention: worktree probe incomplete: {self._worktree_err}\n"
             )
-        if sys.platform == "darwin":
-            prefs, perrs = _collect_mac_proc_paths()
-        else:
-            prefs, perrs = _collect_linux_proc_paths()
-        self._proc_refs = prefs
-        if perrs:
-            self._proc_err = "; ".join(perrs)
-            sys.stderr.write(
-                f"WARN trash-retention: process probe failed: {self._proc_err}\n"
-            )
-        lrefs, lerrs = _collect_lease_paths(self.lease_dir)
-        self._lease_refs = lrefs
-        if lerrs:
-            self._lease_err = "; ".join(lerrs)
-            sys.stderr.write(
-                f"WARN trash-retention: lease probe failed: {self._lease_err}\n"
-            )
+        self._refresh_runtime_context()
 
     def _open_trash_for_move(self) -> tuple[int, int | None]:
         if self._trash_target is not None:
@@ -1271,14 +1372,21 @@ class ScratchRetention:
         name: str,
         top: os.stat_result,
         top_path: str,
-    ) -> tuple[float, list[tuple[str, str, bool]], str | None]:
+    ) -> tuple[float, list[tuple[str, str, bool, bool]], str | None]:
         """Single os.fwalk pass: return (newest_mtime, git_entries, keep_reason)."""
         if sys.platform.startswith("linux") and mounted_at_or_under(name, parent_fd):
             return top.st_mtime, [], "mount point inside or at entry"
         newest = top.st_mtime
         uid = os.getuid()
         unreadable: list[OSError] = []
-        git_entries: list[tuple[str, str, bool]] = []
+        git_entries: list[tuple[str, str, bool, bool]] = []
+        top_key = f"{top.st_dev}:{top.st_ino}"
+        if top_key in self._lease_inodes:
+            return (
+                newest,
+                git_entries,
+                f"in use by active lease {self._lease_inodes[top_key]}",
+            )
         for root, dirs, files, dirfd in os.fwalk(
             name, dir_fd=parent_fd, follow_symlinks=False, onerror=unreadable.append
         ):
@@ -1290,8 +1398,25 @@ class ScratchRetention:
                 return newest, git_entries, "crosses filesystem boundary"
             if here.st_uid != uid:
                 return newest, git_entries, "contains foreign-owned directory"
+            here_key = f"{here.st_dev}:{here.st_ino}"
+            if here_key in self._lease_inodes:
+                return (
+                    newest,
+                    git_entries,
+                    f"in use by active lease {self._lease_inodes[here_key]}",
+                )
             if here.st_mtime > newest:
                 newest = here.st_mtime
+            # Detect bare/mirror Git repositories (HEAD file + objects/ + refs/).
+            if "HEAD" in files and "objects" in dirs and "refs" in dirs:
+                repo_dir = os.path.join(os.path.dirname(top_path), root)
+                git_entries.append((repo_dir, repo_dir, True, True))
+                for sub in ("objects", "refs"):
+                    with suppress(OSError):
+                        sst = os.stat(sub, dir_fd=dirfd, follow_symlinks=False)
+                        if sst.st_mtime > newest:
+                            newest = sst.st_mtime
+                    dirs.remove(sub)
             for d in list(dirs):
                 if d in PROTECTED_DIR_NAMES:
                     # Never open or read inside .planning or _backups.
@@ -1299,7 +1424,9 @@ class ScratchRetention:
                     return newest, git_entries, f"contains {d}"
                 if d == ".git":
                     repo_dir = os.path.join(os.path.dirname(top_path), root)
-                    git_entries.append((repo_dir, os.path.join(repo_dir, d), True))
+                    git_entries.append(
+                        (repo_dir, os.path.join(repo_dir, d), True, False)
+                    )
                     dirs.remove(d)
                     continue
                 try:
@@ -1328,7 +1455,9 @@ class ScratchRetention:
                     return newest, git_entries, f"contains protected/backup file {f}"
                 if f == ".git":
                     repo_dir = os.path.join(os.path.dirname(top_path), root)
-                    git_entries.append((repo_dir, os.path.join(repo_dir, f), False))
+                    git_entries.append(
+                        (repo_dir, os.path.join(repo_dir, f), False, False)
+                    )
                 try:
                     fst = os.stat(f, dir_fd=dirfd, follow_symlinks=False)
                 except FileNotFoundError:
@@ -1337,8 +1466,17 @@ class ScratchRetention:
                     return newest, git_entries, f"cannot inspect {f} ({exc.strerror})"
                 if fst.st_uid != uid:
                     return newest, git_entries, "contains foreign-owned entry"
+                if stat.S_ISSOCK(fst.st_mode):
+                    return newest, git_entries, f"contains Unix socket {f}"
                 if not stat.S_ISLNK(fst.st_mode) and fst.st_dev != top.st_dev:
                     return newest, git_entries, "crosses filesystem boundary"
+                f_key = f"{fst.st_dev}:{fst.st_ino}"
+                if f_key in self._lease_inodes:
+                    return (
+                        newest,
+                        git_entries,
+                        f"in use by active lease {self._lease_inodes[f_key]}",
+                    )
                 if fst.st_mtime > newest:
                     newest = fst.st_mtime
         if unreadable:
@@ -1468,7 +1606,7 @@ class ScratchRetention:
                     continue
                 raw_path = os.path.join(root_path, name)
                 real_path = os.path.realpath(raw_path)
-                if label == "scratch" and _is_protected_scratch_name(name):
+                if label in ("scratch", "tmp") and _is_protected_scratch_name(name):
                     self._keep(label, name, "protected name/backup")
                     continue
                 if label == "scratch" and self._worktree_err:
@@ -1478,6 +1616,14 @@ class ScratchRetention:
                     continue
                 if self._is_registered_worktree(raw_path):
                     self._keep(label, name, "registered git worktree")
+                    continue
+                item_key = f"{item.st_dev}:{item.st_ino}"
+                if item_key in self._lease_inodes:
+                    self._keep(
+                        label,
+                        name,
+                        f"in use by active lease {self._lease_inodes[item_key]}",
+                    )
                     continue
                 if is_dir:
                     if item.st_mtime >= self.cutoff:
@@ -1492,7 +1638,7 @@ class ScratchRetention:
                 else:
                     newest = item.st_mtime
                     git_entries = []
-                    if is_reg and label == "scratch":
+                    if is_reg and label in ("scratch", "tmp"):
                         low = name.lower()
                         if name in PROTECTED_FILE_NAMES or low.endswith(
                             PROTECTED_FILE_SUFFIXES
@@ -1513,8 +1659,10 @@ class ScratchRetention:
                     self._keep(label, name, lease_reason)
                     continue
                 git_keep = None
-                for repo_dir, git_entry, git_is_dir in git_entries:
-                    git_keep = _git_repo_reason(repo_dir, git_entry, git_is_dir)
+                for repo_dir, git_entry, git_is_dir, is_bare in git_entries:
+                    git_keep = _git_repo_reason(
+                        repo_dir, git_entry, git_is_dir, is_bare=is_bare
+                    )
                     if git_keep:
                         break
                 if git_keep:
@@ -1525,6 +1673,38 @@ class ScratchRetention:
                     sys.stdout.write(
                         f"WOULD TRASH {label}/{name} (unused for {age_days}d, limit {self.days}d)\n"
                     )
+                    continue
+                # Re-check live processes, leases, flock and deepest mtime right before moving.
+                self._refresh_runtime_context()
+                if is_dir:
+                    fresh_newest, fresh_git, fresh_reason = self._scan_dir_tree(
+                        parent_fd, name, item, raw_path
+                    )
+                    if fresh_reason:
+                        self._keep(label, name, fresh_reason)
+                        continue
+                    if fresh_newest >= self.cutoff:
+                        continue
+                    if self._flock_held(parent_fd, name):
+                        self._keep(label, name, "held by active flock")
+                        continue
+                    git_keep = None
+                    for repo_dir, git_entry, git_is_dir, is_bare in fresh_git:
+                        git_keep = _git_repo_reason(
+                            repo_dir, git_entry, git_is_dir, is_bare=is_bare
+                        )
+                        if git_keep:
+                            break
+                    if git_keep:
+                        self._keep(label, name, git_keep)
+                        continue
+                proc_reason = self._active_proc_reason(raw_path, real_path)
+                if proc_reason:
+                    self._keep(label, name, proc_reason)
+                    continue
+                lease_reason = self._active_lease_reason(raw_path, real_path)
+                if lease_reason:
+                    self._keep(label, name, lease_reason)
                     continue
                 self._move_to_trash(parent_fd, name, item, raw_path, label)
             except Unusable as exc:

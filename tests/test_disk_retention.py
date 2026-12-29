@@ -167,6 +167,10 @@ def test_protected_names_markers_keys_and_planning_untouched(tmp_path: Path) -> 
     kept_dirs = [
         "wt-rescue.noindex",
         "work-lead",
+        "foreign-hook-removal",
+        "agy-review-queue",
+        "agentsview-rebuild",
+        "plan-backup-1",
         "_backups",
         "gate-slots",
         "codex-backup-123",
@@ -367,7 +371,7 @@ def test_active_flock_process_and_lease_protect_entries(
     assert lease_target.exists() and "in use by active lease live-1" in res.stdout
     assert not unlocked.exists() and "TRASHED tmp/gate-stale" in res.stdout
 
-    # Corrupt lease record fails closed (keeps entries).
+    # Corrupt lease record fails closed (keeps entries AND exits non-zero).
     unlocked2 = tmp_dir / "gate-stale-2"
     unlocked2.mkdir()
     _age_tree(unlocked2, 15)
@@ -375,7 +379,7 @@ def test_active_flock_process_and_lease_protect_entries(
     res2 = _run_cli(
         home, "--apply", "--tmp-dir", str(tmp_dir), "--lease-dir", str(lease_dir)
     )
-    assert res2.returncode == 0, res2.stdout + res2.stderr
+    assert res2.returncode == 1, res2.stdout + res2.stderr
     assert unlocked2.exists() and "lease check failed" in res2.stdout
 
 
@@ -511,18 +515,26 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
         assert tfd is not None
         assert mod.MacTrash(stack, tfd, str(trash), "check").run() == 1
 
-    # --apply removes stamped + mdls-old, keeps .DS_Store and undated.
+    # Verify STAMP-only entry (without kMDItemDateAdded) is kept, not deleted.
+    stamp_only = trash / f"creation-stamp.{mod._stamp_now(old_ts)}"
+    stamp_only.write_text("keep-me", encoding="utf-8")
+
+    # --apply removes only mdls-old (which has kMDItemDateAdded); keeps .DS_Store, undated,
+    # and stamp-only (no kMDItemDateAdded).
     with ExitStack() as stack:
         tfd = mod.directory(stack, str(trash))
         assert tfd is not None
         assert mod.MacTrash(stack, tfd, str(trash), "apply").run() == 0
-    assert not old_stamp_entry.exists()
+    assert (
+        old_stamp_entry.exists()
+    )  # no kMDItemDateAdded -> must not trust filename stamp
+    assert stamp_only.exists()
     assert not mdls_old.exists()
     assert (trash / ".DS_Store").exists()
     assert undated.exists()
 
     # Post-removal verification fails closed if an entry remains after unlink.
-    stuck = trash / f"stuck.{mod._stamp_now(old_ts)}"
+    stuck = trash / "mdls-old"
     stuck.write_text("x", encoding="utf-8")
     monkeypatch.setattr(mod.os, "unlink", lambda *_a, **_k: None)
     with ExitStack() as stack:
@@ -656,3 +668,172 @@ run_container_checks host:prune "Trash and scratch retention (--dry-run)" 600 pc
     assert "exec -e DOTFILES_TRASH_RETENTION_DAYS=7 proj-demo python3 -I -B" in logged
     assert "proj-demo-candidate-1" not in logged
     assert "proj-demo-failed-1" not in logged
+
+
+def test_prepush_review_regressions_lease_bare_tags_fsmonitor_socket_tmp_mac_toctou(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mod: ModuleType,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import socket
+    from contextlib import ExitStack
+
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    scratch.mkdir(parents=True)
+    tmp_dir = tmp_path / "fake-tmp"
+    tmp_dir.mkdir()
+
+    # 1. Real lease.py format: "command" + "worktrees": ["<st_dev>:<st_ino>"], no "cwd".
+    wt_leased = scratch / "leased-by-inode"
+    wt_leased.mkdir()
+    _age_tree(wt_leased, 15)
+    wt_st = wt_leased.stat()
+    lease_dir = home / ".local/state/dotfiles-v2/leases"
+    lease_dir.mkdir(parents=True)
+    lease_proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    started = subprocess.check_output(
+        ["ps", "-o", "lstart=", "-p", str(lease_proc.pid)], text=True
+    ).strip()
+    wt_cmd_target = scratch / "leased-by-command"
+    wt_cmd_target.mkdir()
+    _age_tree(wt_cmd_target, 15)
+    (lease_dir / "real.json").write_text(
+        json.dumps(
+            {
+                "id": "real-1",
+                "pgid": lease_proc.pid,
+                "started": started,
+                "command": ["tail", str(wt_cmd_target)],
+                "worktrees": [f"{wt_st.st_dev}:{wt_st.st_ino}"],
+                "log": str(lease_dir / "real.log"),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 2. Bare repo with unpushed commit.
+    bare = scratch / "bare-repo.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    src = tmp_path / "src-for-bare"
+    _git_init(src)
+    subprocess.run(["git", "-C", str(src), "push", "-q", str(bare), "main"], check=True)
+    _age_tree(bare, 15)
+
+    # 3. Repo whose only unpushed commit is reachable from a tag (not a branch/HEAD).
+    tagged = scratch / "tag-only"
+    _make_pushed_repo(tmp_path, tagged)
+    (tagged / "t.txt").write_text("tag\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tagged), "add", "t.txt"], check=True)
+    subprocess.run(
+        ["git", "-C", str(tagged), "commit", "-q", "-m", "tagged"], check=True
+    )
+    subprocess.run(["git", "-C", str(tagged), "tag", "rescue"], check=True)
+    subprocess.run(
+        ["git", "-C", str(tagged), "reset", "-q", "--hard", "origin/main"], check=True
+    )
+    _age_tree(tagged, 15)
+
+    # 4. Repo with core.fsmonitor must be kept WITHOUT running the command.
+    marker = tmp_path / "fsmonitor-ran"
+    unsafe = scratch / "unsafe-git"
+    _make_pushed_repo(tmp_path, unsafe)
+    subprocess.run(
+        ["git", "-C", str(unsafe), "config", "core.fsmonitor", f"touch {marker}"],
+        check=True,
+    )
+    _age_tree(unsafe, 15)
+
+    # 5. Directory containing a Unix domain socket in /tmp + protected name/file in /tmp.
+    sock_dir = tmp_dir / "tmux-1000"
+    sock_dir.mkdir()
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(str(sock_dir / "default"))
+    _age_tree(sock_dir, 15)
+    tmp_bak = tmp_dir / "foreign-hook-removal"
+    tmp_bak.mkdir()
+    _age_tree(tmp_bak, 15)
+    tmp_key = tmp_dir / "secret.key"
+    tmp_key.write_text("k", encoding="utf-8")
+    _age(tmp_key, 15)
+    tmp_id = tmp_dir / "id_ed25519"
+    tmp_id.write_text("k", encoding="utf-8")
+    _age(tmp_id, 15)
+
+    try:
+        res = _run_cli(
+            home,
+            "--apply",
+            "--scratch-root",
+            str(scratch),
+            "--tmp-dir",
+            str(tmp_dir),
+            "--lease-dir",
+            str(lease_dir),
+        )
+    finally:
+        sock.close()
+        lease_proc.terminate()
+        lease_proc.wait(timeout=5)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert wt_leased.exists() and "in use by active lease real-1" in res.stdout
+    assert wt_cmd_target.exists() and "in use by active lease real-1" in res.stdout
+    assert bare.exists() and "unpushed git" in res.stdout
+    assert tagged.exists() and "unpushed git" in res.stdout
+    assert unsafe.exists() and "executable/override key (fsmonitor)" in res.stdout
+    assert not marker.exists(), "core.fsmonitor must never execute!"
+    assert sock_dir.exists() and "contains Unix socket" in res.stdout
+    assert tmp_bak.exists() and "protected name/backup" in res.stdout
+    assert tmp_key.exists() and "KEEP tmp/secret.key (protected" in res.stdout
+    assert (
+        tmp_id.exists() and "KEEP tmp/id_ed25519 (protected/backup file)" in res.stdout
+    )
+
+    # 6. macOS lsof failure + ps -ww check.
+    calls: list[list[str]] = []
+
+    def fake_bounded(argv, **_kw):
+        calls.append(list(argv))
+        if argv[0] == "lsof":
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="denied")
+        return subprocess.CompletedProcess(
+            argv, 0, stdout="123 /bin/sleep\n", stderr=""
+        )
+
+    monkeypatch.setattr(mod, "_run_bounded", fake_bounded)
+    _refs, errs = mod._collect_mac_proc_paths()
+    assert any("lsof exited 1" in e for e in errs)
+    assert any(c[0] == "ps" and "-ww" in c for c in calls)
+
+    # 7. TOCTOU re-check right before _move_to_trash keeps newly modified dir.
+    toctou = scratch / "toctou-dir"
+    toctou.mkdir()
+    (toctou / "old.txt").write_text("o", encoding="utf-8")
+    _age_tree(toctou, 15)
+    monkeypatch.undo()
+    monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
+    monkeypatch.setenv("HOME", str(home))
+    with ExitStack() as stack:
+        sr = mod.ScratchRetention(
+            stack,
+            home=str(home),
+            mode="apply",
+            scratch_root=str(scratch),
+            cache_dir=None,
+            tmp_dir=None,
+            lease_dir=str(home / "no-leases"),
+            repos_root=str(home / "no-repos"),
+        )
+        orig_refresh = sr._refresh_runtime_context
+
+        def mutate_then_refresh() -> None:
+            (toctou / "new.txt").write_text("active", encoding="utf-8")
+            orig_refresh()
+
+        monkeypatch.setattr(sr, "_refresh_runtime_context", mutate_then_refresh)
+        sr._load_context()
+        sr._scan_root("scratch", str(scratch))
+    assert toctou.exists()
+    capsys.readouterr()
