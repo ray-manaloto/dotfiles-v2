@@ -2038,12 +2038,24 @@ def test_docker_is_asked_again_right_before_the_move(
     home = tmp_path / "home"
     old = home / "dev/tmp/old"
     old.mkdir(parents=True)
-    asked = tmp_path / "asked"
+    scanned = tmp_path / "scanned"
+    scans: list[str] = []
+    scan = mod.ScratchRetention._scan_dir_tree
+
+    def scan_then_mount(self, fd, name, *args):
+        got = scan(self, fd, name, *args)
+        scans.append(name)
+        if scans.count("old") == 2:
+            scanned.touch()
+        return got
+
+    # The mount appears only after the last look into the folder.
+    monkeypatch.setattr(mod.ScratchRetention, "_scan_dir_tree", scan_then_mount)
     again = f"echo {'ab' * 32}" if later == "mount" else "exit 1"
     path = _stub_docker(
         tmp_path / "bin",
         f"""case " $* " in
-  *" ps "*) if [ -e '{asked}' ]; then {again}; fi; touch '{asked}' ;;
+  *" ps "*) if [ -e '{scanned}' ]; then {again}; fi ;;
   *" container inspect "*) echo '{json.dumps(str(old))}' ;;
 esac
 """,
@@ -2312,10 +2324,14 @@ def test_finished_gate_copy_goes_and_one_with_own_work_stays(
         "Untrackd": ("repo/new.txt", "uncommitted git work"),
         "Ignored1": ("repo/notes.local.txt", "git-ignored local file present"),
         "Ignored2": ("repo/tasks/a.local.txt", "git-ignored local file present"),
+        "Ignored3": ("repo/docs/target/a.local.md", "git-ignored local file present"),
+        "Ignored4": ("repo/unix/.cache/x.local.json", "git-ignored local file present"),
         "DotEnv01": ("repo/.env", "contains protected/backup file .env"),
     }
     for name, (file, reason) in files.items():
-        (variant(cache / f"gate-remote.{name}") / file).write_text("x", "utf-8")
+        own = variant(cache / f"gate-remote.{name}") / file
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_text("x", "utf-8")
         kept[name] = reason
 
     # The rule is only for `repo` of a gate copy.

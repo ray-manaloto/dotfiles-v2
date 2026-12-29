@@ -119,7 +119,12 @@ REBUILDABLE_IGNORED_DIRS = (
     ".mypy_cache/",
     ".cache/",
 )
-GATE_IGNORED_DIRS = (*REBUILDABLE_IGNORED_DIRS, ".rumdl_cache/", ".ryl_cache/")
+# A gate copy has these at any depth. `target` and `.cache` can also be ordinary folders there.
+GATE_IGNORED_DIRS = (
+    *(d for d in REBUILDABLE_IGNORED_DIRS if d not in ("target/", ".cache/")),
+    ".rumdl_cache/",
+    ".ryl_cache/",
+)
 SAFE_GIT_ARGS = (
     "--no-optional-locks",
     "-c",
@@ -1921,13 +1926,15 @@ class ScratchRetention:
     def _keep(self, label: str, name: str, reason: str) -> None:
         sys.stdout.write(f"KEEP {label}/{name} ({reason})\n")
 
-    def _refresh_runtime_context(self) -> None:
+    def _refresh_docker(self) -> None:
         self._docker_binds, self._docker_err = _collect_docker_binds()
         if self._docker_err:
             self.failed = True
             sys.stderr.write(
                 f"WARN trash-retention: Docker probe failed: {self._docker_err}\n"
             )
+
+    def _refresh_runtime_context(self) -> None:
         if sys.platform == "darwin":
             prefs, perrs = _collect_mac_proc_paths()
         else:
@@ -1958,6 +1965,7 @@ class ScratchRetention:
             sys.stderr.write(
                 f"WARN trash-retention: worktree probe incomplete: {self._worktree_err}\n"
             )
+        self._refresh_docker()
         self._refresh_runtime_context()
 
     def _open_trash_for_move(self) -> tuple[int, int | None]:
@@ -2426,7 +2434,7 @@ class ScratchRetention:
                         f"WOULD TRASH {label}/{name} (unused for {age_days}d, limit {self.days}d)\n"
                     )
                     continue
-                # Re-check Docker, live processes, leases, flock and deepest mtime right before moving.
+                # Re-check live processes, leases, flock, deepest mtime and last Docker right before moving.
                 self._refresh_runtime_context()
                 if is_dir:
                     fresh_newest, fresh_git, fresh_reason = self._scan_dir_tree(
@@ -2444,6 +2452,7 @@ class ScratchRetention:
                     if git_keep:
                         self._keep(label, name, git_keep)
                         continue
+                self._refresh_docker()
                 docker_reason = self._docker_reason(raw_path, real_path)
                 if docker_reason:
                     self._keep(label, name, docker_reason)
