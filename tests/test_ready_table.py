@@ -129,27 +129,43 @@ def test_ready_requires_authenticated_finish_in_guests():
 
 
 def test_ship_cell_host_and_guest_branches():
-    assert rt.ship_cell("host", GOOD, ("ok", ""))["state"] == "ok"
+    checks = doctor(git_hooks_effective="pass")
+    route = ("ok", "")
+    assert rt.ship_cell("host", GOOD, route, checks)["state"] == "ok"
     assert (
-        rt.ship_cell("host", {**GOOD, "gh": "unauthenticated"}, ("ok", ""))["state"]
+        rt.ship_cell("host", {**GOOD, "gh": "unauthenticated"}, route, checks)["state"]
         == "fail"
     )
     assert (
-        rt.ship_cell("host", {**GOOD, "launcher": "missing"}, ("ok", ""))["state"]
+        rt.ship_cell("host", {**GOOD, "launcher": "missing"}, route, checks)["state"]
         == "fail"
     )
-    assert rt.ship_cell("project", GOOD, ("not_yet", "G32-0"))["state"] == "not_yet"
     assert (
-        rt.ship_cell("project", {**GOOD, "lease_age": "none"}, ("ok", ""))["state"]
+        rt.ship_cell("project", GOOD, ("not_yet", "G32-0"), checks)["state"]
+        == "not_yet"
+    )
+    assert (
+        rt.ship_cell("project", {**GOOD, "lease_age": "none"}, route, checks)["state"]
         == "fail"
     )
     assert (
         rt.ship_cell(
-            "project", {**GOOD, "lease_age": str(rt.LEASE_MAX_AGE_S + 1)}, ("ok", "")
+            "project", {**GOOD, "lease_age": str(rt.LEASE_MAX_AGE_S + 1)}, route, checks
         )["state"]
         == "fail"
     )
-    assert rt.ship_cell("project", GOOD, ("ok", ""))["state"] == "ok"
+    assert rt.ship_cell("project", GOOD, route, checks)["state"] == "ok"
+
+
+def test_ship_cell_requires_effective_hooks_even_with_working_credentials():
+    for checks in (
+        doctor(),
+        doctor(git_hooks_effective="skipped"),
+        doctor(git_hooks_effective="fail"),
+    ):
+        result = rt.ship_cell("project", GOOD, ("ok", ""), checks)
+        assert result["state"] == "fail" and "git-hooks-effective" in result["detail"]
+    assert rt.ship_cell("host", GOOD, ("ok", ""), None)["state"] == "error"
 
 
 def test_reach_hint_names_the_launcher_for_the_target_kind():
