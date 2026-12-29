@@ -103,29 +103,28 @@ def dialogs(agent: str, status: str | None, screen: str) -> list[Signal]:
     if agent == "antigravity" and tail:
         if context(agent, tail[-1]) is not None:
             tail.pop()
-        if (
-            tail
-            and _CLOSE.fullmatch(tail[-1])
-            and any(_LIMIT.fullmatch(s) for s in tail)
-        ):
-            return [(Kind.QUOTA_MENU, "Antigravity limit menu open")]
         # Herdr can still call this tab working or failed after a quota message.
         # Its footer can wrap or lack a context value, so allow a few rows below.
+        panel = []
         for i in range(len(tail) - 1, max(-1, len(tail) - 7), -1):
-            if tail[i].startswith(("●", "○", ">", "┃")):
+            line = tail[i]
+            if line.startswith(("●", "○", ">", "┃")):
+                panel = tail[: i + 1]  # Keep the approval box, omit the footer.
                 break
-            if _AGY_PROMPT_KEYS.fullmatch(tail[i]):
+            if _CLOSE.fullmatch(line) and any(_LIMIT.fullmatch(s) for s in tail[:i]):
+                return [(Kind.QUOTA_MENU, "Antigravity limit menu open")]
+            if _AGY_PROMPT_KEYS.fullmatch(line):
                 question = next(
                     (s for s in reversed(tail[:i]) if _QUESTION.fullmatch(s)),
                     "Requesting permission",
                 )
                 return [(Kind.PERMISSION_REQUEST, question)]
         control = "┃ ctrl+k approve · alt+j manage"
-        for i, line in enumerate(tail):
+        for i, line in enumerate(panel):
             if line == control and all(
-                s.startswith(("┃", "─", "● ", "> Auto mode")) for s in tail[i + 1 :]
+                s.startswith(("┃", "─", "● ", "> Auto mode")) for s in panel[i + 1 :]
             ):
-                for header in reversed(tail[:i]):
+                for header in reversed(panel[:i]):
                     if request := _APPROVAL.fullmatch(header):
                         return [(Kind.PERMISSION_REQUEST, request[1])]
     if agent == "codex" and (limits := codex_limits(tail)):

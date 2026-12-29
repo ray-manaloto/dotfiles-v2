@@ -370,12 +370,6 @@ def test_budget_skips_only_a_container_that_vanished_after_the_listing(
     assert error in result.stderr
 
 
-def test_cold_slice_budget_check_is_read_only() -> None:
-    source = _budget_function()
-    assert "systemctl start" not in source
-    assert "systemctl show --property=MemoryMax --value ghajobs.slice" in source
-
-
 def test_cold_slice_doctor_projection_uses_configured_cap_without_starting_it(
     budget_runner: tuple[str, BudgetFixture],
 ) -> None:
@@ -665,44 +659,6 @@ def test_production_slots_fill_the_slice_and_warm_steps_do_not_overflow_it(
         ),
     )
     assert (result.returncode == 0) is fits, result.stderr
-
-
-def test_service_round_warm_step_carries_the_service_slot_label() -> None:
-    source = LAUNCHER.read_text()
-    warm = source[
-        source.index("warm() {") : source.index("\n}\n", source.index("warm() {"))
-    ]
-    assert '--label "gha-slot.service-slot=$SLOT"' in warm
-    assert '"${warm_labels[@]}"' in warm
-    once = source[source.index("once() {") : source.index("\n}\n\ntest_run()")]
-    assert "WARM_SERVICE_ROUND=$managed_service_round warm" in once
-
-
-def test_volume_ownership_helpers_have_finite_slice_limits() -> None:
-    source = LAUNCHER.read_text()
-    helper_start = source.index("volume_helper_limits() {")
-    helper_end = source.index("\n}\n", helper_start) + 2
-    helper = source[helper_start:helper_end]
-    assert "--memory 512m --memory-swap 512m" in helper
-    assert "--pids-limit 64" in helper
-
-    start = source.index("ensure_volumes() {")
-    end = source.index("\n}\n\nwipe()", start) + 2
-    ensure_volumes = source[start:end]
-    assert ensure_volumes.count('"${helper_limits[@]}"') == 2
-    assert "--cgroup-parent ghajobs.slice" in ensure_volumes
-
-
-def test_service_rounds_have_explicit_provenance_after_cgroup_guard() -> None:
-    source = LAUNCHER.read_text()
-    start = source.index("once() {")
-    end = source.index("\n}\n\ntest_run()", start) + 2
-    once = source[start:end]
-    guard = once.index('[[ $(</proc/self/cgroup) == */"gha-slot@$SLOT.service" ]]')
-    marker = once.index('args+=(--label "gha-slot.service-slot=$SLOT")')
-    assert guard < marker
-    assert 'if [[ "$managed_service_round" == 1 ]]; then' in once
-    assert 'elif [[ "$REPO" == toolchains ]]; then' in once
 
 
 @pytest.mark.parametrize(

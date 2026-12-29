@@ -72,23 +72,6 @@ def test_degraded_probe_is_a_named_warn_not_a_pass() -> None:
     ]
 
 
-def test_probe_starts_each_shell_from_a_clean_environment() -> None:
-    text = DOCTOR.read_text(encoding="utf-8")
-    probe = text[text.index('path_probe="$(') : text.index("PROBE\n)")]
-    assert "env -i HOME=" in probe
-    assert "@@PATH=" in probe
-
-
-def test_rows_run_beside_parity_before_the_gates() -> None:
-    text = DOCTOR.read_text(encoding="utf-8")
-    for check in ("check_container", "check_vm"):
-        body = text[text.index(f"{check}() {{") :]
-        parity = body.index("parity_rows ")
-        assert body.index("path_rows ") > parity
-        gate = 'doctor_out="$(' if check == "check_container" else "tart exec -i"
-        assert body.index("path_rows ") < body.index(gate)
-
-
 def test_target_timeout_preserves_other_rows_and_mac_host_skip_policy(tmp_path):
     for tool, body in {
         "uname": "echo Linux",

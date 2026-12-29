@@ -161,6 +161,8 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
     dot_drift = case in {"dotfiles-drift", "self-resume"}
     self_land = case.startswith("self-")
     resume = case in {"self-resume", "self-sync-retry"}
+    # Only these two (a direct land and a handoff) sync real targets and check main's roadmap: both are slow.
+    full = case in {"in-sync", "self-land"}
     origin = tmp_path / "origin"
     main = tmp_path / "main"
     feature = tmp_path / "feature"
@@ -215,14 +217,12 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         "pr_ship_receipts.py",
         "mise_host_floor.py",
         "deps_bulk_floor.py",
+        *(["doctor_checks.py"] if full else []),
     ):
         (origin / "tasks/py" / helper).write_bytes(
             (LAND.parents[1] / "py" / helper).read_bytes()
         )
     (origin / "tasks/env").mkdir(parents=True, exist_ok=True)
-    (origin / "tasks/py/doctor_checks.py").write_bytes(
-        (LAND.parents[1] / "py/doctor_checks.py").read_bytes()
-    )
     (origin / "tasks/env/quota").write_text("#!/bin/sh\n", encoding="utf-8")
     for module in (
         "lockstep_sync.py",
@@ -419,8 +419,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         env["HC_TERMINAL_ID"] = "t2"
     if case == "self-land":
         env.pop("usage_pr")
-    if case in {"self-land", "in-sync"}:
-        env["DOTFILES_LOCKSTEP_HOLD"] = "ctr-pc"
+    env["DOTFILES_LOCKSTEP_HOLD"] = "ctr-pc" if full else "mac,pc,ctr-pc,ctr-mac,vm"
     if case == "self-credential":
         env.update(
             GH_TOKEN="fixture-secret", HTTPS_PROXY="http://fixture-proxy.invalid"
@@ -565,8 +564,8 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         receipt = _wait_for_lockstep_receipt(lockstep_state)
         assert receipt["sha"] == merged and receipt["trigger"] == "land", receipt
         assert set(receipt["targets"]) == {"mac", "pc", "ctr-pc", "ctr-mac", "vm"}
-        if case in {"self-land", "in-sync"}:
-            assert receipt["targets"]["ctr-pc"]["status"] == "held"
+        held = {n for n, t in receipt["targets"].items() if t["status"] == "held"}
+        assert held == ({"ctr-pc"} if full else set(receipt["targets"])), receipt
         if resume:
             # The resume can return while the detached sync still owns the fixture.
             return
@@ -609,7 +608,7 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
             retirement = (tmp_path / "state/shipkit/land/retired-tabs.log").read_text()
             assert "busy (t2) resume fixture-session" in retirement
         # Warn-only roadmap drift on the merged main is printed, never fatal.
-        assert (
+        assert not full or (
             "pr:land: WARNING: roadmap-drift: ROADMAP.md:1 " in result.stderr
             and "`tasks/env/quota`" in result.stderr
         ), result.stderr

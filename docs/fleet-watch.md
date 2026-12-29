@@ -21,10 +21,13 @@ The first scan can report a blocked prompt. Every later scan reports it
 again until it is gone, so a menu that survives `esc` stays in the log.
 `--follow` prints a finding once, when it starts. The 20-minute stall rule
 compares screen fingerprints across scans. A screen change, a replacement
-session or a gap over ten minutes starts the clock again. The private
+session or a gap over ten minutes starts the clock again. A failed or
+malformed `hc ls` leaves the time of the last observation unchanged. The private
 file `~/.local/state/dotfiles-v2/fleet-watch/<mac|pc>.json` stores only
 fingerprints, times and completion status. The service log lists event kinds,
-tab IDs and queue names, with short commit IDs for D24 requests. Use
+tab IDs and queue names, with short commit IDs for D24 requests. Each error
+names the affected source and gives a short reason. Raw command output,
+paths and queue contents stay out of the log. Use
 `--once --json` interactively for details.
 
 After merge, let the Mac sync its pitchfork config. The
@@ -37,8 +40,8 @@ and apply the user units with `mise run pc:apply-system --apply`.
 Run `mise run doctor:explain fleet-watch-last-run` or
 `mise run fleet:watch --check` to check the last scan without starting one.
 When no scan exists on first deployment, the check records the first check
-time separately and warns for up to ten minutes. Repeated checks cannot
-extend the window. A missing scan then fails. An unreadable, future-dated,
+time atomically and warns for up to ten minutes. Concurrent or repeated
+checks cannot extend the window. A missing scan then fails. An unreadable, future-dated,
 incomplete or over-ten-minute-old scan fails immediately. A waiting
 permission prompt is a successful observation. A failed source makes the
 scan partial.
@@ -71,6 +74,10 @@ snapshot it also checks up to 160 lines of recent Codex and Antigravity
 output for diagnostics. It keeps that text in memory for the current
 interval. An old menu, context bar or PR claim in history cannot trigger
 a live finding.
+
+Antigravity's quota menu, approval panel and command prompt can have
+several rows of footer or status line errors below their controls. The
+watcher looks back up to six rows for the controls and stops at newer activity.
 
 | Event | Evidence |
 | --- | --- |
@@ -120,6 +127,12 @@ review as `dev` using the full container ID. The guest's system Python
 extracts the tab field locally. Briefs and review text stay in the guest.
 A new guest can have no queue yet. A failed inventory or read produces
 a partial snapshot with results from the other queues.
+
+A rollout can briefly pause several guests. When Docker rejects `exec`
+because a guest is paused, the scheduled scan finishes the other queues,
+waits 12 seconds once for the group and retries each paused guest by its
+original full container ID. A failed retry still makes the scan partial.
+Other Docker errors get no pause retry.
 
 When `agent:send` encounters an owner dialog (exit 9), it copies the requested
 message file into `~/.local/state/dotfiles-v2/agent-inbox/<target>/<timestamp>.md`

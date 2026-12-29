@@ -29,7 +29,7 @@ without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommen
 | `images` | the scrutiny unit and the mac-agent compose image (tag and digest) | scheduled | no: service files wait for a yes (D198); a major opens its own pull request |
 | `macos-images` | the Tart macOS VM image digest in `tasks/vm/up` (`ghcr.io/cirruslabs/macos-golden-gate-xcode`) and the newest GitHub `macos-arm64` runner label in `.github/workflows/webclaw-browser-release.yml` | scheduled | no: Tart VM and macOS runner bumps need live verification on the Mac and workflow; a major opens its own pull request |
 | `codex-marketplaces` | the three commit-pinned Codex marketplaces in `reviewer-plugins.json` | monthly (every run on the 1st) | no: every bump re-prompts Codex hook approval |
-| `apm-catalog` | the `ray-manaloto/skills` release tag of `catalog` in `unix/home/.config/mise/assets/apm/apm.yml`, and of `catalog-live` in `live/apm.yml` beside it (own repo, no cooldown) | scheduled | no: the catalog brings plugins with hooks and MCP servers, which wait for a yes (D198); a major opens its own pull request (`breaking = "separate"`) |
+| `apm-catalog` | the `ray-manaloto/skills` release tag of `catalog` in `unix/home/.config/mise/assets/apm/apm.yml`, and of `catalog-live` in `live/apm.yml` beside it (own repo, no cooldown) | scheduled | yes, when only the tag in `apm.yml` moves up (D441): the skills repository releases a plugin update only after it was read; a pull request that also changes `live/apm.yml` waits for a yes; a major opens its own pull request (`breaking = "separate"`), never auto-merged |
 
 Preview what each group would open: `MISE_EXPERIMENTAL=1 mise upgrade --pr --dry-run --json`. Run a held group
 by dispatching the workflow with `group` set to its name (a glob also works).
@@ -159,6 +159,10 @@ The workflow was generated with `mise generate github-action --upgrade-pr` and c
   a workflow that a pull request does not start (`mise-upgrade`, `apt-mirror`, `health`, `webclaw-browser-release`),
   shows only after the merge. `Verify actions.lock`, the job that checks each action commit against its repository, is
   not a required check: the merge does not wait for it, and a red one does not stop it.
+- **The skills catalog (D441).** The tag of `ray-manaloto/skills/catalog` in `apm.yml` follows the same rule through
+  `CI_PIN_LINES`: a pull request in which only this tag moves to a higher minor or patch release merges by itself. Its
+  plugins were read before that release, by an AI or a person, in the skills repository. Any other line in `apm.yml`,
+  another repository and a major version still wait.
 - **Tool entries.** A `[tools.<name>]` table comes last in the file and so on `PATH`: before moving an entry between
   the inline and the table form, check that no other tool ships the same command.
 - **Failures.** `mise-upgrade-report.yml` lists every open upgrade pull request whose checks failed, and a failed

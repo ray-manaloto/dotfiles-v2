@@ -1623,6 +1623,7 @@ def test_project_reuse_keeps_rollback_through_setup(
             apt_mirror_image() { echo scratch; }
             needs_recreate() { return 1; }
             read_build_image_id() { echo image; }
+            require_build_platform() { :; }
             cleanup_build_metadata() { :; }
             remember_workspace() { workspace_before=original; }
             sync_project_workspace() { echo updated >workspace; }
@@ -1638,6 +1639,7 @@ def test_project_reuse_keeps_rollback_through_setup(
             publish_guest_env() { :; }
             run_phase2_bootstrap() { :; }
             ensure_project_checkout() { [[ $OUTCOME == success ]]; }
+            finish_guest_setup() { :; }
             docker_stub() {
                 case "$1" in
                     start) echo start >>calls; echo true >state ;;
@@ -1922,11 +1924,35 @@ case " $* " in
   *" $cand "*) case "$1" in exec)
     log "$@"
     [ "$fail" != exec ] || {{ echo "replacement exec failed" >&2; exit 1; }}
+    case "$fail $*" in
+      "origin "*"git -C /project remote get-url origin"*|"trust "*host:trust*)
+        echo "replacement $fail failed" >&2; exit 1 ;;
+    esac
     exit 0 ;; esac ;;
 esac
 exec "${{0%/*}}/docker-replacement-base" "$@"
 """,
     )
+
+
+def test_codex_backup_does_not_relax_project_mounts(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    guest = _live_project_guest(env, tmp_path)
+    guest["FIXTURE_MOUNTS"] = json.dumps(
+        [
+            m
+            for m in json.loads(guest["FIXTURE_MOUNTS"])
+            if m["Destination"] != "/home/dev/.codex"
+        ]
+    )
+    result = _run_up(
+        guest,
+        target="pc",
+        project="ray-manaloto/cpp-core",
+        codex_state_backed_up="true",
+    )
+    assert result.returncode and "unexpected persistent mounts" in result.stderr
+    assert not any(a.startswith(("stop ", "create ", "rm ")) for _, a in _records(log))
 
 
 @pytest.mark.parametrize("kind", ["ACTIVE_EXECS", "ACTIVE_SESSIONS"])
@@ -1978,7 +2004,7 @@ def test_project_session_appearing_during_the_pause_unpauses_and_defers(
     assert not Path(env["PAUSED_STATE"]).exists()
 
 
-@pytest.mark.parametrize("step", ["create", "start", "exec"])
+@pytest.mark.parametrize("step", ["create", "start", "exec", "origin", "trust"])
 def test_project_recreate_whose_replacement_fails_is_not_success(
     tmp_path: Path, step: str
 ) -> None:
@@ -1993,6 +2019,8 @@ def test_project_recreate_whose_replacement_fails_is_not_success(
     assert f"replacement {step} failed" in result.stderr
     assert marker.read_text() == '{"since_unix":1}'
     records = [args for _, args in _records(log)]
+    if step == "origin":
+        assert not any("run -q host:trust" in args for args in records)
     # The old guest is restarted and never removed.
     assert records[-1] == "start existing-container-id", records
     assert "rm existing-container-id" not in records
@@ -2026,6 +2054,19 @@ def test_project_idle_guest_is_paused_before_it_is_stopped(tmp_path: Path) -> No
     assert "pause" in verbs and "stop" in verbs
     assert verbs.index("pause") < verbs.index("stop")
     assert not Path(env["PAUSED_STATE"]).exists()
+
+
+def test_first_project_launch_trusts_the_verified_checkout(tmp_path: Path) -> None:
+    env, log = _harness(tmp_path)
+    guest = _live_project_guest(env, tmp_path, SIMULATE_EXISTING="false")
+    _with_replacement_that_starts(guest)
+    result = _run_up(guest, target="pc", project="ray-manaloto/cpp-core")
+    assert result.returncode == 0, result.stderr
+    commands = "\n".join(cmd for _, cmd in _records(log) if cmd.startswith("exec "))
+    clone = commands.index("git clone -q")
+    verify = commands.index("git -C /project remote get-url origin")
+    assert commands.index("mise -E container,linux bootstrap") < clone < verify
+    assert verify < commands.index("run -q host:trust")
 
 
 PROJECT_LOCK_DRIVER = """
