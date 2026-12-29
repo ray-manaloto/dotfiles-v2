@@ -26,7 +26,6 @@ import os
 import re
 import sys
 import tempfile
-import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -38,6 +37,24 @@ EVENT_SCHEMA_VERSION = "dotfiles-v2/research-question-event/1"
 EXCEPTION_CATEGORIES = frozenset({"security", "data-loss", "owner-only"})
 VALID_RESULTS = frozenset({"used", "no-hit", "failed", "not-applicable"})
 ALLOWED_RESEARCH_KEYS = frozenset({"route", "query", "result", "note"})
+ALLOWED_RECEIPT_KEYS = frozenset(
+    {
+        "schema",
+        "mode",
+        "harness",
+        "session_key",
+        "topic",
+        "created_at",
+        "research",
+        "category",
+        "reason",
+        "question_sha256",
+        "consumed",
+        "consumed_at",
+        "consumed_question_sha256",
+        "retry_count",
+    }
+)
 ROUTE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SAFE_SESSION_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -181,13 +198,6 @@ def _load_review_guard() -> Any:
     return mod
 
 
-def _format_ns_timestamp(ns: int | None = None) -> str:
-    raw_ns = time.time_ns() if ns is None else ns
-    sec, rem = divmod(raw_ns, 1_000_000_000)
-    dt = datetime.fromtimestamp(sec, timezone.utc).astimezone()
-    return f"{dt:%Y%m%dT%H%M%S}.{rem:09d}{dt:%z}"
-
-
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -217,7 +227,7 @@ def _state_dir() -> Path:
 
 
 def _safe_session_key(session_id: str) -> str:
-    if session_id not in (".", "..") and SAFE_SESSION_RE.match(session_id):
+    if session_id not in (".", "..") and SAFE_SESSION_RE.fullmatch(session_id):
         return session_id
     return hashlib.sha256(session_id.encode("utf-8", errors="replace")).hexdigest()[:24]
 
@@ -253,9 +263,12 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
     replaced = False
     try:
-        os.chmod(tmp_name, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            if hasattr(os, "fchmod"):
+                os.fchmod(handle.fileno(), 0o600)
             handle.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp_name, path)
         replaced = True
     finally:
@@ -312,6 +325,7 @@ def _privacy_violations(value: Any, *, field: str = "") -> list[str]:
     elif isinstance(value, dict):
         for k, v in value.items():
             sub = f"{field}.{k}" if field else str(k)
+            violations.extend(_privacy_violations(str(k), field=f"{sub}<key>"))
             violations.extend(_privacy_violations(v, field=sub))
     elif isinstance(value, list):
         for idx, item in enumerate(value):
@@ -378,7 +392,9 @@ def _extract_session_id(harness: str, payload: dict[str, Any]) -> str:
         if ".system_generated" in parts:
             idx = parts.index(".system_generated")
             if idx >= 1:
-                return parts[idx - 1]
+                candidate = parts[idx - 1]
+                if candidate and candidate not in ("/", ".", ".."):
+                    return candidate
     return ""
 
 
@@ -454,7 +470,7 @@ def _validate_research_entries(research: Any) -> list[str]:
             continue
         route = entry.get("route")
         result = entry.get("result")
-        if not isinstance(route, str) or not ROUTE_NAME_RE.match(route):
+        if not isinstance(route, str) or not ROUTE_NAME_RE.fullmatch(route):
             problems.append(f"{where}.route: invalid route name")
             continue
         if not isinstance(result, str) or result not in VALID_RESULTS:
@@ -544,6 +560,15 @@ def _evaluate_question(
     lock_path = state_dir / ".sessions.lock"
 
     with _file_lock(lock_path):
+        if rpath.is_symlink():
+            return (
+                False,
+                "Research gate refused this owner question: session receipt path is "
+                f"a symlink (corrupt or unsafe target). Overwrite it with a valid receipt. "
+                f"{_fix_hint(harness, session_id)}",
+                "corrupt_receipt",
+                None,
+            )
         if not rpath.exists():
             return (
                 False,
@@ -572,6 +597,31 @@ def _evaluate_question(
                 f"invalid schema. Overwrite it with a valid receipt. "
                 f"{_fix_hint(harness, session_id)}",
                 "invalid_schema",
+                None,
+            )
+
+        extra_top = sorted(set(receipt) - ALLOWED_RECEIPT_KEYS)
+        if extra_top:
+            return (
+                False,
+                "Research gate refused this owner question: session receipt has "
+                f"unexpected key(s) {', '.join(extra_top)}. Overwrite it with a valid "
+                f"receipt. {_fix_hint(harness, session_id)}",
+                "invalid_schema",
+                None,
+            )
+
+        expected_key = _safe_session_key(session_id)
+        if (
+            receipt.get("harness") != harness
+            or receipt.get("session_key") != expected_key
+        ):
+            return (
+                False,
+                "Research gate refused this owner question: receipt ownership "
+                "(harness/session_key) does not match this session. Record a receipt "
+                f"for this session. {_fix_hint(harness, session_id)}",
+                "receipt_owner_mismatch",
                 None,
             )
 
@@ -639,27 +689,40 @@ def _evaluate_question(
             )
 
         # Single-use consumption check, allowing formatting-only retries of the same question.
-        consumed = bool(receipt.get("consumed", False))
-        if consumed:
+        raw_consumed = receipt.get("consumed", False)
+        if not isinstance(raw_consumed, bool):
+            return (
+                False,
+                "Research gate refused this owner question: corrupt receipt "
+                f"('consumed' must be boolean). {_fix_hint(harness, session_id)}",
+                "corrupt_receipt",
+                None,
+            )
+        if raw_consumed:
             prev_hash = receipt.get("consumed_question_sha256")
             consumed_at = _parse_iso_ts(receipt.get("consumed_at"))
             retries = receipt.get("retry_count", 0)
-            retries_int = (
-                retries
-                if isinstance(retries, int) and not isinstance(retries, bool)
-                else 0
+            if not isinstance(retries, int) or isinstance(retries, bool) or retries < 0:
+                return (
+                    False,
+                    "Research gate refused this owner question: corrupt receipt "
+                    f"('retry_count' must be a non-negative integer). "
+                    f"{_fix_hint(harness, session_id)}",
+                    "corrupt_receipt",
+                    None,
+                )
+            elapsed = (
+                (datetime.now(timezone.utc) - consumed_at).total_seconds()
+                if consumed_at is not None
+                else -1.0
             )
-            within_window = (
-                consumed_at is not None
-                and (datetime.now(timezone.utc) - consumed_at).total_seconds()
-                <= RETRY_WINDOW_SEC
-            )
+            within_window = 0.0 <= elapsed <= RETRY_WINDOW_SEC
             if (
                 prev_hash == q_hash
                 and within_window
-                and retries_int < MAX_SAME_QUESTION_RETRIES
+                and retries < MAX_SAME_QUESTION_RETRIES
             ):
-                receipt["retry_count"] = retries_int + 1
+                receipt["retry_count"] = retries + 1
                 _atomic_write_json(rpath, receipt)
                 return (
                     True,
@@ -679,7 +742,7 @@ def _evaluate_question(
         # Exact question sha256 binding when supplied.
         pinned_sha = receipt.get("question_sha256")
         if pinned_sha is not None:
-            if not isinstance(pinned_sha, str) or not SHA256_RE.match(pinned_sha):
+            if not isinstance(pinned_sha, str) or not SHA256_RE.fullmatch(pinned_sha):
                 return (
                     False,
                     "Research gate refused this owner question: receipt question_sha256 "
@@ -800,19 +863,27 @@ def _cmd_print_template() -> int:
 
 
 def _cmd_record(args: argparse.Namespace) -> int:
-    if len(args.topic.strip()) < MIN_TOPIC_LEN or not _tokenize(args.topic):
+    session = args.session.strip()
+    topic = args.topic.strip()
+    if len(topic) < MIN_TOPIC_LEN or not _tokenize(topic):
         sys.stderr.write(
             f"error: --topic must be at least {MIN_TOPIC_LEN} chars with searchable keywords\n"
         )
         return 1
-    if args.question_sha256 is not None and not SHA256_RE.match(args.question_sha256):
+    if args.question_sha256 is not None and not SHA256_RE.fullmatch(
+        args.question_sha256
+    ):
         sys.stderr.write("error: --question-sha256 must be 64 lowercase hex chars\n")
         return 1
 
     if args.file == "-":
         raw = sys.stdin.read()
     else:
-        raw = Path(os.path.expanduser(args.file)).read_text(encoding="utf-8")
+        try:
+            raw = Path(os.path.expanduser(args.file)).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            sys.stderr.write(f"error: cannot read receipt file: {exc}\n")
+            return 1
     try:
         parsed = json.loads(raw)
     except ValueError as exc:
@@ -830,7 +901,7 @@ def _cmd_record(args: argparse.Namespace) -> int:
         return 1
 
     priv = _privacy_violations(
-        {"topic": args.topic, "research": research, "session": args.session}
+        {"topic": topic, "research": research, "session": session}
     )
     if priv:
         sys.stderr.write("error: " + "; ".join(priv) + "\n")
@@ -841,12 +912,13 @@ def _cmd_record(args: argparse.Namespace) -> int:
         sys.stderr.write("error: incomplete research: " + "; ".join(problems) + "\n")
         return 1
 
+    session_key = _safe_session_key(session)
     receipt: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "mode": "research",
         "harness": args.harness,
-        "session_key": _safe_session_key(args.session),
-        "topic": args.topic.strip(),
+        "session_key": session_key,
+        "topic": topic,
         "created_at": _utc_now_iso(),
         "research": research,
         "consumed": False,
@@ -855,7 +927,7 @@ def _cmd_record(args: argparse.Namespace) -> int:
         receipt["question_sha256"] = args.question_sha256
 
     state_dir = _state_dir()
-    rpath = _receipt_path(state_dir, args.harness, args.session)
+    rpath = _receipt_path(state_dir, args.harness, session)
     with _file_lock(state_dir / ".sessions.lock"):
         _atomic_write_json(rpath, receipt)
 
@@ -865,8 +937,8 @@ def _cmd_record(args: argparse.Namespace) -> int:
                 "ok": True,
                 "mode": "research",
                 "harness": args.harness,
-                "session_key": _safe_session_key(args.session),
-                "topic": receipt["topic"],
+                "session_key": session_key,
+                "topic": topic,
                 "routes": len(research),
             }
         )
@@ -876,12 +948,17 @@ def _cmd_record(args: argparse.Namespace) -> int:
 
 
 def _cmd_exception(args: argparse.Namespace) -> int:
-    if args.question_sha256 is not None and not SHA256_RE.match(args.question_sha256):
+    session = args.session.strip()
+    topic = args.topic.strip()
+    reason = args.reason.strip()
+    if args.question_sha256 is not None and not SHA256_RE.fullmatch(
+        args.question_sha256
+    ):
         sys.stderr.write("error: --question-sha256 must be 64 lowercase hex chars\n")
         return 1
 
     problems = _validate_exception_fields(
-        category=args.category, topic=args.topic, reason=args.reason
+        category=args.category, topic=topic, reason=reason
     )
     if problems:
         sys.stderr.write("error: " + "; ".join(problems) + "\n")
@@ -889,23 +966,24 @@ def _cmd_exception(args: argparse.Namespace) -> int:
 
     priv = _privacy_violations(
         {
-            "topic": args.topic,
-            "reason": args.reason,
-            "session": args.session,
+            "topic": topic,
+            "reason": reason,
+            "session": session,
         }
     )
     if priv:
         sys.stderr.write("error: " + "; ".join(priv) + "\n")
         return 1
 
+    session_key = _safe_session_key(session)
     receipt: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "mode": "exception",
         "harness": args.harness,
-        "session_key": _safe_session_key(args.session),
+        "session_key": session_key,
         "category": args.category,
-        "topic": args.topic.strip(),
-        "reason": args.reason.strip(),
+        "topic": topic,
+        "reason": reason,
         "created_at": _utc_now_iso(),
         "consumed": False,
     }
@@ -913,7 +991,7 @@ def _cmd_exception(args: argparse.Namespace) -> int:
         receipt["question_sha256"] = args.question_sha256
 
     state_dir = _state_dir()
-    rpath = _receipt_path(state_dir, args.harness, args.session)
+    rpath = _receipt_path(state_dir, args.harness, session)
     with _file_lock(state_dir / ".sessions.lock"):
         _atomic_write_json(rpath, receipt)
 
@@ -923,9 +1001,9 @@ def _cmd_exception(args: argparse.Namespace) -> int:
                 "ok": True,
                 "mode": "exception",
                 "harness": args.harness,
-                "session_key": _safe_session_key(args.session),
+                "session_key": session_key,
                 "category": args.category,
-                "topic": receipt["topic"],
+                "topic": topic,
             }
         )
         + "\n"
@@ -936,13 +1014,15 @@ def _cmd_exception(args: argparse.Namespace) -> int:
 def _cmd_stats(args: argparse.Namespace) -> int:
     state_dir = _state_dir()
     events_path = state_dir / "events.jsonl"
-    cutoff = datetime.now(timezone.utc) - timedelta(days=max(0, args.days))
+    days = max(0, args.days)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
 
     refusals = 0
     allows_research = 0
     allows_exception = 0
     allows_retry = 0
     hook_errors = 0
+    corrupt_events = 0
     by_harness: dict[str, int] = {}
     by_reason_code: dict[str, int] = {}
     exceptions_by_category: dict[str, int] = {}
@@ -956,11 +1036,13 @@ def _cmd_stats(args: argparse.Namespace) -> int:
             try:
                 rec = json.loads(raw_line)
             except ValueError:
+                corrupt_events += 1
                 continue
             if not isinstance(rec, dict):
+                corrupt_events += 1
                 continue
             ts = _parse_iso_ts(rec.get("timestamp"))
-            if args.days > 0 and (ts is None or ts < cutoff):
+            if days > 0 and (ts is None or ts < cutoff):
                 continue
             action = rec.get("action")
             harness = rec.get("harness")
@@ -984,12 +1066,13 @@ def _cmd_stats(args: argparse.Namespace) -> int:
                 hook_errors += 1
 
     summary = {
-        "days": args.days,
+        "days": days,
         "refusals": refusals,
         "allows_research": allows_research,
         "allows_exception": allows_exception,
         "allows_retry": allows_retry,
         "hook_errors": hook_errors,
+        "corrupt_events": corrupt_events,
         "by_harness": by_harness,
         "by_reason_code": by_reason_code,
         "exceptions_by_category": exceptions_by_category,
@@ -998,10 +1081,10 @@ def _cmd_stats(args: argparse.Namespace) -> int:
         sys.stdout.write(json.dumps(summary, indent=2, sort_keys=True) + "\n")
     else:
         sys.stdout.write(
-            f"Research gate stats (last {args.days}d): "
+            f"Research gate stats (last {days}d): "
             f"refusals={refusals} allows_research={allows_research} "
             f"allows_exception={allows_exception} allows_retry={allows_retry} "
-            f"hook_errors={hook_errors}\n"
+            f"hook_errors={hook_errors} corrupt_events={corrupt_events}\n"
         )
         if exceptions_by_category:
             cats = ", ".join(
@@ -1033,7 +1116,11 @@ def _check_hooks_json(path: Path) -> None:
         or "--harness agy" not in cmd
     ):
         raise AssertionError(f"unexpected hook command: {cmd!r}")
-    if cmd.removeprefix("/usr/bin/python3 ").startswith("/") or "/Users/" in cmd:
+    if (
+        cmd.removeprefix("/usr/bin/python3 ").startswith("/")
+        or "/Users/" in cmd
+        or "/home/" in cmd
+    ):
         raise AssertionError(f"hook command must be portable relative path: {cmd!r}")
 
 
@@ -1137,11 +1224,12 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             sys.stderr.write(f"research-question-gate self-check failed: {exc}\n")
             return 1
+        crg = _load_review_guard()
         sys.stdout.write(
             json.dumps(
                 {
                     "status": "ok",
-                    "verified_at": _format_ns_timestamp(),
+                    "verified_at": crg._format_ns_timestamp(),
                     "checks": checks,
                 }
             )

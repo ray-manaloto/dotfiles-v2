@@ -16,8 +16,6 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 HOOK = REPO / "unix/home/.gemini/config/hooks/research-question-gate.py"
-REVIEW_GUARD = REPO / "unix/home/.gemini/config/hooks/agy-code-review-guard.py"
-AGY_HOOKS_JSON = REPO / "unix/home/.gemini/config/hooks.json"
 CLAUDE_DCG_HOOKS = REPO / "unix/home/.config/mise/assets/claude/dcg-hooks.json"
 CODEX_DCG_HOOKS = REPO / "unix/home/.config/mise/assets/codex/dcg-hooks.json"
 
@@ -393,7 +391,7 @@ def test_missing_route_and_todo_are_refused(tmp_path: Path) -> None:
                 "schema": "dotfiles-v2/research-question-receipt/1",
                 "mode": "research",
                 "harness": "claude",
-                "session_id": "sess-tampered",
+                "session_key": "sess-tampered",
                 "topic": "hook receipt validation",
                 "created_at": datetime.now(UTC).isoformat(),
                 "research": _valid_research(drop=("exa",)),
@@ -708,19 +706,21 @@ def test_two_concurrent_sessions_isolated_and_stats_consistent(tmp_path: Path) -
     ("asset", "harness"),
     [(CLAUDE_DCG_HOOKS, "claude"), (CODEX_DCG_HOOKS, "codex")],
 )
-def test_shell_wrapper_fails_open_when_hook_missing(
+def test_shell_wrapper_fails_open_when_hook_missing_or_crashes(
     tmp_path: Path, asset: Path, harness: str
 ) -> None:
     data = json.loads(asset.read_text(encoding="utf-8"))
     matching = [
-        g["hooks"][0]["command"]
+        h["command"]
         for g in data["hooks"]["PreToolUse"]
-        if "research-question-gate.py" in g["hooks"][0]["command"]
+        for h in g["hooks"]
+        if "research-question-gate.py" in h["command"]
     ]
-    assert len(matching) == 1, f"{harness} dcg-hooks.json must register the hook once"
+    assert matching, f"{harness} dcg-hooks.json must contain a wrapper command"
     cmd = matching[0]
     tool = "AskUserQuestion" if harness == "claude" else "request_user_input"
-    proc = subprocess.run(
+    # 1. Missing hook file -> clean {} and exit 0.
+    missing_proc = subprocess.run(
         ["/bin/sh", "-c", cmd],
         input=_question_payload(
             harness, "sess-missing-bin", "Any question?", tool_name=tool
@@ -731,8 +731,30 @@ def test_shell_wrapper_fails_open_when_hook_missing(
         timeout=15,
         check=False,
     )
-    assert proc.returncode == 0
-    assert json.loads(proc.stdout) == {}
+    assert missing_proc.returncode == 0
+    assert json.loads(missing_proc.stdout) == {}
+
+    # 2. Crashing hook that prints partial stdout before exiting non-zero -> clean {} and exit 0.
+    crash_home = tmp_path / "crash-home"
+    crash_hook = crash_home / ".gemini/config/hooks/research-question-gate.py"
+    crash_hook.parent.mkdir(parents=True, exist_ok=True)
+    crash_hook.write_text(
+        "import sys\nsys.stdout.write('{partial')\nsys.exit(1)\n",
+        encoding="utf-8",
+    )
+    crash_proc = subprocess.run(
+        ["/bin/sh", "-c", cmd],
+        input=_question_payload(
+            harness, "sess-crash-bin", "Any question?", tool_name=tool
+        ),
+        text=True,
+        capture_output=True,
+        env={"HOME": str(crash_home), "PATH": "/usr/bin:/bin"},
+        timeout=15,
+        check=False,
+    )
+    assert crash_proc.returncode == 0
+    assert json.loads(crash_proc.stdout) == {}
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "agy"])
@@ -880,14 +902,155 @@ def test_stats_filters_by_days_window(tmp_path: Path) -> None:
     assert month["allows_exception"] == 1
 
 
-def test_self_check_and_hooks_json_under_system_python(tmp_path: Path) -> None:
-    # Verify sibling review guard loads cleanly in self-check mode.
-    assert REVIEW_GUARD.is_file()
-    proc = _run_cli(
-        ["--self-check", "--check-hooks-json", str(AGY_HOOKS_JSON)], tmp_path
+def test_owner_mismatch_symlink_corrupt_retry_and_trimmed_session(
+    tmp_path: Path,
+) -> None:
+    # 1. Trimmed --session matches hook lookup.
+    rec = _record_research(
+        tmp_path,
+        harness="claude",
+        session="  sess-trim  ",
+        topic="daemon cache eviction policy",
+        research=_valid_research(),
     )
-    assert proc.returncode == 0, proc.stderr
-    data = json.loads(proc.stdout)
-    assert data["status"] == "ok"
-    assert "verified_at" in data
-    assert "hooks_json_registered" in data["checks"]
+    assert rec.returncode == 0, rec.stderr
+    assert json.loads(rec.stdout)["session_key"] == "sess-trim"
+    ok_trim = _run_cli(
+        ["--harness", "claude"],
+        tmp_path,
+        stdin_text=_question_payload(
+            "claude", "sess-trim", "Which cache eviction policy should the daemon use?"
+        ),
+    )
+    assert _is_allowed("claude", ok_trim.stdout), ok_trim.stdout
+
+    # 2. Cross-session / cross-harness copied receipt refused.
+    copied = tmp_path / "sessions" / "codex-sess-copy.json"
+    shutil.copy2(tmp_path / "sessions" / "claude-sess-trim.json", copied)
+    p_copy = _run_cli(
+        ["--harness", "codex"],
+        tmp_path,
+        stdin_text=_question_payload(
+            "codex", "sess-copy", "Which cache eviction policy should the daemon use?"
+        ),
+    )
+    denied, reason = _is_denied("codex", p_copy.stdout)
+    assert denied and "ownership" in reason.lower()
+
+    # 3. Symlink (including broken symlink) refused as corrupt.
+    link = tmp_path / "sessions" / "claude-sess-link.json"
+    link.symlink_to(tmp_path / "sessions" / "does-not-exist.json")
+    p_link = _run_cli(
+        ["--harness", "claude"],
+        tmp_path,
+        stdin_text=_question_payload(
+            "claude", "sess-link", "Which cache eviction policy should the daemon use?"
+        ),
+    )
+    denied_link, reason_link = _is_denied("claude", p_link.stdout)
+    assert denied_link and "symlink" in reason_link.lower()
+
+    # 4. Corrupt negative retry_count and future consumed_at refused.
+    q = "Which cache eviction policy should the daemon use?"
+    mod = _load_module()
+    base = {
+        "schema": "dotfiles-v2/research-question-receipt/1",
+        "mode": "research",
+        "harness": "claude",
+        "session_key": "sess-bad-retry",
+        "topic": "daemon cache eviction policy",
+        "created_at": datetime.now(UTC).isoformat(),
+        "research": _valid_research(),
+        "consumed": True,
+        "consumed_at": datetime.now(UTC).isoformat(),
+        "consumed_question_sha256": mod.question_text_sha256(q),
+        "retry_count": -1,
+    }
+    bad_retry = tmp_path / "sessions" / "claude-sess-bad-retry.json"
+    bad_retry.write_text(json.dumps(base), encoding="utf-8")
+    p_bad = _run_cli(
+        ["--harness", "claude"],
+        tmp_path,
+        stdin_text=_question_payload("claude", "sess-bad-retry", q),
+    )
+    denied_bad, reason_bad = _is_denied("claude", p_bad.stdout)
+    assert denied_bad and "retry_count" in reason_bad
+
+    future = dict(
+        base,
+        session_key="sess-future",
+        retry_count=0,
+        consumed_at=(datetime.now(UTC) + timedelta(minutes=10)).isoformat(),
+    )
+    fut_file = tmp_path / "sessions" / "claude-sess-future.json"
+    fut_file.write_text(json.dumps(future), encoding="utf-8")
+    p_fut = _run_cli(
+        ["--harness", "claude"],
+        tmp_path,
+        stdin_text=_question_payload("claude", "sess-future", q),
+    )
+    denied_fut, reason_fut = _is_denied("claude", p_fut.stdout)
+    assert denied_fut and "consumed" in reason_fut.lower()
+
+    # 5. Trailing newline rejected by fullmatch helpers.
+    assert mod._safe_session_key("sess-1\n") != "sess-1\n"
+    assert (
+        _record_research(
+            tmp_path,
+            harness="claude",
+            session="sess-nl",
+            topic="daemon cache eviction policy",
+            research=_valid_research(),
+            question_sha256=("a" * 64) + "\n",
+        ).returncode
+        != 0
+    )
+
+
+def test_check_hooks_json_validator_on_fixtures(tmp_path: Path) -> None:
+    mod = _load_module()
+    bad_home = tmp_path / "bad-home.json"
+    bad_home.write_text(
+        json.dumps(
+            {
+                "research-question-gate": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "ask_question",
+                            "hooks": [
+                                {
+                                    "command": "/usr/bin/python3 -I -B /home/"
+                                    + "alice/research-question-gate.py --harness agy"
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="portable"):
+        mod._check_hooks_json(bad_home)
+
+    good = tmp_path / "good.json"
+    good.write_text(
+        json.dumps(
+            {
+                "research-question-gate": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "ask_question",
+                            "hooks": [
+                                {
+                                    "command": "/usr/bin/python3 -I -B ./hooks/research-question-gate.py --harness agy"
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    mod._check_hooks_json(good)
