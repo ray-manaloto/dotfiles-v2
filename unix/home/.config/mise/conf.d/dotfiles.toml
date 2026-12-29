@@ -270,12 +270,16 @@ PATH="$(dirname "{{ mise_bin }}"):$PATH"
 local_vars=$(git rev-parse --local-env-vars)
 for var in $local_vars; do unset "$var"; done
 config_dir=$(cd "{{ mise_config_dir }}" && pwd -P)
-top=$(git -C "$config_dir" rev-parse --show-toplevel 2>/dev/null) || {
-  reason=$(LC_ALL=C git -C "$config_dir" rev-parse --show-toplevel 2>&1) || :
-  case "$reason" in "fatal: not a git repository ("*) exit 0 ;; esac
+# A damaged .git can make Git discover an enclosing checkout instead.
+top=$config_dir
+while [ ! -e "$top/.git" ] && [ ! -L "$top/.git" ]; do
+  top=${top%/*}
+  [ -n "$top" ] || exit 0  # No checkout in the image build.
+done
+if ! checkout=$(git -C "$top" rev-parse --show-toplevel 2>/dev/null) || [ "$checkout" != "$top" ]; then
   echo "post-tools: cannot resolve the config checkout" >&2
   exit 1
-}
+fi
 # hk install removes every local hk hook. Match only the two settings from
 # the old postinstall, leaving other commands and explicit opt-outs alone.
 section=hook.hk-pre-commit
