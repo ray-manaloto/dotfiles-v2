@@ -185,8 +185,9 @@ The row `tracked-configs` fails above 8,000 records and names the biggest folder
 `host:prune` runs the single 7-day Trash and scratch retention policy (`DOTFILES_TRASH_RETENTION_DAYS`, D191 / #1348)
 via `lib/trash_retention.py` on the Mac, pc host and VM, and sequentially inside running `dotfiles-v2` and `proj-*`
 containers (via `lib/maintenance-containers.sh`), covering Linux/macOS Trash, `DOTFILES_SCRATCH_ROOT`,
-`~/.cache/gate-remote.*`, and dev-owned container `/tmp` entries (including `/tmp/gate-*`). `host:prune` collects every
-failed step (`mise prune --configs`, cache prune, reshim) and exits
+`~/.cache/gate-remote.*`, and dev-owned container `/tmp` entries (including `/tmp/gate-*`). It keeps every scratch entry
+and fails if Docker does not answer although there is a trace of an engine ([rules](pc-machine-bootstrap.md)).
+`host:prune` collects every failed step (`mise prune --configs`, cache prune, reshim) and exits
 non-zero at the end instead of aborting the later sections. It fails closed when the native prune
 probe or its reference check is blocked, so the schedule surfaces the break instead of skipping it;
 `mise run host:prune --allow-prune-skip` restores exit 0 for that case on provisioning paths

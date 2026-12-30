@@ -23,6 +23,7 @@ SKIPS = {
     "test_gemini_legacy_skills.py::test_cleanup_warns_on_symlink_loop_without_changes[wrapper-macos-system]": "requires macOS system Python",
     "test_disk_watch.py::test_real_counters_read_this_process": "libproc is macOS only",
     "test_lock_reaper.py::test_kern_procargs_reads_exact_argv": "KERN_PROCARGS2 is macOS only",
+    "test_disk_retention.py::test_macos_dates_an_entry_by_its_move_into_the_trash": "getattrlist(2) is a macOS call",
     "test_pc_host.py::test_pc_overlay_and_zsh": "zsh not installed (e.g. CI runner)",
     "test_zsh_path_dedupe.py::test_mise_activate_does_not_leave_duplicate_path_entries": "zsh not installed",
     "test_zsh_path_dedupe.py::test_dedupe_hook_ahead_of_mise_hook_leaves_duplicates": "zsh not installed",
