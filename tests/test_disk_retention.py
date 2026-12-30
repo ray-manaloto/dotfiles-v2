@@ -73,6 +73,7 @@ def _engine_without_containers(
     bindir = tmp_path_factory.mktemp("docker")
     for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("DOTFILES_RESEARCH_DIR", raising=False)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(bindir))
     monkeypatch.setenv("PATH", _stub_docker(bindir, _OWN_ENGINE))
     _engine_paths_below(monkeypatch, bindir)  # nor the engine socket of this machine
@@ -3168,3 +3169,129 @@ esac
     ):
         monkeypatch.setenv("DOCKER_HOST", address)
         assert mod._collect_docker_binds() == (set(), said), address
+
+
+# A made-up token, in pieces so that no scanner takes this file for a leak.
+_FAKE_TOKEN = "gh" + "p_" + "R7m2Qx9LpT4wZs8Vn3Bc6Kd1Fh5Jg0Yq8W3x"
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _saved(root: Path) -> list[str]:
+    """What the cleanup saved below *root*, without the `scratch/<entry>.<stamp>` part."""
+    return sorted(
+        path.relative_to(root).as_posix().split("/", 2)[2]
+        for path in root.rglob("*")
+        if path.is_file()
+    )
+
+
+def test_what_was_written_is_saved_before_an_entry_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    entry = scratch / "run"
+    _write(entry / "report.md", "found it\n")
+    _write(entry / "notes/measure.py", "print(1)\n")
+    _write(entry / "notes/try", "#!/bin/sh\ntrue\n")
+    _make_pushed_repo(tmp_path, entry / "clone")
+    # Other people's code, installed tools, caches, build trees, test homes.
+    for foreign in ("node_modules", ".testhome", "uv-cache", "vendor"):
+        _write(entry / foreign / "readme.md", "theirs\n")
+    _write(entry / "out/CMakeCache.txt", "x\n")
+    _write(entry / "out/log.txt", "x\n")
+    # Keys and passwords, told by the name and by what the file holds.
+    _write(entry / "api-token.json", '{"t": "x"}\n')
+    _write(entry / "probe.sh", f'TOKEN="{_FAKE_TOKEN}"  # gitleaks:allow\n')
+    _write(entry / "huge.csv", "x" * 5_000_001)
+    # The scanner passes over these by their path.
+    for skipped in ("drawing.svg", "package-lock.json", "lib/python3.14/x.py"):
+        _write(entry / skipped, f"t = '{_FAKE_TOKEN}'\n")
+    _write(entry / "secrets/db.txt", "hunter2\n")
+    # A second copy, what a checkout that stays already holds, and an installed toolchain.
+    _write(entry / "copy/report.md", "found it\n")
+    _git_init(home / "dev/github/me/kept")
+    _write(entry / "copy/f.txt", "hello\n")
+    for part in ("bin", "include", "lib", "share"):
+        _write(entry / "prefix" / part / "x.h", f"// {part}\n")
+    _age_tree(entry, 10)
+    kept = home / "dev/saved-research.noindex/cleanup"
+
+    args = ("--scratch-root", str(scratch))
+    assert _run_inproc(mod, monkeypatch, home, "--dry-run", *args).returncode == 0
+    assert not kept.exists()
+
+    res = _run_inproc(mod, monkeypatch, home, "--apply", *args)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not entry.exists(), res.stdout
+    assert _saved(kept) == ["notes/measure.py", "notes/try", "report.md"]
+    assert "not saved, over 5 MB: scratch/run/huge.csv" in res.stdout
+    [report] = kept.rglob("report.md")
+    assert report.read_text(encoding="utf-8") == "found it\n"
+    assert time.time() - report.stat().st_mtime > 9 * DAY
+    assert report.stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.parametrize("fault", ["place is a file", "scanner fails"])
+def test_an_entry_stays_when_its_files_cannot_be_saved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mod: ModuleType,
+    fault: str,
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    _write(scratch / "run/report.md", "found it\n")
+    _age_tree(scratch / "run", 10)
+    env: dict[str, str] = {}
+    if fault == "place is a file":
+        _write(tmp_path / "full", "")
+        env["DOTFILES_RESEARCH_DIR"] = str(tmp_path / "full")
+    else:
+        _write(tmp_path / "bin/betterleaks", "#!/bin/sh\nexit 2\n")
+        (tmp_path / "bin/betterleaks").chmod(0o755)
+        env["PATH"] = f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"
+
+    res = _run_inproc(
+        mod,
+        monkeypatch,
+        home,
+        "--apply",
+        "--scratch-root",
+        str(scratch),
+        env_extra=env,
+    )
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert (scratch / "run/report.md").exists()
+    assert "KEEP scratch/run (its research could not be saved)" in res.stdout
+    assert not list((home / "dev").rglob(".partial-*"))
+
+
+def test_entries_with_work_that_is_only_here_are_not_moved_at_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    _make_pushed_repo(tmp_path, scratch / "uncommitted/clone")
+    _write(scratch / "uncommitted/clone/report.md", "only here\n")
+    _write(scratch / "broken-link/clone/.git", "gitdir: /nonexistent/repo\n")
+    _write(scratch / "broken-link/clone/report.md", "only here\n")
+    _git_init(scratch / "never-uploaded/notes")
+    for entry in scratch.iterdir():
+        _age_tree(entry, 10)
+
+    res = _run_inproc(mod, monkeypatch, home, "--apply", "--scratch-root", str(scratch))
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert sorted(p.name for p in scratch.iterdir()) == [
+        "broken-link",
+        "never-uploaded",
+        "uncommitted",
+    ]
+    assert "TRASHED" not in res.stdout

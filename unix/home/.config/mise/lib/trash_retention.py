@@ -31,6 +31,10 @@ from functools import lru_cache
 from io import TextIOWrapper
 from urllib.parse import quote
 
+# `python3 -I` leaves this folder off the path.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import research_save
+
 DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 STAGE = ".prune-staging"
 MIN_EPOCH = 946684800
@@ -1337,6 +1341,34 @@ def _default_cache_dir(home: str) -> str:
     return os.path.expanduser(xdg) if xdg else os.path.join(home, ".cache")
 
 
+def _research_root(home: str) -> str:
+    """Where saved files go: outside every folder that the cleanup empties."""
+    raw = os.environ.get("DOTFILES_RESEARCH_DIR", "").strip()
+    if not raw:
+        if _is_container() and _is_real_home(home):
+            # A container can be recreated; its /build volume survives that.
+            with open("/proc/self/mountinfo", encoding="utf-8") as mounts:
+                if not any(line.split()[4] == "/build" for line in mounts):
+                    raise research_save.SaveError("no /build volume to save to")
+            raw = "/build/research/saved"
+        else:
+            raw = os.path.join(home, "dev", "saved-research.noindex", "cleanup")
+    if not os.path.isabs(raw):
+        raise research_save.SaveError("DOTFILES_RESEARCH_DIR is not absolute")
+    return raw
+
+
+def _own_repositories(home: str, repos_root: str | None) -> list[str]:
+    """Checkouts that stay: what they hold need not be saved again."""
+    root = repos_root or os.environ.get("DOTFILES_REPOS_ROOT") or f"{home}/dev/github"
+    found = []
+    for pattern in (f"{glob.escape(root)}/*/.git", f"{glob.escape(root)}/*/*/.git"):
+        found += [os.path.dirname(git) for git in glob.glob(pattern)]
+    if _is_container() and _is_real_home(home):
+        found += [p for p in ("/project", "/workspace") if os.path.exists(f"{p}/.git")]
+    return sorted(found)
+
+
 def _resolve_scratch_root(home: str, override: str | None) -> str | None:
     name, raw = "--scratch-root", override
     if raw is None:
@@ -2032,6 +2064,7 @@ class ScratchRetention:
         self._lease_err: str | None = None
         self._docker_binds: set[str] = set()
         self._docker_err: str | None = None
+        self._held: set[str] | None = None
 
     def _keep(self, label: str, name: str, reason: str) -> None:
         sys.stdout.write(f"KEEP {label}/{name} ({reason})\n")
@@ -2514,6 +2547,41 @@ class ScratchRetention:
             os.unlink(info_name, dir_fd=info_fd)
         return reason
 
+    def _git_holds(self) -> set[str]:
+        if self._held is None:
+            self._held = research_save.held_by_git(
+                _own_repositories(self.home, self.repos_root)
+            )
+        return self._held
+
+    def _save_research(
+        self, label: str, name: str, path: str, newest: float
+    ) -> str | None:
+        """Save what was written in *path*; return why it must stay."""
+        try:
+            root = _research_root(self.home)
+            for emptied in (self.scratch_root, self.cache_dir, self.tmp_dir):
+                if emptied and _path_matches_boundary(
+                    os.path.realpath(root), os.path.realpath(emptied)
+                ):
+                    # The container's /tmp holds test homes; saving there would not last.
+                    raise research_save.SaveError(f"{root} is itself cleaned up")
+            stamp = datetime.fromtimestamp(newest).strftime("%Y%m%dT%H%M%S")
+            saved, large = research_save.save(
+                path, root, label, stamp, self._git_holds()
+            )
+        except (OSError, research_save.SaveError) as exc:
+            self.failed = True
+            sys.stderr.write(
+                f"WARN trash-retention: {label}/{name}: research not saved: {exc}\n"
+            )
+            return "its research could not be saved"
+        for below in large:
+            sys.stdout.write(f"not saved, over 5 MB: {label}/{name}/{below}\n")
+        if saved:
+            sys.stdout.write(f"SAVED {label}/{name}: {saved} files to {root}\n")
+        return None
+
     def _scan_root(self, label: str, root_path: str) -> None:
         if label == "tmp":
             parent_fd = _open_shared_dir(self.stack, root_path)
@@ -2623,6 +2691,11 @@ class ScratchRetention:
                         f"WOULD TRASH {label}/{name} (unused for {age_days}d, limit {self.days}d)\n"
                     )
                     continue
+                if label != "cache":  # gate copies hold build output only
+                    save_reason = self._save_research(label, name, raw_path, newest)
+                    if save_reason:
+                        self._keep(label, name, save_reason)
+                        continue
                 # Look again right before moving: processes and leases, tree, flock, Git, Docker, and
                 # processes and leases once more. The first read sees a user that writes behind the walk
                 # and ends before the last read; the last read sees one that started since the first.
