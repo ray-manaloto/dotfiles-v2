@@ -841,9 +841,9 @@ def _collect_lease_paths(
             continue
         try:
             rec = _read_lease(entry.path)
-        except FileNotFoundError:
-            continue  # it ended after the folder was listed
         except (OSError, ValueError) as exc:
+            if isinstance(exc, FileNotFoundError) and not os.path.lexists(entry.path):
+                continue  # it ended after the folder was listed
             errors.append(f"unreadable lease record {entry.name}: {exc}")
             continue
         if not isinstance(rec, dict):
@@ -1397,7 +1397,9 @@ def _in_a_trash(path: str) -> bool:
 
 def _state_dir(home: str) -> str:
     state = os.environ.get("XDG_STATE_HOME", "").strip()
-    return os.path.join(state or os.path.join(home, ".local", "state"), "dotfiles-v2")
+    if not os.path.isabs(state):  # the XDG rule: a relative value is ignored
+        state = os.path.join(home, ".local", "state")
+    return os.path.join(state, "dotfiles-v2")
 
 
 def _has_unchecked(home: str) -> bool:
@@ -2955,11 +2957,11 @@ class ScratchRetention:
             try:
                 if not self._lock():
                     return int(self.failed)
-            except OSError as exc:  # nothing can be noted, so nothing is moved
-                fail(f"cleanup lock in {self._state_dir()}: {exc}")
+                self._undo_unchecked_moves()
+            except OSError as exc:  # no move can be noted or put back, so none is made
+                fail(f"cleanup state in {self._state_dir()}: {exc}")
                 self.failed = True
                 return 1
-            self._undo_unchecked_moves()
         if not targets:
             return int(self.failed)
         self._load_context()

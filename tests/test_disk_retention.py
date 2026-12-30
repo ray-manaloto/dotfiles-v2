@@ -3273,8 +3273,18 @@ def test_a_result_file_that_is_a_pipe_keeps_the_copy(
 def test_a_lease_record_that_ends_while_listed_is_not_an_error(
     tmp_path: Path, mod: ModuleType
 ) -> None:
+    (tmp_path / "gone.json").write_text("{}", encoding="utf-8")
+
+    def ends_first(path: str) -> object:
+        os.unlink(path)
+        raise FileNotFoundError(path)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(mod, "_read_lease", ends_first)
+        assert mod._collect_lease_paths(str(tmp_path)) == ([], {}, [])
+    # A link to nothing is not a record that ended.
     (tmp_path / "gone.json").symlink_to(tmp_path / "removed")
-    assert mod._collect_lease_paths(str(tmp_path)) == ([], {}, [])
+    assert "gone.json" in mod._collect_lease_paths(str(tmp_path))[2][0]
 
 
 def test_a_lease_that_is_still_starting_is_read_again(
@@ -4025,3 +4035,38 @@ def test_of_a_pdf_and_its_text_twin_the_text_is_kept(
     kept = home / "dev/saved-research.noindex/cleanup"
     copies = list(kept.rglob("b.txt"))
     assert copies and "found it" in copies[0].read_text(), res.stdout + res.stderr
+
+
+def test_a_real_pdf_is_kept_when_a_text_name_holds_the_same_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    for name in ("paper.pdf", "paper.txt"):
+        _write(scratch / "run" / name, "%PDF-1.7\n\0found it\n")
+    _age_tree(scratch / "run", 10)
+    res = _run_inproc(mod, monkeypatch, home, "--apply")
+    kept = home / "dev/saved-research.noindex/cleanup"
+    assert list(kept.rglob("paper.pdf")), res.stdout + res.stderr
+
+
+def test_unreadable_move_notes_stop_the_moves_but_not_the_purge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = _old_folders(home, "old")
+    entry = _expired_trash(home, "gone")
+    state = home / ".local/state/dotfiles-v2"
+    state.mkdir(parents=True)
+    (state / "trash-unchecked").write_text("a file", encoding="utf-8")
+    res = _run_inproc(mod, monkeypatch, home, "--apply")
+    assert res.returncode == 1 and (scratch / "old").is_dir(), res.stderr
+    assert not entry.exists(), res.stdout + res.stderr
+
+
+def test_a_relative_state_home_is_ignored(
+    monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    for value in ("st", "~/st"):
+        monkeypatch.setenv("XDG_STATE_HOME", value)
+        assert mod._state_dir("/home/x") == "/home/x/.local/state/dotfiles-v2"

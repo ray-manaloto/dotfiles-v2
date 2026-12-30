@@ -322,23 +322,27 @@ def held_by_git(repos: list[str]) -> set[str]:
 def new_content(
     files: list[tuple[str, str]], held: set[str]
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """*files* without what git already holds and with one copy of each content, and why the rest is out."""
-    by_id: dict[str, tuple[str, str]] = {}
+    """*files* without what git already holds and with one copy of each content, and why the rest is out.
+
+    A PDF and a text file of equal bytes both stay: only one of them survives the scan, and which depends
+    on the bytes.
+    """
+    by_id: dict[tuple[str, bool], tuple[str, str]] = {}
     left: list[tuple[str, str]] = []
 
-    def strictness(item: tuple[str, str]) -> tuple[bool, bool]:
+    def strictness(item: tuple[str, str]) -> int:
         suffix = os.path.splitext(item[1])[1].lower()
-        return (suffix not in LINEWISE, suffix not in PROSE)
+        return 0 if suffix in PROSE else 1 if suffix in LINEWISE else 2
 
     # A report first: of two equal files the one that keeps its other lines must be the one kept.
     for source, below in sorted(files, key=strictness):
         blob = _blob_id(source)
         if blob in held:
             left.append(("already on a remote branch", below))
-        elif blob in by_id:
-            left.append((TWIN + by_id[blob][1], below))
+        elif (key := (blob, below.lower().endswith(".pdf"))) in by_id:
+            left.append((TWIN + by_id[key][1], below))
         else:
-            by_id[blob] = (source, below)
+            by_id[key] = (source, below)
     return list(by_id.values()), left
 
 
