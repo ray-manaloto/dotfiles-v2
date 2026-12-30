@@ -72,6 +72,15 @@ def resume():
         ("claude", ["--remote-control=project"], ["--remote-control=project"]),
         ("agy", ["--mode", "plan", "-i", "hello"], ["--mode", "plan"]),
         ("opencode", ["--standalone", "-s", "previous"], ["--standalone"]),
+        # "--" ends the options: what follows is the opening prompt, however it looks
+        ("claude", ["--add-dir", "d", "--", "--settings x"], ["--add-dir", "d"]),
+        (
+            "codex",
+            ["-s", "read-only", "--", "--enable"],
+            ["--no-daemon", "-s", "read-only"],
+        ),
+        ("agy", ["--mode", "plan", "--", "--sandbox"], ["--mode", "plan"]),
+        ("opencode", ["--standalone", "--", "--model"], ["--standalone"]),
     ],
 )
 def test_keep_launch_choices_without_replaying_prompt_or_config(
@@ -635,3 +644,18 @@ def test_wrong_or_departed_owner_has_no_coverage(resume):
     assert not resume.covered(row, "claude")
     record["gone_since"] = 1
     assert not resume.covered(row, "codex")
+
+
+@pytest.mark.parametrize("launched", ["directly", "from-a-shell"])
+def test_check_says_why_a_launch_is_not_kept(resume, capsys, launched):
+    item = {"address": "t1", "state": "live", "agent": "claude-code"}
+    argv = ["/opt/bin/claude", "--settings=private-value", "--", "task"]
+    answers = {"ls": {"terminals": [item]}, "get": {"foreground": {"argv": argv}}}
+    resume.capture = Mock(side_effect=lambda *a, **k: json.dumps(answers[a[1]]))
+    row = {"keep": True, "argv": argv if launched == "directly" else ["zsh", "-il"]}
+    resume.registry = Mock(return_value={"t1": row})
+
+    assert resume.check() == 1
+    assert capsys.readouterr().err == (
+        "t1 claude has no kept resume command: unsupported launch option --settings\n"
+    )

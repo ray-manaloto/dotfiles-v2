@@ -70,6 +70,8 @@ def options(tool, args):
     rest = deque(args)
     while rest:
         arg = rest.popleft()
+        if arg == "--":
+            break  # the rest is the opening prompt
         flag, sep, inline = arg.partition("=")
         if not arg.startswith("-") or flag in OMIT[tool].split():
             continue
@@ -96,7 +98,9 @@ def options(tool, args):
                 continue  # the thread's current choice wins over the launch
             yield from (flag, value)
         else:
-            raise ValueError("unsupported launch option")
+            # the flag's name only: its value may be private
+            name = flag if re.fullmatch(r"--?[\w-]{1,40}", flag) else "?"
+            raise ValueError(f"unsupported launch option {name}")
 
 
 def launch(args):
@@ -324,6 +328,25 @@ def covered(row, tool):
     return False
 
 
+def refusal(tool, address, argv):
+    """Why this launch cannot be kept, to end the check's line; empty when that is not why."""
+    try:
+        if Path(argv[0]).name != tool:  # a tab that starts a shell: ask what runs in it
+            current = json.loads(capture(HC, "get", address, "--json"))
+            argv = (current.get("foreground") or current)["argv"]
+    except (OSError, ValueError, TypeError, LookupError, sp.SubprocessError):
+        return ""
+    if Path(argv[0]).name != tool:
+        return ""
+    try:
+        list(options(tool, argv[1:]))
+    except OSError:
+        return ": cannot read the launch profile"
+    except ValueError as exc:
+        return f": {exc}"
+    return ""
+
+
 def check(target=None, expected=None):
     live = json.loads(capture(HC, "ls", "--json"))["terminals"]
     rows = registry() if live else {}
@@ -351,7 +374,10 @@ def check(target=None, expected=None):
             started = row.get("program_started_ms") or row.get("created_ms", 0)
             legacy = 0 < started < installed
             prefix = "NOTE (before installation): " if legacy else ""
-            sys.stderr.write(f"{prefix}{address} {tool} has no kept resume command\n")
+            why = refusal(tool, address, argv)
+            sys.stderr.write(
+                f"{prefix}{address} {tool} has no kept resume command{why}\n"
+            )
             missing |= not legacy
     return int(missing or bool(target))
 
