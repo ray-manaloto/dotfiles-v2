@@ -37,7 +37,10 @@ permissions: {}
 concurrency:
   # A push to main never cancels or replaces another push: the path gate classifies each push
   # alone, so a skipped docs-only run must not supersede an unverified code push.
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # Keep a late rerun from displacing newer checks.
+  group: >-
+    ${{ github.workflow }}-${{ github.run_attempt != '1' && format('retry-{0}', github.run_id) ||
+      github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 defaults:
