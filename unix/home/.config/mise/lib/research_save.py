@@ -1,8 +1,8 @@
 """Copy what a person or agent wrote out of a scratch entry before the cleanup moves it (#1789).
 
 The cleanup only moves an entry whose repositories are clean and pushed, so clones are skipped whole.
-The copy is plain folders, so `rg` and qmd can search it. Anything that fails raises `SaveError`,
-and the caller then leaves the entry where it is.
+The copy is plain folders, so `rg` and qmd can search it. What is left out is named in `NOT-SAVED.txt`
+beside the copy. Anything that fails raises `SaveError`, and the caller then leaves the entry where it is.
 """
 
 from __future__ import annotations
@@ -18,6 +18,11 @@ import tempfile
 import time
 
 LIMIT = 5_000_000
+# More than this in one entry is a data set or an unpacked source tree, not notes: the entry stays.
+MOST_BYTES = 500_000_000
+MOST_FILES = 100_000
+SECRET = "possible key, password or cookie"
+RECORD = "NOT-SAVED.txt"
 SUFFIXES = frozenset(
     [
         ".md",
@@ -62,13 +67,59 @@ SUFFIXES = frozenset(
         ".sql",
         ".gdb",
         ".bt",
+        ".jq",
+        ".bats",
+        ".awk",
+        ".proto",
+        ".alloy",
+        ".caddyfile",
+        ".tsx",
+        ".ipp",
+        ".inl",
+        ".conf",
+        ".cfg",
+        ".ini",
+        ".service",
+        ".timer",
+        ".rules",
+        ".jinja2",
+        ".tera",
+        ".ipynb",
+        ".tex",
+        ".cu",
+        ".cuh",
+        ".java",
+        ".kt",
+        ".swift",
+        ".asm",
+        ".s",
+        ".ld",
+        ".nix",
+        ".mk",
+        ".ps1",
     ]
 )
-NAMES = frozenset({"Makefile", "Dockerfile", "Containerfile", "justfile"})
+NAMES = frozenset(
+    {"Makefile", "Dockerfile", "Containerfile", "justfile", "Caddyfile", "Brewfile"}
+)
+# A file without a suffix that people write by hand: README, NOTES, TODO, FINDINGS.
+CAPITALS = re.compile(r"[A-Z][A-Z0-9_-]+")
+# Text files from which single lines can be taken out; any other file with a secret is left out.
+LINEWISE = frozenset(
+    {".md", ".rst", ".org", ".adoc", ".txt", ".html", ".patch", ".diff", ""}
+)
+# The scanner passes over sessions. A cookie jar, a browser's saved state or a netrc is left out whole;
+# a cookie header is cut like a key.
+SIGN_IN = re.compile(
+    rb"(?im)^#( Netscape)? HTTP Cookie File|^\S+\t(TRUE|FALSE)\t\S*\t(TRUE|FALSE)\t\d+\t"
+    rb"|\bmachine\s+\S+\s+login\s+\S+\s+password\s+\S+"
+    rb"|\x22httpOnly\x22\s*:[\s\S]*\x22value\x22\s*:|\x22value\x22\s*:[\s\S]*\x22httpOnly\x22\s*:"
+)
+COOKIE = re.compile(rb"(?i)cookie[\x22\x27]?\s*:\s*[\x22\x27]?[\w.-]+=[^\s;\x22\x27]+")
 # Text about secrets is still a report; in any other file such a name means the secret itself.
 PROSE = frozenset({".md", ".rst", ".org", ".adoc", ".html", ".pdf", ".patch", ".diff"})
 SECRET_NAME = re.compile(
-    r"(^|[._-])(auth|tokens?|credentials?|oauth|oauth_creds|secrets?|passwd|passwords?|keychain|cookies?|env)"
+    r"(^|[._-])(auth|tokens?|credentials?|oauth|oauth_creds|secrets?|passwd|passwords?|keychain|cookies?|env|netrc|htpasswd|kubeconfig|api[_-]?keys?|private[_-]?key|storage[_-]?state)"
     r"([._-]|$)",
     re.IGNORECASE,
 )
@@ -103,40 +154,58 @@ class SaveError(Exception):
     """The files of an entry could not be saved."""
 
 
+class TooMuch(Exception):
+    """There is more to save than one entry should hold: it stays, and nothing has failed."""
+
+
 def _raise(error: OSError) -> None:
     raise error
 
 
-def _wanted(path: str, name: str) -> bool:
+def _left_out(path: str, name: str, below: str) -> str | None:
+    """Why the file is not copied, or None when it is."""
     if name.startswith("."):
-        return False
+        return "hidden"
     suffix = os.path.splitext(name)[1].lower()
-    if suffix not in PROSE and SECRET_NAME.search(name):
-        return False
+    secret = SECRET_NAME.search(name) or SECRET_DIRS.intersection(
+        below.split(os.sep)[:-1]
+    )
+    if suffix not in PROSE and secret:
+        return "name of a secret"
     if suffix in SUFFIXES or name in NAMES:
-        return True
+        return None
     if suffix:
-        return False
+        return "other kind of file"
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
-        return stream.read(2) == b"#!"
+        head = stream.read(4096)
+    if head.startswith(b"#!") or (CAPITALS.fullmatch(name) and b"\0" not in head):
+        return None
+    return "other kind of file"
 
 
-def collect(entry: str) -> tuple[list[tuple[str, str]], list[str]]:
-    """(path, path below the entry) of each file to save, and the paths that are too large."""
+def _folder_left_out(name: str) -> str | None:
+    if name.startswith("."):
+        return "hidden folder"
+    if name in FOREIGN or name.lower().endswith("cache"):
+        return "folder of installed or downloaded files"
+    return None
+
+
+def collect(entry: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """(path, path below the entry) of each file to save, and (reason, path) of what is left out."""
     found: list[tuple[str, str]] = []
-    large: list[str] = []
+    left: list[tuple[str, str]] = []
 
     def add(path: str, below: str) -> None:
         st = os.lstat(path)
-        name = os.path.basename(path)
-        if not stat.S_ISREG(st.st_mode) or not st.st_size or not _wanted(path, name):
+        if not stat.S_ISREG(st.st_mode) or not st.st_size:
+            left.append(("empty, a link or a special file", below))
             return
-        if os.path.splitext(name)[1].lower() not in PROSE and SECRET_DIRS.intersection(
-            below.split(os.sep)[:-1]
-        ):
-            return
-        if st.st_size > LIMIT:
-            large.append(below)
+        reason = _left_out(path, os.path.basename(path), below)
+        if reason is None and st.st_size > LIMIT:
+            reason = "over 5 MB"
+        if reason:
+            left.append((reason, below))
         else:
             found.append((path, below))
 
@@ -145,21 +214,40 @@ def collect(entry: str) -> tuple[list[tuple[str, str]], list[str]]:
         add(entry, os.path.basename(entry))
     elif stat.S_ISDIR(mode):
         for root, dirs, files in os.walk(entry, onerror=_raise):
+            here = os.path.relpath(root, entry)
             bare = "HEAD" in files and {"objects", "refs"} <= set(dirs)
-            if bare or MARKERS.intersection(dirs + files) or set(dirs) >= PREFIX:
+            if bare or ".git" in dirs or ".git" in files:
+                left.append(("clone", here))
                 dirs.clear()
                 continue
-            dirs[:] = sorted(
-                d
-                for d in dirs
-                if not d.startswith(".")
-                and d not in FOREIGN
-                and not d.lower().endswith("cache")
-            )
+            if "CACHEDIR.TAG" in files or "pyvenv.cfg" in files or set(dirs) >= PREFIX:
+                left.append(("folder of installed or downloaded files", here))
+                dirs.clear()
+                continue
+            if "CMakeCache.txt" in files or "build.ninja" in files:
+                if "CMakeLists.txt" in files:  # built in the source folder
+                    for name in [d for d in dirs if d in ("CMakeFiles", "_deps")]:
+                        left.append(
+                            ("build tree", os.path.normpath(os.path.join(here, name)))
+                        )
+                        dirs.remove(name)
+                else:  # a build tree: only notes written into it
+                    left.append(("build tree", here))
+                    dirs.clear()
+                    files = [
+                        f for f in files if os.path.splitext(f)[1].lower() in PROSE
+                    ]
+            for name in sorted(dirs):
+                reason = _folder_left_out(name)
+                if not reason and os.path.islink(os.path.join(root, name)):
+                    reason = "empty, a link or a special file"
+                if reason:
+                    left.append((reason, os.path.normpath(os.path.join(here, name))))
+            dirs[:] = sorted(d for d in dirs if not _folder_left_out(d))
             for name in sorted(files):
                 path = os.path.join(root, name)
                 add(path, os.path.relpath(path, entry))
-    return found, large
+    return found, left
 
 
 def _blob_id(path: str) -> str:
@@ -170,12 +258,23 @@ def _blob_id(path: str) -> str:
 
 
 def held_by_git(repos: list[str]) -> set[str]:
-    """Ids of everything a ref of one of *repos* reaches. A repository that cannot answer holds nothing."""
+    """Ids of everything a remote branch of one of *repos* reaches; one that cannot answer holds nothing.
+
+    Stashes and local branches do not count: they can be dropped, and then the copy was the last one.
+    """
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_NO_LAZY_FETCH"] = "1"  # a partial clone must not ask its remote
     held: set[str] = set()
     for repo in repos:
-        argv = ["git", "-c", "core.fsmonitor=false", "-C", repo, "rev-list", "--all"]
+        argv = [
+            "git",
+            "-c",
+            "core.fsmonitor=false",
+            "-C",
+            repo,
+            "rev-list",
+            "--remotes",
+        ]
         argv += ["--objects", "--no-object-names", "--missing=allow-any"]
         try:
             proc = subprocess.run(
@@ -188,12 +287,21 @@ def held_by_git(repos: list[str]) -> set[str]:
     return held
 
 
-def new_content(files: list[tuple[str, str]], held: set[str]) -> list[tuple[str, str]]:
-    """*files* without what git already holds, and with one copy of each content."""
+def new_content(
+    files: list[tuple[str, str]], held: set[str]
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """*files* without what git already holds and with one copy of each content, and why the rest is out."""
     by_id: dict[str, tuple[str, str]] = {}
+    left: list[tuple[str, str]] = []
     for source, below in files:
-        by_id.setdefault(_blob_id(source), (source, below))
-    return [item for blob, item in by_id.items() if blob not in held]
+        blob = _blob_id(source)
+        if blob in held:
+            left.append(("already on a remote branch", below))
+        elif blob in by_id:
+            left.append((f"same content as {by_id[blob][1]}", below))
+        else:
+            by_id[blob] = (source, below)
+    return list(by_id.values()), left
 
 
 def _sweep(parent: str) -> None:
@@ -211,12 +319,18 @@ def _copy(source: str, target: str) -> None:
         st = os.fstat(reader.fileno())
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         with os.fdopen(os.open(target, flags, 0o600), "wb") as writer:
-            shutil.copyfileobj(reader, writer)
+            head = reader.read(2)
+            if head in (b"\xff\xfe", b"\xfe\xff"):  # the scanner cannot read UTF-16
+                data = head + reader.read()
+                writer.write(data.decode("utf-16", "replace").encode("utf-8"))
+            else:
+                writer.write(head)
+                shutil.copyfileobj(reader, writer)
     os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns))
 
 
-def _scan(folders: list[str], work: str) -> set[str]:
-    """Paths of the files in *folders* in which betterleaks finds a key or a password."""
+def _scan(folders: list[str], work: str) -> list[tuple[str, int, int]]:
+    """(path, first line, last line) of each key or password that betterleaks finds in *folders*."""
     env = {
         k: v
         for k, v in os.environ.items()
@@ -235,13 +349,14 @@ def _scan(folders: list[str], work: str) -> set[str]:
             result = json.load(stream)
         if result["scan"]["state"] != "complete":
             raise SaveError("the secret scan was not complete")
-        return {finding["location"]["path"] for finding in result["findings"]}
+        found = [finding["location"] for finding in result["findings"]]
+        return [(at["path"], at["start_line"], at["end_line"]) for at in found]
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
         raise SaveError(f"the secret scanner failed: {type(exc).__name__}") from exc
 
 
-def _drop_secrets(copies: list[str], parent: str) -> int:
-    """Delete every copy that holds a key or a password; return how many.
+def _scanned(copies: list[str], parent: str) -> dict[str, set[int]]:
+    """The lines of each copy that hold a key or a password.
 
     The scanner passes over some files by their path (`.svg`, lock files, `lib/python*`),
     so each copy is also scanned through a link with a plain name.
@@ -256,45 +371,106 @@ def _drop_secrets(copies: list[str], parent: str) -> int:
             os.link(copy, link)
             targets[os.path.realpath(copy)] = targets[os.path.realpath(link)] = copy
         folder = os.path.commonpath(copies) if len(copies) > 1 else copies[0]
-        flagged = set()
-        for path in _scan([folder, plain], work):
+        lines: dict[str, set[int]] = {}
+        for path, first, last in _scan([folder, plain], work):
             copy = targets.get(os.path.realpath(path))
             if copy is None:
                 raise SaveError("the secret scanner named a file that was not copied")
-            flagged.add(copy)
-    for copy in flagged:
+            lines.setdefault(copy, set()).update(range(first, last + 1))
+    for copy in copies:
+        with open(copy, "rb") as stream:
+            for number, line in enumerate(stream, 1):
+                if COOKIE.search(line):
+                    lines.setdefault(copy, set()).add(number)
+    return lines
+
+
+def _drop_secrets(copies: list[str], parent: str) -> dict[str, str]:
+    """Take keys and passwords out of the copies; return what was done to which copy.
+
+    Lines are cut from text for people, so a report that quotes one is not lost. The result is
+    scanned again, and any other file, or a file that still holds one, is deleted.
+    """
+    done: dict[str, str] = {}
+    cut: list[str] = []
+    rest: list[str] = []
+    for copy in copies:
+        with open(copy, "rb") as stream:
+            if SIGN_IN.search(stream.read()):
+                done[copy] = "sign-in or cookie file"
+                os.unlink(copy)
+            else:
+                rest.append(copy)
+    for copy, lines in _scanned(rest, parent).items() if rest else []:
+        if os.path.splitext(copy)[1].lower() not in LINEWISE:
+            done[copy] = SECRET
+            os.unlink(copy)
+            continue
+        st = os.stat(copy)
+        with open(copy, "rb") as stream:
+            kept = [
+                b"[line removed: possible key, password or cookie]\n"
+                if n in lines
+                else line
+                for n, line in enumerate(stream, 1)
+            ]
+        with open(copy, "wb") as stream:
+            stream.writelines(kept)
+        os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
+        done[copy] = "lines with a possible key, password or cookie removed"
+        cut.append(copy)
+    for copy in _scanned(cut, parent) if cut else []:
+        done[copy] = SECRET
         os.unlink(copy)
-    return len(flagged)
+    return done
+
+
+def _record(folder: str, left: list[tuple[str, str]]) -> None:
+    """Name in *folder* what was left out of it."""
+    rows = sorted(f"{reason}: {below}\n" for reason, below in left)
+    path = os.path.join(folder, RECORD)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    with os.fdopen(os.open(path, flags, 0o600), "w", errors="replace") as stream:
+        stream.writelines(rows)
 
 
 def save(
     entry: str, root: str, label: str, stamp: str, held: set[str]
-) -> tuple[int, list[str]]:
-    """Save *entry* under *root*. Returns how many files were copied and which were too large."""
+) -> tuple[int, list[tuple[str, str]]]:
+    """Save *entry* under *root*. Returns how many files were copied, and (reason, path) of
+    every file or folder that was not copied whole."""
     try:
-        files, large = collect(entry)
-        files = new_content(files, held)
-        if not files:
-            return 0, large
+        files, left = collect(entry)
+        files, more = new_content(files, held)
+        left += more
+        size = sum(os.lstat(source).st_size for source, _ in files)
+        if len(files) > MOST_FILES or size > MOST_BYTES:
+            raise TooMuch(f"{len(files)} files, {size // 1_000_000} MB to save")
+        if not files and not left:
+            return 0, left
         parent = os.path.join(root, label)
         name = os.path.basename(entry).encode("utf-8", "surrogateescape")[:180]
         final = os.path.join(parent, f"{name.decode('utf-8', 'ignore')}.{stamp}")
         if os.path.isdir(final):  # saved by an earlier run; nothing changed since
-            return 0, large
+            return 0, left
         os.makedirs(root, mode=0o700, exist_ok=True)
         os.makedirs(parent, mode=0o700, exist_ok=True)
         _sweep(parent)
         partial = tempfile.mkdtemp(prefix=".partial-", dir=parent)
+        saved = len(files)
         try:
             copies = [os.path.join(partial, below) for _, below in files]
             for (source, _), target in zip(files, copies, strict=True):
                 os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
                 _copy(source, target)
-            dropped = _drop_secrets(copies, parent)
+            for copy, done in _drop_secrets(copies, parent).items() if copies else []:
+                left.append((done, os.path.relpath(copy, partial)))
+                saved -= not os.path.exists(copy)
+            _record(partial, left)
             os.rename(partial, final)
         finally:
             if os.path.isdir(partial):
                 shutil.rmtree(partial, ignore_errors=True)
     except OSError as exc:
         raise SaveError(exc.strerror or type(exc).__name__) from exc
-    return len(files) - dropped, large
+    return saved, left

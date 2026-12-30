@@ -1358,11 +1358,12 @@ def _research_root(home: str) -> str:
     return raw
 
 
-def _own_repositories(home: str, repos_root: str | None) -> list[str]:
-    """Checkouts that stay: what they hold need not be saved again."""
-    root = repos_root or os.environ.get("DOTFILES_REPOS_ROOT") or f"{home}/dev/github"
+def _own_repositories(home: str) -> list[str]:
+    """Our checkouts, beside dotfiles-v2: what their remote branches hold need not be saved again."""
     found = []
-    for pattern in (f"{glob.escape(root)}/*/.git", f"{glob.escape(root)}/*/*/.git"):
+    v2 = os.environ.get("DOTFILES_V2_ROOT", "")
+    if v2:
+        pattern = f"{glob.escape(os.path.dirname(os.path.abspath(v2)))}/*/.git"
         found += [os.path.dirname(git) for git in glob.glob(pattern)]
     if _is_container() and _is_real_home(home):
         found += [p for p in ("/project", "/workspace") if os.path.exists(f"{p}/.git")]
@@ -2549,9 +2550,7 @@ class ScratchRetention:
 
     def _git_holds(self) -> set[str]:
         if self._held is None:
-            self._held = research_save.held_by_git(
-                _own_repositories(self.home, self.repos_root)
-            )
+            self._held = research_save.held_by_git(_own_repositories(self.home))
         return self._held
 
     def _save_research(
@@ -2567,19 +2566,24 @@ class ScratchRetention:
                     # The container's /tmp holds test homes; saving there would not last.
                     raise research_save.SaveError(f"{root} is itself cleaned up")
             stamp = datetime.fromtimestamp(newest).strftime("%Y%m%dT%H%M%S")
-            saved, large = research_save.save(
+            saved, left = research_save.save(
                 path, root, label, stamp, self._git_holds()
             )
-        except (OSError, research_save.SaveError) as exc:
+        except research_save.TooMuch as exc:
+            sys.stdout.write(f"WARN trash-retention: {label}/{name}: {exc}; it stays\n")
+            return "too much to save"
+        except research_save.SaveError as exc:
             self.failed = True
-            sys.stderr.write(
+            sys.stdout.write(
                 f"WARN trash-retention: {label}/{name}: research not saved: {exc}\n"
             )
             return "its research could not be saved"
-        for below in large:
-            sys.stdout.write(f"not saved, over 5 MB: {label}/{name}/{below}\n")
-        if saved:
-            sys.stdout.write(f"SAVED {label}/{name}: {saved} files to {root}\n")
+        for reason, below in left:
+            sys.stdout.write(f"{label}/{name}: {reason}: {below}\n")
+        if saved or left:
+            sys.stdout.write(
+                f"SAVED {label}/{name}: {saved} files to {root}; {len(left)} left out or cut\n"
+            )
         return None
 
     def _scan_root(self, label: str, root_path: str) -> None:
