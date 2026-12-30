@@ -185,7 +185,8 @@ def test_claude_wait_uses_statusline_only_before_expiry(inspect_stops):
         (1, {**full, "resets_at": NOW}, ["t1"], False),
         (1, {"used_percentage": 95, "resets_at": None}, ["t1"], False),
         (901, full, ["t1"], True),
-        (-1, full, ["t1"], True),
+        (-1, full, [], False),
+        (-901, full, ["t1"], True),
         (1, None, ["t1"], True),
         (1, "damaged", ["t1"], True),
         (1, {**full, "used_percentage": None}, ["t1"], True),
@@ -196,3 +197,7 @@ def test_claude_wait_uses_statusline_only_before_expiry(inspect_stops):
         errors = []
         found = inspect_stops([tab()], parked=[{"quota": "claude"}], errors=errors)
         assert (found, bool(errors)) == (expected, unread)
+    # One unusable window does not hide that the other one is exhausted.
+    usage |= {"five_hour": {**full, "resets_at": None}, "seven_day": full}
+    path.write_text(json.dumps(usage))
+    assert not inspect_stops([tab()], parked=[{"quota": "claude"}])
