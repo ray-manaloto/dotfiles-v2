@@ -90,6 +90,8 @@ _FAILURE_LINE = re.compile(
     r"|^(?:host:packages|brew-packages-current):"
     r"|Permission denied|os error \d+|Traceback \(most recent call last\)|(?<![A-Za-z])Error:"
 )
+# The cause a step prints before it says which section FAILED.
+_CAUSE_LINE = re.compile(r"^\s*ERROR(?:\s|:)")
 _BENIGN_PREFIX = re.compile(
     r"^(?:WARN|KEEP|SKIP|REMOVED|CLEANED|UNINSTALLED|UNTRACKED|BACKED UP|DRY-RUN|MODE|OK)(?:\s|:)"
     r"|^host:packages:\s+every declared package is current$"
@@ -328,7 +330,8 @@ def _failure_summary(tail: Sequence[str], rc: int | None) -> str:
         )
     )
     if strong:
-        chosen = list(strong[:3])
+        cause = next((line for line in lines if _CAUSE_LINE.match(line)), None)
+        chosen = ([cause] if cause else []) + strong[:3]
         if any("(see above)" in item for item in chosen):
             detail = next(
                 (line for line in lines if "staging-dir-check-failed:" in line),

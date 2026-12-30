@@ -127,6 +127,24 @@ def test_step_preserves_child_timeout_diagnostic(tmp_path, monkeypatch):
     assert (rc, tail) == (124, ["DUE: retry", "child limit"])
 
 
+def test_the_summary_names_the_cause_before_the_failed_line(tmp_path, monkeypatch):
+    mise = tmp_path / "mise"
+    mise.write_text(
+        "#!/bin/sh\necho 'ERROR trash-retention: cannot read x'\n"
+        "for n in 1 2 3 4 5 6 7; do echo KEEP $n; done\n"
+        "echo 'FAILED Trash retention'\necho '[host:prune] ERROR task failed'\nexit 1\n"
+    )
+    mise.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(md, "STEPS", md.STEPS[:1])
+    log = tmp_path / "run.jsonl"
+    assert md.run("apply", False, 4, log) == 1
+    record = json.loads(log.read_text())
+    both = "ERROR trash-retention: cannot read x; FAILED Trash retention"
+    assert record["errors"][0]["message"] == both
+    assert both in md._maintenance_problems(log, record["timestamp_unix_ns"], 30)[0]
+
+
 def _reclaim_line(ns: int, target: str, actions: list, apply: bool = True) -> str:
     return json.dumps(
         {
@@ -359,7 +377,10 @@ exit 0
     assert len(tail) <= md.FAILURE_HEAD + md.FAILURE_TAIL + md.TAIL_LINES
     assert "ERROR noisy failure 1" in tail
     assert "FAILED final prune summary" in tail
-    assert record["errors"][0]["message"] == "FAILED final prune summary"
+    assert (
+        record["errors"][0]["message"]
+        == "ERROR noisy failure 1; FAILED final prune summary"
+    )
 
 
 def test_run_keeps_passing_tail_compact_and_preserves_due_lines(
