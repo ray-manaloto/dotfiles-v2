@@ -173,10 +173,6 @@
       "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/monit-drift.md"
     },
     {
-      "slug": "shepherd-messaging-wording",
-      "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/shepherd-messaging-wording.md"
-    },
-    {
       "slug": "lead-agent-guard",
       "handoff": "unix/home/.config/mise/assets/agent-streams/handoffs/lead-agent-guard.md"
     },
