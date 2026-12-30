@@ -145,6 +145,14 @@ def hourly() -> None:
         report_lasting(
             "pc-down", down, "The Mac has not reached pc for more than 6 hours."
         )
+        # An update that was put back or never arrived (#1821). It also counts while Docker is off.
+        status = ["bootstrap", "compose", "status", "--missing"]
+        wrong = run(["mise", "-C", str(Path.home()), *status])[0]
+        report_lasting(
+            "mac-compose",
+            "wrong" if wrong else "",
+            "A Docker service on the Mac has not run its merged version for more than 6 hours, or is not healthy.",
+        )
         return
     head = lockstep_sync.git(ROOT, "rev-parse", "HEAD") or "unknown"
     behind = "" if head == sync_watch.remote_sha(ROOT, "main") else head

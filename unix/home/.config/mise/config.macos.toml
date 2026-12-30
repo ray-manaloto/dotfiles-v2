@@ -99,6 +99,15 @@ environment = { PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin
 stdout_path = "~/Library/Logs/dev.mise.beszel-agent.out.log"
 stderr_path = "~/Library/Logs/dev.mise.beszel-agent.err.log"
 
+# The Mac host's compose services (docs/mise-services.md). host:compose applies them and goes back when one is not
+# healthy. config.vm.toml skips them: the VM has no Docker.
+[bootstrap.compose.mac-agent]
+# config_root is the home folder here; ~/.config/mise links into the checkout.
+project_dir = "{{ [config_root, '.config/mise'] | join_path | canonicalize | dirname | dirname | dirname | dirname }}/docker/mac-agent"
+files = ["compose.yaml"]
+command = ["docker", "--context", "desktop-linux", "compose"]
+wait_timeout = 60
+
 # Disk watch (docs/disk-watch.md), ported from the sunset dotfiles (owner, 2026-12-02: reuse monit, no new cron).
 # monit checks the data volume every minute. Its thresholds match the fleet registry (assets/fleet-registry.json:
 # warn 85%, fail 95%; the doctor check disk-watch-config keeps them equal) with the old absolute floors kept: under 150 and
