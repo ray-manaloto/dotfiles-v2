@@ -74,6 +74,15 @@ def resume():
         ("opencode", ["--standalone", "-s", "previous"], ["--standalone"]),
         # "--" ends the options: what follows is the opening prompt, however it looks
         ("claude", ["--add-dir", "d", "--", "--settings x"], ["--add-dir", "d"]),
+        # claude's --add-dir takes a list
+        ("claude", ["--add-dir", "a", "b", "--", "task"], ["--add-dir", "a", "b"]),
+        (
+            "claude",
+            ["--add-dir", "a", "b", "--model", "m"],
+            ["--add-dir", "a", "b", "--model", "m"],
+        ),
+        ("claude", ["--add-dir=a", "task"], ["--add-dir", "a"]),
+        ("codex", ["--add-dir", "a", "task"], ["--no-daemon", "--add-dir", "a"]),
         (
             "codex",
             ["-s", "read-only", "--", "--enable"],
@@ -665,7 +674,15 @@ def test_check_says_why_a_launch_is_not_kept(resume, capsys, launched):
 
 
 @pytest.mark.parametrize(
-    "reply", [{"argv": []}, {"argv": None}, {"argv": [None]}, []], ids=repr
+    "reply",
+    [
+        {"argv": []},
+        {"argv": None},
+        {"argv": [None]},
+        {"argv": ["/opt/bin/claude", None]},
+        [],
+    ],
+    ids=repr,
 )
 def test_check_survives_an_odd_reply_about_a_tab(resume, capsys, reply):
     item = {"address": "t1", "state": "live", "agent": "claude-code"}

@@ -104,6 +104,11 @@ def options(tool, args):
             ):
                 continue  # the thread's current choice wins over the launch
             yield from (flag, value)
+            # claude's --add-dir takes a list; every word up to the next option is one of them
+            while tool == "claude" and flag == "--add-dir" and not sep:
+                if not rest or rest[0].startswith("-"):
+                    break
+                yield rest.popleft()
         else:
             # the flag's name only: its value may be private
             name = flag if re.fullmatch(r"--[\w-]{1,40}|-\w", flag) else "?"
@@ -356,6 +361,8 @@ def refusal(tool, address, argv):
         list(options(tool, argv[1:]))
     except OSError:
         return ": cannot read the launch profile"
+    except (AttributeError, TypeError):
+        return ""  # an argument that is not text
     except ValueError as exc:
         return f": {exc}"
     return ""
