@@ -71,10 +71,13 @@ def classify(
             return None
         return record.reason
 
-    by_branch = {p["headRefName"]: p for p in prs if not p["isCrossRepository"]}
+    own = [p for p in prs if not p["isCrossRepository"]]
+    by_branch = {p["headRefName"]: p for p in own}
+    copies_of: dict[str, list[str]] = {}
     for place, entry in copies:
         branch, head = entry["branch"], entry["head"]
         if on_github.get(head):
+            copies_of.setdefault(head, []).append(place)
             continue
         if known := cases.get((branch, head)):
             known.places.append(place)
@@ -98,7 +101,7 @@ def classify(
         )
     # A decision about the newer copy says nothing about the pull request itself.
     behind = {case.pr for case in cases.values() if case.waiting is None}
-    for pr in prs:
+    for pr in own:
         commit = pr["commits"]["nodes"][0]["commit"]
         committed = core.parse_rfc3339(commit["committedDate"])
         if committed is None:
@@ -114,7 +117,7 @@ def classify(
             branch=pr["headRefName"],
             head=head,
             detail=f"green and unmerged, last commit {days:.0f} day(s) old",
-            places=[],
+            places=copies_of.get(head, []),
             pr=pr["number"],
             waiting=waiting(head),
         )

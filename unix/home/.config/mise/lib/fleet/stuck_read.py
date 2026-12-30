@@ -90,7 +90,7 @@ def audit(path, active):
             entries = json.loads(done.stdout)["data"]["entries"]
             # Only a detached head has no branch. Any other missing field is a KeyError.
             row["entries"] = [
-                {"branch": e.get("branch")} | {k: e[k] for k in FIELDS} for e in entries
+                dict({k: e[k] for k in FIELDS}, branch=e.get("branch")) for e in entries
             ]
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError):
         pass  # The caller reports missing entries as unknown.

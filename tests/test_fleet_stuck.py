@@ -1,6 +1,7 @@
 """Stuck work: what is flagged, what waits, and what stays unknown (#1825)."""
 
 import json
+import os
 import subprocess
 from datetime import UTC, datetime
 
@@ -86,6 +87,10 @@ def test_green_pull_request_that_nobody_merges():
     assert (case.kind, case.places) == ("PR-IDLE", [])
     red = {"committedDate": "2026-12-19T14:39:49Z", "statusCheckRollup": None}
     assert classify([], [pull(isDraft=True)]) == []
+    assert classify([], [pull(isCrossRepository=True)]) == []
+    copies = [(p, entry(head=PR_HEAD)) for p in ("mac:/repo", "pc:/repo")]
+    (case,) = classify(copies, [pull()], present={PR_HEAD: True})
+    assert (case.kind, case.places) == ("PR-IDLE", ["mac:/repo", "pc:/repo"])
     assert classify([], [pull(commits={"nodes": [{"commit": red}]})]) == []
 
 
@@ -157,6 +162,9 @@ def test_reader_audits_only_our_main_checkouts(tmp_path, monkeypatch):
     assert stuck_read.audit(str(ours), ["y"]) is None
     with monkeypatch.context() as other_user:
         other_user.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        # A CI runner trusts every folder in its own git settings.
+        other_user.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        other_user.setenv("GIT_CONFIG_NOSYSTEM", "1")
         assert stuck_read.audit(str(ours), ["x"])["entries"] is None
     assert stuck_read.audit(str(ours), ["x"])["entries"] == [entry()]
     tool.write_text(
