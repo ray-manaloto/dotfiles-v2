@@ -173,6 +173,22 @@ brew unlink git && mv /opt/homebrew/Cellar/git/<new version> ~/.Trash/ && brew l
 If a library came along (pcre2 with git 2.98.0), go back with git first and then with the library, in the same way but
 without the pin: the new git needs the new library, while the old git runs with both. `brew unpin git` ends the hold.
 
+## Compose services (Mac host)
+
+`docker/mac-agent/compose.yaml` holds the Mac's compose services. `mise run host:compose` compares them with what runs,
+and `--apply` updates them. Nobody has to run it: `pr:land`, the Mac step of the lock-step sync and `maintenance:daily`
+do, so a merged version reaches the running container by itself (#1821).
+
+- **Update:** `docker compose pull`, then `up -d --wait`. A container is replaced only when its image or options changed,
+  and the update counts only once the service's `healthcheck` passes. Every service in the file needs one.
+- **The download fails:** the old container keeps running and the next run tries again.
+- **The new version is not healthy:** the old image comes back. The version is remembered in
+  `~/.local/state/dotfiles-v2/host-compose/bad` and not tried again while the old one is healthy. Any change of the
+  file clears it, and removing `bad` forces a new try.
+- **Visible:** the doctor check `mac-compose-current` is red while a service differs from the file or is not healthy. A
+  failed update does not fail the rollout, because that would block the merge that repairs it.
+- **The way back:** revert the merge. The next sync applies the old version.
+
 ## beszel-agent (Mac host and VM)
 
 `dev.mise.beszel-agent` is declared in `config.macos.toml`. Its hub URL names pc's tailnet host, so

@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+#MISE description="Compare the Mac host's compose services with their service file; --apply updates them and puts the old image back when the new one is not healthy"
+#MISE timeout="20m"
+#USAGE flag "--apply" help="Update the services (default: only compare; exits 1 when a running service differs from the file or is not healthy)"
+#USAGE arg "[file]" help="Service file (default: docker/mac-agent/compose.yaml of the checkout that ~/.config/mise comes from)"
+# After a merge the lock-step sync and pr:land run --apply, and maintenance:daily tries again; the doctor check
+# mac-compose-current compares. See docs/mise-services.md (#1821).
+set -euo pipefail
+
+if [[ "$(uname -s)" != Darwin || -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]]; then
+	echo "SKIP: host:compose (Mac host only)"
+	exit 0
+fi
+
+file="${usage_file:-$(cd "$(dirname "$0")/../../../../../.." && pwd -P)/docker/mac-agent/compose.yaml}"
+compose=(env -u DOCKER_HOST docker --context desktop-linux compose -f "${file}")
+
+# One line per declared service: name, hash of its configuration (image and options).
+declared="$("${compose[@]}" config --hash '*')"
+[[ -n ${declared} ]] || {
+	echo "FAIL: ${file} declares no service" >&2
+	exit 1
+}
+
+# One line per container: service, hash of the configuration it was created from, state/health, image.
+containers() {
+	"${compose[@]}" ps -a --format '{{.Service}} {{.Label "com.docker.compose.config-hash"}} {{.State}}/{{.Health}} {{.Image}}'
+}
+
+compare() {
+	local running service hash found rc=0
+	running="$(containers)"
+	while read -r service hash; do
+		found="$(awk -v s="${service}" '$1 == s { print $2, $3, $4 }' <<<"${running}")"
+		if [[ ${found} == "${hash} running/healthy "* ]]; then
+			echo "OK: ${service} runs what ${file##*/} declares (${found##* })"
+		else
+			echo "FAIL: ${service} differs from ${file##*/} or is not healthy: ${found:-no container}" >&2
+			rc=1
+		fi
+	done <<<"${declared}"
+	return "${rc}"
+}
+
+if [[ ${usage_apply:-false} != true ]]; then
+	compare
+	exit
+fi
+
+# One apply at a time: the sync, a land and the daily run can meet. macOS lockf keeps the lock until fd 9 closes.
+state="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/host-compose"
+mkdir -p "${state}"
+exec 9<"${state}"
+lockf -t 300 9 || {
+	echo "host:compose: another run holds the lock" >&2
+	exit 1
+}
+
+# Read before the update: `up` replaces the container that knows the old image.
+before="$(containers)"
+# A version that failed is not tried again while the old one runs healthy; any change of the file clears this.
+bad="${state}/bad"
+if [[ -n ${before} && -f ${bad} && "$(<"${bad}")" == "${declared}" ]] && ! grep -qv ' running/healthy ' <<<"${before}"; then
+	echo "host:compose: ${file##*/} failed here before and the old image runs healthy; waiting for a new version (remove ${bad/#"${HOME}"/~} to try again)" >&2
+	exit 0
+fi
+
+# On its own, so that a failed download never counts as a bad version: the old container was not touched, and the next
+# run tries again.
+"${compose[@]}" pull --quiet --policy missing || {
+	echo "FAIL: could not download what ${file##*/} declares; the old container still runs" >&2
+	exit 1
+}
+# Replaces a container only when its configuration changed, then waits for the health check.
+up=(up -d --wait --wait-timeout 60)
+if "${compose[@]}" "${up[@]}"; then
+	rm -f "${bad}"
+	compare
+	exit
+fi
+if [[ -z ${before} ]]; then
+	echo "FAIL: ${file##*/} could not be applied, and no earlier container exists to go back to" >&2
+	exit 1
+fi
+echo "host:compose: the update failed; putting the old image back" >&2
+if awk 'BEGIN { print "services:" } { printf "  %s:\n    image: \"%s\"\n", $1, $4 }' <<<"${before}" |
+	"${compose[@]}" -f - "${up[@]}"; then
+	# Only now: when the old image does not start either, the image is not what is broken.
+	printf '%s\n' "${declared}" >"${bad}"
+	echo "FAIL: ${file##*/} could not be applied; the old image runs again" >&2
+else
+	echo "FAIL: ${file##*/} could not be applied, and the old image did not become healthy either" >&2
+fi
+exit 1

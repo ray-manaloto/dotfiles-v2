@@ -37,6 +37,12 @@ run = "sh tasks/py/host_check.sh mise run offload:quota --check"
 timeout = "150s"
 hint = "Provision RCLONE_GDRIVE_* secrets per docs/offload.md or inspect `mise run offload:quota --refresh`. Details: `mise run doctor:explain drive-quota`."
 
+[doctor.checks.mac-compose-current]
+description = "The Mac host's compose services run what docker/mac-agent/compose.yaml of the main checkout declares and are healthy (the lock-step sync applies the file); live Mac host only"
+timeout = "60s"
+run = 'if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ]; then echo "SKIP: host check (CI or DOTFILES_DOCTOR_SCOPE=repo)"; else mise run -q host:compose; fi'
+hint = "Run `mise run host:compose --apply`: it says why the declared version does not run (docs/mise-services.md). Details: `mise run doctor:explain mac-compose-current`."
+
 [doctor.checks.mac-build-disk-guard]
 description = "Every Mac Docker Desktop image build runs under tasks/py/mac_build_guard.py (>= 40 GiB start, < 25 GiB abort)"
 timeout = "60s"
