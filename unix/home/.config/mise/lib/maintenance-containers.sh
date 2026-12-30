@@ -53,6 +53,34 @@ run_local_docker() {
 		docker --context "${ctx}" "$@"
 }
 
+# A lock-step sync freezes a guest for some seconds while it changes its checkout, and Docker refuses `exec` meanwhile.
+# The caller supplies guest_docker <docker arguments...>.
+wait_for_thaw() {
+	local name="$1" tries=0
+	while [[ "$(guest_docker inspect --format '{{.State.Paused}}' "${name}" 2>/dev/null </dev/null)" == true ]]; do
+		if ((tries++ >= 24)); then
+			echo "${name} is still paused after two minutes" >&2
+			return 1
+		fi
+		sleep 5
+	done
+}
+
+# Run a command against a guest once it is not frozen, and once more when a freeze hit it on the way in.
+past_a_freeze() {
+	local name="$1" since rc=0
+	shift
+	wait_for_thaw "${name}" || return 1
+	since="$(($(date +%s) - 1))"
+	"$@" || rc=$?
+	((rc != 0)) || return 0
+	local froze
+	froze="$(guest_docker events --since "${since}" --until "$(($(date +%s) + 1))" --filter "container=${name}" --filter event=pause --format '{{.Action}}' 2>/dev/null </dev/null)" || froze=""
+	[[ -n ${froze} ]] || return "${rc}"
+	wait_for_thaw "${name}" || return 1
+	"$@"
+}
+
 # The calling task supplies run_guest_check <name> <timeout>.
 run_container_checks() {
 	local task="$1" description="$2" timeout_s="$3" role="$4" failed=0
@@ -66,8 +94,10 @@ run_container_checks() {
 		fi
 		return 0
 	fi
+	guest_docker() { run_local_docker 60 "$@"; }
 	local list_out
-	if ! list_out="$(run_local_docker 60 ps --filter status=running --format '{{.Names}}|{{.Label "io.dotfiles-v2.project"}}' </dev/null 2>&1)"; then
+	# A frozen guest is not "running" to Docker: list it too, or its step is left out without a word.
+	if ! list_out="$(run_local_docker 60 ps --filter status=running --filter status=paused --format '{{.Names}}|{{.Label "io.dotfiles-v2.project"}}' </dev/null 2>&1)"; then
 		if [[ ${role} == "mac" ]]; then
 			echo "SKIP: ${task}: Docker Desktop not reachable on mac (${list_out})"
 		else
@@ -100,7 +130,7 @@ run_container_checks() {
 		fi
 		echo "=== ${task} [container:${cname}] (timeout ${timeout_s}s) ==="
 		local rc=0
-		run_guest_check "${cname}" "${timeout_s}" || rc=$?
+		past_a_freeze "${cname}" run_guest_check "${cname}" "${timeout_s}" || rc=$?
 		if ((rc != 0)); then
 			local inspect_out inspect_rc=0
 			inspect_out="$(run_local_docker 60 inspect --format '{{.State.Running}}' "${cname}" </dev/null 2>&1)" || inspect_rc=$?

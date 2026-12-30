@@ -1908,9 +1908,10 @@ def test_maintenance_runs_host_then_containers_sequentially(
 def test_mise_update_moves_the_machine_and_each_running_guest(tmp_path: Path) -> None:
     """The newest release goes to host:mise-install here and in our own running containers; a failure is reported."""
     bin_stub, home, _ = _daily_env(tmp_path)
-    tasks = tmp_path / "host"
-    tasks.mkdir()
+    tasks = tmp_path / "config/tasks/host"
+    tasks.mkdir(parents=True)
     shutil.copy(MISE_TASKS_DIR / "host" / "mise-update", tasks)
+    shutil.copytree(MISE_TASKS_DIR.parent / "lib", tmp_path / "config/lib")
     log = tmp_path / "installs.log"
     (tasks / "mise-install").write_text(f'echo "${{GUEST:-machine}} $1" >> "{log}"\n')
     _make_stub(bin_stub, "mise", """echo '{'; echo '  "latest": "2026.12.20",'""")
@@ -1973,3 +1974,76 @@ def test_maintenance_daily_staggers_default_hour_on_vm_without_mise_env(
     proc = _run_daily(bin_stub, home, {})
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "--preferred-hour 5" in args_log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("task", ["host/harden-bins", "host/mise-update"])
+@pytest.mark.parametrize(
+    "case", ["thaws", "stays-frozen", "froze-in-between", "really-fails"]
+)
+def test_a_guest_frozen_for_a_moment_is_waited_for(
+    tmp_path: Path, case: str, task: str
+) -> None:
+    """A lock-step sync freezes a guest for seconds: wait and run; report only one that stays frozen or fails."""
+    bin_stub, home, _ = _daily_env(tmp_path)
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "frozen").write_text({"thaws": "3", "stays-frozen": "9999"}.get(case, "0"))
+    if case == "froze-in-between":
+        (state / "fail-once").touch()
+        (state / "paused-event").touch()
+    if case == "really-fails":
+        (state / "fail").touch()
+    _make_stub(bin_stub, "sleep", "exit 0")
+    _make_stub(bin_stub, "python3", "exit 0")
+    _make_stub(bin_stub, "mise", """echo '{'; echo '  "latest": "2026.12.20",'""")
+    # A paused guest is listed only when asked for, as Docker does it.
+    _make_stub(
+        bin_stub,
+        "docker",
+        f"""S="{state}"
+[ "$1 $2" = "--context desktop-linux" ] && shift 2
+case "$1" in
+ps) echo 'dotfiles-v2|'; [[ "$*" != *status=paused* ]] || echo 'proj-a|x/a' ;;
+inspect)
+  if [[ "$*" == *Paused* && "$*" == *proj-a* && $(<"$S/frozen") -gt 0 ]]; then
+    echo $(($(<"$S/frozen") - 1)) >"$S/frozen"; echo true
+  elif [[ "$*" == *Paused* ]]; then echo false
+  else echo true; fi ;;
+events) [[ "$*" != *container=proj-a* || ! -e "$S/paused-event" ]] || echo pause ;;
+exec)
+  name=dotfiles-v2; [[ "$*" != *proj-a* ]] || name=proj-a
+  cat >/dev/null
+  echo "$name" >>"$S/exec.log"
+  [ "$name" = proj-a ] || exit 0
+  if [ -e "$S/fail-once" ]; then rm "$S/fail-once"; exit 1; fi
+  [ ! -e "$S/fail" ] || exit 1 ;;
+esac
+""",
+    )
+    tasks = tmp_path / "host"
+    tasks.mkdir()
+    script = MISE_TASKS_DIR / task
+    env = {"HOME": str(home), "PATH": f"{bin_stub}:/usr/bin:/bin"}
+    if task == "host/mise-update":
+        # beside the real library, but with an install script that does nothing
+        script = tmp_path / "config/tasks/host/mise-update"
+        script.parent.mkdir(parents=True)
+        shutil.copy(MISE_TASKS_DIR / "host/mise-update", script)
+        shutil.copytree(MISE_TASKS_DIR.parent / "lib", tmp_path / "config/lib")
+        (script.parent / "mise-install").write_text("true\n")
+        env["usage_apply"] = "true"
+    else:
+        (home / "installs").mkdir()
+        env.update(usage_dir=str(home / "installs"), usage_scheduled="true")
+
+    proc = subprocess.run(
+        ["bash", str(script)], env=env, capture_output=True, text=True, check=False
+    )
+
+    ran = (state / "exec.log").read_text().split()
+    wanted = {"thaws": 1, "stays-frozen": 0, "froze-in-between": 2, "really-fails": 1}
+    said = proc.stdout + proc.stderr
+    assert ran.count("proj-a") == wanted[case], said
+    assert ran.count("dotfiles-v2") == 1, said
+    assert proc.returncode == (case in ("stays-frozen", "really-fails")), said
+    assert ("proj-a is still paused" in proc.stderr) == (case == "stays-frozen"), said
