@@ -214,6 +214,5 @@ test("control characters from the helper never reach the row", () => {
   const w = parseWhere(JSON.stringify({ role: "mac", path: "/tmp/a\nb\tc\u001b[31md" }));
   expect(w?.path).toBe("/tmp/a?b?c?[31md");
   const rows = packRows(segmentsFor(w as NonNullable<typeof w>), 80, 5);
-  for (const r of rows)
-    for (const s of r) expect(/[\u0000-\u001f\u007f-\u009f]/.test(s.text)).toBe(false);
+  for (const r of rows) for (const s of r) expect(/\p{Cc}/u.test(s.text)).toBe(false);
 });

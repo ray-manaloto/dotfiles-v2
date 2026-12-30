@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -56,6 +57,12 @@ def _write_exec(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
+def _no_engines(bin_dir: Path) -> None:
+    """host:prune runs the scratch cleanup, which must not ask the Docker of this machine."""
+    body = 'case "$*" in "context ls "*) echo "default tcp://localhost:1" ;; esac'
+    _write_exec(bin_dir / "docker", f"#!/bin/sh\n{body}\n")
+
+
 def test_resolver_without_allow_missing(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
     import mise_staging_prune as staging
@@ -90,7 +97,7 @@ def isolated_processes(monkeypatch, tmp_path):
     import mise_staging_prune
 
     monkeypatch.setattr(mise_staging_prune, "_worktree_refs", lambda: iter(()))
-    monkeypatch.setattr(mise_staging_prune, "_linux_process_refs", lambda _: iter(()))
+    monkeypatch.setattr(mise_staging_prune, "_linux_process_refs", lambda *_: iter(()))
     monkeypatch.setattr(mise_staging_prune, "_mac_process_refs", lambda: iter(()))
 
 
@@ -333,6 +340,7 @@ def test_host_prune_dry_run_apply_and_fail_closed(tmp_path: Path) -> None:
     fx = _setup_mise_fixture(tmp_path)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    _no_engines(bin_dir)
     worktree = tmp_path / "linked checkout"
     interpreter = worktree / ".venv" / "bin" / "python"
     interpreter.parent.mkdir(parents=True)
@@ -429,7 +437,9 @@ printf '%s\\n' '/bin/zsh -i' '{fx["proc_dir"]}/agentsview serve'
         text=True,
         check=False,
     )
-    assert fail_ps.returncode == 0, fail_ps.stderr
+    # The native prune's reference check could not run: nothing is pruned and the run fails.
+    assert fail_ps.returncode == 1, fail_ps.stderr
+    assert "BLOCKED native tool prune: reference check failed" in fail_ps.stderr
     assert "SKIP  staging-dir prune:" in fail_ps.stdout
     assert fx["orphan_dir"].is_dir()
 
@@ -447,7 +457,10 @@ printf '%s\\n' '/bin/zsh -i' '{fx["proc_dir"]}/agentsview serve'
             )
         finally:
             age_dir.chmod(0o755)
-        assert scandir_prune.returncode == 0, scandir_prune.stderr
+        assert scandir_prune.returncode == 1, scandir_prune.stderr
+        assert (
+            "BLOCKED native tool prune: reference check failed" in scandir_prune.stderr
+        )
         assert "SKIP  staging-dir prune:" in scandir_prune.stdout
         assert fx["orphan_dir"].is_dir()
 
@@ -552,12 +565,32 @@ def test_kernel_process_paths(tmp_path, monkeypatch, platform):
     assert {target for _, target in paths} == {cwd, exe}
 
 
-@pytest.mark.parametrize("same_uid", [False, True])
-def test_process_permission_scope(tmp_path, monkeypatch, same_uid):
+@pytest.mark.parametrize(
+    ("same_uid", "comm", "argv0", "nested", "orphaned"),
+    [
+        (False, "", "", False, True),
+        (True, "sshd-session", "sshd-session: dev [priv]", False, True),
+        (True, "aube", "", False, False),
+        # comm renamed by the process, but argv[0] points into the candidate
+        (True, "renamed", "{orphan}/aube", False, False),
+        # comm names a nested binary (<install>/libexec/bin/<name>)
+        (True, "nested-tool", "", True, False),
+    ],
+)
+def test_process_permission_scope(
+    tmp_path, monkeypatch, same_uid, comm, argv0, nested, orphaned
+):
     monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
     import mise_staging_prune as staging
 
     fx = _setup_mise_fixture(tmp_path)
+    (fx["orphan_dir"] / "aube").chmod(0o755)
+    if nested:
+        tool = fx["orphan_dir"] / "libexec/bin/nested-tool"
+        tool.parent.mkdir(parents=True)
+        tool.write_text("", encoding="utf-8")
+        tool.chmod(0o755)
+    argv0 = argv0.replace("{orphan}", str(fx["orphan_dir"]))
     uid = os.getuid()
     rows = f"101 {uid} S\n102 {uid if same_uid else uid + 1} S\n"
 
@@ -576,19 +609,46 @@ def test_process_permission_scope(tmp_path, monkeypatch, same_uid):
             return Path("/bin/sh")
         return original(path)
 
+    original_read_bytes = Path.read_bytes
+
+    def read_bytes(path):
+        if path == Path("/proc/102/comm"):
+            return f"{comm}\n".encode()
+        if path == Path("/proc/102/cmdline"):
+            return argv0.encode() + b"\0--flag\0"
+        return original_read_bytes(path)
+
     monkeypatch.setattr(staging.sys, "platform", "linux")
     monkeypatch.setattr(staging, "_worktree_refs", lambda: iter(()))
     monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(Path, "readlink", readlink)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
     orphans, errors = staging.find_orphaned_mise_staging_dirs(
         fx["installs_dir"], fx["home"]
     )
-    if same_uid:
-        assert orphans == []
-        assert "process 102 denied" in errors[0]
-    else:
-        assert errors == []
-        assert fx["orphan_dir"] in orphans
+    # A non-dumpable own-UID process (pc's sshd-session) hides its cwd/exe: it never fails the scan,
+    # and it keeps only a candidate it may run from: a file at any depth named like its comm or
+    # argv[0] basename, or an absolute argv[0] inside the candidate.
+    assert errors == []
+    assert (fx["orphan_dir"] in orphans) is orphaned
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads mode-000 directories")
+def test_uninspectable_match_fails_closed_on_unreadable_tree(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune as staging
+
+    install = tmp_path / "tool/1.0.0"
+    hidden = install / "libexec"
+    hidden.mkdir(parents=True)
+    hidden.chmod(0)
+    try:
+        # An unreadable subtree may hold the program; keep the install rather than guess.
+        executables = staging._executable_names(install)
+        assert executables is None
+        assert staging._may_run_from(install, ("btop",), executables)
+    finally:
+        hidden.chmod(0o755)
 
 
 @pytest.mark.parametrize("protected_version", [False, True])
@@ -612,6 +672,7 @@ def test_host_prune_disabled_backend_cache_and_conda_dotnet_dirs(
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    _no_engines(bin_dir)
     version = data / "installs" / "python" / "3.15.2"
     real_python = version / "bin/python3"
     real_python.parent.mkdir(parents=True)
@@ -673,7 +734,7 @@ esac
 
     sys_py_dir = str(Path(shutil.which("python3") or sys.executable).parent)
     base_env = {
-        "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin",
+        "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin:/usr/sbin",  # macOS sysctl
         "HOME": str(home),
         "MISE_DATA_DIR": str(data),
         "MISE_STATE_DIR": str(home / ".local/state/mise"),
@@ -723,6 +784,96 @@ esac
         assert " uninstall --all --yes python" in calls
     assert " cache prune --dry-run" in calls
     assert " cache prune\n" in calls
+
+
+def test_incremental_binary_integrity(tmp_path: Path, monkeypatch) -> None:
+    doctor = load_module("doctor_checks")
+    root = _repo_root()
+    installs = tmp_path / "installs"
+    state = tmp_path / "state"
+    task = root / "unix/home/.config/mise/tasks/host/harden-bins"
+    monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doctor.shutil, "which", lambda _cmd: None)
+
+    def install(version: str) -> Path:
+        binary = installs / "tool" / version / "libexec" / "helper"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"\x7fELF")
+        binary.chmod(0o755)
+        os.utime(binary.parents[1], (1, 1))  # restored archive mtime
+        return binary
+
+    def harden(full: bool = False) -> None:
+        subprocess.run(
+            ["bash", str(task)],
+            env={
+                "HOME": str(tmp_path),
+                "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                "MISE_DATA_DIR": str(tmp_path),
+                "XDG_STATE_HOME": str(state),
+                "usage_full": str(full).lower(),
+            },
+            check=True,
+        )
+
+    old = install("1")
+    harden()
+    assert old.stat().st_mode & 0o777 == 0o555
+    old.chmod(0o755)
+    # An old nested permission change is deferred. A warm check must not enter that tree.
+    scan = doctor._mise_lib("mise_binaries")
+    with monkeypatch.context() as patch:
+        visited = []
+        scandir = os.scandir
+        patch.setattr(os, "scandir", lambda path: visited.append(path) or scandir(path))
+        start = time.monotonic()
+        assert scan.writable_binaries(installs) == []
+        assert time.monotonic() - start < 1
+        assert visited == [installs, installs / "tool"]
+    new = install("2")
+    (installs / "tool/latest").symlink_to("2")
+    errors, _ = doctor.check_mise_binary_integrity(root)
+    assert len(errors) == 1 and str(new) in errors[0] and str(old) not in errors[0]
+    harden()
+    assert new.stat().st_mode & 0o777 == 0o555
+    assert old.stat().st_mode & 0o777 == 0o755
+    assert scan.writable_binaries(installs, full=True) == [str(old)]
+    harden(full=True)
+    assert old.stat().st_mode & 0o777 == 0o555
+
+    # A missed timer cannot hide old changes for another day.
+    old.chmod(0o755)
+    (stamp,) = (state / "dotfiles-v2").iterdir()
+    os.utime(stamp, (1, 1))
+    errors, _ = doctor.check_mise_binary_integrity(root)
+    assert len(errors) == 1 and str(old) in errors[0]
+
+
+def test_only_successful_full_hardening_sets_checkpoint(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_binaries
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    binary = tmp_path / "installs/tool/1/bin/tool"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"\x7fELF")
+    binary.chmod(0o755)
+
+    def denied(*args):
+        raise PermissionError("denied")
+
+    scan = mise_binaries.writable_binaries
+    monkeypatch.setattr(os, "fchmod", denied)
+    assert scan(tmp_path / "installs") == [str(binary)]
+    with pytest.raises(PermissionError):
+        scan(tmp_path / "installs", harden=True)
+    assert not list((tmp_path / "state/dotfiles-v2").iterdir())
+    assert scan(tmp_path / "installs") == [str(binary)]
 
 
 def test_harden_bins_and_integrity_skip_macos_app_bundles(
@@ -1016,6 +1167,182 @@ def test_host_hygiene_wrappers_from_live_tracked_configs_are_declared(
     )
 
 
+@pytest.mark.parametrize(
+    ("trusted_paths", "ignored_repos"),
+    [
+        ('["~/trusted"]', ["forkname", "gitssh", "signed", "theirs", "www"]),
+        ("unreadable", []),
+    ],
+)
+def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
+    tmp_path: Path, trusted_paths: str, ignored_repos: list[str]
+) -> None:
+    """Only a clone whose every remote is another owner's is ignored; every record stays (#1606, #1716)."""
+    home, state, bin_dir = tmp_path / "home", tmp_path / "state", tmp_path / "bin"
+    wrappers = tmp_path / "data/command-wrappers/bin"
+    tracked = state / "tracked-configs"
+    for d in (home / ".config/mise", tracked, wrappers, bin_dir):
+        d.mkdir(parents=True)
+    for repo, name, *urls in (
+        ("ours", "jq", "https://github.com/ray-manaloto/cpp-core.git"),
+        ("theirs", "cargo", "https://github.com/jdx/mise.git"),
+        ("signed", "fd", "ssh://ray-manaloto@github.com/sharkdp/fd.git"),
+        ("second", "bat", "git@github.com:Sortakool/x.git"),
+        ("export", "pinact"),
+        ("copy", "hk", "/workspace"),
+        ("ssh", "uv", "pc:/workspace"),
+        ("alias", "fnox", "gh-work:ray-manaloto/x.git"),
+        ("relative", "procs", "github.com/dalance/procs.git"),
+        ("forkname", "sd", "https://github.com/someone/ray-manaloto-x.git"),
+        ("www", "xh", "https://www.github.com/ducaale/xh.git"),
+        ("gitssh", "jj", "git+ssh://git@github.com/jj-vcs/jj.git"),
+        (
+            "fork",
+            "ty",
+            "https://github.com/astral-sh/ty.git",
+            "https://github.com/ray-manaloto/ty.git",
+        ),
+        ("local", "zola", "https://github.com/getzola/zola.git", "pc:zola"),
+        ("pushes", "delta", "https://github.com/dandavison/delta.git"),
+        ("no-origin", "dust", "", "https://github.com/bootandy/dust.git"),
+        ("trusted", "rg", "https://github.com/BurntSushi/ripgrep.git"),
+    ):
+        config = home / repo / "mise.toml"
+        config.parent.mkdir()
+        config.write_text(f'[wrappers.{name}]\ncommand = "{name}"\n')
+        subprocess.run(["git", "init", "-q", str(config.parent)], check=True)
+        git = ["git", "-C", str(config.parent)]
+        for remote, url in zip(("origin", "second"), urls, strict=False):
+            if url:
+                subprocess.run([*git, "remote", "add", remote, url], check=True)
+        if repo == "pushes":
+            fork = "https://github.com/ray-manaloto/delta.git"
+            subprocess.run([*git, "config", "remote.origin.pushurl", fork], check=True)
+        (tracked / repo).symlink_to(config)
+        (wrappers / name).write_text("")
+    records = {p.name for p in tracked.iterdir()}
+    calls = tmp_path / "mise.calls"
+    _write_exec(
+        bin_dir / "mise",
+        f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{calls}'\ncase \"$*\" in\n"
+        f"*--json*) echo '{{}}' ;;\n*trusted_config_paths) echo '{trusted_paths}' ;;\nesac\n",
+    )
+
+    def prune(apply: str) -> str:
+        return subprocess.run(
+            ["bash", str(_repo_root() / "unix/home/.config/mise/tasks/host/prune")],
+            env={
+                "PATH": f"{bin_dir}:{Path(sys.executable).parent}:/usr/bin:/bin",
+                "HOME": str(home),
+                "MISE_DATA_DIR": str(tmp_path / "data"),
+                "MISE_STATE_DIR": str(state),
+                "usage_apply": apply,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
+
+    preview = prune("false")
+    assert ("WOULD IGNORE" in preview) == bool(ignored_repos), preview
+    assert ("cannot read trusted_config_paths" in preview) != bool(ignored_repos)
+    assert f"SKIP  mise config: {home}/export/mise.toml" in preview, preview
+    assert "trust --ignore" not in calls.read_text()
+    assert (tracked / "export").is_symlink() and (wrappers / "cargo").exists()
+
+    out = prune("true")
+    ignored = [ln for ln in calls.read_text().splitlines() if "trust --ignore" in ln]
+    assert ignored == [
+        f"-C {home} trust --ignore {home}/{r}/mise.toml" for r in ignored_repos
+    ], out
+    # The trusted_config_paths setting would make the clone trusted for agy too (host:trust).
+    assert out.count("use mise there: MISE_TRUSTED_CONFIG_PATHS=") == len(
+        ignored_repos
+    ), out
+    # mise prune counts a tree's tools by its record, so losing one can uninstall them.
+    assert {p.name for p in tracked.iterdir()} == records, out
+    assert {p.name for p in wrappers.iterdir()} == {"bat", "jq"}, out
+
+
+def test_host_prune_untracks_scratch_copies_and_nothing_else(tmp_path: Path) -> None:
+    """A scratch copy loses only its record, and keeps it while it declares a tool or wrapper of its own (#1563)."""
+    home, tracked = tmp_path / "home", tmp_path / "xdg/mise/tracked-configs"
+    tracked.mkdir(parents=True)
+    (home / ".config/mise").mkdir(parents=True)
+    (home / "retired").mkdir()
+    (home / ".config/mise/miserc.toml").write_text(
+        'ignored_config_paths = ["~/retired"]\n'
+    )
+    (home / ".config/mise/config.toml").write_text(
+        '[tools]\njq = "1"\n[wrappers.gh]\ncommand = "gh"\n'
+    )
+    for name, place, text in (
+        ("copy", "dev/tmp/a", '[tools]\njq = "1"\n[wrappers.gh]\ncommand = "x"\n'),
+        ("probe", "dev/tmp/b", ""),
+        ("gate", ".cache/gate-remote.x", ""),
+        ("ignored", "retired/r", '[tools]\nown = "1"\n'),
+        ("own-tool", "dev/tmp/c", '[tools]\n"vfox:x/y" = "1"\n'),
+        ("temp", "../temp/x", ""),
+        ("own-version", "dev/tmp/e", '[tools]\njq = "2"\n'),
+        ("other-host", "dev/tmp/h", '[tools]\njq = "3"\n'),
+        ("broken", "dev/tmp/f", "[tools\n"),
+        ("no-table", "dev/tmp/g", "tools = 1\n"),
+        ("own-wrapper", "dev/tmp/d", '[wrappers.cargo]\ncommand = "cargo"\n'),
+        ("project", "dev/github/p", ""),
+        ("near", "dev/tmpfiles", ""),
+    ):
+        config = home / place / "mise.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(text)
+        (tracked / name).symlink_to(config)
+    (home / ".config/mise/config.pc.toml").write_text('[tools]\njq = "3"\n')
+    for name, file in (("not-toml", ".tool-versions"), ("rust", "rust-toolchain.toml")):
+        (home / "dev/tmp/a" / file).write_text("")
+        (tracked / name).symlink_to(home / "dev/tmp/a" / file)
+    (home / "declared.toml").write_text("")
+    (home / "dev/tmp/mise.toml").symlink_to(home / "declared.toml")
+    (tracked / "linked").symlink_to(home / "dev/tmp/mise.toml")
+    everything = sorted(p.name for p in tracked.iterdir())
+
+    for apply, said, left in (
+        ("false", "WOULD UNTRACK", everything),
+        (
+            "true",
+            "UNTRACKED",
+            [
+                "broken",
+                "near",
+                "no-table",
+                "not-toml",
+                "other-host",
+                "own-tool",
+                "own-version",
+                "own-wrapper",
+                "project",
+                "rust",
+            ],
+        ),
+    ):
+        done = subprocess.run(
+            ["bash", str(_repo_root() / "unix/home/.config/mise/tasks/host/prune")],
+            env={
+                "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+                "HOME": str(home),
+                "MISE_DATA_DIR": str(tmp_path / "data"),
+                "XDG_STATE_HOME": str(tmp_path / "xdg"),
+                "TMPDIR": str(tmp_path / "temp"),
+                "usage_apply": apply,
+                "usage_staging_only": "true",
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert f"\n{said} scratch configs: 1 in {home}/dev/tmp/a\n" in done.stdout
+        assert sorted(p.name for p in tracked.iterdir()) == left
+    assert (home / "dev/tmp/b/mise.toml").is_file()
+
+
 def test_host_hygiene_probe_timeout_fails_and_says_it_timed_out(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -1048,6 +1375,9 @@ def test_host_hygiene_probe_timeout_fails_and_says_it_timed_out(
         ("https://github.com/ray-manaloto/cpp-core.git", "owned"),
         ("git@github.com:ray-manaloto/cpp-core.git", "owned"),
         ("ssh://git@github.com/Ray-Manaloto/cpp-core/", "owned"),
+        ("git+ssh://git@github.com/ray-manaloto/cpp-core.git", "owned"),
+        ("https://www.github.com/ray-manaloto/cpp-core.git", "owned"),
+        ("git@github.com:Sortakool/x.git", "owned"),
         ("https://github.com/thehumanworks/bootstrap.git", "not-owned"),
         (
             "https://x-access-"
@@ -1196,3 +1526,157 @@ def test_staging_age_skips_an_unreadable_entry(tmp_path: Path, monkeypatch) -> N
         assert staging._newest_mtime(cand) >= cand.stat().st_mtime
     finally:
         (cand / "locked").chmod(0o700)
+
+
+def test_mise_version_alias_is_not_a_reference(tmp_path: Path, monkeypatch) -> None:
+    """mise's own `installs/<tool>/<prefix> -> ./<version>` links never keep a version; cross-tool links do."""
+    monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
+    import mise_staging_prune as staging
+
+    home = tmp_path / "home"
+    installs = home / ".local/share/mise/installs"
+    tombi = installs / "tombi"
+    (tombi / "1.11.4").mkdir(parents=True)
+    (tombi / "1.11").symlink_to("./1.11.4")
+    (tombi / "latest").symlink_to("./1.11.4")
+    # A sibling link a person made (not a version prefix) is a real reference.
+    (installs / "taplo" / "1.0.0").mkdir(parents=True)
+    (installs / "taplo" / "pinned").symlink_to("./1.0.0")
+    python = installs / "python" / "3.12.1"
+    python.mkdir(parents=True)
+    pipx = installs / "pipx-tool" / "1.0" / "venv"
+    pipx.mkdir(parents=True)
+    (pipx / "python").symlink_to("../../../python/3.12.1")
+    # A direct child that leaves its tool dir (mise staging, `age/1.3.2 -> ../age-7newbu5w`) still counts.
+    (installs / "age-7newbu5w").mkdir()
+    (installs / "age").mkdir()
+    (installs / "age" / "1.3.2").symlink_to("../age-7newbu5w")
+
+    monkeypatch.setattr(staging, "_worktree_refs", lambda: iter(()))
+    monkeypatch.setattr(staging, "_linux_process_refs", lambda *_: iter(()))
+    monkeypatch.setattr(staging, "_mac_process_refs", lambda: iter(()))
+    monkeypatch.setattr(staging, "_collect_ps_cmdlines", lambda: ([], None))
+    monkeypatch.setattr(staging, "_collect_launchagent_refs", lambda _h: ([], None))
+    kept = staging.install_reference_reasons(
+        installs,
+        home,
+        [
+            tombi / "1.11.4",
+            python,
+            installs / "age-7newbu5w",
+            installs / "taplo" / "1.0.0",
+        ],
+    )
+    assert set(kept) == {
+        python,
+        installs / "age-7newbu5w",
+        installs / "taplo" / "1.0.0",
+    }
+
+
+def test_host_prune_prunes_per_candidate_and_runs_every_section(tmp_path: Path) -> None:
+    """A kept version protects only itself, and a failed cache prune never stops the later sections."""
+    fx = _setup_mise_fixture(tmp_path)
+    installs = fx["installs_dir"]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    kept = installs / "python" / "3.11.0"
+    free = installs / "python" / "3.10.0"
+    alias_only = installs / "tombi" / "1.11.4"
+    node_kept = installs / "node" / "20.1.0"
+    node_free = installs / "node" / "20.0"
+    # #1482: a kept link and a free folder share one version; only the folder name names the free one.
+    ts_real = installs / "typescript-2pjyfj5r"
+    ts_link = installs / "npm-typescript" / "7.0.2"
+    ts_free = installs / "npm-typescript" / "7.0.2~aube~2c6536da98dc30e2"
+    for path in (kept, free, alias_only, node_kept, node_free, ts_real, ts_free):
+        path.mkdir(parents=True)
+    (installs / "tombi" / "1.11").symlink_to("./1.11.4")
+    local_bin = fx["home"] / ".local" / "bin"
+    local_bin.mkdir(parents=True)
+    (local_bin / "python3.11").symlink_to(kept)
+    (local_bin / "node20").symlink_to(node_kept)
+    ts_link.symlink_to("../typescript-2pjyfj5r")
+    (local_bin / "tsc").symlink_to(ts_real)
+    calls = tmp_path / "mise.calls"
+    prunable = {
+        "npm:typescript": [
+            {"version": "7.0.2", "install_path": str(ts_link)},
+            {"version": "7.0.2", "install_path": str(ts_free)},
+        ],
+        "python": [
+            {"version": "3.11.0", "install_path": str(kept)},
+            {"version": "3.10.0", "install_path": str(free)},
+        ],
+        "tombi": [{"version": "1.11.4", "install_path": str(alias_only)}],
+        "node": [
+            {"version": "20.1.0", "install_path": str(node_kept)},
+            {"version": "20.0", "install_path": str(node_free)},
+        ],
+    }
+    _write_exec(
+        bin_dir / "mise",
+        f"""#!/bin/sh
+printf '%s\\n' "$*" >> '{calls}'
+case " $* " in
+  *" ls --prunable --json "*) printf '%s' '{json.dumps(prunable)}' ;;
+  *" ls --installed --json "*) printf '{{}}' ;;
+  *" doctor --json "*) printf '{{}}' ;;
+  *" cache prune "*) echo "failed to remove: Permission denied (os error 13)" >&2; exit 1 ;;
+  *" uninstall --dry-run python@3.10.0 "*) echo "mise python@3.10.0   remove ~/{free.relative_to(fx["home"])}, ~/.cache/mise/python/3.10.0" >&2 ;;
+  *" uninstall --dry-run npm:typescript@7.0.2 "*) echo "mise npm:typescript@7.0.2   remove {ts_link}" >&2 ;;
+  *" uninstall --dry-run npm:typescript@{ts_free.name} "*) echo "mise npm:typescript@7.0.2   remove {ts_free}" >&2 ;;
+  # A fuzzy match (20.0 -> 20.1.0): the dry run names the kept install, so the real run must not happen.
+  *" uninstall --dry-run node@20.0 "*) echo "mise node@20.1.0   remove {node_kept}" >&2 ;;
+  *) exit 0 ;;
+esac
+""",
+    )
+    _write_exec(
+        bin_dir / "lsof",
+        f"#!/bin/sh\nprintf 'p{os.getpid()}\\0\\nfcwd\\0n/\\0\\nftxt\\0n/bin/sh\\0\\n'\n",
+    )
+    _write_exec(
+        bin_dir / "git",
+        f"#!/bin/sh\nprintf 'worktree %s\\0HEAD test\\0detached\\0\\0' '{tmp_path / 'nowhere'}'\n",
+    )
+    _write_exec(
+        bin_dir / "ps",
+        f"""#!/bin/sh
+if [ "$2" = "pid=,uid=,stat=" ]; then echo "{os.getpid()} {os.getuid()} S"; exit 0; fi
+printf '%s\\n' '/bin/zsh -i'
+""",
+    )
+    sys_py_dir = str(Path(shutil.which("python3") or sys.executable).parent)
+    proc = subprocess.run(
+        ["bash", str(_repo_root() / "unix/home/.config/mise/tasks/host/prune")],
+        env={
+            "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin",
+            "HOME": str(fx["home"]),
+            "MISE_DATA_DIR": str(fx["data_dir"]),
+            "MISE_STATE_DIR": str(fx["state_dir"]),
+            "DOTFILES_STAGING_MIN_AGE_S": "0",
+            "usage_apply": "true",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert any(line.endswith("prune --yes tombi") for line in lines), lines
+    assert any(line.endswith("uninstall --yes python@3.10.0") for line in lines), lines
+    assert not any(
+        "python@3.11.0" in line or line.endswith("prune --yes python") for line in lines
+    ), lines
+    assert f"KEEP  installation: {kept}" in proc.stdout
+    typescript = [ln for ln in lines if "uninstall --yes npm:typescript" in ln]
+    assert [ln.split()[-1] for ln in typescript] == [
+        f"npm:typescript@{ts_free.name}"
+    ] * 2, lines  # once per backend pass; the fake removes nothing
+    assert not any(line.endswith("uninstall --yes node@20.0") for line in lines), lines
+    assert "mise uninstall node@20.0: dry run would not remove exactly" in proc.stderr
+    assert "FAILED mise cache prune: exit 1" in proc.stderr
+    # Sections after the cache prune still ran: reshim and the staging prune.
+    assert any(line.endswith("reshim --force") for line in lines), lines
+    assert f"REMOVED orphaned staging dir: {fx['orphan_dir']}" in proc.stdout

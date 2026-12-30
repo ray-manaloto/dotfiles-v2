@@ -23,7 +23,7 @@ Date: 2026-12-06. From: lead (retro). To: shepherd. Priority: P1, small. It caus
    next step (`sync:all --status` to watch, or `--trigger` to coalesce one more run). Optional `--wait` blocks until free.
 2. Unit tests, red first: a held runner.lock makes cmd_run refuse with exit 75 and names the holder; a free lock lets it proceed.
 3. `sync:all --status` shows "RUNNING: pid, sha, started, trigger" when the lock is held, so a live run is visible before anyone starts one.
-Gates via gate:pc; pr:ship to READY; the lead merges.
+Gates via `gate:slot` and `pr:ship-gates` per task-agent-brief step 4; pr:ship to READY; the lead merges.
 
 ## Scope add (lead, 2026-12-06 18:50)
 

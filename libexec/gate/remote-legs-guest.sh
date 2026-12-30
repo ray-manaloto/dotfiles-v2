@@ -2,7 +2,8 @@
 # Guest half of the remote gate legs (tasks/py/remote_gate_legs.py streams this file to
 # `ssh <guest> bash -se -- <subcommand> ...`). Runs only inside the dotfiles-v2 Linux container.
 #   prepare <scratch> <head> <basis>   clone shared objects, report cached|range|full
-#   run <scratch> <head> <skip-steps> <basis>  install, then hk (comma-separated host-only steps skipped) and repo doctor
+#   run <scratch> <head> <skip-steps> <basis> <focus>  install, then hk (comma-separated host-only steps skipped) and
+#                                      repo doctor; <focus> is the merge base for a focused pytest run, or none
 #   clean <scratch>                    remove this run's scratch directory
 # `run` never exits non-zero because a leg failed: every leg writes its rc to <scratch>/results/result.txt and
 # the caller decides. A non-zero exit means the script itself broke (a missing result is a failed gate).
@@ -44,7 +45,7 @@ prepare)
 	echo "$transfer"
 	;;
 run)
-	scratch=$1 head=$2 skip_steps=$3 basis=$4
+	scratch=$1 head=$2 skip_steps=$3 basis=$4 focus=$5
 	scratch_ok "$scratch"
 	cd "$scratch"
 	mkdir -p results
@@ -71,6 +72,10 @@ run)
 	export MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0
 	unset MISE_GLOBAL_CONFIG_FILE MISE_CONFIG_FILE PYTEST_ADDOPTS PYTEST_PLUGINS
 	unset HK_SKIP_STEP HK_SKIP_STEPS HK_SKIP_HOOK HK_SKIP_HOOKS HK_EXCLUDE HK_FILE DOTFILES_DOCTOR_SCOPE CI
+	unset DOTFILES_PYTEST_BASIS
+	if [[ $focus != none ]]; then
+		export DOTFILES_PYTEST_BASIS="$focus"
+	fi
 	# Install hooks can write home files. Give them a scratch home while reusing the guest's versioned
 	# installs and downloads.
 	export MISE_DATA_DIR="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
@@ -122,6 +127,8 @@ run)
 	fi
 	pytest_receipt=$(cat "$(git rev-parse --path-format=absolute --git-path dotfiles-local-pytest-v2)" 2>/dev/null || true)
 	note pytest_receipt "$pytest_receipt"
+	pytest_focused=$(cat "$(git rev-parse --path-format=absolute --git-path dotfiles-local-pytest-focused-v1)" 2>/dev/null || true)
+	note pytest_focused "$pytest_focused"
 	;;
 clean)
 	scratch=$1

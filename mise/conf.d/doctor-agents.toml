@@ -85,6 +85,12 @@ run = "python3 -I -B tasks/py/doctor_checks.py agent-tab-health"
 timeout = "180s"
 hint = "Close landed tabs and review changed hooks before restarting the affected tab. Run `mise run doctor:explain agent-tab-health` or `mise run doctor:matrix` to inspect WARN lines for context pressure and weekly quota."
 
+[doctor.checks.fleet-watch-last-run]
+description = "On Mac and pc, the latest local fleet:watch scan completed within ten minutes. Warn for the first ten minutes while awaiting the initial run."
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else mise run -q fleet:watch --check; fi'
+hint = "Check the global/fleet-watch pitchfork job on Mac or dev.mise.fleet-watch-timer.timer on pc. See docs/fleet-watch.md."
+timeout = "30s"
+
 [doctor.checks.agents-config-links]
 description = "No dangling symlink under ~/.config/agents (the retired managed ~/.config/agents/AGENTS.md link left orphaned when the canonical file moved to ~/.agents/AGENTS.md)"
 run = "python3 -I -B tasks/py/doctor_checks.py agents-config-links"
@@ -125,3 +131,9 @@ if [ "$rc" -eq 0 ]; then
 fi
 '''
 hint = "Reword the lines above to 'admission is resource-based: `mise run gate:slot --status --json`'; the owner retired every agent, tab and stream count cap (D152). Historical records live in docs/decisions/."
+
+[doctor.checks.native-health]
+description = "The tools' own health commands (Claude, Codex, agy, OpenCode, dcg, apm, aube, mbx, Tailscale, Hermes) are good: one row each in native-health.json. Unknown or empty output, a missing tool or a timeout fails; a known finding prints WARN with its issue"
+run = "python3 -I -B tasks/py/native_health.py"
+timeout = "240s"
+hint = "Run the row's command (unix/home/.config/mise/assets/native-health.json) by hand from your home folder (OpenCode leaves a helper in the folder it is called from) to see its full output, and fix what it names. Missing Codex login in a project guest: `mise run container:auth --project ray-manaloto/<repo> --flow codex`. Signed-out agy in a guest: run `agents:secrets-write` on the host and `container:sync` (or open a new guest shell). Details: `mise run doctor:explain native-health`."

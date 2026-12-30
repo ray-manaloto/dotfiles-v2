@@ -4,7 +4,9 @@ The guest is a fake `run` that models ssh/scp/git; no network. Each red case is 
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -13,6 +15,7 @@ from tasks_py_loader import load_module
 
 legs = load_module("remote_gate_legs")
 receipt_mod = load_module("local_gate_receipt")
+scope_mod = load_module("pytest_scope")
 
 HEAD = "a" * 40
 PLAN_OK = {
@@ -233,6 +236,9 @@ def test_concurrent_runs_get_distinct_workdirs(tmp_path: Path) -> None:
 def receipt_env(tmp_path: Path, monkeypatch):
     receipt = tmp_path / "dotfiles-local-gates-v2"
     monkeypatch.delenv("CI", raising=False)
+    # Never release the lane of a gate that runs this suite.
+    monkeypatch.delenv("DOTFILES_GATE_HELD", raising=False)
+    monkeypatch.delenv("DOTFILES_GATE_KEEP_LANE", raising=False)
     monkeypatch.setattr(receipt_mod, "in_guest", lambda: False)
     monkeypatch.setattr(receipt_mod, "clean_head", lambda root: HEAD)
     monkeypatch.setattr(receipt_mod, "gate_input_environment", lambda root: {})
@@ -252,6 +258,92 @@ def test_receipt_written_only_when_every_remote_leg_passed(
     monkeypatch.setattr(legs, "run_remote_legs", lambda *a, **k: ([], ""))
     assert receipt_mod.run_remote_gates(receipt_env, Path.cwd()) == 0
     assert receipt_env.read_text() == HEAD + "\n"
+
+
+FOCUS = scope_mod.stamp(HEAD, "c" * 40, ["tests/test_offload.py"])
+
+
+@pytest.mark.parametrize(
+    ("result", "focus", "needle"),
+    [
+        ({"pytest_receipt": "", "pytest_focused": FOCUS.strip()}, FOCUS, ""),
+        ({"pytest_receipt": HEAD, "pytest_focused": ""}, FOCUS, ""),
+        ({"pytest_receipt": "", "pytest_focused": ""}, FOCUS, "remote focused pytest"),
+        (
+            {"pytest_receipt": "", "pytest_focused": f"{HEAD} {'c' * 40} {'0' * 64}"},
+            FOCUS,
+            "remote focused pytest",
+        ),
+        (
+            {"pytest_receipt": "", "pytest_focused": FOCUS.strip()},
+            "",
+            "remote full pytest",
+        ),
+    ],
+)
+def test_the_guest_must_prove_the_run_that_was_asked_for(
+    tmp_path: Path, result: dict, focus: str, needle: str
+) -> None:
+    reasons = legs.evaluate(write_results(tmp_path, result=result), HEAD, focus)
+    assert bool(reasons) == bool(needle)
+    assert needle in "".join(reasons)
+
+
+def test_a_focused_run_reaches_the_guest_and_writes_only_its_own_receipt(
+    receipt_env, monkeypatch, tmp_path: Path
+) -> None:
+    guest = FakeGuest(
+        write_results(
+            tmp_path / "guest",
+            result={"pytest_receipt": "", "pytest_focused": FOCUS.strip()},
+        )
+    )
+    real = legs.run_remote_legs
+    monkeypatch.setattr(
+        legs, "run_remote_legs", lambda *a, **k: real(*a, run=guest, **k)
+    )
+    monkeypatch.setattr(receipt_mod, "plan_focus", lambda head, root: FOCUS)
+    assert receipt_mod.run_remote_gates(receipt_env, Path.cwd()) == 0
+    ran = next(c for c in guest.calls if c[0] == "ssh" and "run" in c)
+    assert ran[-1] == "c" * 40
+    assert not receipt_env.exists()
+    focused = receipt_env.with_name(scope_mod.GATES_RECEIPT)
+    assert focused.read_text() == FOCUS
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_inherited_lane_freed_for_the_remote_wait_unless_kept(
+    receipt_env, monkeypatch, tmp_path: Path, keep: bool
+) -> None:
+    """A standalone run frees its gate lane before the remote legs; under pr:ship the lane stays for the push."""
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    lock = slots / "s7.lock"
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    monkeypatch.setenv("DOTFILES_GATE_SLOTS_DIR", str(slots))
+    monkeypatch.setenv("DOTFILES_GATE_HELD", f"s7:{fd}")
+    if keep:
+        monkeypatch.setenv("DOTFILES_GATE_KEEP_LANE", "1")
+    seen = []
+
+    def legs_run(*a, **k):
+        probe = os.open(lock, os.O_RDONLY)
+        try:
+            fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            seen.append("free")
+        except BlockingIOError:
+            seen.append("busy")
+        finally:
+            os.close(probe)
+        return [], ""
+
+    monkeypatch.setattr(legs, "run_remote_legs", legs_run)
+    try:
+        assert receipt_mod.run_remote_gates(receipt_env, Path.cwd()) == 0
+    finally:
+        os.close(fd)
+    assert seen == ["busy" if keep else "free"]
 
 
 def test_failed_remote_leg_writes_no_receipt(receipt_env, monkeypatch) -> None:

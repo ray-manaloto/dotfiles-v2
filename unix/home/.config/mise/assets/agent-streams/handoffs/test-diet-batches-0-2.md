@@ -24,7 +24,7 @@ Self-contained stream specification (no scratch files required; consolidated fro
 ## Global invariants across every batch PR
 
 - Land or extend the replacement check/step and its known-bad case (`tests {}` + `hk test` for hk steps; canary under `tests/fixtures/doctor-canaries/<check>/` for doctor checks), show it **red then green** first, and only then delete superseded tests.
-- Record the removed test count and measured suite time in the PR body and update `docs/test-inventory.md`.
+- Record the removed test count and measured suite time in the PR body.
 - Stage 1 report: `verification_altitude.result = reduction-step`, `note` names the stage and replacement.
 - Preserve pre-push parity (`tests/test_hk_prepush_parity.py`) and **all Mac-only coverage**:
   - Bash 3.2: `tests/test_task_scripts_bash32.py`, `tests/test_env_doctor_missing_count.py`, `tests/test_env_doctor_reviewer_plugins_row.py`, `tests/test_wrappers_and_tasks.py:900`, `tests/test_env_stats_and_ui.py:149`.
@@ -34,11 +34,11 @@ Self-contained stream specification (no scratch files required; consolidated fro
 
 ---
 
-## Batch 0 — Tooling, skill update, `docs/test-reduction-plan.md`, and `docs/test-inventory.md`
+## Batch 0 — Tooling, skill update and `docs/test-reduction-plan.md`
 
 1. Wire native `tests {}` / `hk test` known-bad cases into `hk.pkl` `check` for existing hk steps.
 2. Add one sentence to `unix/home/.agents/skills/verification-altitude/SKILL.md` §2 specifying that hk-only steps use native `tests {}` blocks run via `hk test` (`tasks/py/doctor_canaries.py` stays doctor-only).
-3. Refresh `docs/test-inventory.md` to current tree counts.
+3. Done in #1299: `docs/test-inventory.md` has no counts any more; it says how to read them from CI.
 4. Create `docs/test-reduction-plan.md` from this self-contained specification:
    - **Rule applied to every stage:**
      1. Facts about real repo files are verified by a doctor check or hk step on the real files; tests that only re-assert them go.
@@ -46,7 +46,7 @@ Self-contained stream specification (no scratch files required; consolidated fro
      3. Before a test cluster is removed, the check it exercised has a compact known-bad canary (`tests/fixtures/doctor-canaries/<check>/` for doctor checks; `tests {}` + `hk test` for hk steps) shown red then green.
      4. Replacements run at push time (`fastSteps` and `prePushSteps`), not only in CI.
      5. One PR per stage/batch (`verification_altitude.result = reduction-step`).
-   - **Per-stage PR checklist:** (a) land/extend replacement check/step + known-bad case red then green; (b) only then delete superseded tests (keep table-driven logic tests); (c) record removed count and suite time in PR body and update `docs/test-inventory.md`.
+   - **Per-stage PR checklist:** (a) land/extend replacement check/step + known-bad case red then green; (b) only then delete superseded tests (keep table-driven logic tests); (c) record removed count and suite time in PR body.
    - **Staged R1-R10 summary (for `docs/test-reduction-plan.md`):**
      - **R1** (`tests/test_gates.py` doctor-meta clusters across `mise-lock-integrity`, `mcp-policy`, `reviewer-plugins`, `config-hygiene`, `codex-daemon-guest`, `env-doctor`, `mise-lock-fresh`, split by check family; keep `pr_ship`/worktree/`post-task-learn` logic tests and one table-driven parser test per family).
      - **R2** (`test_ship_protocol_hk_eval.py`, `test_hk_prepush_parity.py`, `test_hk_config_triggers.py`; keep `test_hk_prepush_parity.py` or migrate its 9 mutations into `hk test`).
@@ -143,11 +143,11 @@ Inspect each location and strip only real-tree check re-assertions after parity 
 
 Implement `task-script-contracts` hk step with a rule table and `diagnostic_format` (`prePushSteps` forbids `cache = true` per `hk.pkl:973,1001-1035` and `tests/test_hk_prepush_parity.py:159`, so omit `cache = true` or set `cache = false` in `prePushSteps`). Each rule gets a known-bad `hk test` case shown red then green before deleting its corresponding test from this exact 33-test list:
 
-1. `tests/test_api_autofix.py:26` `test_adapter_is_a_shared_pipeline_file`
-2. `tests/test_api_autofix.py:32` `test_paid_call_goes_through_the_openai_ledger_and_fnox`
+1. Removed with its module (D259).
+2. Removed with its module (D259).
 3. `tests/test_api_ledger.py:478` `test_task_scripts_route_paid_runs_through_ledger`
 4. `tests/test_api_runner.py:247` `test_task_wrapper_routes_through_scoped_fnox_profile`
-5. `tests/test_api_triage.py:232` `test_task_reserves_in_the_openai_pilot_group`
+5. Removed with its module (D259).
 6. `tests/test_dev_sccache.py:218` `test_guest_bootstrap_checks_the_cache_after_trust`
 7. `tests/test_doctor_check_timeouts.py:37` `test_container_up_mirrors_runtime_supplementary_groups_before_tailscale`
 8. `tests/test_env_board.py:728` `test_widget_chmods_settings_after_write`

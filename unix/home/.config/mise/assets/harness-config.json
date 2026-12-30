@@ -55,6 +55,13 @@
         ],
         "reason": "settings-reference.md: a ~/.claude.json value of these keys applies only when no settings file sets it, so a copy is inert while ~/.claude/settings.json renders the key."
       }
+    },
+    {
+      "harness": "opencode",
+      "file": "~/.config/opencode/opencode.json",
+      "format": "json",
+      "govern": "all",
+      "reason": "OpenCode user settings moved from a repo symlink to a merge=true fragment (assets/opencode/common.json); every live key must come from a declared fragment so unmanaged edits cannot persist."
     }
   ],
   "allowlist": [
@@ -76,12 +83,6 @@
       "path": ["extraKnownMarketplaces"],
       "layer": "G32-3",
       "reason": "Marketplaces outside reviewer-plugins.json; G32-3 declares and prunes the marketplace set."
-    },
-    {
-      "file": "~/.claude/settings.json",
-      "path": ["extraKnownMarketplaces", "dotfiles"],
-      "layer": "G32-3",
-      "reason": "The declared `dotfiles` marketplace is directory-sourced from a sunset clone on the Mac host; G32-3 moves it to the declared github source. No other declared marketplace may differ from reviewer-plugins.json."
     },
     {
       "file": "~/.claude/settings.json",

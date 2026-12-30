@@ -61,7 +61,7 @@ metadata:
   official `agentsview-finding-history` installed by `bootstrap:skills` via
   `agentsview skills install --harness agents --force`),
   preserve `NODE_EXTRA_CA_CERTS` under `fnox proxy run` for Node 26 CLIs, and on
-  any machine reaching the network through the Tailscale userspace proxy (Env 2-4) uses `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1`.
+  any machine reaching the network through the Tailscale userspace proxy (Env 2-4) run network commands with `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1`.
 
 ## 4. Non-Root macOS LaunchAgents
 
@@ -90,23 +90,24 @@ metadata:
 
 ## 6. Global Skills Sync, Lockfiles & Tailscale PacketFilter
 
-- Keep `~/.claude/skills` a real directory (remove any symlink first) and
-  assert `claude_dir.resolve() != agents_dir.resolve()` inside `bootstrap:skills`
-  before `mise skills sync --global --prune` so `../../.agents/skills/<name>`
-  links never self-loop.
+- Let `bootstrap:skills` validate the shared root and enabled plugin inventory
+  before `mise skills sync --global --prune`. It migrates only the legacy Claude
+  root link to the shared directory. Keep other links intact. Compute mirror
+  targets relative to the effective Claude skills directory and omit built-ins
+  and enabled user plugin commands.
 - Run `MISE_CONFIG_DIR="$PWD" mise lock --global && chmod 0644 mise.lock` inside
   the managed `.config/mise/` directory so `linux-x64`, `linux-arm64`, and `macos-arm64`
   remain locked (`mise skills sync --global` cannot be combined with `--dir`).
-- Explicit relative `source` paths in `[dotfiles]` resolve from `config.toml`'s
-  directory (`.config/mise/`), while omitted `source` resolves under
-  `dotfiles.root`.
+- Put shared `[dotfiles]` entries in `conf.d/dotfiles.toml`. A relative `source`
+  starts in the declaring file's directory, so use `{{ mise_config_dir }}/assets/`
+  for managed assets. An omitted `source` resolves under `dotfiles.root`.
 - Anchor root ignores (`/.agents/`, `/.claude/`) in `.gitignore` so managed
   `.agents/` skill directories stay trackable.
 - When `tailscale ping` succeeds (`1ms`) while `curl --proxy http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055}`
   or `tailscale nc` times out, inspect `tailscale debug netmap | jq '.PacketFilter'`
   on both peers for `tag:dev-env` ACL rules.
 
-## 7. Phase 10-11 Lessons: System mise, Login Parity & Shim-Mode Doctor
+## 7. System mise, Login Parity & Shim-Mode Doctor
 
 - **No packslip for the mise binary (#1044):** hosts install mise with jdx's `mise.run`
   and move it with `sudo -H mise self-update <floor>` (`host:mise-install`). A
@@ -136,13 +137,14 @@ metadata:
   prefixes so `mise -C ~ doctor --json` sees real shell PATH ordering without
   masking genuine misconfigurations (`~/.local/bin` or `/opt/homebrew/bin` ahead
   of `shims`).
-- **Parallel multi-target builds & BuildKit SBOM/provenance:**
+- **Parallel multi-target builds & BuildKit provenance:**
   `tasks/container/up --target all` and `tasks/env/doctor --target all` run
   `mac`, `pc` (and `vm` for doctor) concurrently with per-target log files and
   fail-closed status aggregation; `container:up` passes
-  `docker buildx build --load --sbom=true --provenance=mode=max --metadata-file`
-  to persist BuildKit provenance and SBOM attestation metadata atomically under
+  `--output=type=docker,compression=zstd --sbom=false --provenance=mode=max`
+  and saves `--metadata-file` atomically under
   `$XDG_STATE_HOME/dotfiles-v2/inventory/buildx-<target>.metadata.json`.
+  Local builds omit the SBOM (D143). Lock-step still needs the provenance record.
 
 ## 8. `[dotfiles]` JSON/TOML Merge Fragments
 
@@ -157,7 +159,7 @@ metadata:
   fragment to tighten it on every apply:
 
   ```toml
-  "~/.gemini/config/mcp_config.json/openwiki" = { source = "assets/gemini/mcp_config-openwiki.json", merge = true, permissions = "0600" }
+  "~/.gemini/config/mcp_config.json/openwiki" = { source = "{{ mise_config_dir }}/assets/gemini/mcp_config-openwiki.json", merge = true, permissions = "0600" }
   "~/.gemini/config/mcp_config.json" = { permissions = "0600" }
   ```
 
@@ -216,7 +218,7 @@ metadata:
   agents and shells. Dispatched ≠ received: hold recreates and syncs until the queued receipt
   confirms no lock, no in-flight sync, and the target ref.
 
-## 10. Option A `mise bootstrap` Architecture (moved from root `AGENTS.md`)
+## 10. Option A `mise bootstrap` Architecture
 
 - `docker/ubuntu/Dockerfile` copies `mise` from the digest-pinned multi-arch
   `ghcr.io/jdx/mise` image on its first `FROM` line (official `mise` Docker
@@ -240,7 +242,7 @@ metadata:
   `<config-dir>` is the repo's mise config directory: `unix/home` followed by
   `/.config/mise`.
 
-## 11. Tailscale SSH & VM Boundaries (moved from root `AGENTS.md`)
+## 11. Tailscale SSH & VM Boundaries
 
 - Pin Tailscale `>= 1.104.4` (Tailworm `TS-2026-014` forwarding fix).
   Containers run non-root `tailscaled --tun=userspace-networking` (`--init`,
@@ -258,7 +260,7 @@ metadata:
   `gui/$(id -u)` with socket `~/.local/state/tailscale/tailscaled.sock`); it
   cannot run Docker (`kern.hv_support=0`).
 
-## 12. `mise` `[dotfiles]` & Guest Sync Pitfalls (moved from root `AGENTS.md`)
+## 12. `mise` `[dotfiles]` & Guest Sync Pitfalls
 
 - Always anchor `dotfiles.root` in `<config-dir>/config.toml` via
   symlink-resolving Tera syntax (`"{{ config_source | canonicalize | dirname }}/../.."`),

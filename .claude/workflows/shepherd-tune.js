@@ -26,7 +26,7 @@ export const meta = {
 //   decisions: [strings] owner decisions already made (never re-asked),
 //   budgetPerHour = 300: the configured GitHub REST watching budget to tune against,
 //   ledgerPath: absolute path of the fleet SQLite ledger (fleet.db) when it exists,
-//   models: { measure, article, plan, critic } (omit to inherit; plan defaults to "fable"),
+//   models: { measure, article, plan, critic } (omit to inherit; plan defaults to "opus": Fable is on demand only, pass models.plan = "fable" only after env:quota shows Fable headroom),
 // }
 const A = args || {};
 if (
@@ -45,7 +45,7 @@ const PUBLIC_QUERY =
 const LINKS = Array.isArray(A.links) ? A.links.filter((u) => typeof u === "string") : [];
 const DECISIONS = Array.isArray(A.decisions) ? A.decisions : [];
 const BUDGET = Number.isFinite(A.budgetPerHour) ? A.budgetPerHour : 300;
-const M = Object.assign({ plan: "fable" }, A.models || {});
+const M = Object.assign({ plan: "opus" }, A.models || {});
 const clip = (t, n) => (t.length > n ? `${t.slice(0, n)}\n[truncated ${t.length - n} chars]` : t);
 const opt = (o, key) => (M[key] ? Object.assign(o, { model: M[key] }) : o);
 
@@ -187,7 +187,7 @@ const sweepContext = [
   "Context: tuning the shepherd loop (a Claude Code supervisor) and the fleet:watch watcher in dotfiles-v2.",
   A.designPath ? `Current design baseline: ${A.designPath}.` : "",
   DECISIONS.length ? `Owner decisions already made (do not reopen): ${DECISIONS.join(" | ")}` : "",
-  measured ? `Measured: ${JSON.stringify(measured).slice(0, 4000)}` : "Measurement unavailable.",
+  measured ? `Measured: ${clip(JSON.stringify(measured), 4000)}` : "Measurement unavailable.",
 ]
   .filter(Boolean)
   .join("\n");

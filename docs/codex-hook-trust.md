@@ -105,12 +105,20 @@ It waits for a working turn using `hc wait` and submits `/quit` with
 leaves the tab pending. A tab must reach `finished` before it can be closed.
 Shared tabs, the calling terminal and the last tab in a space stay open.
 
-The replacement opens in the same space and folder, using the original tab name,
-model, configuration and working-directory flags. The task reads the replacement
+The replacement opens in the same space and folder with the original tab name.
+Codex restores the thread's saved model and effort. Other configuration and
+working-directory flags carry over. The task reads the replacement
 terminal to verify the continuation prompt and check for a plugin-hook failure.
 `--json` includes each tab's status, reason and replacement address when available.
 `--wait 45s` sets the turn/exit wait budget and the replacement verification budget
 (default 30 seconds each). Run the task again to retry pending sessions.
+
+Herdr saves the foreground session's Codex home in the terminal snapshot and
+uses that home for profile checks and recovery. Resume manually if the snapshot
+lacks an absolute home, including snapshots from older versions. This also
+applies to sessions without a profile. Herdr drops a profile that only selects
+a model or effort and keeps one that only sets other options, such as a read-only
+sandbox. Resume manually if the profile mixes both, is missing or is invalid.
 
 ## Wiring
 
@@ -140,11 +148,14 @@ Repair and plugin-update JSON include `restart_tabs` when the restart task repor
 
 ## hk version lockstep
 
-`hk-config` v3.0.0 uses `hk:/` module URIs and requires hk 2.18, and the doctor
+`hk-config` v3.2.0 uses `hk:/` module URIs and requires hk 2.19, and the doctor
 keeps the hk import, `[tools].hk` and `GATE_INERT_BASELINE_HK` on one version.
 Bump hk, the `hk-config` SHA and the regenerated
-`GATE_INERT_BASELINE` together, and coordinate knowledge-base-v2's
-`hk-pin-match` check.
+`GATE_INERT_BASELINE` together. knowledge-base-v2 and cpp-core compare their own
+hk pin with ours (doctor check `hk-pin-match`) and follow right after: hk 2.19 runs
+their old pin, but an older hk refuses a newer `min_hk_version`. In this repository, too,
+`hk.pkl`, the baseline and hk itself belong together: after the sync an open branch must merge `main`
+before its next push, or `ship-protocol` refuses the changed hk defaults.
 
 ## Owner apply steps (live host)
 

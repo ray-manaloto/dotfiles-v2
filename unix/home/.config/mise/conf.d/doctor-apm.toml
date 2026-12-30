@@ -1,0 +1,16 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[doctor.checks.claude-skill-shadow]
+description = "Claude skills do not shadow built-ins or enabled user plugins (#1158)"
+run = '''
+[ "${DOTFILES_DOCTOR_SCOPE:-}" != repo ] && [ -z "${CI:-}" ] || exit 0
+python3 -I -B "${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mise}/lib/claude_mirrors.py" shadow
+'''
+hint = "Check the enabled plugin installations and run mise run bootstrap:skills. Inspect any remaining user conflicts."
+timeout = "30s"
+
+[doctor.checks.apm-plugins]
+description = "The plugins apm installed are those of assets/apm/live/apm.yml, unchanged and without an MCP server (`apm audit --ci -f json`), and Claude's settings list them (off is a machine's own choice); live host only"
+run = 'if [ -n "${CI:-}" ] || [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ]; then echo "SKIP: host check (CI or DOTFILES_DOCTOR_SCOPE=repo)"; else mise -C "$HOME" run -q bootstrap:apm --check; fi'
+hint = "Run `mise run bootstrap:apm` (every sync runs it). Details: `mise run doctor:explain apm-plugins`."
+timeout = "90s"

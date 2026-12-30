@@ -1,9 +1,9 @@
 # agnix (agent-sh/agnix 0.62.0): agent configuration validation in hk.
 tools = ["antigravity", "claude-code", "codex", "opencode"]
 
-# Synced via mise [dotfiles] to ~/.config/opencode/opencode.json rather than used project-local.
+# Rendered via mise [dotfiles] merge=true to ~/.config/opencode/opencode.json rather than used project-local.
 [[overrides]]
-paths = ["unix/home/.config/opencode/opencode.json"]
+paths = ["unix/home/.config/mise/assets/opencode/common.json"]
 disabled_rules = ["OC-CFG-022"]
 
 # openwiki/ is an optional generated evidence index, absent from clean checkouts; the

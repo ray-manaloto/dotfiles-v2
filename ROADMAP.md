@@ -75,7 +75,7 @@
 - [x] **Step 1.7:** Direct Tailscale SSH (`tag:dev-env`) across all 3 live
   environments (`dotfiles-v2-pc`, `dotfiles-v2-mac`, `dotfiles-v2-vm`),
   non-root userspace `tailscaled` in Ubuntu containers, Homebrew `tailscaled`
-  in Tart VM, `mise run env:ssh`, and live Tailscale SSH checks in `env:doctor`.
+  in Tart VM, and live Tailscale SSH checks in `env:doctor`.
 - [ ] **Step 2:** Subscriptions-only AI harnesses added and live-verified across
   all 3 environments (`pc`, `mac`, `vm`) before C++ compilers:
   - [x] 2.1 Claude Code (`agent-secrets` OAuth token mount)
@@ -145,8 +145,9 @@
     verification evidence (`PLAN_ID` / worktree slug: `worktree-issue-pwf-map`;
     shipped on `main` at `0c24382`).
 - [ ] **Follow-up (Open GitHub PR & credit-backed coding-agent runners):**
-  - [ ] [PR #1](https://github.com/ray-manaloto/dotfiles-v2/pull/1) Add manual
-    OpenAI PR review (`automation/manual-openai-pr-review`).
+  - [x] [PR #1](https://github.com/ray-manaloto/dotfiles-v2/pull/1) Add manual
+    OpenAI PR review (`automation/manual-openai-pr-review`). **Removed** by D259
+    ([#1448](https://github.com/ray-manaloto/dotfiles-v2/issues/1448)).
   - [x] [#2](https://github.com/ray-manaloto/dotfiles-v2/issues/2) Add an OpenAI
     Responses coding-agent profile using linked API credits (bounded
     `mise run api:code` profile, `docs/responses-coding-profile.md`; shipped on
@@ -166,8 +167,8 @@
     coverage rules in `docs/api-credits.md` (`ec6eb34`, PR `#214`);
     [#139](https://github.com/ray-manaloto/dotfiles-v2/issues/139) per-pool ledger,
     monthly caps (`assets/api/caps.toml`), `api:run`, `api:spend` and `api:stop`.
-    **Remaining:** Anthropic Batch; then OpenAI Decisions triage and a Responses
-    autofix generator; then a capped Gemini key.
+    **Remaining:** Anthropic Batch; then a capped Gemini key. The OpenAI triage and
+    autofix step ended with D259.
 - [ ] **Follow-up (Option A cutover, `@vercel/board@0.55.0`, schema-first
   Python & self-healing `/learn`):**
   - [x] [#9](https://github.com/ray-manaloto/dotfiles-v2/issues/9) Execute
@@ -316,13 +317,12 @@
   - [ ] `llvm-23-tarball`: install LLVM 23 from the checksum-pinned official
     release tarball (as the Dockerfile `clangd-extract` stage does) instead of
     apt.llvm.org `-23`, whose suite keeps only the newest build so exact pins
-    expire in about a day (the daily `apt-bump` workflow is the stopgap).
+    expire in about a day (the daily `apt` group in `mise-upgrade` is the stopgap).
   - [ ] `last30days` research rerun (script-file form).
   - [ ] Serial merge lane: `#304`, `#305`, `#314`, `gh-watch-run`,
-    `pin-parity`, `mise-lock-drift`, `apt-snapshot` (needs the owner's
-    `apt-bump` environment setup), `#318`, `#315`, `agentsview-0491`.
+    `pin-parity`, `mise-lock-drift`, `apt-snapshot`, `#318`, `#315`, `agentsview-0491`.
 - [ ] **Backlog (2026-12-01 lead tracker: Codex takeover ship queue):** Codex
-  ran out of weekly quota (resets Fri 2026-12-04 11:07 CST), and Claude agents
+  ran out of weekly quota, and Claude agents
   took over its branches. Ship in dependency order; each step frees the next.
   - [ ] `herdr-check-load-flake` (PR `#399`): `gh-scopes` accepts `admin:org`,
     and the herdr checker timeout under load becomes inconclusive. It unblocks
@@ -351,8 +351,8 @@
     decision first).
   - [ ] `pr:ship` shows only the first line of a failed push; name the failing
     hk step.
-  - [ ] Codex re-review backfill after the reset for PRs merged on Stage 1
-    review only.
+  - [ ] Codex re-review backfill, when `env:quota` says yes, for PRs merged on
+    Stage 1 review only.
   - [ ] Lift the lockstep sync hold after the wave (pc stays held while the
     AgentsView embedding runs).
   - [ ] Clean up leaked Mac helper processes (fleet session). The paused Mac

@@ -12,6 +12,7 @@ from typing import Annotated, Any
 
 import cyclopts
 import orjson
+import structlog
 
 from dotfiles_py.generated.common.envelope_schema import CommonReturnCode, ReturnEntry
 from dotfiles_py.generated.offload_policy_schema import OffloadHost, OffloadPolicy
@@ -97,7 +98,10 @@ def _log_and_fail(
     resp = _envelope_error(
         command, code, message, ret_code=ret_code, host=host, apply=apply
     )
-    get_logger(logger_name).info(event, response=resp)
+    # A quota check can fail creating its state directory before logging is
+    # configured. The default structlog printer would corrupt stdout JSON.
+    if structlog.is_configured():
+        get_logger(logger_name).info(event, response=resp)
     if json_out:
         _emit(resp.model_dump(mode="json"))
     elif stdout_line is not None:

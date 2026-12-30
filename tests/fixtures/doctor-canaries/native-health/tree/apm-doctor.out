@@ -1,0 +1,12 @@
+
+                            Environment Diagnostics
++------------------------------------------------------------------------------+
+| Check              | Status | Detail                                         |
+|--------------------+--------+------------------------------------------------|
+| git                | [+]    | git version 2.54.0 (Apple Git-157)             |
+| network            | [x]    | Git failed during ls-remote. Check the remote  |
+|                    |        | URL, network access and credential             |
+| auth               | [i]    | No token; unauthenticated rate limits apply    |
+| marketplace config | [i]    | No marketplace authoring config in current     |
+|                    |        | directory                                      |
++------------------------------------------------------------------------------+

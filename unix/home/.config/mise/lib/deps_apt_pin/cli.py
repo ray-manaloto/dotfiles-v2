@@ -50,22 +50,10 @@ from dotfiles_py.generated.deps_apt_pin_schema import (
     AptPinSummary,
 )
 from dotfiles_py.logging import configure_logging, get_logger
+from dotfiles_py.paths import state_dir as resolve_apt_pin_state_dir
 from dotfiles_py.time_ns import now_ns_pair
 
 logger = get_logger("deps_apt_pin")
-
-
-def resolve_apt_pin_state_dir(override: Path | None = None) -> Path:
-    """Resolve `$XDG_STATE_HOME/dotfiles-v2` cleanly."""
-    if override is not None:
-        return override
-    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
-    base = (
-        Path(os.path.expanduser(xdg_state))
-        if xdg_state
-        else Path.home() / ".local" / "state"
-    )
-    return base / "dotfiles-v2"
 
 
 def _configure_logging(
@@ -218,10 +206,11 @@ def run_apt_pin(
     files_checked = 0
     files_modified = 0
 
+    # Only the container resolver needs the image; the apt upgrade group runs on a copy without the Dockerfile.
+    dockerfile = resolved_root / "docker" / "ubuntu" / "Dockerfile"
     try:
-        base_image = parse_dockerfile_ubuntu_image(
-            resolved_root / "docker" / "ubuntu" / "Dockerfile"
-        )
+        if resolver == AptPinResolver.CONTAINER or dockerfile.is_file():
+            base_image = parse_dockerfile_ubuntu_image(dockerfile)
     except (OSError, UnicodeDecodeError) as exc:
         errors.append(
             AptPinErrorEntry(code=AptPinErrorCode.ERR_IO_FAILURE, message=str(exc))
@@ -352,8 +341,9 @@ def run_apt_pin(
             file_filters=file_filters,
             allow_downgrade=allow_downgrade,
             indexes_dir=indexes_dir,
+            max_snapshot_age=max_snapshot_age,
         )
-        if max_snapshot_age is not None:
+        if check_only and max_snapshot_age is not None:
             stale = _stale_snapshot(outcome.snapshot, max_snapshot_age)
             if stale is not None:
                 message, exemptable = stale
@@ -365,7 +355,7 @@ def run_apt_pin(
                         )
                     )
                 else:
-                    # The snapshot does not expire and apt-bump cannot move it while the
+                    # The snapshot does not expire and the apt group cannot move it while the
                     # service is down, so the deadline is our own check: warn, do not fail.
                     note = (
                         f"{message}; exempt while the snapshot canary ({canary}) is "
@@ -431,7 +421,7 @@ def run_apt_pin(
         try:
             extra_sources = prepare_extra_sources(raw_text, rel, key_cache=key_cache)
             candidates, used_cache = resolve_for_spans(
-                image=base_image,
+                image=base_image or "",  # always read above for this resolver
                 spans=filtered_spans,
                 extra_sources=extra_sources,
                 apt_cache_url=apt_cache_url,
@@ -808,8 +798,8 @@ def _build_app() -> cyclopts.App:
         input_error: str | None = None
         if fail_on not in {"drift", "gone"}:
             input_error = "--fail-on must be 'drift' or 'gone'"
-        elif not check and (fail_on != "drift" or max_snapshot_age is not None):
-            input_error = "--fail-on and --max-snapshot-age need --check"
+        elif not check and fail_on != "drift":
+            input_error = "--fail-on needs --check"
         elif max_snapshot_age is not None and max_snapshot_age < 0:
             input_error = "--max-snapshot-age must be >= 0"
         elif resolver == AptPinResolver.DIRECT and (docker_context or no_cache):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Claude PreToolUse guard for gh flags that permission globs cannot see (security review of #1059).
+"""PreToolUse guard for gh flags that permission globs cannot see (Claude + Antigravity; #1059, #1113).
 
-settings-common.json allows most gh CLI verbs, and an allow skips the auto-mode check. Text globs
+With classifyAllShell enabled, auto mode checks even explicitly allowed gh commands. Text globs
 cannot hold a flag rule, because shell quoting splits it (`--body-""file`, `'-d'`, `-\\d`, `{-d,}`).
 This hook lexes the Bash command the way the shell will (quotes, escapes, line continuations,
 substitutions, redirects) and records, per word, whether any part of it is expanded by the shell.
@@ -63,7 +63,8 @@ READ_ONLY_VERBS = {
     "get",
     "checkout",
 }
-# Commands that only read: search queries, the browser, api (its writes are ask rules), status.
+# These nouns skip the parameter-expansion check below. `gh api` can write to GitHub.
+# Its managed denies and the auto-mode check still apply (D185).
 READ_ONLY_NOUNS = {"search", "browse", "api", "status", "co"}
 PUBLISH_VERBS = {"create", "comment", "edit", "review"}
 FILE_LONG = {"--body-file", "--recover", "--attach"}
@@ -106,6 +107,12 @@ MAX_GH_COMMAND = 16384
 # Seconds the guard may spend before it refuses a gh command (the hook timeout is 10 s, and a
 # timed-out hook is a non-blocking error, so the guard must answer first).
 TIME_BUDGET = 4
+
+
+# Folders besides the working directory whose files may be published (agy: the workspace when a call names a Cwd).
+EXTRA_ROOTS: list[str] = []
+# Set for --harness agy.
+AGY = False
 
 
 class OutOfTime(BaseException):
@@ -479,7 +486,7 @@ def _allowed_roots(cwd: str) -> list[str]:
     if os.environ.get("TMPDIR"):
         roots.add(os.path.realpath(os.environ["TMPDIR"]))
     home = os.path.realpath(os.path.expanduser("~"))
-    for candidate in (cwd, os.environ.get("DOTFILES_SCRATCH_ROOT", "")):
+    for candidate in (cwd, os.environ.get("DOTFILES_SCRATCH_ROOT", ""), *EXTRA_ROOTS):
         if candidate and os.path.isabs(candidate):
             real = os.path.realpath(candidate)
             if real != "/" and not _inside(
@@ -563,9 +570,8 @@ def _check_gh(args: list[Word], cwd: str, preceded: bool, via_xargs: bool) -> No
     publish = (
         noun in ("issue", "pr") and verb in PUBLISH_VERBS
     ) or noun == "discussion"
-    # Any verb that is not read-only can send an argument's text to GitHub (a comment, a title,
-    # a reason, a description), so a `$` parameter expansion could publish an environment
-    # secret. Only read-only verbs, whose values go into an API query, may expand one.
+    # Outside the exceptions above, a parameter expansion in published text
+    # (a comment, title, reason or description) could disclose a secret.
     if noun not in READ_ONLY_NOUNS and verb not in READ_ONLY_VERBS:
         for tok in args:
             if (tok.dq_expand or tok.unquoted_expand) and _param_expansion(tok.src):
@@ -727,6 +733,39 @@ def _param_expansion(src: str) -> bool:
     return False
 
 
+def shell_script(rest: list[Word]) -> tuple[bool, Word | None]:
+    """(is there a `-c`, the script word): the first word after all options, as in `bash -c -l 'script'`."""
+    found = False
+    k = 0
+    while k < len(rest):
+        text = rest[k].text
+        if text in ("--", "-"):  # both end the options
+            k += 1
+            break
+        if text.startswith("--command"):  # fish
+            _, eq, value = text.partition("=")
+            return True, Word(value) if eq else (rest[k + 1] if rest[k + 1 :] else None)
+        if text.startswith("--"):
+            k += 2 if text in ("--rcfile", "--init-file") else 1
+            continue
+        if text[:1] in ("-", "+") and len(text) > 1:
+            named = text in ("-norc", "-rcfile", "-restricted")
+            found = found or (text[0] == "-" and "c" in text and not named)
+            k += 2 if text in ("-rcfile", "-init-file") else 1
+            # `-oc pipefail`: each `o` takes the name of an option, but not in `-login` or in zsh's `-oerrexit`.
+            for n in range(len(re.findall("[oO]", text))):
+                value = rest[k].text if k < len(rest) else "-"
+                last = n == 0 and text[-1] in "oO" and value[:1] != "-"
+                if last or re.fullmatch(r"\w+", value):
+                    k += 1
+            continue
+        if rest[k].dynamic and not found:  # `$FLAGS` can hold options
+            k += 1
+            continue
+        break
+    return found, rest[k] if found and k < len(rest) else None
+
+
 def _could_be_gh(word: Word) -> bool:
     """A command word the shell computes, whose literal letters could still spell gh."""
     if not (word.dynamic or word.text.startswith("=")):
@@ -806,6 +845,9 @@ def _check_line(command: str, cwd: str, depth: int, mentions_gh: bool) -> None:
                             else (rest[k + 2] if k + 2 < len(rest) else None)
                         )
                         break
+                if AGY:  # Claude's verdicts stay as they are
+                    found, word = shell_script(rest)
+                    script = word if found else script
                 bodies = [t for t in targets if not t.dynamic or t.quoted]
                 if script is not None and not script.dynamic:
                     check(script.text, cwd, depth + 1)
@@ -898,32 +940,103 @@ def check(command: str, cwd: str, depth: int = 0) -> None:
                 continue
 
 
-def _deny(reason: str) -> dict:
+def _extract_command(payload: dict) -> str | None:
+    """Extract the shell command from either a Claude (`tool_input.command`) or agy (`toolCall.args.CommandLine`) payload."""
+    tool_call = payload.get("toolCall")
+    if isinstance(tool_call, dict):
+        args = tool_call.get("args")
+        if isinstance(args, dict):
+            cmd = args.get("CommandLine") or args.get("command")
+            if isinstance(cmd, str) and cmd:
+                return cmd
+        cmd = tool_call.get("CommandLine") or tool_call.get("command")
+        if isinstance(cmd, str) and cmd:
+            return cmd
+    tool_input = payload.get("tool_input")
+    if isinstance(tool_input, dict):
+        cmd = tool_input.get("CommandLine") or tool_input.get("command")
+        if isinstance(cmd, str) and cmd:
+            return cmd
+    return None
+
+
+def agy_cwd(payload: dict) -> str:
+    """The folder an agy command runs in: the call's own `Cwd`, else the workspace (empty when none)."""
+    raw = payload.get("cwd")
+    base = raw if isinstance(raw, str) else ""
+    call = payload.get("toolCall")
+    args = call.get("args") if isinstance(call, dict) else None
+    own = args.get("Cwd") if isinstance(args, dict) else None
+    if own is None or own == "":
+        return base
+    if not isinstance(own, str):
+        raise Refuse("the command's working directory is not text")
+    own = os.path.expanduser(
+        own[len("file://") :] if own.startswith("file://") else own
+    )
+    if os.path.isabs(own):
+        return os.path.normpath(own)
+    return os.path.normpath(os.path.join(base, own)) if base else ""
+
+
+def _agy_publish_cwd(payload: dict) -> str:
+    """agy_cwd when it lies in the workspace or a scratch folder, else unknown, so that the agent cannot make
+    any folder publishable by running the command there."""
+    raw = payload.get("cwd")
+    workspace = raw if isinstance(raw, str) else ""
+    cwd = agy_cwd(payload)
+    EXTRA_ROOTS[:] = [workspace] if workspace and cwd != workspace else []
+    if cwd == workspace:
+        return cwd
+    real = os.path.realpath(cwd) if cwd else ""
+    return cwd if any(_inside(real, r) for r in _allowed_roots("")) else ""
+
+
+def _allow(harness: str = "claude") -> dict:
+    if harness == "agy":
+        return {"decision": "allow"}
+    return {}
+
+
+def _deny(reason: str, harness: str = "claude") -> dict:
+    msg = f"gh-flag-guard: {reason}."
+    if harness == "agy":
+        return {"decision": "deny", "reason": msg}
     return {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": f"gh-flag-guard: {reason}.",
+            "permissionDecisionReason": msg,
         }
     }
 
 
-def decide(payload: dict) -> dict:
-    tool_input = payload.get("tool_input") or {}
-    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+def decide(payload: dict, harness: str = "claude") -> dict:
+    global AGY
+    AGY = harness == "agy"
+    command = _extract_command(payload)
     if not isinstance(command, str):
-        return {}
+        return _allow(harness)
     raw_cwd = payload.get("cwd")
-    cwd = raw_cwd if isinstance(raw_cwd, str) else os.getcwd()
+    # For agy, `cwd` is the agent workspace (empty when none); never fall back to the hook process's
+    # cwd (~/.gemini/config), which would wrongly allow publishing files from the config directory.
+    if harness == "agy":
+        try:
+            cwd = _agy_publish_cwd(payload)
+        except Refuse as exc:
+            return _deny(str(exc), harness)
+    else:
+        cwd = raw_cwd if isinstance(raw_cwd, str) else os.getcwd()
     if len(command) > MAX_GH_COMMAND and _mentions_gh(command):
         return _deny(
-            f"a gh command longer than {MAX_GH_COMMAND} characters is not checked"
+            f"a gh command longer than {MAX_GH_COMMAND} characters is not checked",
+            harness,
         )
     try:
         check(command, cwd)
     except (Refuse, RecursionError) as exc:
-        return _deny(str(exc) or type(exc).__name__)
-    return {}
+        return _deny(str(exc) or type(exc).__name__, harness)
+    return _allow(harness)
 
 
 def _out_of_time(signum: int, frame: object) -> None:
@@ -932,34 +1045,91 @@ def _out_of_time(signum: int, frame: object) -> None:
 
 def _raw_mentions_gh(raw: str) -> bool:
     try:
-        command = json.loads(raw)["tool_input"]["command"]
-        return _mentions_gh(command)
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            return True
+        command = _extract_command(payload)
+        return _mentions_gh(command) if isinstance(command, str) else False
     except Exception:
         return (
             True  # cannot tell: the wrapper only calls us for gh-looking input anyway
         )
 
 
-def main() -> int:
-    raw = sys.stdin.buffer.read().decode("utf-8", "replace")
-    if hasattr(signal, "SIGALRM"):
-        signal.signal(signal.SIGALRM, _out_of_time)
-        signal.alarm(TIME_BUDGET)
+def _parse_harness(argv: list[str]) -> str:
+    harness = "claude"
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--harness" and i + 1 < len(argv):
+            harness = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--harness="):
+            harness = arg.split("=", 1)[1]
+            i += 1
+            continue
+        raise ValueError(f"unsupported argument: {arg}")
+    if harness not in ("claude", "agy"):
+        raise ValueError(f"unsupported harness: {harness}")
+    return harness
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
     try:
+        harness = _parse_harness(args)
+    except ValueError as exc:
+        # Fail closed in agy format if --harness agy / --harness=agy was requested, else Claude format.
+        want_agy = any(a == "--harness=agy" for a in args) or any(
+            args[idx] == "--harness" and idx + 1 < len(args) and args[idx + 1] == "agy"
+            for idx in range(len(args))
+        )
+        h = "agy" if want_agy else "claude"
+        sys.stdout.write(json.dumps(_deny(str(exc), h)) + "\n")
+        return 0
+    limited = hasattr(signal, "SIGALRM")
+    if limited:
+        signal.signal(signal.SIGALRM, _out_of_time)
+    raw = ""
+    try:
+        if (
+            limited and harness == "agy"
+        ):  # agy runs the command when a hook times out, so the read counts too
+            signal.alarm(TIME_BUDGET)
+        raw = sys.stdin.buffer.read().decode("utf-8", "replace")
+        if limited and harness != "agy":
+            signal.alarm(TIME_BUDGET)
         payload = json.loads(raw)
-        out = decide(payload if isinstance(payload, dict) else {})
+        if not isinstance(payload, dict):
+            if harness == "agy":
+                out = _deny("hook payload must be a JSON object", harness)
+            else:
+                out = _allow(harness)
+        else:
+            out = decide(payload, harness)
         if hasattr(signal, "SIGALRM"):
             signal.alarm(0)
     except (
         Exception,
         OutOfTime,
-    ) as exc:  # fail closed only for commands that mention gh
+    ) as exc:  # fail closed on malformed agy payloads or any gh command
         if hasattr(signal, "SIGALRM"):
             signal.alarm(0)
         out = (
-            _deny(f"internal error ({type(exc).__name__}); refusing a gh command")
-            if GH_WORD.search(_squash(raw)) or _raw_mentions_gh(raw)
-            else {}
+            _deny(
+                f"internal error ({type(exc).__name__}); refusing a gh command",
+                harness,
+            )
+            if (
+                (
+                    harness == "agy"
+                    and isinstance(exc, (json.JSONDecodeError, OutOfTime))
+                )
+                or GH_WORD.search(_squash(raw))
+                or _raw_mentions_gh(raw)
+            )
+            else _allow(harness)
         )
     sys.stdout.write(json.dumps(out) + "\n")
     return 0

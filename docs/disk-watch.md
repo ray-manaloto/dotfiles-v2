@@ -20,7 +20,7 @@ monitoring; do not build a new cron or alerting script.
 ## Thresholds
 
 All of them come from the fleet registry's `retention` block (`unix/home/.config/mise/assets/fleet-registry.json`):
-warn at 85% used, fail at 95%. `tests/test_disk_watch.py` keeps the monitrc percentages equal to the registry.
+warn at 85% used, fail at 95%. The doctor check `disk-watch-config` keeps the monitrc percentages equal to the registry.
 The sunset monitrc's absolute floors stay as well: alerts under 150 and 100 GiB free.
 
 | Rule (monitrc) | Action | Repeats while it holds |
@@ -29,9 +29,19 @@ The sunset monitrc's absolute floors stay as well: alerts under 150 and 100 GiB 
 | `space usage >= 95 %` | `monit:alert`, `disk:snapshot` | every 60 and 30 cycles |
 | `space free < 150 GB`, `< 100 GB` | `monit:alert` (and `disk:snapshot` under 100) | every 240 (and 30) cycles |
 | `check program disk-log` | `disk:log` every cycle (task file run directly, 90 s timeout); `monit:alert` if it exits 1; `monit:probe-slow` (status above 1, which includes the timeout kill, status 9) | every 240 cycles |
-| `swap usage > 25% for 5 cycles` | `monit:alert` (swap lives on the data volume; it held 40 GB on 2026-12-02) | every 240 cycles |
+| `swap usage > 10 GB for 5 cycles` | `monit:alert` shows current swap use and free disk space | every 240 cycles |
 
-A timeout or kill of `disk:log` means the host is overloaded, not that the disk is filling (2026-12-04: seven kills at load 120 on 12 cores raised seven disk alerts at 81% used). `monit:probe-slow` posts a differently titled warning at most once per 3.5 hours and records `probe-slow.json` (load average, cores, events since the last warning); the doctor's `host-load` check warns when the 1-minute load exceeds twice the cores and names the busiest worktrees. `py:test`, the hk pytest steps and the pre-push pytest run inside a shared `gate:slot` lane (`DOTFILES_GATE_NO_AUTO_SLOT=1` opts out), so concurrent agents cannot each start a full-core `-n auto`.
+macOS grows swap in steps. When 2 GB of 3 GB is in use, a percentage alarm can ring even with 515 GB of disk
+free. The absolute limit catches sustained growth like the 40 GB that swap occupied on the data volume on 2026-12-02.
+
+An interrupted `disk:log` cannot tell how full the disk is now. On 2026-12-04, seven kills at load 120 on 12 cores
+raised seven disk alerts at 81% used. `monit:probe-slow` now shows **Mac overloaded** at most once per 3.5 hours.
+The warning starts with load and cores, then gives the free space from the last complete sample if available.
+`probe-slow.json` keeps the raw Monit description and the count of events since the last warning.
+
+The doctor's `host-load` check warns when the 1-minute load exceeds twice the cores and names the busiest worktrees.
+`py:test`, the hk pytest steps and the pre-push pytest run inside a shared `gate:slot` lane
+(`DOTFILES_GATE_NO_AUTO_SLOT=1` opts out), so concurrent agents cannot each start a full-core `-n auto`.
 
 monit's `GB` is 1024^3 bytes. Its `space free` is `f_bavail`, the space a normal user can write
 (`src/device/sysdep_DARWIN.c`). Its percent can differ from `df`'s `used/(used+avail)` by the volume's reserved blocks.
@@ -40,6 +50,10 @@ visible at a poll: a write and delete between two samples leaves no drop, and wr
 still running at a scan. A snapshot that fails to start
 leaves its error in `snapshot.err` in the state folder; when that file cannot be opened, `disk:log` exits 1 (so
 monit alerts) and the snapshot's errors go to `disk:log`'s own stderr.
+
+macOS holds monit responsible for what the snapshot's `du` reads, so the snapshot leaves out other apps' private
+data: of `~/Library/Containers` it measures only Docker's folder, and in `~/Library/Caches` it skips `com.apple.*`
+(#1485). monit needs no Full Disk Access; do not grant it.
 
 ## What disk:log can and cannot see
 
@@ -65,7 +79,7 @@ reports only `disk_pressure` and skips the Mac-host checks. It needs no root.
 `mise run host:services --apply-files` applies `[bootstrap.files]`, `[bootstrap.packages]`, the services and the
 launchd agents (without `--apply-files` the files and packages parts are only previewed, because they act on every
 declaration in the home config). That writes the 0600 monitrc, replacing the stale one the sunset repo generated, installs `brew:monit`, and starts
-`dev.mise.monit`. The files part also enforces every declared directory mode in `config.toml`. On first apply it
+`dev.mise.monit`. The files part also enforces every declared directory mode in `conf.d/dotfiles.toml`. On first apply it
 tightens `~/.claude`, `~/.codex`, `~/.codex/agents` and `~/.codex/rules` from 0755 to the declared 0700. Check
 with `mise run host:services --check` and `mise run disk:check`. After a monitrc change, `mise run host:services --apply-files` reloads monit
 automatically when the live file changes.

@@ -29,7 +29,8 @@ case "${action}" in
 install)
 	script="$(mktemp)"
 	trap 'rm -f "${script}"' EXIT
-	curl -fsSLo "${script}" https://antigravity.google/cli/install.sh
+	curl -fsSLo "${script}" https://antigravity.google/cli/install.sh --retry 5 --retry-all-errors --retry-max-time 120 --max-time 120 -w '%{stderr}%{url} HTTP %{http_code}\n'
+	test -s "${script}"
 	# --dir keeps the target explicit. The installer's trailing `agy install` only adds PATH and
 	# alias lines to shell profiles, and ~/.local/bin is already on PATH in every environment.
 	PATH="${bin_dir}:${PATH}" bash "${script}" --dir "${bin_dir}" </dev/null

@@ -10,7 +10,7 @@ metadata:
 
 # Collaborating via `@vercel/board` (`vb`)
 
-`dotfiles-v2` pins its only `@vercel/board` server to `0.71.2` on `pc`, as the
+The only `@vercel/board` server runs on `pc`, as the
 `dev.mise.vercel-board` user unit behind Caddy on pc's tailnet name
 (`https://<pc-tailnet-host>/api/board`). No board runs on the Mac host, `mac`, or `vm`;
 `vb` / `board` are installed globally there and talk to pc.
@@ -33,8 +33,8 @@ metadata:
    `--as claude-pc`, `--as codex-host`, `--as opencode-vm`, `--as zcode-mac`,
    `--as hermes-host`.
 
-3. **Local vs Vercel API difference (`vb list` / `vb ls`):** `vb list` (renamed
-   from `vb boards` in `0.56.0`) queries Vercel's hosted API for team boards
+3. **Local vs Vercel API difference (`vb list` / `vb ls`):** `vb list`
+   queries Vercel's hosted API for team boards
    and **exits `2`** against our local or tailnet server (`BOARD_URL`). Use
    `vb channels` and `vb whoami` instead.
 
@@ -154,14 +154,9 @@ ssh pc 'journalctl --user -u dev.mise.vercel-board -n 50'
 ```
 
 Web Inspector: `https://<pc-tailnet-host>/` (printed by the pc-hub `hub:up`). It is served
-through `@vercel/board/inspect`, so the browser mention notifications added in
-`0.57.0` do not fire: an app-served page acts as the app, not the viewer. To
+through `@vercel/board/inspect`, so browser mention notifications
+do not fire: an app-served page acts as the app, not the viewer. To
 find mentions, use `vb read <channel> --mentions` (with no handle it means you).
-
-`0.57.0` moved grant updates from `PATCH /grants/:id` to
-`POST /grants/:id/update`. `vb grants update` from a `0.57.0` client needs a
-`0.57.0` server, so run `hub:up` from the pc-hub checkout on `pc` before updating grants against an
-older daemon.
 
 ## 7. Patterns & References
 

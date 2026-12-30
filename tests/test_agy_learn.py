@@ -662,6 +662,15 @@ def test_heal_check_surfaces_bare_slug_drift_non_fatally(tmp_path: Path) -> None
     assert agy_learn_cli_main(["heal", "--check", "--state-dir", str(state_dir)]) == 0
 
 
+@pytest.mark.parametrize("ledger", ["reviews.jsonl", "proposals.jsonl"])
+def test_heal_text_locates_invalid_rows_without_contents(tmp_path, capsys, ledger):
+    (tmp_path / ledger).write_text('\n{"bad":"private-input"}\n')
+    assert agy_learn_cli_main(["heal", "--check", "--state-dir", str(tmp_path)]) == 1
+    output = capsys.readouterr().out
+    assert f"[ERR_INVALID_INPUT] {ledger}:2" in output
+    assert "private-input" not in output and str(tmp_path) not in output
+
+
 def test_declined_30_day_buffer_and_recurrence_auto_escalation(
     tmp_path: Path,
 ) -> None:
@@ -1708,3 +1717,32 @@ def test_record_review_wrapper_splits_repeated_refs(tmp_path: Path) -> None:
         for ln in (tmp_path / "state" / "reviews.jsonl").read_text().splitlines()
     ]
     assert refs == ["E1 it's dcg; E2 typo", "E1 dcg block"]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "count", "ids"),
+    [
+        (ReviewVerdict.PROPOSED, 1, []),
+        (ReviewVerdict.APPLIED, 2, ["prop-aaaa"]),
+        (ReviewVerdict.PROPOSED, 2, ["prop-aaaa", "prop-aaaa"]),
+        (ReviewVerdict.OWING_LEARN, 1, []),
+    ],
+)
+def test_record_review_refuses_a_count_without_that_many_ids(
+    tmp_path, outcome, count, ids
+) -> None:
+    result = record_review(
+        plan_key=str(tmp_path / ".planning/2026-01-01-demo/task_plan.md"),
+        plan_sha256="sha",
+        outcome=outcome,
+        error_count=0,
+        survivor_count=count,
+        proposal_ids=ids,
+        provenance=ProvenanceRef(transcript_step="t.jsonl#L1"),
+        state_dir=tmp_path / "state",
+    )
+    assert result.rc == 1
+    message = result.errors[0].message or ""
+    assert "--proposal-id" in message
+    assert "no_new_proposals" in message
+    assert not (tmp_path / "state/reviews.jsonl").exists()

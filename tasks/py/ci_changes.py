@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Classify a pull request or push for .github/workflows/ci.yml path gating.
+"""Classify a pull request, merge group or push for .github/workflows/ci.yml.
 
-Writes three GitHub step outputs: ``docs_only`` (every changed path is documentation, so the
+Writes GitHub step outputs: ``docs_only`` (every changed path is documentation, so the
 heavy jobs are skipped), ``image`` (a path the image build or the compose validation consumes
-changed) and ``reason``. Any doubt (unknown event, no base, git failure, empty diff) fails
-open: everything runs. Stdlib only (Python 3.9 syntax) so the bare runner python works.
+changed) and ``reason``. Only a conclusive diff sets ``classified=true``, allowing a main push
+to look for prior queue checks. Any doubt (unknown event, no base, git failure, empty diff,
+unknown image inputs) fails open: everything runs. Stdlib only (Python 3.9 syntax) so the bare
+runner python works.
 """
 
 from __future__ import annotations
@@ -19,9 +21,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from image_inputs import copy_sources, covers
 
-# Agent-instruction markdown is still reviewed; mirrors `paths:` in openai-pr-review.yml and
-# openai_ignores() in pr_finish.py (tests/test_ci_changes.py pins all three together).
-REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md")
+# Agent instructions change what agents do, so an edit to them runs the full checks like code.
+INSTRUCTION_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md", "REVIEW.md")
 
 # Any edit to the classifier or workflow itself forces a full run.
 FULL_RUN_TRIGGERS = (
@@ -78,7 +79,7 @@ def image_triggers(root: str | Path = ".") -> tuple[str, ...] | None:
 
 
 def is_docs(path: str) -> bool:
-    if os.path.basename(path) in REVIEWED_MARKDOWN:
+    if os.path.basename(path) in INSTRUCTION_MARKDOWN:
         return False
     return path.startswith("docs/") or path.endswith(".md")
 
@@ -87,11 +88,11 @@ def is_light_docs(path: str) -> bool:
     """A root-level *.md (ROADMAP.md): no hk, pytest or blocking doctor check reads it
     (only the warn-only roadmap-drift reads ROADMAP.md).
     Accepted gaps: CI-side typos, rumdl and betterleaks on a root *.md edit rely on the local
-    pre-commit and pre-push hooks; added links still force the full run (lychee).
+    pre-commit and pre-push hooks; added links and deleted pages still force the full run (lychee).
 
     Narrower than is_docs on purpose: docs/** is scanned by hk steps (isolated-import-lint,
     decisions-log) and doctor checks, and markdown under .github/, unix/home/** and tasks/**
-    feeds prompts, dotfiles and tests. AGENTS.md, SKILL.md and CLAUDE.md are never docs.
+    feeds prompts, dotfiles and tests. AGENTS.md, SKILL.md, CLAUDE.md and REVIEW.md are never docs.
     """
     return is_docs(path) and "/" not in path and path.endswith(".md")
 
@@ -158,6 +159,25 @@ def diff_adds_links(base: str, paths: list[str]) -> bool:
     return False
 
 
+def diff_deletes_files(base: str) -> bool:
+    """Return True if the diff removes a file: an unchanged page may still link to it."""
+    return bool(
+        subprocess.run(
+            [
+                "git",
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "--diff-filter=D",
+                base,
+                "HEAD",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+    )
+
+
 def classify(
     paths: list[str], *, base: str | None = None, root: str | Path = "."
 ) -> dict[str, object]:
@@ -175,25 +195,35 @@ def classify(
             "reason": "classifier or workflow changed, running everything",
         }
     triggers = image_triggers(root)
-    # A root *.md the Dockerfile COPYs is an image input before it is documentation.
-    reads_image = triggers is not None and any(
-        is_image_trigger(p, triggers) for p in paths
-    )
-    docs_only = all(is_light_docs(p) for p in paths) and not reads_image
-    if docs_only and base is not None and diff_adds_links(base, paths):
-        return {
-            "docs_only": False,
-            "image": False,
-            "reason": f"{len(paths)} root markdown file(s) with added links/URLs",
-        }
-    if triggers is None and not docs_only:
+    # Unknown inputs come before the docs decision: a root *.md may be read by a recipe this
+    # parser cannot prove, and the link and deletion readers must not select a lighter path.
+    # Unclassified, so a main push cannot reuse prior queue checks (#1207).
+    if triggers is None:
         return {
             "docs_only": False,
             "image": True,
             "reason": f"cannot derive image inputs from {DOCKERFILE}, running everything",
         }
+    # A root *.md the Dockerfile COPYs is an image input before it is documentation.
+    reads_image = any(is_image_trigger(p, triggers) for p in paths)
+    docs_only = all(is_light_docs(p) for p in paths) and not reads_image
+    if docs_only and base is not None and diff_adds_links(base, paths):
+        return {
+            "classified": True,
+            "docs_only": False,
+            "image": False,
+            "reason": f"{len(paths)} root markdown file(s) with added links/URLs",
+        }
+    if docs_only and base is not None and diff_deletes_files(base):
+        return {
+            "classified": True,
+            "docs_only": False,
+            "image": False,
+            "reason": f"{len(paths)} root markdown file(s), at least one deleted",
+        }
     image = (not docs_only) and reads_image
     return {
+        "classified": True,
         "docs_only": docs_only,
         "image": image,
         "reason": f"{len(paths)} changed path(s)",
@@ -220,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
         "image": True,
         "reason": f"event {args.event!r}: running everything",
     }
-    if args.event in ("pull_request", "push") and args.base.strip("0"):
+    if args.event in ("pull_request", "merge_group", "push") and args.base.strip("0"):
         try:
             result = classify(changed_paths(args.base), base=args.base)
         except (subprocess.CalledProcessError, OSError, ValueError) as exc:

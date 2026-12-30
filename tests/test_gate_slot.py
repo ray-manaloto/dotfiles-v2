@@ -44,6 +44,7 @@ def env_for(slots: Path, load: float | str = 5, **extra: str) -> dict[str, str]:
         DOTFILES_GATE_PSI_MEM="1",
         DOTFILES_GATE_MEMPRESSURE="1",
         DOTFILES_GATE_CPU_AVAILABLE="50",
+        DOTFILES_GATE_MEM_AVAILABLE="50",
         DOTFILES_GATE_NCPU="10",
         DOTFILES_GATE_DISK_USED="10",
         DOTFILES_GATE_TEST_HOOKS="1",
@@ -146,14 +147,9 @@ def test_first_eligible_lane_is_s1(tmp_path: Path, load: float, lane: str) -> No
     assert res.stdout.split() == [f"{lane}.lock"]
 
 
-@pytest.mark.parametrize(
-    ("cores", "available_lanes", "workers"),
-    [("2", 1, 2), ("4", 2, 2), ("8", 3, 2), ("12", 3, 4)],
-)
-# On macOS one lane per two physical cores, up to five (the stub sets the core count); Linux keeps three.
-def test_hardware_worker_budget(
-    tmp_path: Path, cores: str, available_lanes: int, workers: int
-) -> None:
+@pytest.mark.parametrize("cores", ["2", "4", "8", "12"])
+# One lane per two cores: the stub is the Mac physical core count, or the Linux budget (half of nproc).
+def test_hardware_worker_budget(tmp_path: Path, cores: str) -> None:
     slots = tmp_path / "slots"
     env = {
         "DOTFILES_GATE_NCPU": cores,
@@ -161,10 +157,10 @@ def test_hardware_worker_budget(
         "DOTFILES_GATE_LANE_COUNT": "5",
     }
     ran = gate(slots, 130, "--", "printenv", "PYTEST_XDIST_AUTO_NUM_WORKERS", **env)
-    expected = min(6, int(cores)) if sys.platform == "darwin" else workers
-    assert ran.returncode == 0 and ran.stdout.strip() == str(expected)
-    if sys.platform == "darwin":
-        available_lanes = min(5, int(cores) // 2)
+    assert ran.returncode == 0 and ran.stdout.strip() == str(min(6, int(cores)))
+    available_lanes = min(
+        5, int(cores) // 2 if sys.platform == "darwin" else int(cores)
+    )
     assert gate(slots, 130, "--status", **env).stdout.count(": free") == available_lanes
 
 
@@ -172,8 +168,8 @@ def test_hardware_worker_budget(
     ("gated", "ncpus", "inherited", "expected"),
     [
         (False, "", None, "6"),
-        (True, "12", None, "6" if sys.platform == "darwin" else "4"),
-        (True, "8", None, "6" if sys.platform == "darwin" else "2"),
+        (True, "12", None, "6"),
+        (True, "8", None, "6"),
         (True, "12", "2", "2"),
     ],
 )
@@ -341,14 +337,12 @@ def test_lane_admission_is_by_holder_count_even_at_load_130(
 
 
 @pytest.mark.parametrize("free", [True, False])
-def test_host_lane_ceiling_is_five_on_macos_three_on_linux(
-    tmp_path: Path, free: bool
-) -> None:
-    """Ten stubbed cores allow five Mac lanes and three Linux lanes; the next gate waits."""
+def test_host_lane_ceiling_with_ten_stubbed_cores(tmp_path: Path, free: bool) -> None:
+    """Ten stubbed cores allow five Mac lanes and ten Linux lanes (a budget of ten is twenty threads); the next gate waits."""
     slots = tmp_path / "slots"
     slots.mkdir()
-    limit = 5 if sys.platform == "darwin" else 3
-    wide = {"DOTFILES_GATE_LANE_COUNT": "5"}
+    limit = 5 if sys.platform == "darwin" else 10
+    wide = {"DOTFILES_GATE_LANE_COUNT": "12"}
     assert f"; {limit} lanes)" in gate(slots, 5, "--status", **wide).stdout
     held = [f"s{n}" for n in range(1, limit + (0 if free else 1))]
     fds = [hold_lane(slots, lane) for lane in held]
@@ -366,6 +360,7 @@ def test_host_lane_ceiling_is_five_on_macos_three_on_linux(
     [
         ({"DOTFILES_GATE_PSI_CPU": "95"}, "cpu pressure 95.0%"),
         ({"DOTFILES_GATE_PSI_MEM": "30"}, "memory pressure 30.0%"),
+        ({"DOTFILES_GATE_MEM_AVAILABLE": "5"}, "available memory 5.0% < 15%"),
         ({"DOTFILES_GATE_MEMPRESSURE": "4"}, "memory pressure level 4"),
         (
             {"DOTFILES_GATE_CPU_AVAILABLE": "2"},
@@ -378,10 +373,11 @@ def test_pressure_signals_block_admission_with_a_clear_reason(
 ) -> None:
     slots = tmp_path / "slots"
     marker = tmp_path / "ran"
-    res = gate(slots, 5, "--timeout", "1", "--", "touch", str(marker), **extra)
+    res = gate(slots, 5, "--timeout", "0", "--", "touch", str(marker), **extra)
     assert res.returncode == 75 and not marker.exists()
     assert needle in res.stderr and "Remediation" in res.stderr
     assert "bg:heavy" in res.stderr
+    assert "gate:slot: waiting " not in res.stderr
 
 
 def test_load_alone_never_blocks_by_default_and_psi_below_limit_admits(
@@ -503,16 +499,27 @@ def test_only_one_concurrent_waiter_can_consume_a_grant(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("siblings", "workers"), [(0, 6), (1, 4), (2, 2), (3, 2), (4, 2)]
+    ("cores", "siblings", "workers"),
+    [
+        ("1", 0, 1),
+        ("2", 1, 2 if sys.platform == "linux" else 1),
+        ("10", 0, 6),
+        ("10", 1, 4),
+        ("10", 2, 2),
+        ("10", 3, 2),
+        ("10", 4, 2),
+        ("12", 5, 2),
+        ("12", 6, 2 if sys.platform == "linux" else 1),
+        ("12", 11, 2 if sys.platform == "linux" else 1),
+    ],
 )
-@pytest.mark.macos_host
-@pytest.mark.skipif(sys.platform != "darwin", reason="Mac capacity policy")
-def test_mac_sizes_new_suite_by_busy_siblings(
-    tmp_path: Path, siblings: int, workers: int
+def test_new_suite_sized_by_busy_siblings(
+    tmp_path: Path, cores: str, siblings: int, workers: int
 ) -> None:
+    """Only Linux floors the per-lane share at two when the host budget permits."""
     slots = tmp_path / "slots"
     slots.mkdir()
-    held = [hold_lane(slots, lane) for lane in ("s2", "s3", "s4", "s5")[:siblings]]
+    held = [hold_lane(slots, f"s{n}") for n in range(2, 2 + siblings)]
     try:
         result = gate(
             slots,
@@ -520,11 +527,44 @@ def test_mac_sizes_new_suite_by_busy_siblings(
             "--",
             "printenv",
             "PYTEST_XDIST_AUTO_NUM_WORKERS",
-            DOTFILES_GATE_NCPU="10",
-            DOTFILES_GATE_LANE_COUNT="5",
+            DOTFILES_GATE_NCPU=cores,
+            DOTFILES_GATE_LANE_COUNT="1",
             PYTEST_XDIST_AUTO_NUM_WORKERS="6",
         )
         assert result.returncode == 0 and result.stdout.strip() == str(workers)
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux CPU PSI and twelve lanes")
+@pytest.mark.parametrize(("cap", "expected"), [("6", "2"), ("1", "1")])
+def test_linux_queue_advances_at_observed_cpu_pressure(
+    tmp_path: Path, cap: str, expected: str
+) -> None:
+    """A waiter can start as soon as a lane frees at the pressure seen on pc (#1588)."""
+    slots = tmp_path / "slots"
+    held = [hold_lane(slots, f"s{n}") for n in range(1, 13)]
+    try:
+        with spawn(
+            slots,
+            95,
+            "--timeout",
+            "30",
+            "--",
+            "printenv",
+            "PYTEST_XDIST_AUTO_NUM_WORKERS",
+            DOTFILES_GATE_NCPU="12",
+            DOTFILES_GATE_LANE_COUNT="12",
+            DOTFILES_GATE_PSI_CPU="60.69",
+            PYTEST_XDIST_AUTO_NUM_WORKERS=cap,
+        ) as waiter:
+            assert waiter.stderr is not None
+            assert "all lanes busy" in waiter.stderr.readline()
+            os.close(held.pop())
+            stdout, stderr = waiter.communicate(timeout=60)
+            assert waiter.returncode == 0, stderr
+            assert stdout.strip() == expected
     finally:
         for fd in held:
             os.close(fd)
@@ -647,42 +687,48 @@ def test_grant_expiry_while_audit_append_waits_prevents_command(
 
 
 def test_grant_replaced_while_audit_append_waits_prevents_command(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """End to end: a lane holder whose grant is replaced while it waits on the audit lock never runs its command.
+    """A lane holder whose grant is replaced while it waits on the audit lock never runs its command.
 
-    The replacement is itself a valid grant, so the child's own admission passes whenever it is evaluated; only the
-    re-check under the ledger lock can refuse it. Waiting for the lane to be held is therefore a sufficient barrier."""
+    The replacement is itself a valid grant, so only the re-check under the ledger lock can refuse it. It is written
+    from the gate's own wait on that lock, once acquire() has returned: a held lane alone is too early, because
+    acquire() reads the grant once more after taking it (#1419)."""
+    mod = load_module("gate_slot")
     slots = tmp_path / "slots"
     assert gate(slots, 5, *grant_args()).returncode == 0
+    for key, value in env_for(slots, 99, DOTFILES_GATE_PSI_CPU="99").items():
+        monkeypatch.setenv(key, value)
     ledger = slots / "bypass-grants.jsonl"
     record = json.loads(ledger.read_text().splitlines()[-1])
     record["reason"] = "lead grant: a different but valid reason"
-    marker = tmp_path / "command-ran"
+    lane_held: list[bool] = []
     with ledger.open("a+b") as audit:
         fcntl.flock(audit.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        proc = spawn(
-            slots,
-            99,
-            "--timeout",
-            "20",
-            "--",
-            sys.executable,
-            "-I",
-            "-c",
-            "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()",
-            str(marker),
-            DOTFILES_GATE_PSI_CPU="99",
-        )
-        wait_for(lambda: busy(slots / "s1.lock"), "grant-audited lane")
-        audit.write(json.dumps(record).encode() + b"\n")
-        audit.flush()
-        fcntl.flock(audit.fileno(), fcntl.LOCK_UN)
-        stdout, stderr = proc.communicate(timeout=20)
 
-    assert proc.returncode == 75, (stdout, stderr)
-    assert "grant expired or changed" in stderr
-    assert not marker.exists()
+        def replace_grant() -> None:
+            lane_held.append(busy(slots / "s1.lock"))
+            audit.write(json.dumps(record).encode() + b"\n")
+            audit.flush()
+            fcntl.flock(audit.fileno(), fcntl.LOCK_UN)
+
+        acquire = mod.acquire
+
+        def acquire_then_arm(*args, **kwargs):
+            result = acquire(*args, **kwargs)
+            monkeypatch.setattr(mod, "time", _Clock(replace_grant))
+            return result
+
+        monkeypatch.setattr(mod, "acquire", acquire_then_arm)
+        monkeypatch.setattr(
+            mod, "exec_gate", lambda *a, **kw: pytest.fail("command executed")
+        )
+        with pytest.raises(SystemExit) as exc:
+            mod.main(["--timeout", "20", "--", "true"])
+
+    assert exc.value.code == 75
+    assert "grant expired or changed" in capsys.readouterr().err
+    assert lane_held == [True]
     assert not busy(slots / "s1.lock")
 
 
@@ -1062,7 +1108,7 @@ def test_zero_timeout_still_allows_one_admission_sample(
     monkeypatch.setattr(mod, "blocked_reason", lambda sig, **kwargs: None)
     base = tmp_path / "slots"
     base.mkdir()
-    lane, fd, _ = mod.acquire(
+    (lane, fd), _, _ = mod.acquire(
         base, time.monotonic(), 0.05, allow_zero_timeout_attempt=True
     )
     assert lane == "s1"
@@ -1217,7 +1263,19 @@ def test_kill_probe_is_green_on_the_flock_facade() -> None:
     assert res.returncode == 0, res.stderr
 
 
-def test_kill_probe_is_red_on_the_old_mkdir_design() -> None:
+def test_kill_probe_is_red_on_the_old_mkdir_design(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The mkdir fixture counts one-second polls itself. Skip just those sleeps,
+    # keeping the probe's long-lived child real for both SIGKILL scenarios.
+    real_sleep = shutil.which("sleep")
+    assert real_sleep is not None
+    sleep = tmp_path / "sleep"
+    sleep.write_text(
+        f'#!/bin/sh\n[ "$1" = 1 ] || exec {shlex.quote(real_sleep)} "$@"\n'
+    )
+    sleep.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
     res = subprocess.run(
         [sys.executable, "-I", "-B", str(PROBE), "--impl", str(MKDIR_FIXTURE)],
         capture_output=True,
@@ -1228,7 +1286,10 @@ def test_kill_probe_is_red_on_the_old_mkdir_design() -> None:
     assert res.returncode == 1, (
         "the probe must still fail on the mkdir design it replaced"
     )
-    assert "stale lane" in res.stderr, res.stderr  # the right violation, not a crash
+    failures = res.stderr.splitlines()
+    assert len(failures) == 2, res.stderr
+    assert "exited 75, not 0 (stale lane)" in failures[0]
+    assert "exited 75, not 0 (lane never freed)" in failures[1]
 
 
 def test_status_does_not_create_an_explicit_missing_dir(tmp_path: Path) -> None:
@@ -1462,6 +1523,132 @@ def test_refused_grant_remains_usable(
     )
 
 
+@pytest.mark.parametrize(
+    ("platform", "cores", "lanes"),
+    [
+        ("linux", 12, 12),
+        ("linux", 20, 12),
+        ("linux", 2, 2),
+        ("linux", 1, 1),
+        ("darwin", 12, 5),
+        ("darwin", 4, 2),
+    ],
+)
+def test_lane_limit_is_one_lane_per_two_cores(
+    monkeypatch: pytest.MonkeyPatch, platform: str, cores: int, lanes: int
+) -> None:
+    """Linux budget = nproc // 2, so the 24-thread host gets twelve lanes; macOS caps at five physical-core pairs."""
+    mod = load_module("gate_slot")
+    monkeypatch.setattr(mod.sys, "platform", platform)
+    monkeypatch.setattr(mod, "cpu_budget", lambda: cores)
+    monkeypatch.setattr(mod, "mac_physical_cores", lambda: cores)
+    assert mod.lane_limit() == lanes
+
+
+def test_release_held_frees_only_a_valid_inherited_lane(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = load_module("gate_slot")
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    monkeypatch.setenv("DOTFILES_GATE_SLOTS_DIR", str(slots))
+    monkeypatch.delenv("DOTFILES_GATE_HELD", raising=False)
+    assert mod.release_held() is None
+    fd = hold_lane(slots, "s12")
+    try:
+        monkeypatch.setenv("DOTFILES_GATE_HELD", f"s12:{fd}")
+        assert busy(slots / "s12.lock")
+        assert mod.release_held() == "s12"
+        assert not busy(slots / "s12.lock")
+        assert mod.release_held() is None  # already released: never re-taken
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize(
+    ("levels", "expected"),
+    [
+        ({}, 40.0),  # no cgroup files: host meminfo
+        ({"": ("max", "1", None)}, 40.0),  # unlimited cgroup
+        (
+            {"": (str(8 << 30), str(6 << 30), None)},
+            25.0,
+        ),  # 8 GiB guest, 6 GiB used: tighter than the host
+        # 8 GiB guest at 7.5 GiB charged, 2.5 GiB of it inactive page cache: 5 GiB used, 37.5% left.
+        ({"": (str(8 << 30), str(15 << 29), str(5 << 29))}, 37.5),
+        (
+            {"": (str(64 << 30), str(1 << 30), None)},
+            40.0,
+        ),  # a roomy limit never raises the host share
+        # Only an ancestor of this process's cgroup is limited: 2 GiB with 1.9 GiB used.
+        ({"a": (str(20 << 30), str(19 << 30), None)}, 5.0),
+    ],
+)
+def test_linux_available_memory_is_the_tightest_of_host_and_cgroups(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    levels: dict[str, tuple[str, str, str | None]],
+    expected: float,
+) -> None:
+    mod = load_module("gate_slot")
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(
+        f"MemTotal:       {16 << 20} kB\nMemFree: 1 kB\nMemAvailable:   {(16 << 20) * 2 // 5} kB\n"
+    )
+    mount = tmp_path / "cgroup"
+    (mount / "a" / "b").mkdir(parents=True)
+    for rel, (limit, current, inactive) in levels.items():
+        level = mount / rel
+        (level / "memory.max").write_text(limit + "\n")
+        (level / "memory.current").write_text(current + "\n")
+        if inactive is not None:
+            (level / "memory.stat").write_text(
+                f"anon 1\ninactive_file {inactive}\nactive_file 1\n"
+            )
+    own = tmp_path / "self-cgroup"
+    own.write_text("0::/a/b\n")
+    monkeypatch.delenv("DOTFILES_GATE_MEM_AVAILABLE", raising=False)
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    monkeypatch.setenv("DOTFILES_GATE_PROC_MEMINFO", str(meminfo))
+    monkeypatch.setenv("DOTFILES_GATE_CGROUP", str(mount))
+    monkeypatch.setenv("DOTFILES_GATE_PROC_SELF_CGROUP", str(own))
+    assert mod.mem_available_percent() == pytest.approx(expected)
+
+
+def test_scarce_host_memory_holds_even_with_a_roomy_cgroup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """4 GiB free on a 64 GiB host is 6.25%, not 50% of an idle 8 GiB cgroup."""
+    mod = load_module("gate_slot")
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemTotal: {64 << 20} kB\nMemAvailable: {4 << 20} kB\n")
+    mount = tmp_path / "cgroup"
+    mount.mkdir()
+    (mount / "memory.max").write_text(str(8 << 30))
+    (mount / "memory.current").write_text("0")
+    own = tmp_path / "self-cgroup"
+    own.write_text("0::/\n")
+    monkeypatch.delenv("DOTFILES_GATE_MEM_AVAILABLE", raising=False)
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    monkeypatch.setenv("DOTFILES_GATE_PROC_MEMINFO", str(meminfo))
+    monkeypatch.setenv("DOTFILES_GATE_CGROUP", str(mount))
+    monkeypatch.setenv("DOTFILES_GATE_PROC_SELF_CGROUP", str(own))
+    assert mod.mem_available_percent() == pytest.approx(6.25)
+
+
+def test_unreadable_meminfo_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = load_module("gate_slot")
+    (tmp_path / "meminfo").write_text("MemTotal: 1 kB\n")
+    monkeypatch.delenv("DOTFILES_GATE_MEM_AVAILABLE", raising=False)
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    monkeypatch.setenv("DOTFILES_GATE_PROC_MEMINFO", str(tmp_path / "meminfo"))
+    with pytest.raises(SystemExit) as exc:
+        mod.mem_available_percent()
+    assert exc.value.code == 70
+
+
 def test_linux_cpu_budget_ignores_openmp_limits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1495,9 +1682,7 @@ def test_oversized_worker_override_does_not_crash_the_gate(tmp_path: Path) -> No
         "PYTEST_XDIST_AUTO_NUM_WORKERS",
         **env,
     )
-    assert ran.returncode == 0 and ran.stdout.strip() == (
-        "6" if sys.platform == "darwin" else "2"
-    )
+    assert ran.returncode == 0 and ran.stdout.strip() == "6"
 
 
 def heavy_run(
@@ -1564,10 +1749,12 @@ def registry_json(disk_fail_percent: int) -> str:
         {
             "retention": {"disk_fail_percent": disk_fail_percent},
             "admission": {
+                "linux_full_suite_limit": 2,
                 "psi_cpu_max": 90,
                 "psi_mem_max": 25,
                 "mem_level_max": 4,
                 "cpu_available_min": 8,
+                "mem_available_min": 15,
                 "load_factor": 2,
             },
         }
@@ -1693,7 +1880,7 @@ def test_a_waiting_gate_is_refused_when_the_disk_fills(tmp_path: Path) -> None:
         "--",
         "sh",
         "-c",
-        f"while [ ! -e {flag} ]; do sleep 0.1; done",
+        f"while [ ! -e {flag} ] && kill -0 {os.getpid()} 2>/dev/null; do sleep 0.1; done",
         DOTFILES_GATE_LANE_COUNT="1",
     )
     try:
@@ -1918,3 +2105,359 @@ def test_status_json_fails_closed_on_an_oversized_threshold(tmp_path: Path) -> N
         tmp_path / "slots", 5, "--status", "--json", DOTFILES_GATE_REGISTRY=str(reg)
     )
     assert res.returncode == 70 and "psi_mem_max" in res.stderr and not res.stdout
+
+
+@pytest.mark.parametrize(
+    ("command", "full"),
+    [
+        ("pytest", True),
+        ("py.test -q -k foo -m slow --junitxml results.xml", True),
+        ("python3.15 -I -B -m pytest -n auto -c pyproject.toml --dist worksteal", True),
+        ("uv run --offline --locked pytest --ignore tests/foo.py", True),
+        ("mise run py:test", True),
+        ("sh -c pytest", True),
+        ("nice pytest tests/one.py", False),
+        ("bash -c 'cd repo && exec python3 -m pytest -q'", True),
+        ("env CI= timeout 120 nice -n 5 pytest", True),
+        ("pytest tests/test_a.py::TestA -q", False),
+        ("uv run pytest -m slow -- tests/unit", False),
+        ("mise run py:test tests/test_a.py", False),
+        ("pytest --help", False),
+        ("echo pytest", False),
+        ("mise run pr:ship --title py:test", False),
+        ("python tool.py -m pytest", False),
+        ("mise run gate:slot --label pytest -- true", False),
+        ("pytest tests", True),
+        ("pytest tests/ -q", True),
+        ("pytest .", True),
+        ("pytest -- tests", True),
+        ("pytest tests/test_a.py tests", True),
+        ("mise run py:test tests", True),
+        ("uv run --env-file x pytest", True),
+        ("uv run --extra python pytest", True),
+        ("uv run --index https://example.invalid/simple pytest -q", True),
+        ("uv run --package hk pytest", True),
+        ("mise exec --jobs 2 pytest", True),
+        ("uv run --offline --locked pytest tests/test_a.py", False),
+        ("uv run --locked python -m pytest tests/test_a.py", False),
+        ("uv run --locked ruff check", False),
+        ("mise exec --yes -- hk check --all --skip-step pytest", False),
+        ("hk check --all", True),
+        ("hk check -a -S pytest", True),
+        ("hk check --all --step=ruff --step pytest", True),
+        ("hk check --all --step ruff", False),
+        ("hk check --all --skip-step=pytest", False),
+        ("hk check --all --plan --json", False),
+        ("hk check tests/x.py", False),
+    ],
+)
+def test_full_suite_uses_the_executable_and_paths(
+    command: str, full: bool, monkeypatch
+) -> None:
+    monkeypatch.delenv("HK_SKIP_STEPS", raising=False)
+    monkeypatch.chdir(ROOT)
+    assert load_module("gate_slot").full_suite(shlex.split(command)) is full
+
+
+def fake_pytest(tmp_path: Path) -> Path:
+    # A Python executable named pytest accepts -c as the script. No test runner or nested suite starts.
+    runner = tmp_path / "pytest"
+    runner.symlink_to(sys.executable)
+    return runner
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux full suite locks")
+def test_six_full_starts_share_two_locks_across_projects(tmp_path: Path) -> None:
+    runner = fake_pytest(tmp_path)
+    events = tmp_path / "events"
+    release = tmp_path / "release"
+    shared = tmp_path / "shared"
+    payload = """
+import os, time
+from pathlib import Path
+events = Path(os.environ["EVENTS"])
+def log(sign):
+    with events.open("a") as stream:
+        print(sign + os.environ["PLAN_ID"], file=stream)
+log("+")
+until = time.monotonic() + 40
+while not events.with_name("release").exists():
+    assert time.monotonic() < until
+    time.sleep(0.05)
+log("-")
+"""
+    processes = []
+    with contextlib.ExitStack() as stack:
+        try:
+            for i in range(6):
+                slots = tmp_path / f"project{i}"
+                err = stack.enter_context((tmp_path / f"err{i}").open("w"))
+                env = env_for(
+                    slots,
+                    DOTFILES_GATE_FULL_DIR=str(shared),
+                    EVENTS=str(events),
+                    PLAN_ID=f"p{i}",
+                )
+                processes.append(
+                    subprocess.Popen(
+                        [*GATE, "--", str(runner), "-c", payload], env=env, stderr=err
+                    )
+                )
+
+            def queued() -> int:
+                return sum(
+                    "waiting" in path.read_text() for path in tmp_path.glob("err*")
+                )
+
+            wait_for(
+                lambda: (
+                    events.exists()
+                    and len(events.read_text().splitlines()) + queued() >= 6
+                ),
+                "six contenders",
+                30,
+            )
+            assert queued() == 4
+            assert len(events.read_text().splitlines()) == 2
+            assert sum(busy(p) for p in tmp_path.glob("project*/s*.lock")) == 2
+            assert all(busy(shared / f"full{n}.lock") for n in (1, 2))
+        finally:
+            release.touch()
+            for proc in processes:
+                proc.wait(timeout=60)
+    assert [p.returncode for p in processes] == [0] * 6
+    active: set[str] = set()
+    for event in events.read_text().splitlines():
+        (active.add if event[0] == "+" else active.remove)(event[1:])
+        assert len(active) <= 2
+    assert not active and len(events.read_text().splitlines()) == 12
+    assert not any(busy(p) for p in shared.glob("full*.lock"))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux full suite locks")
+@pytest.mark.parametrize(
+    ("budget", "cap", "expected"),
+    [("12", "6", "6"), ("12", "3", "3"), ("6", "6", "3"), ("1", "6", "1")],
+)
+def test_full_suite_upgrades_a_lane_once_and_gets_its_share(
+    tmp_path: Path, budget: str, cap: str, expected: str
+) -> None:
+    slots = tmp_path / "slots"
+    # Stand in for hk and uv with Python. The real receipt helper launches "uv run".
+    for tool in ("hk", "uv"):
+        (tmp_path / tool).symlink_to(sys.executable)
+    (tmp_path / "check").write_text(
+        "from pathlib import Path\nimport sys\n"
+        f"sys.path.insert(0, {str(PY.parent)!r})\n"
+        "from local_gate_receipt import run_suite\n"
+        "raise SystemExit(run_suite(Path('receipt'), ['-q'], Path.cwd()))\n"
+    )
+    (tmp_path / "run").write_text(
+        "import os\n"
+        "print(os.environ['PYTEST_XDIST_AUTO_NUM_WORKERS'], os.environ['DOTFILES_GATE_FULL_HELD'].split(':')[0])\n"
+    )
+    env = env_for(
+        slots,
+        DOTFILES_GATE_LANE_COUNT="1",
+        DOTFILES_GATE_NCPU=budget,
+        DOTFILES_GATE_MAX_WAIT="0",
+        PYTEST_XDIST_AUTO_NUM_WORKERS=cap,
+        CI="",
+        PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+    )
+    held = [hold_lane(slots, name) for name in ("s2", "s3", "full2")]
+    try:
+        # A normal outer lane is sized down by two focused jobs. hk and its suite must share full1.
+        res = subprocess.run(
+            [*GATE, "--", *GATE, "--", "hk", "check", "--all"],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert res.returncode == 0, res.stderr
+        assert res.stdout.strip() == f"{expected} full1"
+        assert not busy(slots / "full1.lock")
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux full suite locks")
+def test_full_priority_expires_without_affecting_focused_work(tmp_path: Path) -> None:
+    slots = tmp_path / "slots"
+    runner = str(fake_pytest(tmp_path))
+    result = subprocess.run(
+        ["bash", str(WRAPPER)],
+        env=env_for(slots, usage_priority="sync-helper,bundle-1", usage_ttl="600"),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    args = ["--timeout", "0", "--", runner, "-c", "print('ran')"]
+    late = gate(slots, 5, "--label", "small", *args)
+    assert late.returncode == 75 and not late.stdout
+    assert "sync-helper" in late.stderr and "bundle-1" in late.stderr
+    assert not busy(slots / "s1.lock")
+    assert gate(slots, 5, "--label", "full", *args, "tests/test_a.py").returncode == 0
+    assert gate(slots, 5, "--label", "bundle-1", *args).returncode == 0
+    priority = slots / "full-priority.json"
+    prior = json.loads(priority.read_text())
+    priority.write_text(json.dumps({**prior, "expires": 1}))
+    assert gate(slots, 5, *args).returncode == 0
+    priority.write_text("{")
+    assert gate(slots, 5, *args).returncode == 70
+    assert gate(slots, 5, "--priority", "clear", "--ttl", "0").returncode == 0
+    assert gate(slots, 5, *args).returncode == 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux full suite locks")
+def test_busy_full_locks_report_holders_and_reject_stale_markers(
+    tmp_path: Path,
+) -> None:
+    slots = tmp_path / "slots"
+    runner = str(fake_pytest(tmp_path))
+    held = [hold_lane(slots, f"full{i}") for i in (1, 2)]
+    try:
+        for i, fd in enumerate(held, 1):
+            os.write(fd, f"who=holder{i}".encode())
+        assert gate(slots, 5, *grant_args()).returncode == 0
+        result = gate(
+            slots,
+            5,
+            "--timeout",
+            "0",
+            "--",
+            runner,
+            "-c",
+            "print(1)",
+            DOTFILES_GATE_FULL_HELD="full1:900",
+            DOTFILES_GATE_PSI_CPU="99",
+        )
+        assert result.returncode == 75 and not result.stdout
+        assert len((slots / "bypass-grants.jsonl").read_text().splitlines()) == 1
+        assert "holder1" in result.stderr and "holder2" in result.stderr
+        assert "priority" in result.stderr
+        assert (
+            gate(
+                slots, 5, "--timeout", "0", "--", runner, "-c", "print(2)", "tests/a.py"
+            ).returncode
+            == 0
+        )
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux full suite locks")
+@pytest.mark.parametrize(
+    ("focus", "full", "later", "started", "rc"),
+    [
+        ("basis", "", "", True, "0"),
+        ("none", "", "", False, "75"),
+        ("f" * 40, "", "", False, "75"),
+        ("basis", "1", "", False, "75"),
+        # The basis is gone when the pytest step starts: the suite itself then asks for a full lock.
+        ("basis", "", "unset DOTFILES_PYTEST_BASIS", True, "75"),
+    ],
+    ids=["focused", "no-basis", "unreadable-basis", "full-requested", "basis-lost"],
+)
+def test_remote_gate_takes_a_full_lock_unless_only_fitting_tests_run(
+    tmp_path: Path, focus: str, full: str, later: str, started: bool, rc: str
+) -> None:
+    """Run the guest's own script and skip list with both full locks held. Only mise, hk and uv are stand-ins."""
+    scratch = tmp_path / ".cache/gate-remote.abcdefgh"
+    repo, tools, slots = scratch / "repo", tmp_path / "tools", tmp_path / "slots"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    for name in (*load_module("pytest_scope").GUEST, "tests/test_one.py"):
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text("one.py\n")
+    heads = []
+    subprocess.run([*git, "init", "-q"], cwd=repo, check=True)
+    for text in ("old\n", "new\n"):
+        (repo / "one.py").write_text(text)
+        subprocess.run([*git, "add", "."], cwd=repo, check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "x"], cwd=repo, check=True)
+        heads.append(
+            subprocess.check_output(
+                [*git, "rev-parse", "HEAD"], cwd=repo, text=True
+            ).strip()
+        )
+    tools.mkdir()
+    suite = shlex.join(
+        [sys.executable, "-I", "-B", str(PY.with_name("local_gate_receipt.py"))]
+    )
+    for name, body in {
+        "mise": 'case "$1 $2" in\n'
+        f'"run gate:slot") shift 3; exec {shlex.join(GATE)} -- "$@" ;;\n'
+        '"exec --") shift 2; exec "$@" ;;\nesac',
+        "hk": 'case " $* " in *" --junit-xml "*)\n'
+        f"echo started >&2; {later}\n{suite} suite || exit ;;\nesac",
+        "uv": 'echo "$@" >&2',
+    }.items():
+        (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tools / name).chmod(0o755)
+    held = [hold_lane(slots, f"full{i}") for i in (1, 2)]
+    try:
+        done = subprocess.run(
+            [
+                "bash",
+                str(ROOT / "libexec/gate/remote-legs-guest.sh"),
+                "run",
+                str(scratch.relative_to(tmp_path)),
+                heads[1],
+                ",".join(load_module("remote_gate_legs").MAC_ONLY_STEPS),
+                heads[0],
+                heads[0] if focus == "basis" else focus,
+            ],
+            cwd=tmp_path,
+            env=env_for(
+                slots,
+                HOME=str(tmp_path),
+                PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
+                DOTFILES_GATE_MAX_WAIT="0",
+                DOTFILES_GATE_FULL=full,
+            ),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    finally:
+        for fd in held:
+            os.close(fd)
+    assert done.returncode == 0, done.stderr
+    result = (scratch / "results/result.txt").read_text().splitlines()
+    log = (scratch / "results/hk.log").read_text()
+    assert f"hk_rc={rc}" in result, log
+    assert ("started" in log.splitlines()) is started, log
+    assert ("tests/test_one.py" in log) is (rc == "0"), log
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux full suite locks")
+@pytest.mark.parametrize("count", [0, -1, None, True, 1.5, "2"])
+def test_full_suite_requires_a_valid_registry_count(
+    tmp_path: Path, count: object
+) -> None:
+    reg = tmp_path / "reg.json"
+    data = json.loads(registry_json(95))
+    data["admission"]["linux_full_suite_limit"] = count
+    reg.write_text(json.dumps(data))
+    res = gate(
+        tmp_path / "slots",
+        5,
+        "--",
+        str(fake_pytest(tmp_path)),
+        "-c",
+        "print(1)",
+        DOTFILES_GATE_REGISTRY=str(reg),
+    )
+    assert (
+        res.returncode == 70
+        and not res.stdout
+        and "linux_full_suite_limit" in res.stderr
+    )

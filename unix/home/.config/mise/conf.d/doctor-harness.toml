@@ -31,10 +31,47 @@ timeout = "15s"
 
 # #1176: a probe that overrode HOME only kept inheriting absolute state variables (CLAUDE_CONFIG_DIR in guests, any
 # XDG_* or MISE_* set by the caller) and wrote into live ~/.claude, ~/.local/bin and mise dotfiles state. This row runs
-# the sanctioned entry point's canary on every target: it writes one file through each state variable and fails when one
-# reaches a live dir or a listed live file changes. The dcg pack custom.probe_hermetic sends agents to the same task.
+# the sanctioned entry point's canary on every target: each state variable must be set and point into scratch, and gets
+# one file written through it. The dcg pack custom.probe_hermetic sends agents to the same task.
 [doctor.checks.probe-hermetic]
-description = "mise run probe:hermetic isolates a probe: its canary writes through CLAUDE_CONFIG_DIR, CODEX_HOME, every XDG base dir and the mise dirs, and nothing reaches live harness or mise state"
+description = "mise run probe:hermetic isolates a probe: HOME, TMPDIR, CLAUDE_CONFIG_DIR, CODEX_HOME, every XDG base dir and the mise dirs are set and point into scratch"
 run = 'mise -C ~ run -q --skip-tools probe:hermetic --self-test'
-hint = "Read the LEAK or LIVE STATE CHANGED lines: a leak means probe:hermetic (unix/home/.config/mise/tasks/probe/hermetic) no longer points that variable into scratch; fix the env allowlist there. Run probes with `mise run probe:hermetic -- <cmd>`, never with a bare HOME= override (#1176)."
+hint = "Read the lines that name a variable as unset or outside scratch: probe:hermetic (unix/home/.config/mise/tasks/probe/hermetic) no longer points it into scratch; fix the envv table there. Run probes with `mise run probe:hermetic -- <cmd>`, never with a bare HOME= override (#1176)."
 timeout = "60s"
+
+# Each agent process starts its own copy of every stdio MCP server. 71 copies of one hardly used server held 9 GB on pc
+# before anyone noticed (#1634). A server has `mcp` as a word in one of its first three words (flags left out): as the
+# word itself, or in its file name or the two folders above. Copies are counted by names without the folders before that,
+# so versions count together and no home path is printed. Agents and shells are left out: their arguments can hold a
+# prompt. 4 GB leaves room for openwiki, which is in use and held 2.7 GB with 34 copies.
+[doctor.checks.mcp-server-memory]
+description = "No MCP server command (`mcp` as a word in its first words) holds more than 4 GB of memory over all its copies"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; exit 0; fi
+ps -ww -eo rss=,args= | awk '
+  {
+    key = ""; words = 0
+    for (i = 2; i <= NF && words < 3; i++) {
+      if (i > 2 && $i ~ /^-/) continue
+      words++
+      if ($i ~ /(^|\/)-?(claude|codex|agy|opencode)(\/versions\/[^\/]*)?$/) next
+      n = split($i, part, "/")
+      if (words == 1 && part[n] ~ /^-?(sh|bash|dash|zsh)$/) next
+      name = part[n]; found = 0
+      for (j = (n > 2 ? n - 2 : 1); j <= n; j++) {
+        if (!found && part[j] ~ /(^|[_.-])mcp([_.-]|$)/) { found = 1; name = part[j] }
+        else if (found) name = name "/" part[j]
+      }
+      key = key " " name
+      if (found) { mb[key] += $1 / 1024; copies[key]++; next }
+    }
+  }
+  END {
+    if (!NR) { print "mcp-server-memory: ps listed no process"; exit 1 }
+    for (k in mb) if (mb[k] > 4096) { printf "mcp-server-memory:%s: %d copies hold %d MB\n", k, copies[k], mb[k]; bad = 1 }
+    exit bad
+  }
+' >&2
+'''
+hint = "Find out whether the server is used. If not, turn it off in the managed harness files and in mcp-policy.json (docs/harness-config.md, Repowise server and hooks are off); running sessions keep their copies until they restart."
+timeout = "15s"

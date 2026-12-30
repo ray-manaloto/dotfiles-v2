@@ -1,5 +1,6 @@
 cases:
   - name: pr-36
+    split: test
     base: be6ba24bf96308dcf0b13b014d0280fb35ec17cd
     head: 06233640b7213608f9c5af97d53b8272809e2048
     expected_findings:
@@ -10,6 +11,7 @@ cases:
         failure_scenario: '`codex plugin add` hangs and is killed with SIGKILL; the log line reads `codex plugin add x: rc=-9`, the filter misses it, and sync exits 0 while the plugin is missing.'
     source: fixed in PR 37
   - name: pr-578
+    split: test
     base: b9bd52c352d44255b3b67180ee9d75c2808d775a
     head: ea816e250cfe0f951cba87c2138e29d525ebb8a6
     expected_findings:
@@ -171,6 +173,7 @@ cases:
         failure_scenario: A stopped round fails to remove container `iris` and exits 1. Its parent reports 143, so the service reports a clean stop.
     source: fixed in PR 524
   - name: pr-479
+    split: test
     base: 690ef16311ad0426460f44793dcfdb76459c8ec2
     head: d7c71300a75ebb650372051351fbf1eb4bc672c4
     expected_findings:
@@ -247,6 +250,7 @@ cases:
         failure_scenario: A VM worktree lands a change while both runner locks are free. The VM starts a runner and writes its own dirty marker. The lead host then starts another runner for the same merge.
     source: 'fixed in PR 952 (issue #940)'
   - name: pr-951
+    split: test
     base: f496b49b3617c1005ae428a29271a97101417a1e
     head: e6fafff0635371bd54e959b4a82d7b507f2c3d7d
     expected_findings:
@@ -272,6 +276,7 @@ cases:
     expected_findings: []
     source: healthy; later commits checked to origin/main 0e0e147a
   - name: pr-917
+    split: test
     base: 7215681540af1e99c73d25d7823d653443b29647
     head: c5faf3f6da345024bf52d5dbef98cf806123b357
     expected_findings: []
@@ -292,11 +297,13 @@ cases:
     expected_findings: []
     source: healthy; later commits checked to origin/main 0e0e147a
   - name: pr-935
+    split: test
     base: fa17b2bfd847cc83bfde39783b0f3b1477c0284d
     head: 24eb8dd7cdf039195eb27c06345a67c56802ec77
     expected_findings: []
     source: healthy; later commits checked to origin/main 0e0e147a
   - name: pr-942
+    split: test
     base: 9a33150669c0fec7c4a28d8f5feabf383138a735
     head: 5a9c9b0bd4c826d70b7567c3394d3f589ff4baf5
     expected_findings: []
@@ -313,6 +320,7 @@ cases:
     source: healthy; later commits checked to origin/main 0e0e147a
 
   - name: pr-519
+    split: test
     base: 0e74ea4ee232ab694e448f240ad7f545dbf256ac
     head: 931ad25ba33ea0901f6a8afd34bd260cd7fd5066
     expected_findings:
@@ -323,6 +331,7 @@ cases:
         failure_scenario: An idle guest named guest-a is never recreated, and the policy change stays unapplied.
     source: fixed in PR 530
   - name: pr-100
+    split: test
     base: 23c9988ac87627a797013d7d20773dd164fb6801
     head: 99961b87567eac041ee9fb797c8f0da60f02af02
     expected_findings:
@@ -333,6 +342,7 @@ cases:
         failure_scenario: Another process on the hub reads the key and copies the Mac's SSH private key out with one ssh command.
     source: fixed in PR 223
   - name: pr-288
+    split: test
     base: ac4a62a893e16392a2cf50d69a076b6cd05e9fb6
     head: 52aec08112013370051e57d83bf89d8bc663b957
     expected_findings:
@@ -343,6 +353,7 @@ cases:
         failure_scenario: A span named 'GET /deploy?token=ghp_aaaa…' with zero span events is stored with the token visible.
     source: fixed in PR 317
   - name: pr-461
+    split: test
     base: 82aed0f6f2fff3a6701df1f7d2ceda953cfabc26
     head: 8736ccb556cc7142cd5b9ba4bc0b8487285bbf4f
     expected_findings:
@@ -353,7 +364,169 @@ cases:
         failure_scenario: The volume reaches 100%, writing free.txt fails with ENOSPC, and the new snapshot folder stays empty.
     source: fixed in PR 463
   - name: pr-509
+    split: test
     base: 89e5d2c4b93041d7451d292411464a07b57c2815
     head: cd23f219c81640a6ccbeb77cbba303cfe097ed57
     expected_findings: []
     source: healthy control for PR 519
+
+  - name: history-0074346236
+    base: fe8150fc23c7441c811f17843e940354c0ab6f9e
+    head: 00743462361def12273029d7d0728f679f6c1943
+    expected_findings: []
+  - name: history-0f900aa219
+    base: c33628e3af969b3c9984c7c3f6ed1bbdd6cf49f1
+    head: 0f900aa2194cfc1abe93ace2da1be085a2f43695
+    expected_findings: []
+  - name: history-20f11826be
+    base: d515882da74f33d21efbce082c6106f1dfccf223
+    head: 20f11826be0b4e3e752bfaed7752c85582316138
+    expected_findings: []
+  - name: history-26f6b2203c
+    base: 841a050f537f7468581287c46f6d0b6dafe59967
+    head: 26f6b2203ca1f6585c30b373c611af688a447588
+    expected_findings: []
+  - name: history-271ddab190
+    base: 7a3e0f5348ae980ffb53308094a875ffe20f659e
+    head: 271ddab19091cee1c154253042c022ae6062f5ef
+    expected_findings: []
+  - name: history-29de6dc824
+    base: 8d652d60b26aa01101ce08b9ecaa49097a6f6fe4
+    head: 29de6dc824773d493f338ee9e9e08966a7327eb1
+    expected_findings: []
+    split: test
+  - name: history-2a13381c29
+    base: af3e7693e61df54620a01f1827d87883aba14f0a
+    head: 2a13381c297d206401e034c55ad09b44ab47b8e4
+    expected_findings: []
+  - name: history-2e2fae549f
+    base: 57961a169a41447f2690274e9696a2b9b9c0be2a
+    head: 2e2fae549fd15a3eed0912950ce0076be78771b6
+    expected_findings:
+      - file: hk.pkl
+        line: null
+        severity: important
+        summary: When head cannot read a candidate script, the first-line pipeline has no match and the bash-syntax step skips it like a non-Bash file. The check succeeds without ever checking the unreadable script.
+        failure_scenario: ''
+    split: test
+  - name: history-2eea189ae3
+    base: d02da18193670a67dab74b79ddef813701f59663
+    head: 2eea189ae39dc44a54558334155eeb058a1ed08a
+    expected_findings:
+      - file: tasks/pr/ship
+        line: null
+        severity: important
+        summary: A branch can mention "script-reuse" only in a comment in hk.pkl. The fixed-string search treats the step as installed and runs it, so an unknown step stops the push before review.
+        failure_scenario: ''
+  - name: history-33584beb98
+    base: ea0d2f2f4da092f9b1c0513836fdd47c581e2a84
+    head: 33584beb98fd7a57e4875460ea74c6ec78f5ac56
+    expected_findings: []
+  - name: history-45e163b3af
+    base: 8250684890375fc5f905cfc2af5fe964438dbf17
+    head: 45e163b3af177c379486570ab5467d54127292db
+    expected_findings:
+      - file: tasks/py/allowance_watch.py
+        line: null
+        severity: important
+        summary: The dry run replaces the delivery functions but still emits events and saves state. Previewing an exhausted allowance can consume a pending notice before the real watcher gets to deliver it.
+        failure_scenario: ''
+      - file: tasks/py/allowance_watch.py
+        line: null
+        severity: important
+        summary: A successful probe with a cached number can be older than the freshness limit. Accepting it without checking its age can move the baseline and hide a later real allowance change.
+        failure_scenario: ''
+  - name: history-4e3534cb61
+    base: d4685673344857c72575fc77f8b0fffdf2fba6ae
+    head: 4e3534cb617a06f17c3564524de087e746cea885
+    expected_findings: []
+  - name: history-52bcd9c64c
+    base: 6ff9df7dace9d0afffc1bfc453f28ae55c9bf1c6
+    head: 52bcd9c64c815397bfd36b190aadcfb3c7ddf013
+    expected_findings:
+      - file: tasks/py/allowance_watch.py
+        line: null
+        severity: important
+        summary: If two reads agree on a new saved reset but only the second says the allowance is exhausted, the notification and event still use that second answer. They can announce zero left even though exhaustion was never confirmed.
+        failure_scenario: ''
+      - file: tasks/py/allowance_watch.py
+        line: null
+        severity: important
+        summary: When the first observation contains only a count of saved resets, treating the allowance as previously available causes the first actual zero reading to be reported as a transition to empty.
+        failure_scenario: ''
+  - name: history-68045bf4f1
+    base: d7baed4a331a34d2e8ddebad85798c650d145457
+    head: 68045bf4f1b0b02f30bf975d7708179424eb23d9
+    expected_findings: []
+    split: test
+  - name: history-7b25d1ba1b
+    base: 29de6dc824773d493f338ee9e9e08966a7327eb1
+    head: 7b25d1ba1b6dbec51e1fbd2226298cf51a5e6e64
+    expected_findings: []
+  - name: history-803ac7700b
+    base: 3f7af37612c0a4c9977b4dd588e99b9551239d51
+    head: 803ac7700b0ed20da42295d30fc73ecbf8c210ba
+    expected_findings:
+      - file: hk.pkl
+        line: null
+        severity: important
+        summary: The override counts every file under tasks/py as library code. A new standalone program there therefore avoids the one-off script check even though it has no shared library.
+        failure_scenario: ''
+  - name: history-9986f84028
+    base: 2a13381c297d206401e034c55ad09b44ab47b8e4
+    head: 9986f8402862afd331d4a4dfef98c40975cb5799
+    expected_findings: []
+  - name: history-ac26a69ec7
+    base: 09d43a442326abdeac8e3780362fe550a24df72d
+    head: ac26a69ec7408d51666fdf2a503dc9fa805ea56e
+    expected_findings: []
+    split: test
+  - name: history-aefb6ed856
+    base: 87e00ec0da0e295d9f7b16caa01084fe3e13002e
+    head: aefb6ed856925117699b5ab314a57ee2a7c0e2ff
+    expected_findings:
+      - file: unix/home/.config/mise/tasks/bootstrap/herdr-core
+        line: null
+        severity: important
+        summary: The default terminal list includes other machines. A live terminal on a connected host defers the local binary update indefinitely even when this machine has no live terminals.
+        failure_scenario: ''
+  - name: history-b04909b665
+    base: 87bc21217daacb6b7543b2affe95c272fd408203
+    head: b04909b6657c1372b6934d9d59c948a41405e63a
+    expected_findings: []
+    split: test
+  - name: history-ba7757e064
+    base: 271ddab19091cee1c154253042c022ae6062f5ef
+    head: ba7757e064df10576a3a20f0e5213399c8f186f8
+    expected_findings: []
+  - name: history-c8e039eaa3
+    base: 650c9cdb7285568698d074705e16624aef90ca3e
+    head: c8e039eaa34dcaa96a1d34d90c3614c1284ee6d4
+    expected_findings: []
+    split: test
+  - name: history-d515882da7
+    base: 68045bf4f1b0b02f30bf975d7708179424eb23d9
+    head: d515882da74f33d21efbce082c6106f1dfccf223
+    expected_findings: []
+  - name: history-d5ce586935
+    base: 91518442a6b470b89bdf16e9e3d582b686456d9b
+    head: d5ce586935b382b68329b1da8aa0ad387dac3716
+    expected_findings:
+      - file: tasks/py/local_gate_receipt.py
+        line: null
+        severity: important
+        summary: On macOS the focused all-local path omits macos_host cases outside the selected modules. Linux CI cannot run them, so a required host check can disappear before shipping.
+        failure_scenario: ''
+      - file: tasks/py/pytest_scope.py
+        line: null
+        severity: important
+        summary: With Git color forced on, git grep can decorate the reported filenames with terminal escapes. They no longer match the plain test paths, dropping otherwise matching modules from the focused run.
+        failure_scenario: ''
+  - name: history-e58eda6066
+    base: 01735c99d7859316b733aa1010e1682341ce599e
+    head: e58eda6066c2a668d2fc5833a7e0cbacb43f7445
+    expected_findings: []
+  - name: history-f06ff9d374
+    base: 090f51af674d8d244237ab8273e3f482ddf80a9e
+    head: f06ff9d37471983f78a6ecbe5723cfa89dbfe147
+    expected_findings: []

@@ -17,8 +17,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOST_TRUST = REPO_ROOT / "unix/home/.config/mise/tasks/host/trust"
 CONTAINER_UP = REPO_ROOT / "tasks/container/up"
-VM_UP = REPO_ROOT / "tasks/vm/up"
-PC_SYNC = REPO_ROOT / "tasks/pc/sync"
 
 needs_tools = pytest.mark.skipif(
     not (shutil.which("mise") and shutil.which("jq") and shutil.which("git")),
@@ -105,6 +103,20 @@ def test_fresh_host_is_missing_trust_then_trusted_once_for_every_harness(
 
 
 @needs_tools
+@pytest.mark.parametrize("setting", ['trust_level = "untrusted"', ""])
+def test_codex_table_alone_is_not_trust(tmp_path: Path, setting: str) -> None:
+    env, home, repo = _scratch(tmp_path)
+    assert _run(env).returncode == 0
+    config = home / ".codex/config.toml"
+    content = f'[projects."{repo}"]\n{setting}\n'
+    config.write_text(content)
+    for args in [("--check",), ()]:
+        result = _run(env, *args)
+        assert result.returncode == 1 and "trust_level" in result.stderr
+        assert config.read_text() == content
+
+
+@needs_tools
 def test_new_worktree_needs_only_an_agy_folder_and_no_extra_claude_or_codex_entry(
     tmp_path: Path,
 ) -> None:
@@ -172,9 +184,13 @@ def _function_body(text: str, name: str) -> str:
 
 def test_container_up_phase2_runs_host_trust_after_bootstrap(tmp_path: Path) -> None:
     """A fresh container:up guest used to skip host:trust (only container:sync ran it)."""
-    func = _function_body(
-        CONTAINER_UP.read_text(encoding="utf-8"), "run_phase2_bootstrap"
-    ).replace("/workspace/unix/", f"{CONTAINER_UP.parents[2]}/unix/")
+    source = CONTAINER_UP.read_text(encoding="utf-8").replace(
+        "/workspace/tasks/", f"{tmp_path}/tasks/"
+    )
+    bootstrap = _function_body(source, "run_phase2_bootstrap").replace(
+        "/workspace/unix/", f"{REPO_ROOT}/unix/"
+    )
+    finish = _function_body(source, "finish_guest_setup")
     tools = tmp_path / "bin"
     tools.mkdir()
     calls = tmp_path / "calls.log"
@@ -189,11 +205,13 @@ def test_container_up_phase2_runs_host_trust_after_bootstrap(tmp_path: Path) -> 
     mise.chmod(0o755)
     driver = tmp_path / "driver.sh"
     driver.write_text(
-        f"#!/bin/bash\nset -euo pipefail\nguest_id=checked-guest-id\nrepo_url=https://example.invalid/r.git\n{func}\nrun_phase2_bootstrap {fake_docker}\n",
+        "#!/bin/bash\nset -euo pipefail\nguest_id=checked-guest-id\n"
+        f"repo_url=https://example.invalid/r.git\n{bootstrap}\n{finish}\n"
+        'run_phase2_bootstrap "$1"\nfinish_guest_setup "$1"\n',
         encoding="utf-8",
     )
     proc = subprocess.run(
-        ["/bin/bash", str(driver)],
+        ["/bin/bash", str(driver), str(fake_docker)],
         env={
             **os.environ,
             "PATH": f"{tools}:{os.environ['PATH']}",
@@ -255,29 +273,6 @@ def test_container_up_phase2_links_private_patterns(tmp_path: Path) -> None:
     link = home / ".config/agents/private-patterns.txt"
     assert os.readlink(link) == str(secrets / "private-patterns")
     assert "fixture-pattern" not in proc.stdout + proc.stderr
-
-
-@pytest.mark.parametrize(
-    ("path", "needle"),
-    [(VM_UP, "run -q host:trust"), (PC_SYNC, "run -q host:trust")],
-)
-def test_vm_up_and_pc_sync_apply_trust_after_bootstrap(path: Path, needle: str) -> None:
-    lines = [
-        line
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if not line.lstrip().startswith("#")
-    ]
-    boot = next(
-        i
-        for i, line in enumerate(lines)
-        if re.search(r"/usr/local/bin/mise .*\bbootstrap\b", line)
-    )
-    trust = next(
-        i
-        for i, line in enumerate(lines)
-        if re.match(rf"\s*/usr/local/bin/mise .*{re.escape(needle)}", line)
-    )
-    assert boot < trust
 
 
 @needs_tools

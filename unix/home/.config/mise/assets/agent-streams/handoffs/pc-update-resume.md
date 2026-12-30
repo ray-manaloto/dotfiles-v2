@@ -25,7 +25,7 @@ unblocks: none
 
 Verified:
 
-- `gate:pc` (full Linux suite on pc) passed on `622396bc`: 5992 passed (an earlier run on the same head had one timing flake in `tests/test_pc_runner_stop.py`, unrelated to this diff, 9 vs 10 s).
+- The standalone Linux suite on pc passed on `622396bc`: 5992 passed (an earlier run on the same head had one timing flake in `tests/test_pc_runner_stop.py`, unrelated to this diff, 9 vs 10 s).
 - `tests/test_pc_update.py` passes single-process on the Mac at `6d1ef996` (after the preflight work).
 - The wrapper reboot logic via a simulated `pc_run`; `systemd-run --user` accepts the `ExecStartPre` quoting on pc (tmux 3.8, `new-session -e` is supported).
 - The patched `ready_table` printed READY for pc when run on pc against an extracted copy of the tree.
@@ -33,7 +33,7 @@ Verified:
 
 Not verified:
 
-- `gate:pc` and `hk`/`pr:ship-gates` on `6d1ef996`.
+- Full pytest and the other `pr:ship-gates` checks on `6d1ef996`.
 - Stage 1 round 3 on `6d1ef996` (preflight code, `--reboot-now`, doctor WARN, hold file) and its receipt.
 - The real relaunch path on pc (systemd-run plus tmux plus `container:rc` end to end), the real preflight script (it lands in the other PR), and `--clear-backoff` on pc.
 - The new unit settings have not been applied on pc (`pc:apply-system --apply` happens after merge).
@@ -43,10 +43,10 @@ Not verified:
 
 1. Wait for the shepherd's release message (admission is resource-based: `mise run gate:slot --status --json`; Mac load was ~350). Run no gates or tests before that.
 2. `git -C <worktree> fetch origin`, merge `origin/main` if it moved (never rebase), and check whether `wt/pc-unattended-boot` has merged; the preflight code guards a missing script, so either order works.
-3. `cd <worktree> && MISE_YES=1 mise run gate:pc </dev/null` on the committed head; require exit 0 (rerun once if only the unrelated `test_pc_runner_stop` timing flake fails).
+3. Follow task-agent-brief step 4 on the clean commit. Require `pr:verification-budget` and slotted `pr:ship-gates` to pass. Repeat on any review fix before recording receipts.
 4. Stage 1 round 3: one read-only general-purpose Agent reviewer on `git diff origin/main...HEAD`, focused on `git diff 1214385a..HEAD` minus the merge. Fix every critical, high, medium finding, commit, re-review. Because `.planning/2026-12-06-pc-update-resume/reviews/stage1.md` already exists, generate the template without overwriting (`python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template --head <sha>` to stdout or pass a new file path — `--review-report <existing>` fails with `file already exists`), keep the research array and `verification_altitude` already filled, and run `--record`.
 5. Stage 2: `--verify --run "<command>" --proof "<observed>"` with absolute paths; a suitable run is the targeted test file plus the wrapper tests, which can fail.
-6. `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit (stage files by name; commit messages end with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`).
+6. Confirm the clean HEAD matches the gates and both review receipts. If it changed, repeat steps 3–5. Stage files by name and use your harness's attribution line.
 7. `~/.local/bin/dotfiles-sanctioned --slot pr:ship --title "fix(pc-update): relaunch agents after the reboot, wait for the network, gate the reboot on the unattended-boot preflight" --body-file <file> </dev/null`; PR body ends with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Stop at READY; the lead merges with `pr:finish`.
 8. Report the PR number and head sha to the lead. After merge: `pr:land` is run by the lead flow; then `mise run pc:update --clear-backoff` once pc has synced.
 
@@ -62,7 +62,7 @@ Not verified:
 
 ## Gotchas learned
 
-- A Mac under load makes `gate:slot` wait (it gives up after 30 minutes, exit 75); `gate:pc` runs on pc and does not need the Mac lane.
+- A Mac under load can make `gate:slot` wait up to 30 minutes (exit 75). Report that timeout to the lead. The default `pr:ship-gates` run releases the local lane before waiting for the remote legs when run separately from shipping.
 - `py:test` forwards targeted file args (`mise run py:test tests/test_pc_update.py`) into `local_gate_receipt.py suite` inside `gate:slot` (`mise.toml:50`, `docs/shipping/review-and-receipts.md:49`), or run `mise run gate:slot -- uv run --offline --locked pytest ...`.
 - dcg blocks pipelines into `ssh ... 'cmd | tail'` and very large heredocs: write scripts with the Write tool and run `bash <file>`. Never `rm` on pc (`mise run pc:trash`).
 - Stream agent tabs follow `docs/agent-streams.md` (`agents:launch`); general Herdr agent tabs are launched with `herdr-app do tab.new ... --argv [...]`; typing into an old zsh tab with `hc send` wraps text in a tag and breaks.

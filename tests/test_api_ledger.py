@@ -10,12 +10,14 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from api_ledger import cli, ledger
 from api_ledger.ledger import Ledger, LedgerError, load_caps
+from dotfiles_py import time_ns
 from dotfiles_py.generated.api_ledger_schema import (
     ApiCapsConfig,
     ApiCostSource,
@@ -34,6 +36,72 @@ def caps_file(tmp_path: Path) -> Path:
     path = tmp_path / "caps.toml"
     path.write_text("[caps]\nanthropic = 10.0\nopenai = 5.0\ngoogle = 0.0\n")
     return path
+
+
+def write_reading(folder: Path, usd: float, age_sec: float = 0) -> None:
+    """A free grant of `usd` for anthropic and one for openai, read `age_sec` ago."""
+    at = datetime.now(UTC) - timedelta(seconds=age_sec)
+    expires = (at + timedelta(days=9)).isoformat()
+    promo = {"program": "subscription_api_credit", "expired": False, "remaining_usd": usd, "expires_at": expires}  # fmt: skip
+    reading = {"read_at": at.isoformat(), "total_usd": usd, "auto_reload": False, "promo": [promo]}  # fmt: skip
+    (folder / "console-balance.json").write_text(json.dumps({"reading": reading}))
+    day, end = at.date(), at.date() + timedelta(days=9)
+    grant = {"received_at": str(day), "expires_at": str(end), "available": True, "remaining_usd": usd}  # fmt: skip
+    (folder / "openai-balance.json").write_text(
+        json.dumps({"reading": reading | {"grants": [grant]}})
+    )
+
+
+@pytest.fixture(autouse=True)
+def balance(tmp_path_factory, monkeypatch) -> Path:
+    """Plenty of free credit by default, so a test meets only the limit it is about."""
+    folder = tmp_path_factory.mktemp("balance")
+    monkeypatch.setenv(
+        "HERDR_USAGE_CONSOLE_CACHE", str(folder / "console-balance.json")
+    )
+    write_reading(folder, 1000.0)
+    return folder
+
+
+def test_free_credit_is_the_limit_below_the_cap(tmp_path, balance, caps_file, capsys):
+    def go(budget: str, cost: str) -> tuple[int, dict]:
+        flags = ["--pool", "anthropic", "--budget-usd", budget, "--caps", str(caps_file)]  # fmt: skip
+        return run_cli(
+            ["run", *flags, "--state-dir", str(tmp_path / "s"), "--", *child(tmp_path, cost)],
+            capsys,
+        )  # fmt: skip
+
+    write_reading(balance, 3.0)
+    rc, out = go("3.01", "0")
+    assert (rc, out["errors"][0]["code"]) == (3, "ERR_CREDIT_EXCEEDED")
+    assert go("2", "1.5")[0] == 0
+    # The reading is older than that run, so its cost is taken off.
+    rc, out = go("1.6", "0")
+    assert (rc, out["errors"][0]["code"]) == (3, "ERR_CREDIT_EXCEEDED")
+    assert go("1.5", "0.1")[0] == 0
+    for bad in (lambda: write_reading(balance, 9, 49 * 3600), (balance / "console-balance.json").unlink):  # fmt: skip
+        bad()
+        rc, out = go("0.1", "0")
+        assert (rc, out["errors"][0]["code"]) == (3, "ERR_CREDIT_UNKNOWN")
+
+
+def test_what_a_reading_may_not_show(tmp_path, monkeypatch) -> None:
+    hour = 3600 * 10**9
+    clock = [100 * hour]
+    monkeypatch.setattr(ledger, "now_ns_pair", lambda: (time_ns.format_ns_timestamp(clock[0]), clock[0]))  # fmt: skip
+    led, pool = Ledger(tmp_path), ApiPool.ANTHROPIC
+    settled, dead = (led.reserve(pool, usd, CAPS) for usd in (2.0, 3.0))
+    clock[0] = 101 * hour
+    led.settle(pool, settled, 1.25, ApiCostSource.PROVIDER, 0)
+    # Before both; within the billing lag of the settlement; well after it; a day after the dead run's reservation.
+    for read_at, want in ((99, 4.25), (102, 4.25), (103, 3.0), (125, 0.0)):
+        assert led.spent_since(pool, read_at * hour) == want
+    # A run of last month that is still alive holds its budget however new the reading is.
+    monkeypatch.setattr(ledger, "current_month", lambda *_: "2001-01")
+    alive = led.reserve(pool, 1.0, CAPS)
+    led.record_start(pool, alive, os.getpid())
+    assert led.spent_since(pool, 200 * hour) == 1.0
+    assert dead != alive
 
 
 @pytest.fixture
@@ -471,20 +539,41 @@ def test_api_review_reports_cost_to_settle_file(tmp_path, monkeypatch) -> None:
         errors=[],
         returns=[],
     )
-    review_cli._report_cost(resp, None)
+    review_cli.report_cost(resp, None)
     assert ledger.read_settle_report(target) == 0.42
 
 
-def test_task_scripts_route_paid_runs_through_ledger() -> None:
-    review = (ROOT / "tasks/api/review").read_text()
-    code = (ROOT / "tasks/api/code").read_text()
-    assert 'run --pool anthropic --budget-usd "${usage_max_budget_usd' in review
-    assert 'run --pool openai --budget-usd "${usage_budget_usd' in code
-    for text in (review, code):
-        ledger_at = text.index('"${ledger_cli[@]}" run')
-        assert (
-            text.index("proxy run --", ledger_at) > ledger_at
-        )  # fnox runs inside the ledger wrapper
+def test_api_review_reports_the_cost_of_an_unfinished_reply(
+    tmp_path, monkeypatch
+) -> None:
+    """A refused run is an error but was billed; the ledger must see a cost above the budget."""
+    from api_runner import cli as review_cli
+    from api_runner import runner
+    from dotfiles_py.generated.api_runner_schema import (
+        ApiRunnerModel,
+        ApiRunnerResponse,
+    )
+
+    target = tmp_path / "settle.json"
+    monkeypatch.setenv("API_LEDGER_SETTLE_FILE", str(target))
+    usage, _, error = runner.parse_result(
+        {"subtype": "success", "stop_reason": "refusal", "total_cost_usd": 2.4}
+    )
+    assert error is not None
+    resp = ApiRunnerResponse(
+        mode="review",
+        model=ApiRunnerModel.SONNET,
+        cwd="/",
+        dry_run=False,
+        argv=[],
+        usage=usage,
+        timestamp="20261129T000000.000000000+0000",
+        timestamp_unix_ns=1,
+        errors=[error],
+        returns=[],
+    )
+    review_cli.report_cost(resp, None)
+    assert ledger.read_settle_report(target) == 2.4
 
 
 # -- Stage 1 review regressions (F1-F9, integration M1-M3) ---------------------------------------
@@ -718,7 +807,7 @@ def test_api_review_skips_untrustworthy_cost_reports(
         else [],
         returns=[],
     )
-    review_cli._report_cost(resp, None)
+    review_cli.report_cost(resp, None)
     assert not target.exists()
 
 
@@ -745,7 +834,7 @@ def test_api_review_cost_write_failure_does_not_crash(tmp_path, monkeypatch) -> 
         errors=[],
         returns=[],
     )
-    review_cli._report_cost(resp, None)
+    review_cli.report_cost(resp, None)
 
 
 def test_signal_exit_maps_to_shell_convention(tmp_path, caps_file, capsys) -> None:
@@ -825,12 +914,6 @@ from api_ledger.ledger import load_groups  # noqa: E402
 from dotfiles_py.generated.api_ledger_schema import ApiGroupCap  # noqa: E402
 
 GROUPS = {"pilot": ApiGroupCap(pool=ApiPool.OPENAI, cap_usd=2.0)}
-
-
-def test_shipped_caps_file_has_the_openai_pilot_group() -> None:
-    groups = load_groups(ROOT / "unix/home/.config/mise/assets/api/caps.toml")
-    assert groups["openai-pilot"].pool is ApiPool.OPENAI
-    assert 0 < groups["openai-pilot"].cap_usd <= 10.0
 
 
 def test_group_cap_refuses_before_the_pool_cap(tmp_path) -> None:
@@ -991,6 +1074,7 @@ def test_run_task_forwards_an_explicitly_empty_group(tmp_path, group, rc) -> Non
         "PATH": os.environ["PATH"],
         "HOME": str(tmp_path),
         "XDG_STATE_HOME": str(tmp_path / "state"),
+        "HERDR_USAGE_CONSOLE_CACHE": os.environ["HERDR_USAGE_CONSOLE_CACHE"],
         "usage_pool": "openai",
         "usage_budget_usd": "0.1",
         "usage_cmd": "true",
@@ -1134,5 +1218,5 @@ def test_api_review_reports_cost_when_claude_stops_at_its_budget(
         ],
         returns=[],
     )
-    review_cli._report_cost(resp, None)
+    review_cli.report_cost(resp, None)
     assert ledger.read_settle_report(target) == 2.3

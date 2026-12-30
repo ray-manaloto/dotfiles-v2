@@ -9,11 +9,12 @@ Subcommands (every one prints one JSON document that matches schemas/pc_update.s
 * detect: sync a temporary pacman database, classify the pending updates against the relevant set, add the
   arch-audit advisories, the newest Omarchy tag and the newest actions/runner release, and write
   ~/.local/state/dotfiles-v2/pc-update/detect.json (the file the `pc-updates-current` doctor row reads).
-* plan: non-mutating. Print what a run would do right now (busy slots, containers, live agents).
-* run: lock, drain the gha-slot runners, stop the containers, `omarchy update -y`, reboot only when required.
+* plan: non-mutating. Print what a run would do right now (busy slots, containers, busy guests).
+* run: lock, drain the gha-slot runners, stop the containers, `omarchy update -y`, reboot only when required and only
+  when pc can unlock its disk without a person (`restart_held`); otherwise the report says the restart is held.
   `--dry-run` takes the same lock and runs the same preflight, detector and checks, but stops nothing, updates
   nothing and reboots nothing: it reports which slots are idle or busy, which containers it would stop and which of
-  those hold a live agent.
+  those are busy. `--scheduled` defers while a guest is busy; a run by hand names the busy guests and stops them.
 * resume: after the reboot, bring the host back, run the verification commands and write the report.
 
 The update itself is always `omarchy update -y`; this module never calls pacman to change the system.
@@ -22,7 +23,9 @@ The update itself is always `omarchy update -y`; this module never calls pacman 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -77,7 +80,20 @@ CLASS_RULES = (
     ("omarchy", re.compile(r"^omarchy(-.+)?$")),
 )
 UPDATE_LINE = re.compile(r"^(?P<name>\S+) (?P<old>\S+) -> (?P<new>\S+)$")
-AGENT_PROCESS = re.compile(r"(^|/)(claude|codex|agy|opencode)(\s|$)")
+
+
+def agent_process(names: str) -> re.Pattern:
+    """Match a harness command. The idle check and owner check cover different processes."""
+    return re.compile(rf"(^|/)({names})(\.[mc]?js|-cli)?(\s|$)")
+
+
+# The five harnesses a guest supports (tasks/container/guest-smoke). zcode runs as `node .../zcode.js`, its child
+# `zcode.cjs`, and `zcode-cli`. `opencode serve --service` is a shared server that stays after its clients are gone; a
+# client is its own process. `codex app-server` counts: it keeps an active turn running after its client has closed.
+AGENT_PROCESS = agent_process(
+    r"claude|codex( app-server)?|agy|opencode(?! serve --service)|zcode"
+)
+SSH_LOGIN = "tailscaled be-child ssh --login-shell"
 SLOT_UNIT = re.compile(r"^gha-slot@[a-z0-9_-]+\.service$")
 ACTIVE_STATES = {"active", "activating", "reloading", "deactivating"}
 CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -181,31 +197,167 @@ def seed_first_seen(
     return first_seen
 
 
-def kernel_mismatch() -> bool:
-    """Omarchy's own test: the running kernel's module tree is gone once the kernel package was replaced."""
-    return not os.path.isfile(
-        os.path.join(MODULES_DIR, os.uname().release, "modules.builtin")
-    )
+def kernel_owned(release: str) -> bool | None:
+    """True while an installed package owns this kernel's modules; None when pacman cannot tell."""
+    path = os.path.join(MODULES_DIR, release, "modules.builtin")
+    rc, out = sh(["env", "LC_ALL=C", "pacman", "-Qo", path], timeout=15)
+    return True if rc == 0 else False if "No package owns" in out else None
+
+
+def kernel_mismatch() -> bool | None:
+    """Omarchy's own test (omarchy-update-restart): no package owns the running kernel any more. Its folder alone
+    proves nothing, because kernel-modules-hook keeps a copy of it until the next boot. None: cannot tell."""
+    owned = kernel_owned(os.uname().release)
+    return None if owned is None else not owned
+
+
+# As root: the one boot image is for the installed kernel ($1), and the key inside it opens the disk ($2). The key exists
+# only in a private memory mount that disappears with this shell: TMPDIR too, because lsinitcpio first copies the whole
+# image there. passphrase-only: a LUKS token must not open the disk instead of the key. Limine hands the options of its
+# own entry to the image, and the image uses those inside it only without them or under Secure Boot (systemd-stub,
+# settle_command_line): every line must unlock this disk with the default key file. limine.conf is read the way Limine
+# 12.11.3 does (common/lib/config.c, common/menu.c); a form pc does not use is a no. Prints the reason for a no.
+RESTART_PROOF = r"""
+no() { echo "$1"; exit 1; }
+set -- "$1" "$2" /boot/EFI/Linux/*.efi
+[ $# -eq 3 ] && [ -f "$3" ] || no "not exactly one boot image"
+info=$(bootctl kernel-inspect "$3")
+version=$(echo "$info" | sed -n 's/^ *Version: *//p')
+[ "$version" = "$1" ] || no "the boot image has kernel ${version:-unknown}, installed is $1"
+image=$(echo "$info" | sed -n 's/^ *Cmdline: *//p')
+[ "$(find /boot -iname limine.conf)" = /boot/limine.conf ] || no "not exactly one limine.conf"
+vars=$(ls /sys/firmware/efi/efivars) || no "the boot variables cannot be read"
+case $vars in
+  *Loader*OneShot-* | *BootNext-*) no "the next start has its own entry or timeout" ;;
+  *LoaderInfo-*) ;; # Limine always sets it: without it the folder is not mounted
+  *) no "the boot variables cannot be read" ;;
+esac
+tr -d '\000' </boot/limine.conf | cmp -s - /boot/limine.conf || no "limine.conf is damaged"
+# Prints the path of the entry that starts by default, then the start options of every entry.
+conf=$(awk '
+  function no(why) { print "limine.conf: " why; bad = 1; exit 1 }
+  { gsub(/\r/, ""); gsub(/^[ \t]+|[ \t]+$/, "") }
+  /[$][{]/ { no("macros") }
+  /^\// {
+    match($0, /^\/+/)
+    if (RLENGTH > depth + 1) no("an entry without a parent")
+    if (mine && RLENGTH > depth) no("the default entry is a folder")
+    depth = RLENGTH
+    shown[depth] = depth == 1 || (shown[depth - 1] && open[depth - 1])
+    open[depth] = substr($0, depth + 1, 1) == "+"
+    mine = shown[depth] && ++row == global["default_entry"]
+    next
+  }
+  match($0, /^[A-Za-z_]+:/) {
+    key = tolower(substr($0, 1, RLENGTH - 1)); value = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "", value)
+    if (!depth && key in global) no("two lines " key ":")
+    if (!depth) global[key] = value
+    else if (key ~ /^if_/ || (key == "protocol" && value != "efi")) no("an entry that Limine may hide")
+    else if (key ~ /^(kernel_)?cmdline$/) options = options "\n" value
+    else if (mine && key == "protocol") efi = 1
+    else if (mine && key ~ /path$/) { paths++; if (key == "path") path = value }
+  }
+  END {
+    if (bad) exit 1
+    if (global["default_entry"] !~ /^[0-9]+$/ || "remember_last_entry" in global) no("the default entry is not a fixed number")
+    if (global["timeout"] !~ /^[0-9][0-9]?$/) no("no timeout that starts the default entry")
+    if (paths != 1 || !efi) no("the default entry has not exactly one path and a protocol")
+    print path options
+  }' /boot/limine.conf) || no "${conf:-limine.conf cannot be read}"
+limine=$(printf '%s\n' "$conf" | sed 1d)
+[ -n "$image" ] && [ -n "$limine" ] || no "the start options cannot be read"
+set -f
+# Limine waits for a key when the checksum after # is not the one of the image.
+path="boot():/EFI/Linux/${3##*/}"
+start=$(printf '%s\n' "$conf" | sed q)
+sum=$(b2sum <"$3") || no "the checksum of the boot image cannot be computed"
+[ "$start" = "$path" ] || [ "$start" = "$path#${sum%% *}" ] ||
+  no "the default entry does not start this boot image, or its checksum is old"
+printf '%s\n' "$image" "$limine" | while read -r line; do
+  disk= root=
+  # Limine cuts a longer line. The image reads quoted words as one and nothing after a word that starts with #.
+  case $line in *[\"\']* | \#* | *[[:space:]]\#*) no "the start options have quotes or a comment" ;; esac
+  [ ${#line} -lt 4000 ] || no "the start options are too long"
+  for word in $line; do
+    case $word in
+      cryptkey=*) no "the start options take the key from somewhere else (cryptkey=)" ;;
+      cryptdevice=*) disk="$disk ${word#cryptdevice=}" ;;
+      root=*) root="$root ${word#root=}" ;;
+    esac
+  done
+  case ${disk# } in "" | *" "*) no "the start options do not name exactly one disk (cryptdevice=)" ;; esac
+  disk=${disk# } name=${disk#*:}
+  [ "$root" = " /dev/mapper/${name%%:*}" ] || no "the start options unlock the disk under another name than root="
+  disk=${disk%%:*}
+  case $disk in *=*) disk=$(findfs "$disk" 2>/dev/null) ;; esac
+  [ -n "$disk" ] && [ "$(readlink -f "$disk")" = "$(readlink -f "$2")" ] || no "the start options unlock another disk"
+done || exit 1
+mount -t tmpfs -o mode=0700 none /mnt && cd /mnt || no "no private memory mount"
+TMPDIR=/mnt lsinitcpio -x --cpio "$3" >/dev/null 2>&1 || no "the boot image cannot be read"
+[ -f hooks/encrypt ] || no "the boot image has no encrypt hook"
+[ -f crypto_keyfile.bin ] || no "the boot image has no disk key"
+cryptsetup open --test-passphrase --token-type passphrase-only --key-file crypto_keyfile.bin "$2" >/dev/null 2>&1 ||
+  no "the key in the boot image does not open the disk"
+"""
+
+
+def restart_held() -> str:
+    """Why pc must not restart alone, or "" when it can unlock its disk without a person. Anything unknown is a no."""
+    try:
+        releases = os.listdir(MODULES_DIR)
+    except OSError as exc:
+        return f"cannot list the kernels: {exc}"
+    owned = {release: kernel_owned(release) for release in releases}
+    installed = [release for release, state in owned.items() if state]
+    if None in owned.values() or len(installed) != 1:
+        return "cannot tell which kernel is installed"
+    rc, out = sh(["findmnt", "-nvo", "SOURCE", "/"], timeout=15)
+    if rc == 0:
+        rc, out = sh(["lsblk", "-snro", "PATH,FSTYPE", out.strip()], timeout=15)
+    disks = [x.split()[0] for x in out.splitlines() if x.endswith(" crypto_LUKS")]
+    if rc != 0 or len(disks) != 1:
+        return "cannot tell which disk needs the key"
+    # `timeout` runs as root too: this user may not kill sudo.
+    root = ["sudo", "-n", "timeout", "-k", "5", "50", "unshare", "-m", "sh", "-c"]
+    rc, out = sh([*root, RESTART_PROOF, "sh", installed[0], disks[0]], timeout=90)
+    return "" if rc == 0 else (out.strip().splitlines() or [f"exit {rc}"])[-1][:200]
 
 
 def reboot_state(now_s: int, previous: dict | None = None) -> dict:
     """Omarchy's marker or a replaced kernel. `since` is the earliest evidence; a kernel mismatch has no file, so its
-    start is carried over from the previous detector run."""
+    start is carried over from the previous detector run. `held` says why a required restart must wait for a person."""
     marker = os.path.join(OMARCHY_STATE, "reboot-required")
     marker_since = int(os.stat(marker).st_mtime) if os.path.isfile(marker) else None
     mismatch = kernel_mismatch()
     carried = (previous or {}).get("mismatch_since_epoch_s")
     mismatch_since = (
-        (carried if isinstance(carried, int) else now_s) if mismatch else None
+        carried if isinstance(carried, int) else now_s if mismatch else None
     )
-    starts = [t for t in (marker_since, mismatch_since) if t is not None]
+    if mismatch is False:
+        mismatch_since = None
+    # Unknown keeps the start time but is not "needed".
+    kernel_since = mismatch_since if mismatch else None
+    starts = [t for t in (marker_since, kernel_since) if t is not None]
     return {
         "marker": marker_since is not None,
         "kernel_mismatch": mismatch,
         "mismatch_since_epoch_s": mismatch_since,
         "pending_since_epoch_s": min(starts) if starts else None,
         "required": bool(starts),
+        "held": restart_held() if starts else "",
     }
+
+
+def reboot_reason(reboot: dict) -> str:
+    """`marker` or `kernel mismatch`, and why the restart is held."""
+    if not reboot["required"]:
+        return "kernel unknown" if reboot["kernel_mismatch"] is None else ""
+    reason = "marker" if reboot["marker"] else "kernel mismatch"
+    return f"{reason}; {held}" if (held := held_text(reboot)) else reason
+
+
+def held_text(reboot: dict) -> str:
+    return f"restart needed, held: {reboot['held']}" if reboot.get("held") else ""
 
 
 def advisories() -> dict:
@@ -373,6 +525,7 @@ def detect(now_s: int | None = None) -> dict:
         "omarchy_tag": omarchy_tags(),
         "runner_release": runner_release(),
         "reboot": reboot_state(now_s, previous_doc.get("reboot")),
+        "deferral": previous_doc.get("deferral"),
         "errors": errors,
         "returns": [],
     }
@@ -380,8 +533,17 @@ def detect(now_s: int | None = None) -> dict:
     return document
 
 
-def evaluate_state(state, now_s: int) -> list[str]:
-    """Doctor logic: every reason the pc is not current. An empty list is green."""
+def record_deferral(state: dict, detail: str) -> None:
+    """Keep why a scheduled run deferred where the doctor row reads it; the hourly detector carries it over. "" when a
+    run got past the busy guests."""
+    now_s = int(time.time())
+    state["deferral"] = {"epoch_s": now_s, "detail": detail} if detail else None
+    write_json(os.path.join(STATE_DIR, "detect.json"), state)
+
+
+def evaluate_state(state, now_s: int, running: bool = False) -> list[str]:
+    """Doctor logic: every reason the pc is not current. An empty list is green. A held restart does not count while a
+    run verifies itself: it reads this, and a good update must not end as failed for it."""
     if not isinstance(state, dict) or state.get("kind") != "detect":
         return [
             "no detector state: the pc-update detector has never run (apply it with `mise run pc:apply-system --apply`)"
@@ -421,10 +583,20 @@ def evaluate_state(state, now_s: int) -> list[str]:
         reboot.get("required")
         and since is not None
         and now_s - int(since) > REBOOT_MAX_AGE_SECONDS
+        and not (running and reboot.get("held"))
     ):
+        hours = (now_s - int(since)) // 3600
         problems.append(
-            f"reboot required for {(now_s - int(since)) // 3600}h (marker or replaced kernel older than 24h)"
+            f"{held_text(reboot)} (for {hours}h)"
+            if held_text(reboot)
+            else f"reboot required for {hours}h (marker or replaced kernel older than 24h)"
         )
+    if "kernel_mismatch" in reboot and reboot["kernel_mismatch"] is None:
+        problems.append("pacman cannot tell whether the running kernel was replaced")
+    deferral = state.get("deferral")
+    if problems and deferral and now_s - deferral["epoch_s"] <= limit:
+        hours = (now_s - deferral["epoch_s"]) // 3600
+        problems.append(f"last nightly run deferred {hours}h ago: {deferral['detail']}")
     return problems
 
 
@@ -475,24 +647,111 @@ def slot_busy(unit: str, containers: list[str]) -> bool | None:
     return False
 
 
-def live_agent_containers(names: list[str]) -> list[dict]:
+def guest_names() -> list[str] | None:
+    """Every running container except the runners' job containers; None when docker cannot list them."""
+    rc, out = sh(["docker", "ps", "--format", "{{.Names}}"], timeout=30)
+    if rc != 0:
+        return None
+    return [
+        n
+        for n in out.split()
+        if CONTAINER_NAME.fullmatch(n) and not n.startswith("pc-x86-")
+    ]
+
+
+def exec_sessions(name: str) -> int | None:
+    """Exec sessions in a guest without Docker's own health check, which is one while it runs (#1480). None when the
+    guest cannot be read; an exec that cannot be read counts as a session."""
+    rc, out = sh(
+        [
+            "docker",
+            "container",
+            "inspect",
+            "--format",
+            "[{{json .ExecIDs}},{{json .Config.Healthcheck}},{{json .Config.Shell}}]",
+            name,
+        ],
+        timeout=20,
+    )
+    if rc != 0:
+        return None
+    try:
+        execs, health, shell = json.loads(out)
+        test = (health or {}).get("Test") or []
+    except (ValueError, TypeError, AttributeError):
+        return None
+    check = test[1:]
+    if test[:1] == ["CMD-SHELL"]:
+        check = [*(shell or ["/bin/sh", "-c"]), *check]
+    count = 0
+    for exec_id in execs or []:
+        rc, out = sh(
+            [
+                "curl",
+                "-sS",
+                "--unix-socket",
+                "/var/run/docker.sock",
+                f"http://localhost/exec/{exec_id}/json",
+            ],
+            timeout=20,
+        )
+        try:
+            seen = json.loads(out) if rc == 0 else {}
+            if seen.get("ExitCode") is not None or str(
+                seen.get("message", "")
+            ).startswith("No such exec instance"):
+                continue  # it ended after the list was read
+            command = [
+                seen["ProcessConfig"]["entrypoint"],
+                *(seen["ProcessConfig"]["arguments"] or []),
+            ]
+        except (ValueError, TypeError, KeyError, AttributeError):
+            command = None
+        if command is None or command != check:
+            count += 1
+    return count
+
+
+def live_agent_containers(names: list[str] | None) -> list[dict]:
+    """The busy guests and why: an exec session, a Tailscale SSH login or an agent process. A guest that cannot be
+    read is busy too, and so is everything when docker cannot list the guests (None). Docker's own
+    health check is not a session (exec_sessions)."""
+    if names is None:
+        return [{"container": "every guest", "agents": ["unreadable"]}]
     found = []
     for name in names:
-        rc, out = sh(["docker", "top", name, "-eo", "args"], timeout=20)
-        agents = (
-            sorted(
-                {
-                    m.group(2)
-                    for line in out.splitlines()
-                    if (m := AGENT_PROCESS.search(line.strip()))
-                }
-            )
-            if rc == 0
-            else []
-        )
-        if agents:
-            found.append({"container": name, "agents": agents})
+        execs = exec_sessions(name)
+        # docker top rejects a column list without pid ("Couldn't find PID field in ps output").
+        top_rc, top = sh(["docker", "top", name, "-eo", "pid,etimes,args"], timeout=20)
+        if execs is None or top_rc != 0:
+            found.append({"container": name, "agents": ["unreadable"]})
+            continue
+        ages: dict[str, int] = {}  # the oldest process of each kind, in seconds
+        for fields in (line.split(None, 2) for line in top.splitlines()[1:]):
+            args = fields[2] if len(fields) == 3 else ""
+            agent = AGENT_PROCESS.search(args)
+            kind = "ssh session" if SSH_LOGIN in args else agent and agent.group(2)
+            if kind:
+                ages[kind] = max(ages.get(kind, 0), int(fields[1]))
+        why = [f"{kind} {age_text(age)}" for kind, age in ages.items()]
+        if execs:
+            why.append("exec session")  # docker gives no age for it
+        if why:
+            found.append({"container": name, "agents": sorted(why)})
     return found
+
+
+def age_text(seconds: int) -> str:
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    return f"{seconds // 3600}h" if seconds < 48 * 3600 else f"{seconds // 86400}d"
+
+
+def busy_text(guests: list[dict]) -> str:
+    return (
+        "; ".join(f"{g['container']} ({', '.join(g['agents'])})" for g in guests)
+        or "none"
+    )
 
 
 def step(report: dict, name: str, status: str, detail: str = "") -> None:
@@ -661,27 +920,33 @@ def wait_running(name: str, seconds: int = 60) -> bool:
         time.sleep(2)
 
 
-def stop_containers(report: dict, dry_run: bool) -> bool:
-    rc, out = sh(["docker", "ps", "--format", "{{.Names}}"], timeout=30)
-    if rc != 0:
-        fail(report, "docker-unavailable", f"docker ps failed: {out.strip()[:200]}")
+def stop_containers(report: dict, dry_run: bool, hold: bool = False) -> bool:
+    """`hold` (a scheduled run) stops nothing and returns False while a guest is busy; a run by hand only names it."""
+    listed = guest_names()
+    if listed is None and not hold:
+        fail(report, "docker-unavailable", "docker ps failed")
         return False
-    names = [
-        n
-        for n in out.split()
-        if CONTAINER_NAME.fullmatch(n) and not n.startswith("pc-x86-")
-    ]
-    agents = live_agent_containers(names)
-    report["live_agent_containers"] = agents
+    names = listed or []
+    busy = live_agent_containers(listed)
+    report["live_agent_containers"] = busy
     if dry_run:
         report["stopped_containers"] = []
         step(
             report,
             "containers",
             "would",
-            f"stop {len(names)} ({', '.join(names) or 'none'}); {len(agents)} hold a live agent",
+            f"busy guests: {busy_text(busy)}; stop {len(names)} ({', '.join(names) or 'none'})",
         )
         return True
+    if busy:
+        step(
+            report,
+            "busy-guests",
+            "skipped" if hold else "ok",
+            f"{'nothing stopped' if hold else 'stopping them anyway'}: {busy_text(busy)}",
+        )
+        if hold:
+            return False  # nothing was stopped and nothing failed: the caller defers
     for name in names:
         # Recorded first: a stop that fails half way still leaves the name for restore().
         report["stopped_containers"].append(name)
@@ -702,12 +967,7 @@ def stop_containers(report: dict, dry_run: bool) -> bool:
         if rc != 0:
             fail(report, "container-stop-failed", f"{name}: {out.strip()[:200]}")
             return False
-    step(
-        report,
-        "containers",
-        "ok",
-        f"stopped {len(names)}; {len(agents)} had a live agent",
-    )
+    step(report, "containers", "ok", f"stopped {len(names)}; {len(busy)} were busy")
     return True
 
 
@@ -785,6 +1045,21 @@ def trim_caches(report: dict) -> None:
     step(report, "trim-caches", "ok" if rc == 0 else "failed", f"rc={rc} {tail}"[:300])
 
 
+@contextlib.contextmanager
+def signals_noted():
+    """SIGTERM and SIGHUP are only noted in the yielded list while the block runs."""
+    pending: list[int] = []
+    old = {
+        sig: signal.signal(sig, lambda signum, frame: pending.append(signum))
+        for sig in (signal.SIGTERM, signal.SIGHUP)
+    }
+    try:
+        yield pending
+    finally:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+
+
 def run_update(report: dict) -> bool:
     fd = int(os.environ["OMARCHY_UPDATE_LOCK_FD"])
     env = {
@@ -795,21 +1070,13 @@ def run_update(report: dict) -> bool:
     }
     # A termination signal must not make subprocess.run SIGKILL the update half way through a pacman
     # transaction: note it, let the update finish, then raise once the child has exited.
-    pending: list[int] = []
-    old = {
-        sig: signal.signal(sig, lambda signum, frame: pending.append(signum))
-        for sig in (signal.SIGTERM, signal.SIGHUP)
-    }
-    try:
+    with signals_noted() as pending:
         rc, out = sh(
             ["omarchy-update", "-y"],
             timeout=UPDATE_TIMEOUT_SECONDS,
             env=env,
             pass_fds=(fd,),
         )
-    finally:
-        for sig, handler in old.items():
-            signal.signal(sig, handler)
     if pending:
         step(report, "omarchy-update", "ok" if rc == 0 else "failed", f"rc={rc}")
         raise SystemExit(128 + pending[0])
@@ -844,13 +1111,32 @@ def verification(report: dict, checkout: str) -> None:
             "--no-save",
         ],
     }
-    for name, argv in commands.items():
-        rc, out = sh(argv, timeout=900, env={**os.environ, "MISE_YES": "1"})
-        report["verification"][name] = {
-            "exit": rc,
-            "tail": " | ".join(out.strip().splitlines()[-4:])[:400],
-        }
-        step(report, name, "ok" if rc == 0 else "failed", f"exit {rc}")
+    # Closing the descriptor releases the verification marker even on an interrupted run.
+    with open(os.path.join(STATE_DIR, "verifying.lock"), "a") as lock:
+        # The doctor briefly takes a shared lock. Still run both checks if the marker stays busy.
+        deadline = time.monotonic() + 1
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    step(
+                        report,
+                        "verification-lock",
+                        "failed",
+                        "timed out waiting for verifying.lock",
+                    )
+                    break
+                time.sleep(min(0.05, remaining))
+        for name, argv in commands.items():
+            rc, out = sh(argv, timeout=900, env={**os.environ, "MISE_YES": "1"})
+            report["verification"][name] = {
+                "exit": rc,
+                "tail": " | ".join(out.strip().splitlines()[-4:])[:400],
+            }
+            step(report, name, "ok" if rc == 0 else "failed", f"exit {rc}")
 
 
 def failed_verification_note(report: dict) -> str:
@@ -859,20 +1145,55 @@ def failed_verification_note(report: dict) -> str:
     return f" (verification failed: {', '.join(names)})" if names else ""
 
 
+def update_status(report: dict) -> str | None:
+    """Status of the omarchy-update step; None when the run stopped before the step was recorded."""
+    steps = {s["name"]: s["status"] for s in report.get("steps", [])}
+    return steps.get("omarchy-update")
+
+
+def pause_note(last) -> str:
+    """What to tell the owner while scheduled runs are paused, else "". `last` is last-report.json: {} when there is
+    none, None when it cannot be read, which pauses. Every update replaces the only snapshot (#1102)."""
+    if isinstance(last, dict):
+        status = update_status(last)
+        codes = [e["code"] for e in last.get("errors", [])]
+        cut_off = status is None and "update-failed" in codes
+        if last.get("outcome") != "failed" or not (status == "failed" or cut_off):
+            return ""
+    return (
+        "Nightly updates are paused. The next update replaces the only snapshot: check pc, roll back first if it is "
+        "broken, then start one by hand: `mise run pc:update`"
+    )
+
+
+def last_report() -> dict | None:
+    path = os.path.join(STATE_DIR, "last-report.json")
+    return read_json(path) if os.path.lexists(path) else {}
+
+
 def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -> int:
     report["outcome"] = outcome
+    # A refusal or deferral changed nothing. While paused only a run that did the update step replaces the report.
+    last = last_report()
+    keep = outcome in ("refused", "deferred") or (
+        pause_note(last) and update_status(report) not in ("ok", "failed")
+    )
+    if note := pause_note(last if keep else report):
+        text = f"{text}. {note}"
     report["finished_at"] = ts_ns()
     ret(
         report,
-        {"ok": "updated", "busy": "aborted", "refused": "refused"}.get(
-            outcome, "failed"
-        ),
+        {
+            "ok": "updated",
+            "busy": "aborted",
+            "refused": "refused",
+            "deferred": "deferred",
+        }.get(outcome, "failed"),
         text,
     )
     path = os.path.join(STATE_DIR, "reports", f"{report['run_id']}.json")
     write_json(path, report)
-    if outcome != "refused":
-        # A refusal changed nothing: it must not erase the last real run, whose failure drives the backoff.
+    if not keep:
         write_json(os.path.join(STATE_DIR, "last-report.json"), report)
     if os.path.exists(state_path):
         if any(e.get("code") == "restore-failed" for e in report["errors"]):
@@ -880,8 +1201,8 @@ def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -
             kept = read_json(state_path)
             if isinstance(kept, dict):
                 kept["phase"] = "draining"
-                # The record on disk predates the drain: carry the units and containers this run stopped.
-                for key in ("drained_units", "stopped_containers"):
+                # The record on disk predates the drain: carry what this run stopped, and its update step.
+                for key in ("drained_units", "stopped_containers", "steps"):
                     kept["report"][key] = list(report[key])
                 write_json(state_path, kept)
         else:
@@ -890,9 +1211,12 @@ def finish(report: dict, outcome: str, text: str, state_path: str, send: bool) -
         notify(report, text)
         write_json(path, report)
     sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
-    return {"ok": EXIT_OK, "busy": EXIT_BUSY, "refused": EXIT_REFUSED}.get(
-        outcome, EXIT_FAILED
-    )
+    return {
+        "ok": EXIT_OK,
+        "deferred": EXIT_OK,
+        "busy": EXIT_BUSY,
+        "refused": EXIT_REFUSED,
+    }.get(outcome, EXIT_FAILED)
 
 
 def refresh_detect(report: dict) -> None:
@@ -905,10 +1229,13 @@ def refresh_detect(report: dict) -> None:
 
 
 def recent_failure(now_s: float) -> bool:
-    """A scheduled run does not retry for 20 hours after a failed one: every try interrupts runners and containers."""
+    """A scheduled run does not retry for 20 hours after a failed one: every try interrupts runners and containers.
+    After a failed or cut-off update it never retries: only a run by hand does."""
     path = os.path.join(STATE_DIR, "last-report.json")
-    last = read_json(path)
-    if not isinstance(last, dict) or last.get("outcome") != "failed":
+    last = last_report()
+    if pause_note(last):
+        return True
+    if not last or last.get("outcome") != "failed":
         return False
     try:
         return now_s - os.stat(path).st_mtime < FAILURE_BACKOFF_SECONDS
@@ -926,16 +1253,17 @@ def cmd_plan(args) -> int:
     units = slot_units()
     containers = runner_containers() or []
     busy = [u for u in (units or []) if slot_busy(u, containers) is not False]
-    rc, out = sh(["docker", "ps", "--format", "{{.Names}}"], timeout=30)
-    names = [n for n in out.split() if rc == 0 and not n.startswith("pc-x86-")]
-    report["live_agent_containers"] = live_agent_containers(names)
+    listed = guest_names()
+    names = listed or []
+    guests = live_agent_containers(listed)
+    report["live_agent_containers"] = guests
     report["stopped_containers"] = names
     report["drained_units"] = list(units or [])
     reboot = state["reboot"]
     report["reboot"] = {
         "required": reboot["required"],
         "performed": False,
-        "reason": "marker or kernel mismatch now",
+        "reason": reboot_reason(reboot),
     }
     step(
         report,
@@ -953,14 +1281,15 @@ def cmd_plan(args) -> int:
         report,
         "containers",
         "would",
-        f"stop {len(names)}; live agents in {len(report['live_agent_containers'])}",
+        f"stop {len(names)}; busy guests: {busy_text(guests)}",
     )
     step(report, "omarchy-update", "would", "omarchy update -y (not run by a plan)")
     step(
         report,
         "reboot",
         "would",
-        "only when the marker or a kernel mismatch says so after the update",
+        f"needed now: {'yes' if reboot['required'] else 'no'}; may pc restart alone: "
+        f"{'no, ' + alone if (alone := restart_held()) else 'yes'}; both are checked again after the update",
     )
     report["outcome"] = "ok"
     report["finished_at"] = ts_ns()
@@ -991,8 +1320,15 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
             state_path,
             True,
         )
-    if not stop_containers(report, False):
-        restore(report)
+    if not stop_containers(report, False, hold=args.scheduled):
+        restored = restore(report)
+        if args.scheduled and (guests := report["live_agent_containers"]):
+            if restored:
+                text = f"pc update deferred: {busy_text(guests)}"
+                record_deferral(state, f"busy guests: {busy_text(guests)}")
+                return finish(report, "deferred", text, state_path, False)
+            text = "pc update held by a busy guest, but the runners did not all start again"
+            return finish(report, "failed", text, state_path, True)
         return finish(
             report,
             "failed",
@@ -1000,6 +1336,7 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
             state_path,
             True,
         )
+    record_deferral(state, "")
     if state["relevant"] or not reboot_owed:
         trim_caches(report)
         updated = run_update(report)
@@ -1015,13 +1352,12 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
     report["reboot"] = {
         "required": reboot["required"],
         "performed": False,
-        "reason": "marker"
-        if reboot["marker"]
-        else "kernel mismatch"
-        if reboot["kernel_mismatch"]
-        else "",
+        "reason": reboot_reason(reboot),
     }
-    if updated and reboot["required"]:
+    held = held_text(reboot)
+    if held:
+        step(report, "reboot", "skipped", held)
+    if updated and reboot["required"] and not held:
         with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as handle:
             boot_id = handle.read().strip()
         # The state file says the reboot happened (resume reads it); the live report only says so once
@@ -1047,10 +1383,15 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
                 "since": int(time.time()),
             },
         )
-        rc, out = sh(["sudo", "-n", "systemctl", "reboot"], timeout=60)
-        if rc == 0:
-            report["reboot"]["performed"] = True
-        else:
+        # The restart itself sends SIGTERM to this run: note it, so that an accepted reboot is not recorded as a
+        # failed run (#1354). The signal can also end systemctl after systemd accepted the reboot: ask systemd then.
+        with signals_noted():
+            rc, out = sh(["sudo", "-n", "systemctl", "reboot"], timeout=60)
+            if rc != 0:
+                manager = sh(["systemctl", "is-system-running"], timeout=20)[1]
+                rc = 0 if manager.startswith("stopping") else rc
+            report["reboot"]["performed"] = rc == 0
+        if rc != 0:
             fail(report, "reboot-failed", out.strip()[:200])
             restore(report)
             return finish(
@@ -1069,7 +1410,7 @@ def _run_mutating(args, report, state, state_path, mode, reboot_owed) -> int:
         report,
         "ok" if ok else "failed",
         f"pc update {'ok' if ok else 'FAILED'}: {len(report['steps'])} steps"
-        f"{failed_verification_note(report)}",
+        f"{failed_verification_note(report)}{'. ' + held if held else ''}",
         state_path,
         True,
     )
@@ -1084,7 +1425,7 @@ def cmd_run(args) -> int:
             report,
             "refused",
             "pc update refused at preflight",
-            state_path,
+            "",  # keep a dead run's run.json: the next run that is not refused recovers it and records the pause
             send=not args.dry_run,
         )
     prior = read_json(state_path)
@@ -1103,9 +1444,12 @@ def cmd_run(args) -> int:
             )
         return cmd_resume(args)
     state = detect()
-    reboot_owed = state["reboot"]["required"]
+    # A held restart is not owed yet: otherwise every scheduled run of the night would stop the containers for it.
+    held = held_text(state["reboot"])
+    reboot_owed = state["reboot"]["required"] and not held
     if args.scheduled and not state["relevant"] and not reboot_owed:
-        step(report, "scheduled", "skipped", "nothing relevant is pending")
+        nothing = "nothing relevant is pending"
+        step(report, "scheduled", "skipped", f"{nothing}; {held}" if held else nothing)
         ret(report, "nothing-relevant")
         report["outcome"] = "ok"
         sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
@@ -1121,15 +1465,19 @@ def cmd_run(args) -> int:
         busy = [
             u for u in (slot_units() or []) if slot_busy(u, containers) is not False
         ]
-        if busy:
-            step(
-                report,
-                "scheduled",
-                "skipped",
-                f"runner job active on {', '.join(busy)}; retried at the next slot",
-            )
+        guests = live_agent_containers(guest_names())
+        report["live_agent_containers"] = guests
+        if busy or guests:
+            why = f"runner job active on: {', '.join(busy) or 'none'}; busy guests: {busy_text(guests)}"
+            step(report, "scheduled", "skipped", f"{why}; retried at the next slot")
+            if not args.dry_run:
+                record_deferral(state, why)
             report["outcome"] = "deferred"
-            ret(report, "deferred", ", ".join(busy))
+            ret(
+                report,
+                "deferred",
+                ", ".join(busy + [g["container"] for g in guests]),
+            )
             sys.stdout.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
             return EXIT_OK
     if args.dry_run:
@@ -1159,7 +1507,7 @@ def cmd_run(args) -> int:
             report,
             "reboot",
             "would",
-            "only if the marker or a kernel mismatch says so; skipped by --dry-run",
+            f"needed now: {reboot_reason(state['reboot']) or 'no'}; skipped by --dry-run",
         )
         ret(report, "dry-run")
         report["outcome"] = "ok"
@@ -1258,6 +1606,14 @@ def cmd_resume(args) -> int:
     else:
         fail(report, "docker-unavailable", "docker did not answer within 5 minutes")
     restore(report)
+    after = reboot_state(int(time.time()))
+    if after["required"] or after["kernel_mismatch"] is None:
+        # A failure waits 20 hours: without it pc would restart again every 30 minutes for the same reason.
+        fail(
+            report,
+            "reboot-ineffective",
+            f"pc restarted, but: {reboot_reason(after)}",
+        )
     refresh_detect(report)
     verification(report, checkout_dir())
     ok = not report["errors"] and not any(

@@ -27,6 +27,10 @@ for _c in /opt/homebrew/bin/git /usr/bin/git; do
 	}
 done
 
+# Same for jq: mise keeps installs/<tool>/global on the version the global config selects (#1606).
+JQ=${HOME:-}/.local/share/mise/installs/jq/global/jq
+[[ -x $JQ ]] && jq() { "$JQ" "$@"; }
+
 # ONE jq call for everything — it runs on every render.
 #
 # Delimiter is US (0x1f), NOT tab: tab counts as IFS *whitespace*, so bash

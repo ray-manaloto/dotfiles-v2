@@ -101,16 +101,6 @@ def texts_from_git(repo, ref):
     return commit, texts
 
 
-def texts_from_dir(root):
-    texts = {}
-    for rel in FLOOR_FILES:
-        try:
-            texts[rel] = (Path(root) / rel).read_text(encoding="utf-8")
-        except OSError as exc:
-            raise RuntimeError(f"cannot read {rel} in {root}") from exc
-    return texts
-
-
 def running_version(executable):
     """The version a mise binary reports. A non-zero exit or an unexpected line is an error."""
     try:
@@ -221,7 +211,7 @@ def ensure(repo, ref, fetch=False, update=True):
     if not _replaceable(executable):
         print(
             f"{_PREFIX}: STOP: {executable} is not writable by this user (a system install). Nothing was changed. "
-            f"A human runs `bash ~/.config/mise/tasks/host/mise-install {required}` (sudo mise self-update to the "
+            f"A human runs `bash ~/.config/mise/tasks/host/mise-install {required}` (sudo -H mise self-update to the "
             f"floor; pc:up, vm:up or container:sync do the same for their machines), or a user with write access runs: {command}",
             file=sys.stderr,
         )

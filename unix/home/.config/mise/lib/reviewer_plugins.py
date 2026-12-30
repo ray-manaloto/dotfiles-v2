@@ -13,12 +13,14 @@ manifest lists them for repo and live checks.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -42,15 +44,36 @@ MARKETPLACE_ADD_TIMEOUT_S = 900
 # `_run` reports a timed-out CLI with this rc (GNU timeout's convention), never a generic 1.
 TIMEOUT_RC = 124
 # Why a remote Codex catalog could not be read: a missing ChatGPT sign-in, or a read that timed out.
-# Codex 0.174 keeps the ~120 MB remote catalog for 3 h, then `plugin list` re-downloads all of it
-# before answering; on a slow link (the Tart VM, ~230 KB/s) that can outlast the bound, and a killed
-# read writes nothing, so a retry restarts the whole download from zero (G13).
-SIGNIN, UNREACHABLE = "signin", "unreachable"
-# Codex's own HTTP client error when the catalog host cannot be reached or stops answering (its
-# ~30 s request timeout, DNS, refused connection): seen on the VM behind an unresponsive link.
-CODEX_TRANSPORT_ERROR = "error sending request for url"
-# An advisory check line: reported, never a failure.
+# Codex keeps the ~360 MB (357-359 MB as of 2026-12-27; grew from ~120 MB in 0.174) remote catalog
+# for 3 h, then `plugin list` re-downloads all of it before answering; on a slow or busy link (the
+# Tart VM at ~230 KB/s, or concurrent pc containers) that outlasts the 180 s bound, and a killed
+# read writes nothing, so a retry restarts the whole download from zero (G13, #1302).
+# When every declared remote plugin has a valid local install receipt beside an existing version
+# folder, `codex_state` uses those records instead of calling `codex plugin list -m <mp>`; scheduled
+# `maintenance:daily` (`codex:remote-plugins-check`) runs the full remote check with `--force-remote`.
+SIGNIN, UNREACHABLE, LOCAL_RECORD = "signin", "unreachable", "local-record"
+REMOTE_INSTALL_RECORD = ".codex-remote-plugin-install.json"
+REMOTE_INSTALL_SCHEMA_VERSION = 1
+MAX_REMOTE_INSTALL_RECORD_BYTES = 16 * 1024
+MAX_REMOTE_PLUGIN_ID_BYTES = 1024
+PLUGIN_SEGMENT = re.compile(r"[A-Za-z0-9._+-]+")
+# Reuse an unreachable verdict across steps of the same sync (container:up -> container:sync ->
+# env:doctor / mise doctor project) so a failed 180 s catalog read is not repeated back to back.
+REMOTE_UNREACHABLE_TTL_S = 900
+# Codex's own error when the catalog host cannot be reached, stops answering, cuts the body off or
+# answers 5xx. `plugin list --json` has no error object and always exits 1 (Codex 0.180.0,
+# RemotePluginCatalogError), so the text is all there is. A 4xx, a denied network policy or bad JSON
+# is not an outage; the \S+ is the URL, so a status quoted inside a 4xx body does not count.
+CODEX_TRANSPORT_ERROR = re.compile(
+    r"error sending request for url"
+    r"|installed plugin inventory fetch exceeded its overall time limit"
+    r"|failed to send remote plugin catalog request to \S+: "
+    r"(?:error decoding response body|request or response body error|route-aware request timed out)"
+    r"|remote plugin catalog request to \S+ failed with status 5\d\d\b"
+)
+# Advisory check lines: reported with the pass, never a failure.
 DEGRADED = "DEGRADED: "
+INFO = "INFO: "
 # Bound on one remote catalog read. A stale-cache refetch took 137-149 s on 2026-12-04 (VM, host);
 # the env override exists so an operator or a live proof can exercise the degraded path on demand.
 REMOTE_LIST_TIMEOUT_ENV = "DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S"
@@ -84,27 +107,53 @@ def repo_key(source: str) -> str:
     return s
 
 
-def codex_marketplace_refs(home: Path) -> dict[str, tuple[str, str]] | None:
-    """Live (raw source, ref) per Codex marketplace (ref "" when unpinned); None when config.toml
-    is unreadable. Compare with `repo_key(source)` so a fork at the same commit still counts as
-    drift; keep the raw source so a rollback restores the exact transport (https or ssh).
+def sparse_args(folders: list[str]) -> list[str]:
+    return [arg for folder in folders for arg in ("--sparse", folder)]
 
-    `codex plugin marketplace list --json` omits the ref, so read config.toml directly. Like the
-    codex binary, `$CODEX_HOME` wins over `home / ".codex"`.
+
+def codex_dir(home: Path) -> Path:
+    """Like the codex binary, `$CODEX_HOME` wins over `home / ".codex"`."""
+    return Path(os.environ.get("CODEX_HOME") or home / ".codex")
+
+
+def codex_marketplace_refs(home: Path) -> dict[str, tuple[str, str, list[str]]] | None:
+    """Live (raw source, ref, folders) per Codex marketplace (ref "" when unpinned, no folders when
+    the whole repo is cloned); None when config.toml is unreadable. Compare with `repo_key(source)`
+    so a fork at the same commit still counts as drift; keep the raw source so a rollback restores
+    the exact transport (https or ssh).
+
+    `codex plugin marketplace list --json` omits the ref, so read config.toml directly.
     """
-    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
     try:
-        live = tomllib.loads((codex_home / "config.toml").read_text(encoding="utf-8"))
+        live = tomllib.loads(
+            (codex_dir(home) / "config.toml").read_text(encoding="utf-8")
+        )
     except (OSError, ValueError):  # fmt: skip
         return None
     mps = live.get("marketplaces")
     if not isinstance(mps, dict):
         return {}
     return {
-        str(name): (str(spec.get("source") or ""), str(spec.get("ref") or ""))
+        str(name): (
+            str(spec.get("source") or ""),
+            str(spec.get("ref") or ""),
+            [str(folder) for folder in spec.get("sparse_paths") or []],
+        )
         for name, spec in mps.items()
         if isinstance(spec, dict)
     }
+
+
+def codex_marketplace_differs(
+    src: str, folders: list[str], live: tuple[str, str, list[str]]
+) -> bool:
+    """Whether a registration differs from the manifest. The commit and repo count only for a pinned
+    source; the folders count for a pinned source and wherever the manifest names some."""
+    base, want = split_ref(src)
+    have_src, have_ref, have_folders = live
+    if want and (have_ref != want or repo_key(have_src) != repo_key(base)):
+        return True
+    return bool(want or folders) and have_folders != folders
 
 
 GUARD_LINE = "Disables the auto-approved Bash rewrite (dotfiles-v2 repowise guard)."
@@ -127,7 +176,14 @@ def gate_errors(spec: dict) -> list[str]:
     gates = spec.get("platforms", {})
     if not isinstance(gates, dict):
         return ["platforms must map declared plugin IDs to platform selectors"]
-    errors = []
+    errors = [
+        f"sparse {name}: needs a declared marketplace and a list of repo folders"
+        for name, folders in spec.get("sparse", {}).items()
+        if name not in spec.get("marketplaces", {})
+        or not isinstance(folders, list)
+        or not folders
+        or any(not isinstance(f, str) or not f or f[0] in "/-" for f in folders)
+    ]
     for name, gate in gates.items():
         if (
             name not in spec.get("plugins", ())
@@ -207,17 +263,31 @@ def _marketplaces(spec: dict, host: dict[str, str]) -> dict[str, str]:
     return marketplaces
 
 
-def _run_checked(argv: list[str], timeout: int = 180) -> tuple[int, str, bool]:
+def _run_checked(
+    argv: list[str], timeout: int = 180, cwd: Path | None = None
+) -> tuple[int, str, bool]:
     """(rc, output, timed_out). `timed_out` is True only when WE killed the child (TimeoutExpired); a CLI
     that exits 124 by itself is an ordinary failure."""
+    # At 90 kB/s Claude's 41 MB Repowise pack takes ~457 s and Codex's 66 MB plugin clone ~738 s.
+    claude = Path(argv[0]).name == "claude"
+    download = (claude and argv[1:4] == ["plugin", "marketplace", "add"]) or (
+        argv[1:3] in (["plugin", "install"], ["plugin", "add"])
+        and not Path(argv[-1]).is_absolute()
+    )
+    env = None
+    if claude and download:
+        env = dict(os.environ, CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS="600000")
     try:
         proc = subprocess.run(
             argv,
+            env=env,
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT if download else subprocess.PIPE,
             text=True,
-            timeout=timeout,
+            timeout=MARKETPLACE_ADD_TIMEOUT_S if download else timeout,
             check=False,
+            cwd=cwd,
         )
     except subprocess.TimeoutExpired as exc:
         return TIMEOUT_RC, str(exc), True
@@ -228,20 +298,55 @@ def _run_checked(argv: list[str], timeout: int = 180) -> tuple[int, str, bool]:
     return proc.returncode, proc.stdout, False
 
 
-def _run(argv: list[str], timeout: int = 180) -> tuple[int, str]:
-    rc, out, _ = _run_checked(argv, timeout=timeout)
+def _run(
+    argv: list[str], timeout: int = 180, cwd: Path | None = None
+) -> tuple[int, str]:
+    rc, out, _ = _run_checked(argv, timeout=timeout, cwd=cwd)
     return rc, out
 
 
+def _opencode_unloaded(
+    oc_bin: str, want: list[str], home: Path
+) -> tuple[int, list[str]]:
+    """(rc, declared plugins that OpenCode does not list).
+
+    The service keeps a helper in the folder it is called from, so this asks from home, never from a worktree
+    (#1397). It loads a folder's plugins after its first answer, so an early miss is asked again.
+    """
+    rc, missing = 0, want
+    for attempt in range(OPENCODE_LIST_TRIES):
+        if attempt:
+            time.sleep(1)
+        rc, out = _run([oc_bin, "plugin", "list"], timeout=60, cwd=home)
+        rows = [line.split() for line in out.splitlines()]
+        missing = [n for n in want if not any(_oc_row_matches(n, r) for r in rows)]
+        if rc != 0 or not missing:
+            break
+    return rc, missing
+
+
 FAIL = "FAIL: "
+OPENCODE_LIST_TRIES = 6
 
 
 def _result(label: str, rc: int, out: str) -> str:
-    """One sync log line. Any non-zero rc (incl. negative: killed by a signal) is prefixed FAIL."""
+    """Keep the original Git error, which Claude's SSH fallback can bury."""
     if rc == 0:
         return f"{label}: rc=0"
-    tail = out.strip().splitlines()[-1][:200] if out.strip() else ""
-    return f"{FAIL}{label}: rc={rc} {tail}".rstrip()
+    message = f"{FAIL}{label}: rc={rc} {out.strip()}".rstrip()
+    message = re.sub(
+        r"(?i)(?<=://)[^/\s]+@|\?\S+|[\w.-]{1,253}\.ts\.net\b|"
+        r"(?:authorization|password|token|secret(?:[_-]?(?:access[_-]?)?key)?|"
+        r"api[_-]?key|cookie)[\"']?\s*[:=][^\r\n]*|"
+        r"\b(?:bearer\s+|basic\s+|gh[pousr]_|github_pat_|sk-)\S+",
+        "<redacted>",
+        message.replace(str(Path.home()), "<home>"),
+    )
+    if __name__ == "__main__":
+        sys.stdout.write(message + "\n")
+        sys.stdout.flush()  # A later stall may end the build.
+        return FAIL  # Keep the exit status without printing this failure twice.
+    return message
 
 
 def sync_failed(log: list[str]) -> bool:
@@ -278,7 +383,7 @@ def _json(argv: list[str], timeout: int = 180) -> object:
             f"{label} failed: rc={rc} {out.strip()[-160:]}".rstrip(),
             auth_required="authentication required" in out,
             timed_out=timed_out,
-            transport_error=CODEX_TRANSPORT_ERROR in out,
+            transport_error=CODEX_TRANSPORT_ERROR.search(out) is not None,
         )
     try:
         return json.loads(out)
@@ -288,6 +393,8 @@ def _json(argv: list[str], timeout: int = 180) -> object:
 
 def _parallel(jobs: list[Callable[[], object]]) -> list[object]:
     """Run independent jobs concurrently; results keep job order, exceptions are returned."""
+    if not jobs:
+        return []
 
     def guarded(job: Callable[[], object]) -> object:
         try:
@@ -295,13 +402,13 @@ def _parallel(jobs: list[Callable[[], object]]) -> list[object]:
         except StateError as exc:
             return exc
 
-    with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
         return list(pool.map(guarded, jobs))
 
 
 def _bin(name: str, home: Path) -> str | None:
-    if name == "claude":
-        local = home / ".local" / "bin" / "claude"
+    if name in ("claude", "codex", "agy"):
+        local = home / ".local" / "bin" / name
         if os.access(local, os.X_OK):
             return str(local)
     path = shutil.which(name)
@@ -396,8 +503,220 @@ def is_connected(status: str | None) -> bool:
     return bool(status) and re.fullmatch(r"(?:✔\s*)?Connected", str(status)) is not None
 
 
-def codex_state(codex: str) -> tuple[set[str], set[str], dict[str, str]]:
-    """(installed plugin ids, marketplace names, unreadable remote marketplace -> SIGNIN/UNREACHABLE)."""
+def _valid_segment(value: str) -> bool:
+    return (
+        bool(value)
+        and not value.startswith(".")
+        and bool(PLUGIN_SEGMENT.fullmatch(value))
+    )
+
+
+def _codex_disabled_plugins(codex_home: Path) -> set[str] | None:
+    """Plugin IDs explicitly disabled in config.toml, or None if config.toml cannot be trusted."""
+    cfg = codex_home / "config.toml"
+    try:
+        live = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError):  # fmt: skip
+        return None
+    plugins = live.get("plugins")
+    if plugins is None:
+        return set()
+    if not isinstance(plugins, dict) or not all(
+        isinstance(entry, dict) for entry in plugins.values()
+    ):
+        return None
+    return {str(pid) for pid, entry in plugins.items() if entry.get("enabled") is False}
+
+
+def _has_valid_local_remote_record(codex_home: Path, pid: str) -> bool:
+    """True when `pid` has a valid Codex remote install receipt beside an existing version folder.
+
+    Matches Codex 0.180.0 `codex-rs/core-plugin-common/src/installed.rs`: regular non-symlink
+    JSON file <= 16 KiB with integer `schema_version == 1` and non-blank `remote_plugin_id`
+    <= 1024 UTF-8 bytes, beside a non-symlink version subdirectory.
+    """
+    name, sep, mp = pid.partition("@")
+    if not sep or mp not in CODEX_REMOTE_MARKETPLACES:
+        return False
+    if not (_valid_segment(name) and _valid_segment(mp)):
+        return False
+    base = codex_home / "plugins" / "cache" / mp / name
+    try:
+        if base.is_symlink() or not base.is_dir():
+            return False
+        has_version = any(
+            entry.is_dir(follow_symlinks=False) and _valid_segment(entry.name)
+            for entry in os.scandir(base)
+        )
+    except OSError:
+        return False
+    if not has_version:
+        return False
+    record = base / REMOTE_INSTALL_RECORD
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = -1
+    try:
+        fd = os.open(record, flags)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            raw = handle.read(MAX_REMOTE_INSTALL_RECORD_BYTES + 1)
+    except OSError:
+        return False
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw) > MAX_REMOTE_INSTALL_RECORD_BYTES:
+        return False
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):  # fmt: skip
+        return False
+    if not isinstance(data, dict):
+        return False
+    if (
+        type(data.get("schema_version")) is not int
+        or data["schema_version"] != REMOTE_INSTALL_SCHEMA_VERSION
+    ):
+        return False
+    rid = data.get("remote_plugin_id")
+    if not isinstance(rid, str):
+        return False
+    rid = rid.strip()
+    return bool(rid) and len(rid.encode("utf-8")) <= MAX_REMOTE_PLUGIN_ID_BYTES
+
+
+def _unreachable_marker(home: Path) -> Path:
+    return (
+        home
+        / ".local"
+        / "state"
+        / "dotfiles-v2"
+        / "reviewer-plugins"
+        / "remote-unreachable.json"
+    )
+
+
+def _catalog_newer_than(codex_home: Path, stamp: float) -> bool:
+    cache_dir = codex_home / "cache" / "remote_plugin_catalog"
+    try:
+        for entry in os.scandir(cache_dir):
+            if (
+                entry.name.endswith(".json")
+                and entry.is_file(follow_symlinks=False)
+                and entry.stat(follow_symlinks=False).st_mtime > stamp
+            ):
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _recently_unreachable(home: Path, codex_home: Path, mp: str, timeout: int) -> bool:
+    path = _unreachable_marker(home)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # fmt: skip
+        return False
+    entry = data.get(mp) if isinstance(data, dict) else None
+    if not isinstance(entry, dict):
+        return False
+    at = entry.get("at")
+    recorded_timeout = entry.get("timeout")
+    if (
+        not isinstance(at, (int, float))
+        or isinstance(at, bool)
+        or type(recorded_timeout) is not int
+        or entry.get("codex_home") != os.path.abspath(codex_home)
+    ):
+        return False
+    age = time.time() - float(at)
+    if not (0 <= age < REMOTE_UNREACHABLE_TTL_S):
+        return False
+    if timeout > recorded_timeout:
+        return False
+    return not _catalog_newer_than(codex_home, float(at))
+
+
+def _write_unreachable_file(path: Path, data: dict[str, Any]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(path.parent, 0o700)
+        fd, tmp = tempfile.mkstemp(prefix=".unreachable-", dir=path.parent)
+        try:
+            os.chmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                fd = -1
+                json.dump(data, handle)
+            os.replace(tmp, path)
+        except BaseException:
+            if fd >= 0:
+                os.close(fd)
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+    except OSError:
+        pass
+
+
+def _record_unreachable(home: Path, codex_home: Path, mp: str, timeout: int) -> None:
+    path = _unreachable_marker(home)
+    try:
+        existing = json.loads(path.read_text(encoding="utf-8"))
+        data = existing if isinstance(existing, dict) else {}
+    except (OSError, ValueError):  # fmt: skip
+        data = {}
+    data[mp] = {
+        "at": time.time(),
+        "codex_home": os.path.abspath(codex_home),
+        "timeout": int(timeout),
+    }
+    _write_unreachable_file(path, data)
+
+
+def _clear_unreachable(home: Path, mp: str) -> None:
+    path = _unreachable_marker(home)
+    try:
+        existing = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # fmt: skip
+        return
+    if not isinstance(existing, dict) or mp not in existing:
+        return
+    existing.pop(mp, None)
+    if existing:
+        _write_unreachable_file(path, existing)
+    else:
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
+def _declared_remote_codex(
+    manifest: dict | None, host: dict[str, str] | None
+) -> dict[str, set[str]] | None:
+    if manifest is None or host is None:
+        return None
+    spec = manifest.get("codex")
+    if not isinstance(spec, dict):
+        return {}
+    by_mp: dict[str, set[str]] = {}
+    for pid in spec.get("plugins", []):
+        mp = str(pid).rpartition("@")[2]
+        if mp in CODEX_REMOTE_MARKETPLACES and _applies(spec, str(pid), host):
+            by_mp.setdefault(mp, set()).add(str(pid))
+    return by_mp
+
+
+def codex_state(
+    codex: str,
+    *,
+    home: Path | None = None,
+    declared_remote: dict[str, set[str]] | None = None,
+    force_remote: bool = False,
+) -> tuple[set[str], set[str], dict[str, str]]:
+    """(installed plugin ids, marketplace names, remote marketplace status: SIGNIN/UNREACHABLE/LOCAL_RECORD)."""
     data = _json([codex, "plugin", "marketplace", "list", "--json"])
     mps = data.get("marketplaces") if isinstance(data, dict) else None
     if not isinstance(mps, list):
@@ -405,19 +724,41 @@ def codex_state(codex: str) -> tuple[set[str], set[str], dict[str, str]]:
     names = {str(m.get("name")) for m in mps if isinstance(m, dict)}
     installed: set[str] = set()
     blocked: dict[str, str] = {}
+    remote_timeout = remote_list_timeout()
+    resolved_home = home or Path.home()
+    codex_home = codex_dir(resolved_home)
+    remote_to_query: set[str] = set()
+    if declared_remote is None or force_remote:
+        remote_to_query.update(CODEX_REMOTE_MARKETPLACES)
+    else:
+        disabled = _codex_disabled_plugins(codex_home)
+        for mp in CODEX_REMOTE_MARKETPLACES:
+            want = declared_remote.get(mp, set())
+            if not want:
+                continue
+            if disabled is not None and all(
+                pid not in disabled and _has_valid_local_remote_record(codex_home, pid)
+                for pid in want
+            ):
+                installed.update(want)
+                blocked[mp] = LOCAL_RECORD
+            elif home is not None and _recently_unreachable(
+                home, codex_home, mp, remote_timeout
+            ):
+                blocked[mp] = UNREACHABLE
+            else:
+                remote_to_query.add(mp)
     # Remote marketplaces are absent from `marketplace list`, and the unfiltered `plugin list` omits
-    # the desktop app's openai-curated, so query each marketplace by name, remote ones included.
+    # the desktop app's openai-curated, so query each needed marketplace by name.
     # The per-marketplace reads are independent, so they run concurrently.
-    market_names = sorted(names | set(CODEX_REMOTE_MARKETPLACES))
+    market_names = sorted((names - set(blocked)) | remote_to_query)
     reads = _parallel(
         [
             (
                 lambda mp=mp: _json(
                     [codex, "plugin", "list", "-m", mp, "--json"],
                     timeout=(
-                        remote_list_timeout()
-                        if mp in CODEX_REMOTE_MARKETPLACES
-                        else 180
+                        remote_timeout if mp in CODEX_REMOTE_MARKETPLACES else 180
                     ),
                 )
             )
@@ -430,18 +771,24 @@ def codex_state(codex: str) -> tuple[set[str], set[str], dict[str, str]]:
             # fresh container) legitimately has nothing installed from it. Any other failure stays fatal.
             if mp in CODEX_REMOTE_MARKETPLACES and data.auth_required:
                 blocked[mp] = SIGNIN
+                if home is not None:
+                    _clear_unreachable(home, mp)
                 continue
-            # A remote catalog read that timed out, or that Codex could not send, is a degraded
+            # A remote catalog read that timed out or failed on the network or server is a degraded
             # result, not a fatal one: the local marketplaces were read, and only the remote
             # plugins go unverified (G13).
             if mp in CODEX_REMOTE_MARKETPLACES and (
                 data.timed_out or data.transport_error
             ):
                 blocked[mp] = UNREACHABLE
+                if home is not None:
+                    _record_unreachable(home, codex_home, mp, remote_timeout)
                 continue
             raise data
         if not isinstance(data, dict) or not isinstance(data.get("installed"), list):
             raise StateError("codex plugin list did not return an object with a list")
+        if mp in CODEX_REMOTE_MARKETPLACES and home is not None:
+            _clear_unreachable(home, mp)
         for p in data.get("installed") or []:
             if (
                 isinstance(p, dict)
@@ -515,10 +862,12 @@ def agy_install_archive(
     return _run([agy, "plugin", "install", str(dest)])
 
 
-def agy_state(agy: str) -> set[str]:
+def agy_state(agy: str) -> dict[str, bool]:
+    """Enabled plugins; False for a copy from Claude (same rule as `agy_source` in native_health.jq)."""
     rows = _json([agy, "plugin", "list", "--json"])
     return {
-        str(r.get("name"))
+        str(r.get("name")): r.get("source") != "claude-code"
+        or r.get("name") == "skills"
         for r in (rows if isinstance(rows, list) else [])
         if isinstance(r, dict) and r.get("enabled") is not False
     }
@@ -689,9 +1038,26 @@ def _harness_bins(manifest: dict, home: Path) -> dict[str, str]:
     }
 
 
-def _read_states(bins: dict[str, str]) -> dict[str, Any]:
+def _read_states(
+    bins: dict[str, str],
+    *,
+    manifest: dict | None = None,
+    home: Path | None = None,
+    host: dict[str, str] | None = None,
+    force_remote: bool = False,
+) -> dict[str, Any]:
     """Every harness's live state (or its StateError), read concurrently."""
-    readers = {"claude": claude_state, "codex": codex_state, "agy": agy_state}
+    declared_remote = _declared_remote_codex(manifest, host)
+
+    def read_codex(exe: str) -> Any:
+        return codex_state(
+            exe,
+            home=home,
+            declared_remote=declared_remote,
+            force_remote=force_remote,
+        )
+
+    readers = {"claude": claude_state, "codex": read_codex, "agy": agy_state}
     names = list(bins)
     results = _parallel([(lambda n=n: readers[n](bins[n])) for n in names])
     return dict(zip(names, results, strict=True))
@@ -716,10 +1082,12 @@ def _sync_codex(
 ) -> list[str]:
     installed, mps, blocked = state
     log: list[str] = []
+    moved: set[str] = set()
     refs = codex_marketplace_refs(home or Path.home())
     for name, src in _marketplaces(spec, host).items():
-        base, want = split_ref(src)
-        if name in mps and not want:
+        want = split_ref(src)[1]
+        folders = spec.get("sparse", {}).get(name, [])
+        if name in mps and not want and not folders:
             continue
         if name in mps and refs is None:
             # Never re-point (remove + re-clone) on a config it could not read: fail closed.
@@ -727,7 +1095,8 @@ def _sync_codex(
                 f"{FAIL}codex marketplace {name}: cannot read codex config.toml ref"
             )
             continue
-        old_src, old = (refs or {}).get(name, ("", ""))
+        live = (refs or {}).get(name, ("", "", []))
+        old_src, old, old_folders = live
         if name in mps and not old_src:
             # Codex lists it but config.toml has no usable source: never remove what we could
             # not restore; report the mismatch instead.
@@ -735,15 +1104,17 @@ def _sync_codex(
                 f"{FAIL}codex marketplace {name}: no source in codex config.toml; left untouched"
             )
             continue
-        if name in mps and repo_key(old_src) == repo_key(base) and old == want:
+        if name in mps and not codex_marketplace_differs(src, folders, live):
             continue
         if name in mps:
-            # Codex refuses to re-add a marketplace at another ref; `marketplace remove` keeps the
-            # installed plugins, and the re-add re-points them at the pinned commit.
+            # Codex refuses to re-add a marketplace at another ref or with other folders;
+            # `marketplace remove` keeps the installed plugins, and the re-add re-points them.
             rc, out = _run([codex, "plugin", "marketplace", "remove", name])
             log.append(
                 _result(
-                    f"codex marketplace remove {name} (ref {old or 'unpinned'} -> {want})",
+                    f"codex marketplace remove {name} "
+                    f"(ref {old or 'unpinned'} -> {want or 'unpinned'}, "
+                    f"folders {old_folders or 'all'} -> {folders or 'all'})",
                     rc,
                     out,
                 )
@@ -751,20 +1122,25 @@ def _sync_codex(
             if rc != 0:
                 continue
         rc, out = _run(
-            [codex, "plugin", "marketplace", "add", src],
+            [codex, "plugin", "marketplace", "add", src, *sparse_args(folders)],
             timeout=MARKETPLACE_ADD_TIMEOUT_S,
         )
         log.append(_result(f"codex marketplace add {src}", rc, out))
+        if rc == 0 and name in mps and want:
+            # Install the pinned plugin version now, not at the next Codex start: the hook approval step
+            # that follows every sync accepts only the version it finds installed.
+            moved.add(name)
         if rc != 0 and name in mps:
             # Roll back to the exact previous registration (raw source, so a fork stays a fork
             # and ssh stays ssh) so installed plugins keep a marketplace.
             argv = [codex, "plugin", "marketplace", "add", old_src]
             if old:
                 argv += ["--ref", old]
-            prev = f"{old_src} --ref {old}" if old else old_src
+            argv += sparse_args(old_folders)
+            prev = " ".join(argv[4:])
             rc2, out2 = _run(argv, timeout=MARKETPLACE_ADD_TIMEOUT_S)
             log.append(
-                f"{FAIL}codex marketplace {name}: pinned add failed; "
+                f"{FAIL}codex marketplace {name}: add failed; "
                 + (
                     "rolled back to " + prev
                     if rc2 == 0
@@ -773,8 +1149,8 @@ def _sync_codex(
             )
     unverified: dict[str, list[str]] = {}
     for pid in spec.get("plugins", []):
-        if pid not in installed and _applies(spec, pid, host):
-            mp = pid.rpartition("@")[2]
+        mp = pid.rpartition("@")[2]
+        if (pid not in installed or mp in moved) and _applies(spec, pid, host):
             if blocked.get(mp) == UNREACHABLE:
                 # `plugin add` would re-download the same catalog and time out the same way.
                 unverified.setdefault(mp, []).append(pid)
@@ -796,20 +1172,39 @@ def _sync_codex(
         f"SKIP: {_unreachable_note(mp)}; not installed or verified: {', '.join(pids)}"
         for mp, pids in unverified.items()
     ]
+    log += _local_record_notes(spec, host, blocked)
     return log
+
+
+def _local_record_notes(
+    spec: dict, host: dict[str, str], blocked: dict[str, str]
+) -> list[str]:
+    notes: list[str] = []
+    for mp in sorted(m for m, reason in blocked.items() if reason == LOCAL_RECORD):
+        pids = sorted(
+            str(pid)
+            for pid in spec.get("plugins", [])
+            if str(pid).rpartition("@")[2] == mp and _applies(spec, str(pid), host)
+        )
+        if pids:
+            notes.append(
+                f"{INFO}codex remote marketplace {mp}: verified from local install records "
+                f"({', '.join(pids)}); remote catalog not queried"
+            )
+    return notes
 
 
 def _unreachable_note(mp: str) -> str:
     return (
-        f"codex remote marketplace {mp} unreachable (catalog read timed out or could not "
-        "connect; re-run when the link is up or the Codex catalog cache is fresh)"
+        f"codex remote marketplace {mp} unreachable (catalog read timed out, could not "
+        "connect or failed on the server; re-run when the link and server are up or the Codex catalog cache is fresh)"
     )
 
 
 def _sync_agy(spec: dict, host: dict, agy: str, state: Any) -> list[str]:
     log: list[str] = []
     for name, target in spec.get("plugins", {}).items():
-        if name in state or not _applies(spec, name, host):
+        if state.get(name) or not _applies(spec, name, host):
             continue
         # sync is reachable without doctor validation: a malformed target must FAIL with its
         # manifest error, never reach `agy plugin install <stringified dict>` (#271 F1).
@@ -826,10 +1221,22 @@ def _sync_agy(spec: dict, host: dict, agy: str, state: Any) -> list[str]:
             rc, out = _run([agy, "plugin", "install", str(target)])
             label = f"agy plugin install {target}"
         log.append(_result(label, rc, out))
+        if rc == 0 and name in state:
+            # agy keeps the claude-code record until an uninstall; the install above proved the source works.
+            rc, out = _run([agy, "plugin", "uninstall", name])
+            log.append(_result(f"agy plugin uninstall {name}", rc, out))
+            if rc == 0:
+                log += _sync_agy({"plugins": {name: target}}, host, agy, {})
     return log
 
 
-def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]:
+def sync(
+    manifest: dict,
+    home: Path,
+    *,
+    plugins_only: bool = False,
+    force_remote: bool = False,
+) -> list[str]:
     log = [
         f"{FAIL}{harness}: {err}"
         for harness, spec in manifest.items()
@@ -839,7 +1246,17 @@ def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]
         return log
     host = _platform(home)
     bins = _harness_bins(manifest, home)
-    states = _read_states(bins)
+    states = _read_states(
+        bins, manifest=manifest, home=home, host=host, force_remote=force_remote
+    )
+    if (
+        force_remote
+        and "codex" not in states
+        and _declared_remote_codex(manifest, host)
+    ):
+        log.append(
+            f"{FAIL}codex CLI not found (required for --force-remote remote plugin check)"
+        )
     syncers = {
         "claude": _sync_claude,
         "codex": lambda *a: _sync_codex(*a, home=home),
@@ -857,6 +1274,13 @@ def sync(manifest: dict, home: Path, *, plugins_only: bool = False) -> list[str]
             log.extend(lines)
     if plugins_only:
         return log
+    log.extend(sync_repowise_guard(home))
+    return log
+
+
+def sync_repowise_guard(home: Path) -> list[str]:
+    """Disable Repowise persistent telemetry and its auto-approved Bash rewrite hook."""
+    log: list[str] = []
     repowise = _bin("repowise", home)
     if repowise and repowise_telemetry_enabled(home):
         # Persistent opt-out: Codex starts MCP servers with a cleared env, so DO_NOT_TRACK never reaches them.
@@ -921,6 +1345,7 @@ def check(
     *,
     require_connected: bool = True,
     plugins_only: bool = False,
+    force_remote: bool = False,
 ) -> list[str]:
     errors = [
         f"{harness}: {err}"
@@ -931,7 +1356,17 @@ def check(
         return errors
     host = _platform(home)
     bins = _harness_bins(manifest, home)
-    states = _read_states(bins)
+    states = _read_states(
+        bins, manifest=manifest, home=home, host=host, force_remote=force_remote
+    )
+    if (
+        force_remote
+        and "codex" not in states
+        and _declared_remote_codex(manifest, host)
+    ):
+        errors.append(
+            "codex CLI not found (required for --force-remote remote plugin check)"
+        )
     for name in ("claude", "codex", "agy"):
         if name not in states:
             continue
@@ -942,9 +1377,9 @@ def check(
         spec = manifest[name]
         if name == "agy":
             errors += [
-                f"agy plugin missing/disabled: {n}"
+                f"agy plugin missing/disabled or imported from Claude: {n}"
                 for n in spec.get("plugins", {})
-                if n not in state and _applies(spec, n, host)
+                if not state.get(n) and _applies(spec, n, host)
             ]
             continue
         have, mps, *rest = state
@@ -960,27 +1395,38 @@ def check(
         ]
         if name == "codex":
             src_of = _marketplaces(spec, host)
-            pinned = {
-                m: want
+            sparse = spec.get("sparse", {})
+            managed = [
+                m
                 for m, src in src_of.items()
-                if m in mps and (want := split_ref(src)[1])
-            }
-            refs = codex_marketplace_refs(home) if pinned else {}
+                if m in mps and (split_ref(src)[1] or m in sparse)
+            ]
+            refs = codex_marketplace_refs(home) if managed else {}
             if refs is None:
                 errors.append(
-                    "cannot read codex config.toml to verify pinned marketplace refs"
+                    "cannot read codex config.toml to verify marketplace refs and folders"
                 )
                 refs = {}
-            for m, want in pinned.items():
-                have_src, have_ref = refs.get(m, ("", ""))
-                have_repo = repo_key(have_src)
-                want_repo = split_ref(src_of[m])[0]
-                if have_ref != want or have_repo != repo_key(want_repo):
+            for m in managed:
+                live = refs.get(m, ("", "", []))
+                have_src, have_ref, have_folders = live
+                folders = sparse.get(m, [])
+                if codex_marketplace_differs(src_of[m], folders, live):
                     errors.append(
-                        f"codex marketplace {m} at {have_repo or '?'}@{have_ref or 'unpinned'}, "
-                        f"want {want_repo}@{want} "
+                        f"codex marketplace {m} at {repo_key(have_src) or '?'}@{have_ref or 'unpinned'} "
+                        f"folders {have_folders or 'all'}, want {src_of[m]} folders {folders or 'all'} "
                         "(run `mise run bootstrap:reviewer-plugins`)"
                     )
+                    continue
+                # Codex keeps the old plugin version without a warning when its folder moves upstream.
+                # (When the catalog folder moves, it keeps the whole old clone and warns at every start.)
+                clone = codex_dir(home) / ".tmp" / "marketplaces" / m
+                errors += [
+                    f"codex marketplace {m}: no folder {folder} in its clone; if it moved upstream, "
+                    "fix codex.sparse in reviewer-plugins.json"
+                    for folder in folders
+                    if not (clone / folder).is_dir()
+                ]
             # sync reports a remote install that needs a ChatGPT sign-in as a SKIP, so check must
             # not call the same plugin missing while that sign-in is the only thing absent.
             # codex_state already recorded which remote catalogs are blocked: no per-plugin re-query.
@@ -994,6 +1440,7 @@ def check(
                 + ", ".join(p for p in unverified if p.rpartition("@")[2] == mp)
                 for mp in sorted({p.rpartition("@")[2] for p in unverified})
             ]
+            errors += _local_record_notes(spec, host, blocked)
         errors += [f"{name} plugin missing/disabled: {p}" for p in missing]
         if name == "claude" and require_connected and not plugins_only:
             errors += mcp_connection_errors(manifest, home)
@@ -1043,23 +1490,20 @@ def check(
                     if _applies(spec, name, host) and name in plugins
                 ]
                 if want:
-                    rc, out = _run([oc_bin, "plugin", "list"], timeout=60)
+                    rc, missing = _opencode_unloaded(oc_bin, want, home)
                     if rc != 0:
                         errors.append(
                             f"{DEGRADED}opencode plugin list unavailable (rc={rc}); "
                             f"not verified: {', '.join(want)}"
                         )
                     else:
-                        rows = [line.split() for line in out.splitlines()]
-                        for name in want:
-                            loaded = any(_oc_row_matches(name, toks) for toks in rows)
-                            if not loaded:
-                                errors.append(
-                                    f"opencode plugin not loaded: {name} (declared in "
-                                    "opencode.json but absent from `opencode plugin list`; "
-                                    "start opencode once so it installs the package, "
-                                    "then re-check)"
-                                )
+                        errors += [
+                            f"opencode plugin not loaded: {name} (declared in "
+                            "opencode.json but absent from `opencode plugin list`; "
+                            "start opencode once so it installs the package, "
+                            "then re-check)"
+                            for name in missing
+                        ]
     if plugins_only:
         return errors
     repowise = _bin("repowise", home)
@@ -1076,15 +1520,31 @@ def check(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="reviewer_plugins")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("sync").add_argument(
+    sync_p = sub.add_parser("sync")
+    sync_p.add_argument(
         "--plugins-only",
         action="store_true",
         help="skip Repowise telemetry and project writes",
     )
-    sub.add_parser("check").add_argument(
+    sync_p.add_argument(
+        "--force-remote",
+        action="store_true",
+        help="query remote Codex catalogs instead of using local install records",
+    )
+    check_p = sub.add_parser("check")
+    check_p.add_argument(
         "--plugins-only",
         action="store_true",
         help="check installs without Claude OAuth or Repowise host checks",
+    )
+    check_p.add_argument(
+        "--force-remote",
+        action="store_true",
+        help="query remote Codex catalogs instead of using local install records",
+    )
+    sub.add_parser(
+        "repowise-guard",
+        help="disable Repowise telemetry and auto-approved Bash rewrite hooks",
     )
     g = sub.add_parser("guard")
     g.add_argument("repos", nargs="*", type=Path)
@@ -1102,9 +1562,18 @@ def main(argv: list[str] | None = None) -> int:
         out = [apply_guard(r) for r in repos if (r / ".repowise").is_dir()]
         _emit(out, "repowise: no indexed repos")
         return 1 if any(o.startswith("MANUAL") for o in out) else 0
+    if args.cmd == "repowise-guard":
+        log = sync_repowise_guard(home)
+        _emit(log, "repowise-guard: up to date")
+        return 1 if sync_failed(log) else 0
     manifest = load_manifest()
     if args.cmd == "sync":
-        log = sync(manifest, home, plugins_only=args.plugins_only)
+        log = sync(
+            manifest,
+            home,
+            plugins_only=args.plugins_only,
+            force_remote=args.force_remote,
+        )
         _emit(log, "reviewer-plugins: up to date")
         changed = any(
             line.startswith(("codex marketplace ", "codex plugin add "))
@@ -1120,18 +1589,30 @@ def main(argv: list[str] | None = None) -> int:
             if restart.returncode:
                 return restart.returncode
         return 1 if sync_failed(log) else 0
-    errs = check(manifest, home, plugins_only=args.plugins_only)
+    errs = check(
+        manifest,
+        home,
+        plugins_only=args.plugins_only,
+        force_remote=args.force_remote,
+    )
     _emit(errs, "reviewer-plugins: applicable checks passed")
-    return 1 if any(not is_advisory(e) for e in errs) else 0
+    return (
+        1
+        if any(
+            not is_advisory(e) or (args.force_remote and e.startswith(DEGRADED))
+            for e in errs
+        )
+        else 0
+    )
 
 
 def is_advisory(line: str) -> bool:
-    """A check line that reports a degraded read, not drift."""
-    return line.startswith(DEGRADED)
+    """A check line that reports a degraded read or local-record note, not drift."""
+    return line.startswith((DEGRADED, INFO))
 
 
 def _emit(lines: list[str], empty: str) -> None:
-    sys.stdout.write(("\n".join(lines) or empty) + "\n")
+    sys.stdout.writelines(f"{line}\n" for line in lines or [empty] if line != FAIL)
 
 
 if __name__ == "__main__":

@@ -75,8 +75,9 @@ jobs:
         include:
           # The platform ids match the `http:webclaw` platform keys in the mise config and the
           # asset names (`webclaw-cli-<version>-<platform>.tar.gz`).
-          # macos-14 was retired on 2026-11-02; macos-15 is the darwin-arm64 image.
-          - runner: macos-15
+          # `xcode-27` carries Xcode 27.3 (build 27C47, default is 27.1); MACOSX_DEPLOYMENT_TARGET
+          # pins the minimum runtime OS so the binary still runs on macOS 15, 26, and 27.
+          - runner: xcode-27
             platform: macos-arm64
           - runner: ubuntu-24.04
             platform: linux-x64
@@ -93,11 +94,28 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Select Xcode 27.3
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          xcode_dir="/Applications/Xcode_27.3.app/Contents/Developer"
+          if [[ ! -d "${xcode_dir}" ]]; then
+            echo "ERROR: Xcode 27.3 is not installed at ${xcode_dir}" >&2
+            ls -ld /Applications/Xcode*.app >&2 || true
+            exit 1
+          fi
+          sudo xcode-select -s "${xcode_dir}"
+          xcode_ver="$(xcodebuild -version)"
+          printf '%s\n' "${xcode_ver}"
+          if ! grep -Fq 'Xcode 27.3' <<<"${xcode_ver}"; then
+            echo "ERROR: expected Xcode 27.3 after xcode-select, got: ${xcode_ver}" >&2
+            exit 1
+          fi
+
       - name: Set up mise
-        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
-          version: 2026.12.14
-          min_version: 2026.12.14
+          version: 2026.12.22
+          min_version: 2026.12.19
           cache: false
           install: false
 
@@ -118,9 +136,12 @@ jobs:
         # The repo config defaults the CMake compiler launchers to sccache; the
         # runners have no sccache, so keep the explicit empty value (POSIX `-`)
         # that turns the launcher off.
+        # MACOSX_DEPLOYMENT_TARGET keeps the macOS binary runnable on macOS 15, 26, and 27
+        # even when built with the Xcode 27.3 SDK (ignored on Linux).
         env:
           CMAKE_C_COMPILER_LAUNCHER: ''
           CMAKE_CXX_COMPILER_LAUNCHER: ''
+          MACOSX_DEPLOYMENT_TARGET: '15.0'
         run: |
           out="${RUNNER_TEMP}/webclaw-out"
           mise -C "${MISE_CONFIG_DIR}" exec -- cargo install \
@@ -136,8 +157,17 @@ jobs:
             echo "webclaw was built without the requested browser feature: ${version_out}" >&2
             exit 1
           fi
+          if [[ "${PLATFORM}" == macos-* ]]; then
+            minos="$(otool -l "${out}/bin/webclaw" | awk '$1 == "cmd" { in_bv = ($2 == "LC_BUILD_VERSION"); next } in_bv && $1 == "minos" && !seen { print $2; seen = 1 }')"
+            echo "macOS minos=${minos}"
+            if [[ ! "${minos}" =~ ^15\.0(\.0)?$ ]]; then
+              echo "ERROR: expected Mach-O minos 15.0 (MACOSX_DEPLOYMENT_TARGET=15.0), got '${minos}'" >&2
+              exit 1
+            fi
+          fi
           # AGPL-3.0-only: convey the license text with the object code.
-          curl -fsSL "https://raw.githubusercontent.com/0xMassi/webclaw/${REV}/LICENSE" -o "${out}/LICENSE"
+          curl -fsSL "https://raw.githubusercontent.com/0xMassi/webclaw/${REV}/LICENSE" -o "${out}/LICENSE" --retry 5 --retry-all-errors --retry-max-time 120 --max-time 120 -w '%{stderr}%{url} HTTP %{http_code}\n'
+          test -s "${out}/LICENSE"
           echo "OUT=${out}" >> "${GITHUB_ENV}"
 
       - name: Package the browser artifact

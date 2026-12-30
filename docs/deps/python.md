@@ -14,6 +14,9 @@ changelog); a global value would silently override the pins of projects such as 
 hermes (3.14). The root `mise.toml` wraps the value in `{% if tools.python is defined %}` because
 CI loads no global python tool, and uv treats an empty `UV_PYTHON` as unset.
 
+`[deps.uv].env` repeats `UV_PYTHON` because mise hashes a provider's `env` into its freshness check. A Python
+update then makes `.venv` stale, and every plain `mise deps uv` (landing, sync, containers) rebuilds it.
+
 ## Planned after the trial
 
 `UV_PYTHON_PREFERENCE = "only-system"` and `UV_PYTHON_DOWNLOADS = "never"` in the global

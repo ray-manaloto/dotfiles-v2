@@ -47,6 +47,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_allowance
 import stream_state
 
 EX_REFUSED = 2
@@ -71,6 +72,7 @@ ADMISSION_KEYS = (
     "psi_mem_max",
     "mem_level_max",
     "cpu_available_min",
+    "mem_available_min",
     "load_factor",
 )
 
@@ -99,11 +101,6 @@ def admission_thresholds(path: Path = REGISTRY) -> dict:
 
 HARNESSES = ("auto", "agy", "claude", "codex")
 CONCRETE_HARNESSES = ("agy", "claude", "codex")
-AGENT_TO_HARNESS = {
-    "antigravity": "agy",
-    "claude-code": "claude",
-    "codex": "codex",
-}
 TEMPLATE_ARG_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,31}")
 TEMPLATE_ARG_VALUE = re.compile(r"[A-Za-z0-9._:/-]+")
 TEMPLATE_ARG_MAX_LEN = 256
@@ -111,7 +108,6 @@ TEMPLATE_PLACEHOLDER = re.compile(r"\{\{([A-Z][A-Z0-9_]{0,31})\}\}")
 ANY_PLACEHOLDER = re.compile(r"\{\{([^}]*)\}\}")
 # The lead and the shepherd coordinate from the main checkout by design; every other agent tab works in a worktree.
 COORDINATOR_TABS = (
-    "dotfiles-v2-lead-claude",
     "agent-shepherd",
     "lead-agy",
     "shepherd-agy",
@@ -216,7 +212,7 @@ def _inside(path: str, root: str) -> bool:
 def tab_name(where: object) -> str:
     """`where` in `hc ls --json` is "<space> / <tab>"."""
     text = where if isinstance(where, str) else ""
-    return text.split(" / ", 1)[1] if " / " in text else text
+    return text.rsplit(" / ", 1)[-1]
 
 
 def local_terminals(hc_ls: object) -> list[dict]:
@@ -261,14 +257,6 @@ def parse_gate_status(text: str) -> tuple[bool, str]:
     return True, "open"
 
 
-def _gate_admission(text: str) -> str:
-    """The `admission: ...` token of the first `gate:slot --status` line ("open", a pressure reason, or
-    "DISK FULL"); empty when the line has none."""
-    head = text.splitlines()[0] if text.splitlines() else ""
-    match = re.search(r"; admission: ([^;)]*)", head)
-    return match.group(1).strip() if match else ""
-
-
 def parse_gate_signals(text: str) -> dict:
     """Host signals from the first `gate:slot --status` line: the describe() segment (gate_slot.py:313-329)
     plus the disk segment of status() (gate_slot.py:772). Tokens a platform does not publish stay absent,
@@ -280,6 +268,7 @@ def parse_gate_signals(text: str) -> dict:
         ("cpu_available", r"cpu idle\+nice (\d+(?:\.\d+)?)%"),
         ("psi_cpu", r"cpu-psi (\d+(?:\.\d+)?)%"),
         ("psi_mem", r"mem-psi (\d+(?:\.\d+)?)%"),
+        ("mem_available", r"mem-available (\d+(?:\.\d+)?)%"),
         ("mem_level", r"mem-pressure-level (\d+(?:\.\d+)?)"),
         ("disk_percent", r"; disk \S+ (\d+(?:\.\d+)?)% used"),
     ):
@@ -301,7 +290,7 @@ def resource_admission(
     """(refusals, warnings) for launching one more agent tab under current host pressure.
 
     Utilization-bound: refuses, naming the metric, when a gate_slot signal crosses its threshold
-    (psi_mem, macOS mem_level, psi_cpu, macOS cpu_available, disk use, or load over the load_factor x
+    (psi_mem, Linux mem_available, macOS mem_level, psi_cpu, macOS cpu_available, disk use, or load over the load_factor x
     cores). Signals are absent (None) on platforms that do not publish them and then never refuse,
     exactly as in gate_slot.blocked_reason. `gate_pressure_reason` is gate:slot's own admission-closed
     reason: when no parsed metric names the pressure (for example a DOTFILES_GATE_* threshold
@@ -330,6 +319,11 @@ def resource_admission(
     if psi_mem is not None and psi_mem >= limits["psi_mem_max"]:
         pressure.append(
             f"memory pressure mem-psi {psi_mem:.1f}% >= {limits['psi_mem_max']:g}% (gate_slot threshold)"
+        )
+    mem_available = _num("mem_available")
+    if mem_available is not None and mem_available < limits["mem_available_min"]:
+        pressure.append(
+            f"available memory {mem_available:.1f}% < {limits['mem_available_min']:g}% (gate_slot threshold)"
         )
     mem_level = _num("mem_level")
     if mem_level is not None and mem_level >= limits["mem_level_max"]:
@@ -575,7 +569,8 @@ class Plan:
         self.prompt_text = ""
         self.handoff = ""
         self.mode = ""
-        self.harness = "claude"
+        self.harness = ""
+        self.harness_reason = ""
         self.template = False
         self.args: dict[str, str] = {}
         self.space = ""
@@ -646,20 +641,20 @@ def _resolve_template_args(plan: Plan, entry: dict, raw_args: Sequence[str]) -> 
             )
 
 
-def _caller_agent(runner: Runner, terminals: Sequence[dict]) -> str:
-    me = os.environ.get("HC_TERMINAL_ID", "")
-    if not me:
-        return ""
-    for t in terminals:
-        if str(t.get("address") or "") == me:
-            agent = t.get("agent")
-            if isinstance(agent, str) and agent:
-                return agent
-    code, out = runner(["hc", "get", me, "--json"])
-    detail = _json(out) if code == 0 else None
-    status = detail.get("status") if isinstance(detail, dict) else None
-    app = status.get("app") if isinstance(status, dict) else None
-    return app if isinstance(app, str) else ""
+def _select_harness(
+    plan: Plan, harness: str, entry: dict | None, repo_root: Path, runner: Runner
+) -> None:
+    pinned = entry.get("harness") if entry else None
+    if harness in CONCRETE_HARNESSES:
+        plan.harness, plan.harness_reason = harness, "explicit --harness"
+    elif pinned in CONCRETE_HARNESSES:
+        plan.harness, plan.harness_reason = pinned, "pinned in the queue"
+    elif not plan.reasons:
+        plan.harness, plan.harness_reason = agent_allowance.choose(
+            repo_root / "tasks", runner
+        )
+        if not plan.harness:
+            plan.refuse(plan.harness_reason)
 
 
 def check(
@@ -829,18 +824,7 @@ def check(
         plan.refuse(reason)
     plan.warnings.extend(warnings)
 
-    # Resolve harness: explicit concrete flag > entry-pinned harness > calling tab > claude default.
-    if harness in CONCRETE_HARNESSES:
-        plan.harness = harness
-    elif (
-        entry is not None
-        and isinstance(entry.get("harness"), str)
-        and entry["harness"] in CONCRETE_HARNESSES
-    ):
-        plan.harness = entry["harness"]
-    else:
-        caller_app = _caller_agent(runner, terminals) if isinstance(rows, list) else ""
-        plan.harness = AGENT_TO_HARNESS.get(caller_app, "claude")
+    _select_harness(plan, harness, entry, repo_root, runner)
 
     # Mode: Claude launches require managed defaultMode matched by live settings.
     if plan.harness == "claude":
@@ -1125,6 +1109,7 @@ def launch(
         "time": _stamp(),
         "slug": plan.slug,
         "harness": plan.harness,
+        "harness_reason": plan.harness_reason,
         "template": plan.template,
         "args": plan.args,
         "terminal": terminal,
@@ -1345,6 +1330,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if plan.reasons:
         sys.stderr.writelines(f"agents:launch: refused: {r}\n" for r in plan.reasons)
         return EX_REFUSED
+    sys.stdout.write(f"agents:launch: selected {plan.harness}: {plan.harness_reason}\n")
     if plan.finished:
         sys.stdout.write(
             f"agents:launch: --reason {plan.reason!r} overrides waiting finished-unshipped work: "
@@ -1357,7 +1343,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write("agents:launch: dry run, all preconditions hold; would run:\n")
         sys.stdout.write(json.dumps(tab_new_argv(plan)) + "\n")
         return 0
-    return launch(plan)
+    # The watcher takes the same linked Git file exclusively before inspecting live tabs.
+    # Hold it until the new tab is visible to that scan, without blocking unrelated launches.
+    try:
+        marker = (Path(plan.worktree) / ".git").open("rb")
+    except OSError as exc:
+        sys.stderr.write(
+            f"agents:launch: cannot protect the worktree: {exc.strerror}\n"
+        )
+        return EX_REFUSED
+    with marker:
+        try:
+            fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.stderr.write(
+                "agents:launch: refused: sync:watch is landing this worktree\n"
+            )
+            return EX_REFUSED
+        return launch(plan)
 
 
 if __name__ == "__main__":

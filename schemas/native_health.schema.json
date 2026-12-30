@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/native_health.schema.json",
+  "title": "NativeHealth",
+  "description": "The tools' own read-only health commands, run by tasks/py/native_health.py (doctor check `native-health`). One row per command.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "rows"],
+  "properties": {
+    "$schema": { "type": "string", "minLength": 1 },
+    "rows": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/NativeHealthRow" } }
+  },
+  "$defs": {
+    "NativeHealthEnvironment": {
+      "type": "string",
+      "description": "Where a row runs: the Mac, the pc host, a container, the Tart VM.",
+      "enum": ["mac", "pc", "container", "vm"]
+    },
+    "NativeHealthSeverity": { "type": "string", "enum": ["fail", "warn"] },
+    "NativeHealthOutput": { "type": "string", "enum": ["json", "text"] },
+    "NativeHealthArgv": {
+      "type": "array",
+      "description": "A read-only command. `{repo}` is this checkout and `{item}` the path of the current item.",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "not": { "enum": ["--fix", "fix", "repair", "update", "upgrade", "test-tool"] }
+      }
+    },
+    "NativeHealthEach": {
+      "type": "object",
+      "description": "Run the row once per item of a listing command.",
+      "additionalProperties": false,
+      "required": ["argv", "items"],
+      "properties": {
+        "argv": { "$ref": "#/$defs/NativeHealthArgv" },
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Filter in native_health.jq that turns the listing into [{name, path}]; a null path is a finding."
+        }
+      }
+    },
+    "NativeHealthKnown": {
+      "type": "object",
+      "description": "A finding we know about: it warns instead of failing.",
+      "additionalProperties": false,
+      "required": ["finding", "issue", "note"],
+      "properties": {
+        "finding": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Regular expression that must match the whole finding."
+        },
+        "issue": {
+          "type": "string",
+          "pattern": "^https://github\\.com/[^/]+/[^/]+/(issues|pull)/[0-9]+$"
+        },
+        "note": { "type": "string", "minLength": 1 },
+        "environments": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Known only here; anywhere else the finding fails.",
+          "items": { "$ref": "#/$defs/NativeHealthEnvironment" }
+        }
+      }
+    },
+    "NativeHealthRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "argv",
+        "environments",
+        "timeout_s",
+        "output",
+        "exit_codes",
+        "verdict",
+        "severity"
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+        "argv": { "$ref": "#/$defs/NativeHealthArgv" },
+        "each": { "$ref": "#/$defs/NativeHealthEach" },
+        "environments": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Any other environment prints `not here`.",
+          "items": { "$ref": "#/$defs/NativeHealthEnvironment" }
+        },
+        "timeout_s": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "retries": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1,
+          "description": "Run again after a failure; only for a command that uses the network."
+        },
+        "output": { "$ref": "#/$defs/NativeHealthOutput" },
+        "exit_codes": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Exit codes whose output the verdict judges; any other code is a finding.",
+          "items": { "type": "integer", "minimum": 0, "maximum": 255 }
+        },
+        "verdict": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Filter in native_health.jq that turns the output into a list of findings; [] is good."
+        },
+        "severity": { "$ref": "#/$defs/NativeHealthSeverity" },
+        "known": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/NativeHealthKnown" }
+        }
+      }
+    }
+  }
+}

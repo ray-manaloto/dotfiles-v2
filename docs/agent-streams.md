@@ -27,7 +27,7 @@ secrets, private paths or hostnames (the private-paths hooks enforce it).
 |---|---|---|
 | `queue.json` | a PR the lead merges | `{"queued": [{"slug": "<slug>", "handoff": "<repository-relative path of a committed handoff>", "harness"?: "<agy, claude, or codex>", "template"?: true, "args"?: {...}}]}` |
 | `prompts/<slug>.md` | the same PR | the stream's prompt; it must name its handoff path (and may use declared `{{KEY}}` placeholders when `"template": true`). The launcher passes its text to the harness |
-| `~/.local/state/dotfiles-v2/agent-streams/launches.jsonl` | launcher | one record per launch: time, slug, harness, template, args, terminal, tab, space, session name, mode, worktree, PLAN_ID, prompt sha256, verified, settings unchanged, busy agent tabs, admission warnings (never trust input) |
+| `~/.local/state/dotfiles-v2/agent-streams/launches.jsonl` | launcher | one record per launch: time, slug, harness, harness_reason, template, args, terminal, tab, space, session name, mode, worktree, PLAN_ID, prompt sha256, verified, settings unchanged, busy agent tabs, admission warnings (never trust input) |
 
 The worktree comes from `mise run worktree:new <slug>` (branch `wt/<slug>`, PLAN_ID pinned in its `mise.local.toml`).
 The doctor row below fails when a committed entry lacks its prompt or handoff.
@@ -115,7 +115,18 @@ whatever the headroom, because the lanes hold the heavy local gates.
 
 ## What a launch does
 
-It resolves `--harness auto` (explicit `--harness` > entry `"harness"` > calling tab app > `claude`) and runs, as a subprocess (the caller's working directory never changes):
+A concrete `--harness` wins. With `--harness auto` (the default), the launcher honors a queue entry's
+`"harness"` pin. Otherwise, after admission, it reads the live subscription allowances with `env:quota --json`.
+
+- It uses the meter's `may_try` decision and compares the remaining allowance for Codex and Antigravity.
+  More remaining wins, with Codex first on a tie. Only the group containing the interactive Antigravity
+  model in the CLI settings counts. The meter takes the least remaining across its windows, including the five-hour limit.
+- It checks Claude only if neither primary harness can start. A review minimum never disqualifies a small, usable balance.
+- The launcher retries an old, missing or failed reading once, then explains any skipped harness.
+  If no subscription is confirmed usable, it exits 2 with a reason for each harness. API credits never qualify.
+
+The launcher prints its choice and reason even on a dry run. A real launch also records them as `harness`
+and `harness_reason`, separately from the operator's `--reason`. The subprocess runs without changing the caller's working directory.
 
 ```sh
 herdr-app do tab.new --space <space> --name <slug> --folder <worktree> --focus false \
@@ -141,7 +152,7 @@ The launcher and the doctor row read the `foreground` fields. A plain shell that
 Mixed severity (`mise run doctor:explain agent-tabs-launched-right`). It fails only on repo facts: the managed
 `permissions.defaultMode` is not an allowed launch mode, or a committed queue entry lacks its prompt, committed
 handoff, valid template `args`, or valid `harness`. On live tabs it prints WARN lines and
-passes (CI and repo scope skip them): every live local agent tab whose `foreground.cwd` is not a `wt/` worktree or cannot be read (the coordinator tabs `dotfiles-v2-lead-claude`, `agent-shepherd`, `lead-agy`, and `shepherd-agy` excepted), every Claude tab without `--name`
+passes (CI and repo scope skip them): every live local agent tab whose `foreground.cwd` is not a `wt/` worktree or cannot be read (the coordinator tabs `agent-shepherd`, `lead-agy`, and `shepherd-agy` excepted), every Claude tab without `--name`
 or with a refused mode (`--dangerously-skip-permissions`, `bypassPermissions`, `dontAsk` in `foreground.argv`),
 every Antigravity tab running with `--dangerously-skip-permissions` or `--allow-dangerously-skip-permissions`,
 and every non-agent pane whose `foreground.cwd` sits inside a `wt/` worktree, with the tab id, pid and path.

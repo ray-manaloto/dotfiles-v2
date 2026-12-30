@@ -14,6 +14,7 @@ import pytest
 from tasks_py_loader import load_module
 
 ROOT = Path(__file__).resolve().parents[1]
+pytestmark = pytest.mark.usefixtures("hk_config_fetched")
 GATE = '  ["review-receipts"] = new Step {'
 GATED_STEPS = ("review-receipts", "betterleaks-commits", "private-paths-outgoing")
 HEADERS = {
@@ -61,43 +62,6 @@ def test_gate_without_check_push_flag_is_rejected(tmp_path: Path) -> None:
     assert '"--check-push"' in text
     errors = _run(tmp_path, text.replace('"--check-push"', '"--noop"', 1))
     assert errors, "the gate must keep --check-push in its evaluated argv"
-
-
-@pytest.mark.parametrize(
-    "disabler",
-    [
-        'condition = "false"',
-        'step_condition = "false"',
-        'profiles = List("slow")',
-        "profile_condition = \"profile('slow')\"",
-        'required = List("NEVER_SET_ENV_VAR")',
-        'glob = List("nothing-matches.xyz")',
-        "allow_failure = true",
-        'exclude = List("**")',
-        "cache = true",
-        'check_diff = "true"',
-        'check_list_files = "true"',
-        "check_failed_files = true",
-        'fix = "true"',
-        'prefix = "true"',
-        'env { ["DOTFILES_OWNER_PUSH"] = "1" }',
-        'depends = "no-core-worktree"',
-        'shell = "true"',
-    ],
-)
-def test_gate_disabled_by_hk_field_is_rejected(tmp_path: Path, disabler: str) -> None:
-    text = (ROOT / "hk.pkl").read_text()
-    assert GATE in text
-    # Drop the Pkl-level throw so the doctor, not hk.pkl evaluation, is what refuses the gate.
-    unthrown = text.replace(
-        'if (prePushParityError == "") prePushSteps else throw(prePushParityError)',
-        "prePushSteps",
-        1,
-    )
-    assert unthrown != text
-    gated = unthrown.replace(GATE, GATE + f"\n    {disabler}\n", 1)
-    errors = _run(tmp_path, gated)
-    assert any("disabled or neutralised" in e for e in errors), errors
 
 
 def test_disabled_pre_push_hook_is_rejected(tmp_path: Path) -> None:
@@ -155,10 +119,7 @@ def test_regenerated_baseline_matches_the_dict(step: str) -> None:
     if shutil.which("pkl") is None:
         pytest.skip("pkl is not installed")
     mod = load_module("doctor_checks")
-    try:
-        fresh = mod.regenerate_inert_baseline(mod.GATE_INERT_BASELINE_HK, step)
-    except RuntimeError as exc:  # hk package not fetchable offline
-        pytest.skip(f"cannot evaluate hk Config.pkl: {exc}")
+    fresh = mod.regenerate_inert_baseline(mod.GATE_INERT_BASELINE_HK, step)
     assert fresh == mod.GATE_INERT_BASELINE[step]
 
 
@@ -224,7 +185,36 @@ def _block(text: str, step: str) -> tuple[int, int]:
     return start, end
 
 
-def _mutate(step: str, kind: str) -> str:
+INSERTS = {
+    "check_diff": 'check_diff = "true"',
+    "prefix": 'prefix = "true;"',
+    "shell": 'shell = "true"',
+    "depends": 'depends = "no-core-worktree"',
+    "fix": 'fix = "true"',
+    "condition": 'condition = "false"',
+    "glob": 'glob = List("nothing-matches.xyz")',
+    "allow_failure": "allow_failure = true",
+    "step_condition": 'step_condition = "false"',
+    "profiles": 'profiles = List("slow")',
+    "profile_condition": "profile_condition = \"profile('slow')\"",
+    "exclude": 'exclude = List("**")',
+    "cache": "cache = true",
+    "check_list_files": 'check_list_files = "true"',
+    "check_failed_files": "check_failed_files = true",
+    # Empty values still skip a step in hk 2.14 (probed with a failing check).
+    "glob_empty_str": 'glob = ""',
+    "glob_empty_list": "glob = List()",
+    "types_empty": "types = List()",
+    "exclude_empty_str": 'exclude = ""',
+    "profile_condition_empty": 'profile_condition = ""',
+    "workspace_indicator_empty": 'workspace_indicator = ""',
+    "required_env": 'required = List("NEVER_SET_ENV_VAR")',
+}
+KINDS = (*INSERTS, "env", "env_unknown", "argv", "stdin", "exclusive")
+
+
+def _mutate(kind: str, steps: tuple[str, ...]) -> str:
+    """hk.pkl with this kind of break in each of these steps, so one evaluation judges them all."""
     text = (ROOT / "hk.pkl").read_text()
     # Drop the Pkl-level throw so the doctor, not hk.pkl evaluation, is what refuses the gate.
     unthrown = text.replace(
@@ -233,30 +223,24 @@ def _mutate(step: str, kind: str) -> str:
         1,
     )
     assert unthrown != text
+    for step in steps:
+        unthrown = _mutate_step(unthrown, step, kind)
+    return unthrown
+
+
+def _steps(kind: str) -> tuple[str, ...]:
+    if kind == "exclusive":
+        return ("review-receipts", "private-paths-outgoing")
+    return GATED_STEPS
+
+
+def _mutate_step(unthrown: str, step: str, kind: str) -> str:
     start, end = _block(unthrown, step)
     body = unthrown[start:end]
     header = HEADERS[step]
-    inserts = {
-        "check_diff": 'check_diff = "true"',
-        "prefix": 'prefix = "true;"',
-        "shell": 'shell = "true"',
-        "depends": 'depends = "no-core-worktree"',
-        "fix": 'fix = "true"',
-        "condition": 'condition = "false"',
-        "glob": 'glob = List("nothing-matches.xyz")',
-        "allow_failure": "allow_failure = true",
-        # Empty values still skip a step in hk 2.14 (probed with a failing check).
-        "glob_empty_str": 'glob = ""',
-        "glob_empty_list": "glob = List()",
-        "types_empty": "types = List()",
-        "exclude_empty_str": 'exclude = ""',
-        "profile_condition_empty": 'profile_condition = ""',
-        "workspace_indicator_empty": 'workspace_indicator = ""',
-        "required_env": 'required = List("NEVER_SET_ENV_VAR")',
-    }
-    if kind in inserts:
-        body = body.replace(header, header + f"\n    {inserts[kind]}", 1)
-    elif kind == "env":
+    if kind in INSERTS:
+        body = body.replace(header, header + f"\n    {INSERTS[kind]}", 1)
+    elif kind in ("env", "env_unknown"):
         if "env {" in body:
             body = body.replace(
                 '["BETTERLEAKS_CONFIG"] = ".betterleaks.toml"',
@@ -264,7 +248,8 @@ def _mutate(step: str, kind: str) -> str:
                 1,
             )
         else:
-            body = body.replace(header, header + '\n    env { ["X"] = "1" }', 1)
+            name = "X" if kind == "env_unknown" else "DOTFILES_OWNER_PUSH"
+            body = body.replace(header, f'{header}\n    env {{ ["{name}"] = "1" }}', 1)
     elif kind == "argv":
         if step == "private-paths-outgoing":
             body = body.replace("--outgoing", "--noop", 1)
@@ -282,32 +267,9 @@ def _mutate(step: str, kind: str) -> str:
     return unthrown[:start] + body + unthrown[end:]
 
 
-CASES = [
-    (step, kind)
-    for step in GATED_STEPS
-    for kind in (
-        "check_diff",
-        "prefix",
-        "shell",
-        "depends",
-        "fix",
-        "condition",
-        "glob",
-        "allow_failure",
-        "glob_empty_str",
-        "glob_empty_list",
-        "types_empty",
-        "exclude_empty_str",
-        "profile_condition_empty",
-        "workspace_indicator_empty",
-        "required_env",
-        "env",
-        "argv",
-        "stdin",
-    )
-] + [("review-receipts", "exclusive"), ("private-paths-outgoing", "exclusive")]
 FIELD_FOR = {
     "argv": "check",
+    "env_unknown": "env",
     "glob_empty_str": "glob",
     "glob_empty_list": "glob",
     "exclude_empty_str": "exclude",
@@ -315,22 +277,30 @@ FIELD_FOR = {
 }
 
 
-@pytest.mark.parametrize(("step", "kind"), CASES)
-def test_every_gated_step_is_allowlisted(tmp_path: Path, step: str, kind: str) -> None:
-    errors = _run(tmp_path, _mutate(step, kind))
-    field = FIELD_FOR.get(kind, kind)
-    if kind.endswith("_empty"):
-        field = kind.removesuffix("_empty")
-    # review-receipts keeps its dedicated argv/stdin messages; every other field comes from the allowlist.
-    specific = {
-        ("review-receipts", "argv"): "argv must be exactly",
-        ("review-receipts", "stdin"): "must read the pushed refs",
-    }.get((step, kind))
-    if specific:
-        assert any(f"pre-push {step}" in e and specific in e for e in errors), errors
-    else:
-        pattern = rf"pre-push {step} step is disabled or neutralised by hk fields \([^)]*\b{field}\b"
-        assert any(re.search(pattern, e) for e in errors), errors
+@pytest.mark.parametrize("kind", KINDS)
+def test_every_gated_step_is_allowlisted(tmp_path: Path, kind: str) -> None:
+    errors = _run(tmp_path, _mutate(kind, _steps(kind)))
+    field = FIELD_FOR.get(kind, kind).removesuffix("_empty")
+    for step in _steps(kind):
+        # review-receipts keeps its dedicated argv/stdin messages; every other field comes from the allowlist.
+        specific = {
+            ("review-receipts", "argv"): "argv must be exactly",
+            ("review-receipts", "stdin"): "must read the pushed refs",
+        }.get((step, kind))
+        if specific:
+            assert any(f"pre-push {step}" in e and specific in e for e in errors), (
+                errors
+            )
+        else:
+            pattern = rf"pre-push {step} step is disabled or neutralised by hk fields \([^)]*\b{field}\b"
+            assert any(re.search(pattern, e) for e in errors), (step, errors)
+
+
+@pytest.mark.parametrize("step", GATED_STEPS)
+def test_a_single_broken_step_is_named_alone(tmp_path: Path, step: str) -> None:
+    errors = _run(tmp_path, _mutate("condition", (step,)))
+    named = [s for s in GATED_STEPS if any(f"pre-push {s} step" in e for e in errors)]
+    assert named == [step], errors
 
 
 def test_gated_steps_have_baselines() -> None:
@@ -413,7 +383,7 @@ def hermetic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / "gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     for var in list(os.environ):
-        if var.startswith("HK") or var == "HK":
+        if var.startswith("HK") and var != "HK_CACHE_DIR":
             monkeypatch.delenv(var)
     return home
 
@@ -421,11 +391,7 @@ def hermetic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _user_config(home: Path, body: str) -> Path:
     cfg = home / ".config" / "hk" / "config.pkl"
     cfg.parent.mkdir(parents=True)
-    cfg.write_text(
-        'amends "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Config.pkl"\n'
-        + body
-        + "\n"
-    )
+    cfg.write_text('amends "hk:/Config.pkl"\n' + body + "\n")
     return cfg
 
 
@@ -692,8 +658,6 @@ def test_gate_baseline_check_without_step_covers_every_step(
         pytest.skip("pkl is not installed")
     mod = load_module("doctor_checks")
     clean = _gate_baseline("--check", cwd=ROOT)
-    if clean.returncode != 0 and "cannot" in clean.stderr:
-        pytest.skip(f"cannot evaluate hk Config.pkl: {clean.stderr}")
     assert clean.returncode == 0, clean.stderr
     assert all(step in clean.stdout for step in mod.GATE_STEPS)
     # Mutate only private-paths-outgoing in a scratch copy: the no-step check must fail on it.
@@ -733,8 +697,7 @@ def test_gate_baseline_print_without_step_is_one_pasteable_dict() -> None:
         pytest.skip("pkl is not installed")
     mod = load_module("doctor_checks")
     out = _gate_baseline(cwd=ROOT)
-    if out.returncode != 0:
-        pytest.skip(f"cannot evaluate hk Config.pkl: {out.stderr}")
+    assert out.returncode == 0, out.stderr
     head, _, literal = out.stdout.partition("GATE_INERT_BASELINE = ")
     assert f'GATE_INERT_BASELINE_HK = "{mod.GATE_INERT_BASELINE_HK}"' in head
     import ast

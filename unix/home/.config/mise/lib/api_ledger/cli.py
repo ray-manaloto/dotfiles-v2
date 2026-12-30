@@ -35,6 +35,7 @@ from dotfiles_py.generated.api_ledger_schema import (
 from dotfiles_py.generated.common.envelope_schema import CommonReturnCode, ReturnEntry
 from dotfiles_py.logging import configure_logging, get_logger
 from dotfiles_py.time_ns import now_ns_pair
+from env_quota.credits import free_credit
 
 SETTLE_ENV = "API_LEDGER_SETTLE_FILE"
 RUN_ID_ENV = "API_LEDGER_RUN_ID"
@@ -115,6 +116,7 @@ def run_cmd(
             label,
             group=group,
             groups=load_groups(caps) if group is not None else None,
+            credit=free_credit(pool),
         )
     except LedgerError as exc:
         log.warning(

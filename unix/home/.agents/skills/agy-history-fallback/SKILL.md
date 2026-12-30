@@ -12,8 +12,8 @@ metadata:
 
 # agy history fallback
 
-The pc AgentsView hub now indexes `antigravity-cli` sessions (verified with
-`agentsview session list --agent antigravity-cli` on pc; #90 is closed), so run
+The pc AgentsView hub indexes `antigravity-cli` sessions (check with
+`agentsview session list --agent antigravity-cli` on pc), so run
 `agentsview-finding-history` first. Use this fallback only when AgentsView
 misses: brain artifacts are not sessions, a conversation may not be synced yet,
 and one-shot or child sessions are hidden by default (`--include-one-shot

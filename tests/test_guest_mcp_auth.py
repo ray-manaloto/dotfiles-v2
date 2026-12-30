@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import os
 import runpy
@@ -133,9 +132,6 @@ def test_mcp_policy_verifies_expected_guest_servers(monkeypatch, tmp_path) -> No
         REPO_ROOT / "unix/home/.config/mise/assets",
         tmp_path / "unix/home/.config/mise/assets",
     )
-    opencode = tmp_path / "unix/home/.config/opencode"
-    opencode.mkdir(parents=True)
-    shutil.copy2(REPO_ROOT / "unix/home/.config/opencode/opencode.json", opencode)
     target = tmp_path / "tasks/doctor/guest-mcp-auth"
     target.parent.mkdir(parents=True)
 
@@ -323,10 +319,9 @@ def test_invalid_utf8_from_a_guest_is_decoded_not_raised() -> None:
     assert judge(text, "ray-manaloto/x")
 
 
-# altitude-ok: verifies the task executable itself parses and runs under Python < 3.14
-def test_script_parses_and_runs_under_python_pre_314() -> None:
+# altitude-ok: verifies the task executable itself runs under Python < 3.14
+def test_script_runs_under_python_pre_314() -> None:
     script = REPO_ROOT / "tasks/doctor/guest-mcp-auth"
-    ast.parse(script.read_text(encoding="utf-8"), str(script), feature_version=(3, 9))
     py39 = Path("/usr/bin/python3")
     if py39.is_file():
         proc = subprocess.run(

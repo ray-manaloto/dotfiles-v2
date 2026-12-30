@@ -7,28 +7,53 @@ Do not write per-agent wrapper scripts. `gate:slot` is a thin facade (`tasks/gat
 home-built mkdir slots, `heavy`, `nlock`, `pueue` and mise lock pools (all of which admit a replacement while an orphaned
 gate still runs after their launcher dies).
 
-- **Lanes:** `s1.lock` to `s5.lock` under `$DOTFILES_GATE_SLOTS_DIR` (default `~/dev/tmp/gate-slots`, outside any
+- **Lanes:** `s1.lock` to `s12.lock` under `$DOTFILES_GATE_SLOTS_DIR` (default `~/dev/tmp/gate-slots`, outside any
   checkout). The first gate creates the directory with mode 0700 on each host or guest. Status is read-only. Never unlink or
   recreate a lock file: the lock lives on the inode. Tests use a temp dir.
 - **Capacity:** the worker budget is the Mac performance cores (physical cores on Intel) or half of Linux
   `nproc`, leaving room for the hub, embedding and runners. macOS allows one lane per two physical cores
   (efficiency cores included), at least one and at most five: five on the 8P+4E Mac, two on the 4-vCPU Tart VM.
-  Linux allows one lane per two budgeted CPUs, at most three, and divides the budget by that limit. Pressure
-  signals, not the lane count, hold a gate back when the host is busy (owner ruling 2026-12-20, see the decisions
-  log). On the 8P+4E Mac a new suite starts with six, four or two workers when zero, one or two sibling lanes are
-  occupied, and at most two (one when four are, since the eight-core budget divided by five lanes is one) beyond
-  that; pressure signals bound the remaining oversubscription. Running suites retain
-  their startup budget. An explicit smaller `PYTEST_XDIST_AUTO_NUM_WORKERS` caps either calculation.
-  Outside a gate the project defaults to six workers.
-  On the 24-thread remote host it gives three with four workers each. The runner containers in the organization's
+  Linux allows one lane per two `nproc` threads (one per budgeted CPU), at most twelve. Pressure
+  signals still govern ordinary lanes (D159). Focused runs and Mac suites target six workers alone,
+  four with one busy sibling and two with more siblings.
+  Each suite gets up to its share of the budget divided among the occupied lanes, with a minimum of one worker
+  on macOS and two on Linux when the budget is at least two. A budget of one gives one worker.
+  An explicit smaller `PYTEST_XDIST_AUTO_NUM_WORKERS` still wins. Outside a gate the project defaults to six.
+  On the 24-thread remote host a focused run entering the twelfth lane gets two workers. Earlier suites keep their
+  startup counts, so the total can exceed the budget. CPU and memory pressure still gate new starts.
+  The runner containers in the organization's
   shared group have separate CPU and memory quotas and no host lane mount. The current lint job runs on hosted Ubuntu. Host-side wrappers <!-- env-policy: ok gate lanes are a host resource, a mechanism -->
   coordinate local gates. Runner provisioning and routing follow the separate runner decision in issue #395.
-- **Admission:** the holder count is the primary limit. A free lane admits under the pressure limits (`flock(LOCK_EX | LOCK_NB)`).
+- **Full pytest runs on Linux** also take one of `admission.linux_full_suite_limit` locks (#1563).
+  The registry allows two at once. Project guests share the host IPC namespace (D46), so the stable
+  `full1.lock`, `full2.lock` files live in `/dev/shm/dotfiles-full-runs-<uid>/` (0700) across projects.
+  Each full run gets the CPU budget divided by this limit, rounded down and bounded to one through six
+  workers. On pc that gives each run six even with two busy focused lanes. Smaller explicit limits still win.
+  This leaves agent admission unchanged (D152).
+  The gate recognizes pytest without test paths, including `python -m pytest`, `uv run pytest`, `mise run py:test`
+  and `hk check --all` with the pytest step. Options like `-k` or `-c` alone still scan the suite.
+  Naming the test folder or a folder above it counts as full. So does `pytest` after a wrapper option that the
+  gate doesn't know, such as `uv run --env-file x pytest`; end the options with `--` to be exact.
+  For `hk check --all` it asks the code that picks the tests: a focused shipping gate (#1179) needs no full lock.
+  If that code can't tell, the run counts as full. If the answer changes later, the suite takes the lock itself.
+  The shipping receipt helper requests the locks after selecting the actual test modules and before locking
+  the receipt. A fresh waiter releases any partial acquisition on each attempt. A nested gate keeps its
+  outer lane and validates `DOTFILES_GATE_FULL_HELD` like `DOTFILES_GATE_HELD` before reusing a full lock.
+- **Full-run priority** gives selected labels the next starts during a bounded window.
+  The lead runs `mise run gate:slot --priority sync-helper,bundle-1 --ttl 900`. Use the same `--label`
+  on the outer gate, or use the default plan ID. While the window is open, other full runs wait even if a
+  slot is free. Repeat the command with `--ttl 0` to clear it early. The window expires automatically.
+  A priority label changes only the order. Even a CPU grant still requires a free full lock.
+  The status header and waiting messages show the full lock holders and active priority labels.
+- **Admission** requires a free lane under the pressure limits (`flock(LOCK_EX | LOCK_NB)`).
   The 1-minute load average is no longer a gate: it counts runnable threads whatever their nice level or QoS, so a
   deprioritised multi-hour compiler build kept it near 130 on the 12-core Mac and starved every gate behind absolute
-  thresholds (60/30/20) that were never normalised per core (the #320 merge waited over 20 minutes). Admission is refused
-  only while a pressure signal is over its limit: Linux PSI `some avg10` for CPU (`DOTFILES_GATE_PSI_CPU_MAX`) and
-  memory (`DOTFILES_GATE_PSI_MEM_MAX`) from `/proc/pressure`, and the macOS `kern.memorystatus_vm_pressure_level`
+  thresholds (60/30/20) that were never normalised per core (the #320 merge waited over 20 minutes). The pressure
+  check uses Linux PSI `some avg10` for CPU (`DOTFILES_GATE_PSI_CPU_MAX`) and
+  memory (`DOTFILES_GATE_PSI_MEM_MAX`) from `/proc/pressure`, Linux available memory below `mem_available_min`
+  percent of the total (`DOTFILES_GATE_MEM_AVAILABLE_MIN`; `/proc/meminfo` MemAvailable, or less under any finite cgroup
+  v2 `memory.max` from the gate's own cgroup up, because PSI reports only once reclaim stalls and twelve suites beside swapless runners can
+  exhaust memory first), and the macOS `kern.memorystatus_vm_pressure_level`
   (`DOTFILES_GATE_MEMLEVEL_MAX`; 4 = critical; level 2 "warn" is routine on a busy Mac). macOS also requires at
   least 8% idle plus nice CPU time (`DOTFILES_GATE_CPU_AVAILABLE_MIN`, sampled from Mach CPU ticks at 200 ms intervals for up to two seconds).
   The 8% floor reserves roughly one of the measured Mac's twelve cores. Linux PSI measures stalls across scheduling
@@ -57,7 +82,10 @@ gate still runs after their launcher dies).
   is still running keeps the lane busy for exactly as long as any inheriting descendant lives.
   A directly gated `pr:ship` holds the lane through local gates and the Git pre-push hook, then explicitly unlocks it on
   successful push. Other worktrees can use the lane during the remote CI wait. A ship nested inside another gate keeps
-  the outer command's lane for its usual lifetime.
+  the outer command's lane for its usual lifetime. A standalone gated `pr:ship-gates` on the default remote path
+  unlocks its lane once the Mac-local legs finish, since the remote legs only wait on the guest; under `pr:ship`
+  (`DOTFILES_GATE_KEEP_LANE=1`) the lane stays for the push. The unlock frees the whole inherited lane, so gate
+  `pr:ship-gates` on its own, never inside a wrapper that does more local work after it.
 - **Disk guard (exit 73):** a gate never starts while the data volume is at or above the fleet registry's `disk_fail_percent`
   (95%), the threshold `fleet:status` and the `disk-pressure` doctor check use. Waiting frees nothing, so it refuses at once with the
   free GiB and the `host:reclaim` remediation; a lead grant does not waive it. `--status` shows the disk use. The

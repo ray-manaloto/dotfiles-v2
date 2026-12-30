@@ -50,7 +50,10 @@ def runner_for(prs: list[dict] | None, merged: list[dict] | None = None):
             if prs is None:
                 return 1, ""
             if argv[argv.index("--state") + 1] != "merged":
-                return 0, json.dumps(prs)
+                fields = argv[argv.index("--json") + 1].split(",")
+                return 0, json.dumps(
+                    [{k: row[k] for k in fields if k in row} for row in prs]
+                )
             rows = [
                 r
                 for r in merged or []
@@ -135,7 +138,14 @@ def build_repo(tmp_path: Path) -> dict:
         git(wt, "rev-parse", "--path-format=absolute", "--git-path", ss.GATE_RECEIPT)
     )
     gate.write_text(head + "\n")
-    prs = [{"number": 607, "headRefName": "wt/vm-rc", "headRefOid": pr_head}]
+    prs = [
+        {
+            "number": 607,
+            "headRefName": "wt/vm-rc",
+            "headRefOid": pr_head,
+            "baseRefName": "main",
+        }
+    ]
     return {
         "main": main,
         "wt": wt,
@@ -391,7 +401,7 @@ def test_fork_rows_are_dropped_and_duplicate_branches_are_unknown(repo: dict) ->
         "isCrossRepository": True,
     }
     prs = ss.open_prs(runner_for([*repo["prs"], fork]), origin)
-    assert prs == {"wt/vm-rc": {"number": 607, "head": repo["pr_head"]}}
+    assert prs == {"wt/vm-rc": {"number": 607, "head": repo["pr_head"], "base": "main"}}
     twin = {"number": 8, "headRefName": "wt/vm-rc", "headRefOid": "1" * 40}
     assert ss.open_prs(runner_for([*repo["prs"], twin]), origin) is None
 

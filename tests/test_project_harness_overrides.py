@@ -193,6 +193,16 @@ def test_incorrect_project_config_fails(
     assert _has(findings, *needle), findings
 
 
+def test_opencode_mcp_timeout_is_not_a_server(tmp_path: Path) -> None:
+    mcp = {"timeout": {"startup": 1, "catalog": 2, "execution": 3}, "servers": {}}
+    assert not _run(_project(tmp_path, {"opencode.json": {"mcp": mcp}}))
+    mcp["servers"] = {"timeout": {}}
+    assert _has(_run(_project(tmp_path, {"opencode.json": {"mcp": mcp}})), "unlisted")
+    for bad in ({"startup": True}, {"execution": 0}, {"catalog": 2**53}, {"url": "x"}):
+        root = _project(tmp_path, {"opencode.json": {"mcp": {"timeout": bad}}})
+        assert _has(_run(root), "parse", "mcp.timeout")
+
+
 def test_secrets_fail_without_echoing_the_value(tmp_path: Path) -> None:
     token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4"
     literal = "hunter2-" + "not-a-real-one"
@@ -808,6 +818,7 @@ def test_remote_owner_parsing() -> None:
     assert phc.remote_owner("https://github.com/o/r.git") == "o"
     assert phc.remote_owner("git@github.com:O/r") == "o"
     assert phc.remote_owner("ssh://git@github.com:22/o/r/") == "o"
+    assert phc.remote_owner("git+ssh://git@github.com/o/r.git") == "o"
     for bad in ("not a url", "https://gitlab.com/o/r", "https://github.com/a%2Fb/r"):
         assert phc.remote_owner(bad) is None
 

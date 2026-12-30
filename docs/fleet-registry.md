@@ -131,20 +131,72 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
 
 ### Maintenance umbrella
 
-`maintenance:daily` runs `host:prune --apply` and `maintenance:agentsview-retention --apply`
-(90-day agentsview retention, then `db compact`) on the fleet host. Where a running agentsview daemon owns the
-archive (the hub on `pc`), `session prune` cannot open it and agentsview has no prune through the daemon: the leaf
-prints `BLOCKED` and `DEFERRED until <date>`, prunes and compacts nothing, and an applying run fails once that date has passed
-(refs #1004; the deliberate run is `agentsview:maintenance --apply`, which stops and restarts the daemon). It also runs the read-only
+`maintenance:daily` runs `host:prune --apply`, `agentsview:maintenance --scheduled`
+(prune, then `db compact` when something was pruned) and `host:lock-reap` (kernel-proven lock cleanup, see "Lock reaper" in
+`docs/shipping/lockstep-sync.md`) on the fleet host. `DOTFILES_AGENTSVIEW_RETENTION_DAYS` holds each machine's limit: 365 days in
+`config.pc.toml`, 90 in `config.macos.toml` (D288). On `pc` the hub owns the archive, so the clean-up stops the hub's systemd
+unit: at most once a week, from 02:00 to 05:00, under the Omarchy update lock, and only when a session is past the limit.
+One that could not run prints `DUE`, which `maintenance-last-run` repeats as a warning; after two weeks it fails the run. It also runs the read-only
 `gh:login-check` (owner `gh` login scopes and email probe, `docs/secrets.md`), so a narrowed or expired login fails the
-day's run. The Mac/VM pitchfork cron and the pc systemd timer both fire **hourly**, and the task gates on the local hour in
-`DOTFILES_MAINTENANCE_HOUR` (`config.toml` `[env]`, default `4` = 04:00 local), because a cron
-expression cannot read a config key. One key therefore controls every host. `host:prune` fails
-closed when the native prune probe is blocked (a stale uv receipt), so the schedule surfaces the
-break instead of skipping it; `mise run host:prune --allow-prune-skip` restores the old exit 0 for
-provisioning paths (`vm:up`, `vm:sync`). The agentsview leaf runs only the real binary (never the
-`session` hub wrapper), never touches `remote-mirrors`, and skips when the daemon is incompatible
-or the archive needs the writable daemon upgrade.
+day's run. On the Mac host its `host:compose` step retries a compose update that could not be downloaded, and its `host:packages` step upgrades the declared Homebrew packages
+(`docs/mise-services.md`). Every fleet host also runs `codex:remote-plugins-check --scheduled`, which checks declared
+remote Codex plugins with `--force-remote` (40-minute per-target limit for the ~360 MB catalog) on the host and then on
+each running `dotfiles-v2`/`proj-*` container strictly one after the other, so account-side disablement or removal still
+surfaces even though routine syncs read local install records (#1302). Its last step, `host:mise-update --apply`, moves
+mise itself to the newest release there and in the same containers (D407, `docs/deps/upgrade-prs.md`). The Mac/VM pitchfork cron and the pc systemd timer both fire **hourly**; the runner
+(`lib/maintenance_daily.py`) takes a lock and runs only when due: the last successful applying run is
+at least 20h old and older than the latest `DOTFILES_MAINTENANCE_HOUR` slot (`tasks/maintenance/daily`,
+staggered by default as `2` on pc, `4` on Mac, `5` on the VM so fleet hosts do not run remote catalog <!-- env-policy: ok staggered maintenance hours serialize fleet catalog downloads over one line -->
+reads concurrently; `DOTFILES_MAINTENANCE_HOUR` overrides). A Mac asleep at 04:00 therefore catches up on wake and drifts back to
+04:00 the next day, a failed run retries 6h later, and pc's duplicate trigger is a no-op. Every leaf
+runs even when an earlier one fails. The deadline for exit and output from descendants is 30 minutes,
+two hours for `agentsview:maintenance`, or three hours for `codex:remote-plugins-check`. After TERM the group has up to five seconds for cleanup,
+or five minutes for AgentsView hub recovery. A timeout records exit 124 and the next step runs.
+Each run (preview or apply) appends one record to
+`~/.local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl` with each step's exit code,
+last output lines and fix; `host:reclaim` keeps its own record in `fleet/host-reclaim.log.jsonl`.
+The doctor row `maintenance-last-run` fails on a fleet host when this host's last applying run of
+either job failed or is older than 26h, naming the step and its fix; `mise-cache-writable` fails on
+any mise cache entry another user owns (left by a past mise run under sudo) and prints the `sudo chown -R` line,
+and on a cache directory `find` cannot read; an entry that vanishes mid-scan (a concurrent prune or install) passes.
+Such entries no longer fail the cleanup itself (#1118): when the mise cache prune stops on them, `host:reclaim`
+records the action as skipped and `host:prune` prints a `WARN`, both naming the entries and the same fix.
+macOS sudo keeps the caller's HOME, so `config.macos.toml` installs `/etc/sudoers.d/dotfiles-v2-set-home`
+(`Defaults always_set_home`, as Linux sudo already behaves) and the row `sudo-resets-home` fails while it is
+missing; the hk step `sudo-mise-home` refuses any new sudo that runs mise without `-H` or a `HOME=`.
+A command wrapper that only a clone of someone else's repository declares comes back with every `mise reshim`,
+because mise rebuilds the wrappers of all configs it has loaded. `host:prune` therefore runs `mise trust --ignore`
+on that config and then removes the wrapper. After that `mise run` in that clone fails, `mise env` and `mise ls`
+leave its config out without an error, and `mise prune` may remove tool versions that only that clone selects (#1606).
+To use mise there, set `MISE_TRUSTED_CONFIG_PATHS=<folder>` for that one command; the next reshim drops the wrapper
+again. Do not add a stranger's clone to the `trusted_config_paths` setting: `host:trust` makes every folder in it
+trusted for agy too. After a plain `mise trust <config>` the next prune ignores it again. When the clone has no origin, when any of its
+remotes is outside GitHub or under one of the owner's accounts (a copy of our own checkout, or an upstream clone
+with our fork as second remote, #1716), or when `trusted_config_paths` covers the clone or cannot be read, it leaves
+the config alone, prints a `SKIP` line and removes only the wrapper, which the next reshim writes again. This step never drops
+mise's record of a config, because `mise prune` would then uninstall that tree's tools. The owner's accounts are the two in
+`lib/project_wrappers.py`; a clone from an organization of the owner counts as someone else's.
+`host:prune` also drops mise's records of configs in scratch folders (`~/dev/tmp`, `/tmp`, `/dev/shm`, `$TMPDIR` and
+`~/.cache/gate-remote.*`), here and after every land (`--staging-only`), because `mise doctor` and `mise prune` read each
+one. A copy is recorded again when mise runs there. One that declares a tool, version or wrapper which the global
+config lacks keeps its record, and so does a file that is not mise's own TOML, such as `.tool-versions`, or that cannot
+be read.
+The row `tracked-configs` fails above 8,000 records and names the biggest folders (#1563).
+`host:prune` runs the single 7-day Trash and scratch retention policy (`DOTFILES_TRASH_RETENTION_DAYS`, D191 / #1348)
+via `lib/trash_retention.py` on the Mac, pc host and VM, and sequentially inside running `dotfiles-v2` and `proj-*`
+containers (via `lib/maintenance-containers.sh`), covering Linux/macOS Trash, `DOTFILES_SCRATCH_ROOT`,
+`~/.cache/gate-remote.*`, and dev-owned container `/tmp` entries (including `/tmp/gate-*`). It keeps every scratch entry
+and fails if Docker does not answer although there is a trace of an engine ([rules](pc-machine-bootstrap.md)).
+`host:prune` collects every failed step (`mise prune --configs`, cache prune, reshim) and exits
+non-zero at the end instead of aborting the later sections. It fails closed when the native prune
+probe or its reference check is blocked, so the schedule surfaces the break instead of skipping it;
+`mise run host:prune --allow-prune-skip` restores exit 0 for that case on provisioning paths
+(`vm:up`, `vm:sync`). The reference check is per candidate: a referenced version keeps only itself,
+mise's own version-prefix links (`installs/tombi/1.11 -> ./1.11.4`) are not references, and a process
+whose cwd and executable its own user cannot read (pc's `sshd-session`) holds none. The agentsview
+leaf runs only the real binary (never the `session` hub wrapper), never touches `remote-mirrors`, and
+fails when the daemon is incompatible or the archive needs the writable daemon upgrade (restart the
+daemon).
 
 **Activation.** The routine landing sync does not install these. After this lands, the pitchfork
 daemon is picked up by `host:services` on the Mac and the VM, and the pc units need

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from tasks_py_loader import load_module
@@ -111,6 +112,31 @@ def test_schema_contract_check_rejects_missing_additional_properties_and_envelop
         violations = contract_mod.check_schema_file(bad_schema, root)
         assert any("additionalProperties" in v for v in violations)
         assert any("missing required field `timestamp`" in v for v in violations)
+
+
+def test_schema_contract_rejects_invalid_keywords_open_items_and_missing_defs(tmp_path):
+    contract = _load_task_module("schema_contract_check")
+    schema = {"$schema": contract.DRAFT_2020_12, "$id": "urn:example:test"}
+    path = tmp_path / "common/envelope.schema.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(schema))
+    assert any(
+        "NanosecondTimestamp" in e for e in contract.check_schema_file(path, tmp_path)
+    )
+    for keywords, diagnostic in (
+        ({"type": "invalid"}, "invalid Draft"),
+        ({"$defs": {"detail": {"type": "object"}}}, "additionalProperties"),
+        ({"type": "array", "items": {"type": "object"}}, "additionalProperties"),
+    ):
+        path = tmp_path / "items.schema.json"
+        path.write_text(json.dumps({**schema, **keywords}))
+        assert any(diagnostic in e for e in contract.check_schema_file(path, tmp_path))
+    path.write_text(
+        json.dumps(
+            {**schema, "items": {"type": "object", "additionalProperties": False}}
+        )
+    )
+    assert not contract.check_schema_file(path, tmp_path)
 
 
 def _clean_git_env() -> dict[str, str]:
@@ -394,6 +420,36 @@ def _init_git_repo_with_worktree(
     return main_repo, wt_repo
 
 
+def test_sanctioned_path_inspects_intermediate_links_before_dotdot(
+    tmp_path, monkeypatch
+):
+    check = _load_task_module("sanctioned_path")
+    (tmp_path / "middle").mkdir()
+    (tmp_path / "safe").mkdir()
+    (tmp_path / "safe/mise").touch()
+    entry = tmp_path / "entry"
+    entry.symlink_to("middle/hop")
+    hop = tmp_path / "middle/hop"
+    hop.symlink_to("../safe")
+    lstat = Path.lstat
+    owner = {}
+
+    def info(path):
+        return SimpleNamespace(st_mode=lstat(path).st_mode, st_uid=owner.get(path, 0))
+
+    monkeypatch.setattr(Path, "lstat", info)
+    monkeypatch.setattr(os, "access", lambda path, mode: mode == os.X_OK)
+    check.inspect_path(entry / "mise")
+    owner[hop] = 501
+    with pytest.raises(ValueError, match="owned by uid 501"):
+        check.inspect_path(entry / "mise")
+    owner.clear()
+    hop.unlink()
+    hop.symlink_to(entry)
+    with pytest.raises(ValueError, match="too many symbolic links"):
+        check.inspect_path(entry / "mise")
+
+
 def test_strict_host_rejects_dangling_and_worktree_symlinks(monkeypatch) -> None:
     doc_mod = _load_task_module("doctor_checks")
     git_env = _clean_git_env()
@@ -483,6 +539,15 @@ def test_tier1_tier2_offline_gates_catch_regressions(monkeypatch) -> None:
         d_errs = doc_mod.check_dockerignore_secret_guard(root)
         assert any("must appear after" in e for e in d_errs)
         assert any("**/__pycache__" in e for e in d_errs)
+
+        exclusions = (
+            "**/*.local.*\n**/__pycache__\n**/__pycache__/**\n**/*.pyc\n**/.DS_Store\n"
+        )
+        reopened = exclusions + "!unix/home/**\n"
+        (root / ".dockerignore").write_text(reopened)
+        assert doc_mod.check_dockerignore_secret_guard(root)
+        (root / ".dockerignore").write_text(reopened + exclusions)
+        assert not doc_mod.check_dockerignore_secret_guard(root)
 
         # mise-version-parity catches skew
         (root / "docker" / "ubuntu").mkdir(parents=True)
@@ -950,7 +1015,7 @@ def test_host_mise_parity_reads_tool_pins_from_folder_fragment(
     fragment = mise_dir / "conf.d/runtime/mise.toml"
     fragment.parent.mkdir(parents=True)
     (mise_dir / "config.toml").write_text("[settings]\n", encoding="utf-8")
-    fragment.write_text('[tools]\nuv = "0.9.22"\n', encoding="utf-8")
+    fragment.write_text('[tools]\nuv = {version = "0.9.22", os = ["macos/arm64"]}\n')
 
     home = tmp_path / "home"
     home.mkdir()
@@ -961,9 +1026,10 @@ def test_host_mise_parity_reads_tool_pins_from_folder_fragment(
         lambda _home, repo_root=None: (True, mise_dir),
     )
     monkeypatch.setattr(doc_mod, "_main_checkout_root", lambda _repo: tmp_path)
-    monkeypatch.setattr(doc_mod, "_current_mise_os", lambda: "macos-arm64")
+    monkeypatch.setattr(doc_mod, "_current_mise_os", lambda: "macos")
+    monkeypatch.setattr(doc_mod.platform, "machine", lambda: "aarch64")
     tool_state = {"uv": [{"active": True, "requested_version": "0.9.22"}]}
-    dotfiles_state = {"files": [], "edits": [], "orphaned": []}
+    dotfiles_state = {"files": [{"state": "tracked"}]}
     monkeypatch.setattr(
         doc_mod.subprocess,
         "check_output",
@@ -972,9 +1038,26 @@ def test_host_mise_parity_reads_tool_pins_from_folder_fragment(
 
     errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
 
-    assert not any("uv@0.9.22" in error for error in errors), errors
-
-    tool_state.clear()
+    assert not errors
+    for dotfiles_state in (
+        [],
+        {"files": []},
+        {"files": [], "edits": [], "orphaned": []},
+        {"files": [{}]},
+        {"edits": [{"state": "applied"}], "orphaned_changed": [{"target": "x"}]},
+        {"edits": None},
+    ):
+        assert doc_mod.check_host_option_a(tmp_path, strict_host=True)[0], (
+            dotfiles_state
+        )
+    dotfiles_state = {"edits": [{"state": "applied"}]}
+    assert not doc_mod.check_host_option_a(tmp_path, strict_host=True)[0]
+    tool_state = []
+    assert (
+        "expected an object"
+        in doc_mod.check_host_option_a(tmp_path, strict_host=True)[0][0]
+    )
+    tool_state = {}
     errors, _ = doc_mod.check_host_option_a(tmp_path, strict_host=True)
 
     assert any("missing global tool uv@0.9.22" in error for error in errors), errors
@@ -1211,7 +1294,7 @@ def test_worktree_rm_common_dir_and_dcg_hardening(
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
-        # 1. agy-dcg-guard handles empty stdin, Antigravity toolCall, ask/exit-2, and allow cleanly
+        # 1. agy-dcg-guard denies empty stdin and handles Antigravity toolCall, ask/exit-2, and allow cleanly
         empty_p = subprocess.run(
             ["/usr/bin/python3", "-I", "-B", str(agy_dcg)],
             input="   \n",
@@ -1220,7 +1303,7 @@ def test_worktree_rm_common_dir_and_dcg_hardening(
             text=True,
             check=True,
         )
-        assert json.loads(empty_p.stdout) == {"decision": "allow"}
+        assert json.loads(empty_p.stdout)["decision"] == "deny"
 
         stub_dcg = tmp_path / "dcg"
         stub_dcg.write_text(
@@ -1425,14 +1508,15 @@ def test_worktree_rm_common_dir_and_dcg_hardening(
             check=True,
             capture_output=True,
         )
-        subprocess.run(
+        removed = subprocess.run(
             ["bash", str(worktree_rm)],
             cwd=wt_repo,
             env={**git_env, "usage_slug": "rm-me", "usage_force": "false"},
             capture_output=True,
             text=True,
-            check=True,
+            check=False,
         )
+        assert removed.returncode == 0, removed.stderr
         assert not wt_two.exists()
 
 
@@ -2080,8 +2164,6 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
         "approval_policy=" + profile["approval_policy"],
         "-m",
         profile["model"],
-        "-c",
-        "model_reasoning_effort=" + profile["model_reasoning_effort"],
     ]
     for name, value in profile["features"]["multi_agent_v2"].items():
         expected.extend(["-c", f"features.multi_agent_v2.{name}={json.dumps(value)}"])
@@ -2096,7 +2178,11 @@ def test_codex_deep_launcher(tmp_path: Path, batch: bool) -> None:
             expected.extend(["-c", arg])
             assert roles[key] == (assets / value["config_file"]).read_text()
     if batch:
-        expected.append("exec")
+        expected.extend(["exec", "--effort", profile["model_reasoning_effort"]])
+    else:
+        expected.extend(
+            ["-c", "model_reasoning_effort=" + profile["model_reasoning_effort"]]
+        )
     assert args == [*expected, "--", "review"]
 
 
@@ -2659,6 +2745,10 @@ def test_doctor_checks_registry_aliases_and_container_lock_and_daemon_health(
         (mise_dir / "config.toml").write_text(
             '[tools]\n"bat[exe=a:b]" = "0.26.1"\n', encoding="utf-8"
         )
+        (mise_dir / "conf.d").mkdir()
+        (mise_dir / "conf.d/dotfiles.toml").write_text(
+            '[dotfiles]\n"~/.config/herdr-app/programs.json" = {}\n'
+        )
         prog_dir = root / "unix" / "home" / ".config" / "herdr-app"
         prog_dir.mkdir(parents=True)
         (prog_dir / "programs.json").write_text(
@@ -2727,7 +2817,7 @@ def _reviewer_repo(tmp_path: Path, mutate=None) -> Path:
         "unix/home/.config/mise/tasks/bootstrap/reviewer-plugins",
         "unix/home/.config/mise/tasks/repowise/guard",
         "unix/home/.config/mise/tasks/repowise/init",
-        "unix/home/.config/opencode/opencode.json",
+        "unix/home/.config/mise/assets/opencode/common.json",
     ]
     for rel in rels:
         dst = tmp_path / rel
@@ -2763,9 +2853,6 @@ def test_mcp_policy_managed_servers(monkeypatch, tmp_path, server, decision) -> 
         root / "unix/home/.config/mise/assets",
         tmp_path / "unix/home/.config/mise/assets",
     )
-    opencode = tmp_path / "unix/home/.config/opencode"
-    opencode.mkdir(parents=True)
-    shutil.copy2(root / "unix/home/.config/opencode/opencode.json", opencode)
     codex = tmp_path / "unix/home/.config/mise/assets/codex/config-common.toml"
     private_value = "private-" + "transport-value"
     # config-common.toml already declares the (disabled) openaiDeveloperDocs table: drop it so the
@@ -2812,7 +2899,7 @@ def test_mcp_policy_accepts_empty_live_config(monkeypatch, tmp_path) -> None:
 @pytest.mark.parametrize(
     "rel",
     [
-        "unix/home/.config/opencode/opencode.json",
+        "unix/home/.config/mise/assets/opencode/common.json",
         # tomllib.loads("") is {}: an empty managed TOML must fail too.
         "unix/home/.config/mise/assets/codex/config-common.toml",
     ],
@@ -2828,9 +2915,6 @@ def test_mcp_policy_still_fails_on_empty_managed_file(
         root / "unix/home/.config/mise/assets",
         tmp_path / "unix/home/.config/mise/assets",
     )
-    opencode = tmp_path / "unix/home/.config/opencode"
-    opencode.mkdir(parents=True)
-    shutil.copy2(root / "unix/home/.config/opencode/opencode.json", opencode)
     (tmp_path / rel).write_text("  \n", encoding="utf-8")
     errors, _ = doc_mod.check_mcp_policy(tmp_path)
     assert any(f"cannot read declarations in {rel}" in e for e in errors)
@@ -2971,8 +3055,7 @@ def test_mcp_policy_checks_claude_denies_and_opencode_v2_layout(
     data = json.loads(permissions.read_text(encoding="utf-8"))
     data["deniedMcpServers"].remove({"serverName": "github"})
     permissions.write_text(json.dumps(data), encoding="utf-8")
-    opencode = tmp_path / "unix/home/.config/opencode/opencode.json"
-    opencode.parent.mkdir(parents=True)
+    opencode = tmp_path / assets / "opencode/common.json"
     opencode.write_text('{"mcp":{"repowise":{"type":"local"}}}', encoding="utf-8")
     errors, _ = doc_mod.check_mcp_policy(tmp_path)
     assert len(errors) == 2
@@ -3054,6 +3137,15 @@ def test_claude_permission_model_allows_a_compound_only_when_every_segment_is() 
     live = {"permissions": {"allow": [["x"], *lib.SANCTIONED_ALLOWS], "deny": [{}]}}
     errors = lib.live_drift_errors("l", live, {"allow": [], "deny": []})
     assert errors and all("not non-empty strings" in e for e in errors)
+
+
+def test_claude_live_drift_rejects_retired_gh_asks_without_a_sample() -> None:
+    lib = _load_task_module("claude_permission_corpus")
+    managed = {"allow": list(lib.SANCTIONED_ALLOWS), "ask": ["Bash(ghq get *)"]}
+    assert lib.live_drift_errors("live", {"permissions": managed}, managed) == []
+    stale = {**managed, "ask": [*managed["ask"], "Bash(gh discussion *--body-file*)"]}
+    errors = lib.live_drift_errors("live", {"permissions": stale}, managed)
+    assert any("claude-permission-drift" in e and "retired gh" in e for e in errors)
 
 
 def test_claude_live_drift_reports_missing_managed_rules() -> None:
@@ -3299,7 +3391,7 @@ def test_reviewer_plugins_headless_checks_plugin_drift_only(
         "repowise_repos",
         lambda *_args: pytest.fail("headless doctor probed Repowise repos"),
     )
-    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), {}))
+    monkeypatch.setattr(lib, "codex_state", lambda _exe, **_kw: (set(), set(), {}))
     errs, _ = doc_mod.check_reviewer_plugins(root)
     assert "reviewer-plugins: codex marketplace missing: planning-with-files" in errs
     assert (
@@ -3445,13 +3537,15 @@ def test_reviewer_plugins_opencode_live_load_probe(
     monkeypatch.setattr(
         lib, "_bin", lambda name, _h: "opencode" if name == "opencode" else None
     )
-    calls: list[list[str]] = []
+    calls: list[tuple[list[str], Path | None]] = []
 
-    def fake_run(argv, timeout=180):
-        calls.append(argv)
-        return rc, out
+    def fake_run(argv, timeout=180, cwd=None):
+        calls.append((argv, cwd))
+        # OpenCode's first answer in a folder can come before its plugins are loaded.
+        return (rc, out) if rc or len(calls) > 1 else (0, "No plugins found")
 
     monkeypatch.setattr(lib, "_run", fake_run)
+    monkeypatch.setattr(lib.time, "sleep", lambda _s: None)
     monkeypatch.setattr(lib, "repowise_repos", lambda *_a: [])
     manifest = {
         "opencode": {
@@ -3467,7 +3561,9 @@ def test_reviewer_plugins_opencode_live_load_probe(
     if plugins_only:
         assert calls == []
     else:
-        assert calls == [["opencode", "plugin", "list"]]
+        tries = 1 if rc else lib.OPENCODE_LIST_TRIES if needle else 2
+        # From home, so that no helper stays in the folder the check runs in (#1397).
+        assert calls == [(["opencode", "plugin", "list"], home)] * tries
 
 
 @pytest.mark.parametrize(
@@ -3503,7 +3599,7 @@ def test_reviewer_plugin_gates_match_in_sync_and_check(
     if container:
         monkeypatch.setenv("container", container)
     monkeypatch.setattr(lib, "_bin", lambda name, _h: name if name == "codex" else None)
-    monkeypatch.setattr(lib, "codex_state", lambda _exe: (set(), set(), {}))
+    monkeypatch.setattr(lib, "codex_state", lambda _exe, **_kw: (set(), set(), {}))
     calls = []
     monkeypatch.setattr(
         lib, "_run", lambda argv, timeout=180: calls.append(argv) or (0, "")
@@ -4198,8 +4294,13 @@ def _pr_ship_sandbox(tmp_path, checks: str) -> tuple[list[str], dict[str, str]]:
     ]
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
     subprocess.run([*git, "remote", "add", "origin", str(origin)], check=True)
+    subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
     bindir = tmp_path / "bin"
     bindir.mkdir()
+    # tasks/pr/ship runs the pre-push reviewers from PATH; stubs keep the test from starting a billed live review.
+    for reviewer in ("codex", "claude"):
+        (bindir / reviewer).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        (bindir / reviewer).chmod(0o755)
     (tmp_path / "checks.tsv").write_text(checks)
     fake = bindir / "gh"
     fake.write_text(
@@ -4216,7 +4317,8 @@ case "$*" in
     printf '%s\\n' '[{{"number":7}}]' ;;
   "pr view"*)
     head_oid="$(git rev-parse HEAD)"
-    printf '{{"state":"OPEN","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/7","isDraft":false,"isCrossRepository":false,"headRefName":"wt/demo","baseRefName":"main","headRefOid":"%s","mergeCommit":null,"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"autoMergeRequest":null}}\\n' "$head_oid" ;;
+    printf '{{"state":"OPEN","url":"https://github.com/ray-manaloto/dotfiles-v2/pull/7","isDraft":false,"isCrossRepository":false,"headRefName":"wt/demo","baseRefName":"main","headRefOid":"%s","mergeCommit":null,"commits":[{{"committedDate":"1970-01-01T00:00:00Z"}}],"body":"- [x] post-task-learn rev-demo | no new proposals","autoMergeRequest":null,"comments":[]}}\\n' "$head_oid" ;;
+  "pr comment"*) ;;
   *actions/workflows*)
     python3 -I -c 'import json, os; rows = [l.split("\\t") for l in os.environ.get("FAKE_GH_WORKFLOWS", "").splitlines() if l.strip()]; print(json.dumps([dict(workflows=[dict(name=r[0], state=r[1], path=r[2]) for r in rows])]))' ;;
   *rules/branches/main*)
@@ -4250,6 +4352,20 @@ esac
         encoding="utf-8",
     )
     fake.chmod(0o755)
+    state = tmp_path / "xdg-state" / "agy-learn"
+    state.mkdir(parents=True)
+    (state / "reviews.jsonl").write_text(
+        json.dumps(
+            {
+                "plan_id": "demo",
+                "plan_key": str(work / ".planning/demo/task_plan.md"),
+                "review_id": "rev-demo",
+                "outcome": "no_new_proposals",
+                "timestamp_unix_ns": 1,
+            }
+        )
+        + "\n"
+    )
     env = {
         # Drop the caller's usage_* flags: under `mise run pr:ship` the outer run's --body-file and
         # --title leak into this sandboxed pr:ship and change its verdicts.
@@ -4257,6 +4373,8 @@ esac
         "PATH": f"{bindir}:{os.environ['PATH']}",
         "usage_skip_local_gates": "1",
         "usage_max_waits": "2",
+        "PLAN_ID": "demo",
+        "XDG_STATE_HOME": str(state.parent),
         "SHIPKIT_NO_SLEEP": "1",
         # The sandbox push must not run this host's global config-based git hooks (hk, gh-doctor).
         "HK": "0",
@@ -4302,6 +4420,8 @@ def test_pr_ship_verdicts(tmp_path, checks, code, needle) -> None:
     )
     assert proc.returncode == code, proc.stdout + proc.stderr
     assert needle in proc.stdout + proc.stderr
+    # The fake gh has no reviews field: asking Graphify fails, which is one line and never changes the verdict.
+    assert proc.stderr.count("could not ask Graphify") == 1
     if code == 0:
         assert "--merge --match-head-commit" in proc.stdout
 
@@ -4339,6 +4459,51 @@ def test_pr_ship_binds_to_the_reship_validated_head(tmp_path, expect) -> None:
         assert "READY" not in proc.stdout
 
 
+def _ship_from_dotfiles_v2(tmp_path, env) -> None:
+    """The sandbox as dotfiles-v2: only the push still goes to the local origin, and its prerequisites hold."""
+    url = "https://github.com/ray-manaloto/dotfiles-v2.git"
+    for args in (
+        ["remote", "set-url", "--push", "origin", str(tmp_path / "origin.git")],
+        ["remote", "set-url", "origin", url],
+        ["update-ref", "refs/remotes/origin/main", "HEAD"],
+    ):
+        subprocess.run(["git", *args], cwd=env["_WORK"], check=True)
+    mise = tmp_path / "bin/mise"
+    mise.write_text(
+        f'#!/bin/sh\ncase "$*" in *" deps uv "*) exit 0 ;; esac\nexec "{shutil.which("mise")}" "$@"\n'
+    )
+    mise.chmod(0o755)
+
+
+@pytest.mark.parametrize(
+    ("allowed", "conclusion", "expected"),
+    [
+        (True, "skipped", "READY #7"),
+        (True, "neutral", "READY #7"),
+        (True, "failure", "RED"),
+        (False, "skipped", "RED"),
+    ],
+)
+def test_pr_ship_follows_the_skip_setting_of_another_project(
+    tmp_path, allowed, conclusion, expected
+):
+    cmd, env = _pr_ship_sandbox(
+        tmp_path, f"CI\tcompleted\tsuccess\nReview bot\tcompleted\t{conclusion}\n"
+    )
+    env["FAKE_GH_EMPTY_RULES"] = "1"  # no required checks
+    work = Path(env["_WORK"])
+    setting = f"[ship]\nallow_skipped_checks = {str(allowed).lower()}\n"
+    (work / ".shipkit.toml").write_text(setting)
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for args in (["add", ".shipkit.toml"], [*who, "commit", "-q", "-m", "settings"]):
+        subprocess.run(["git", *args], cwd=work, env=env, check=True)
+    proc = subprocess.run(
+        cmd, cwd=work, env=env, capture_output=True, text=True, timeout=120
+    )
+    assert expected in proc.stdout + proc.stderr, proc.stdout + proc.stderr
+    assert proc.returncode == (1 if expected == "RED" else 0)
+
+
 @pytest.mark.parametrize(
     ("lint", "bootstrap", "changes", "docs_only", "expected"),
     [
@@ -4353,6 +4518,7 @@ def test_pr_ship_docs_only_skips(
     tmp_path, lint, bootstrap, changes, docs_only, expected
 ):
     cmd, env = _pr_ship_sandbox(tmp_path, "")
+    _ship_from_dotfiles_v2(tmp_path, env)
     head = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=env["_WORK"], text=True
     ).strip()
@@ -4968,6 +5134,33 @@ def test_codex_marketplace_policy_is_consistent_and_rejects_claude() -> None:
     )
 
 
+def test_marketplace_errors_omit_sources_and_unverified_refs() -> None:
+    doc = _load_task_module("doctor_checks")
+    parts = ["fixture-" + name for name in ("user", "password", "query")]
+    source = f"https://{parts[0]}:{parts[1]}@example.org/claude?q={parts[2]}"
+    policy = {
+        "allowed": {"known": "https://github.com/example/known", "other": source},
+        "builtin": [],
+        "pinned": {"names": ["known", "other"]},
+        "import_item_types": ["PLUGINS"],
+    }
+    reviewer = {
+        "codex": {
+            "marketplaces": {"known": "example/known@" + "a" * 40, "other": source}
+        }
+    }
+    live = {
+        "desktop": {"external-agent-import-sync-enabled": False},
+        "marketplaces": {
+            k: {"source": source, "ref": source} for k in ("known", "unknown")
+        },
+    }
+    errors = doc._codex_live_marketplace_errors(policy, live, reviewer)
+    assert len(errors) == 3
+    errors.extend(doc._codex_marketplace_policy_errors(policy, live, reviewer))
+    assert not any(part in error for part in parts for error in errors)
+
+
 def test_codex_live_pinned_marketplace_ref_and_presence() -> None:
     doc_mod = _load_task_module("doctor_checks")
     policy, _, reviewer = _codex_policy()
@@ -5052,6 +5245,46 @@ def test_reviewer_plugins_bin_ignores_dead_mise_shim(monkeypatch, tmp_path) -> N
     assert mod._bin("alive", tmp_path) == str(shims / "alive")
 
 
+def test_board_inventory_requires_successful_live_evidence(tmp_path, monkeypatch):
+    doctor = _load_task_module("doctor_checks")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
+    monkeypatch.setattr(doctor.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("MISE_ENV", "vm")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    healthy = {"pitchfork": (0, "[]"), "lsof": (1, ""), "tailscale": (0, "{}")}
+    replies = healthy.copy()
+
+    def probe(cmd, **kwargs):
+        if cmd[0] == "tailscale":
+            assert cmd[1] == f"--socket={tmp_path}/tailscale/tailscaled.sock"
+        if cmd[0] not in replies:
+            raise FileNotFoundError
+        return subprocess.CompletedProcess(cmd, *replies[cmd[0]], stderr="")
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    assert not doctor.check_board_pc_only()[0]
+    del replies["lsof"]
+    assert "lsof" in doctor.check_board_pc_only()[0][0]
+    for cmd, reply in (
+        ("pitchfork", (1, "[]")),
+        ("pitchfork", (0, '[{"id":"x"}]')),
+        ("pitchfork", (0, '[{"id":"global/vercel-board","status":"running"}]')),
+        ("tailscale", (0, "[]")),
+        ("tailscale", (0, '{"Proxy":"http://127.0.0.1:4100"}')),
+        ("lsof", (2, "")),
+        ("lsof", (0, "invalid")),
+    ):
+        replies = {**healthy, cmd: reply}
+        assert doctor.check_board_pc_only()[0], (cmd, reply)
+    replies = {**healthy, "lsof": (0, "42"), "ps": (1, "")}
+    assert doctor.check_board_pc_only()[0]
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    monkeypatch.setattr(Path, "home", lambda: pytest.fail("unexpected home lookup"))
+    assert not doctor.check_board_pc_only()[0]
+
+
 def test_python_ca_bundle_flags_interpreter_without_certs(
     tmp_path, monkeypatch
 ) -> None:
@@ -5083,6 +5316,9 @@ def test_python_ca_bundle_flags_interpreter_without_certs(
     errors, ok = doc_mod.check_python_ca_bundle()
     # Still probed (SSL_CERT_FILE only reaches mise shells): passes, but names who relies on it.
     assert errors == [] and "rely on SSL_CERT_FILE" in ok and "python3.1" in ok
+    for probe in ("exit 1", "echo bad", "echo '140 0'; exit 1", "exit 0"):
+        bad.write_text("#!/bin/sh\n" + probe + "\n")
+        assert "probe failed" in doc_mod.check_python_ca_bundle()[0][0]
     monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "missing.pem"))
     assert "missing or empty" in doc_mod.check_python_ca_bundle()[0][0]
     monkeypatch.delenv("SSL_CERT_FILE")
@@ -5090,7 +5326,7 @@ def test_python_ca_bundle_flags_interpreter_without_certs(
     assert doc_mod.check_python_ca_bundle()[0] == []
 
 
-def test_mise_outdated_coverage_flags_unchecked_tools() -> None:
+def test_mise_outdated_coverage_flags_unchecked_tools(monkeypatch, capsys) -> None:
     """Known-bad case: the exact `mise outdated` warnings that hid http:gcloud (2026-12-04)."""
     doc_mod = _load_task_module("doctor_checks")
     bad = (
@@ -5108,8 +5344,12 @@ def test_mise_outdated_coverage_flags_unchecked_tools() -> None:
         proc = type("P", (), {"returncode": rc, "stdout": out, "stderr": err})()
         return lambda *a, **k: proc
 
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("DOTFILES_DOCTOR_SCOPE", raising=False)
     msg = doc_mod.check_mise_outdated_coverage(Path("."), run=fake(0, "{}", bad))[1]
     assert "http:gcloud@594.0.1" in msg and "WARNING" in msg
+    assert doc_mod._report("mise-outdated-coverage", [], msg) == 0
+    assert capsys.readouterr().out.startswith("WARNING mise-outdated-coverage:")
     assert doc_mod.check_mise_outdated_coverage(Path("."), run=fake(2, "", "boom"))[0]
     assert doc_mod.check_mise_outdated_coverage(Path("."), run=fake(0, "x", ""))[0]
     assert (
@@ -5128,6 +5368,7 @@ def test_mise_outdated_coverage_flags_unchecked_tools() -> None:
 
 def test_mise_outdated_coverage_fails_on_committed_http_tool_without_source(
     tmp_path,
+    monkeypatch,
 ) -> None:
     """Known-bad committed config: an http: tool with no version_list_url fails the check."""
     doc_mod = _load_task_module("doctor_checks")
@@ -5138,6 +5379,14 @@ def test_mise_outdated_coverage_fails_on_committed_http_tool_without_source(
     proc = type("P", (), {"returncode": 0, "stdout": "{}", "stderr": ""})()
     errors, _ = doc_mod.check_mise_outdated_coverage(tmp_path, run=lambda *a, **k: proc)
     assert len(errors) == 1 and "http:gcloud has no version_list_url" in errors[0]
+    fragment = cfg_dir / "conf.d/tools/mise.toml"
+    fragment.parent.mkdir(parents=True)
+    fragment.write_text('[tools]\n"http:demo" = "1"\n')
+    monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
+    errors, _ = doc_mod.check_mise_outdated_coverage(tmp_path, run=pytest.fail)
+    assert len(errors) == 2 and any(
+        "conf.d/tools/mise.toml: http:demo" in e for e in errors
+    )
 
 
 def test_codex_state_reads_remote_marketplaces(tmp_path) -> None:
@@ -5655,12 +5904,17 @@ def test_dotfile_group_parity_uses_effective_replacements(tmp_path: Path) -> Non
         "unregistered skill directory unix/home/.agents/skills/unlisted" in e
         for e in errors
     ), errors
+    (home_root / ".zshenv").unlink()
+    assert any(
+        "unregistered skill" in e
+        for e in doc_mod._check_dotfiles_parity(tmp_path, mise_dir, set())
+    )
 
 
-def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
+def test_claude_model_routing_requires_opus_policy_without_advisor(
     tmp_path, monkeypatch
 ) -> None:
-    """The check fails when settings-common.json loses either value, ignores unregistered assets, and passes on the real repo."""
+    """The fragment carries the whole policy, an unregistered asset cannot mask it, and the live subset ignores /model and /effort picks."""
     doc_mod = _load_task_module("doctor_checks")
     monkeypatch.setenv("DOTFILES_DOCTOR_SCOPE", "repo")
     errors, _ = doc_mod.check_claude_model_routing(Path(__file__).resolve().parents[1])
@@ -5668,26 +5922,58 @@ def test_claude_model_routing_requires_fable_advisor_and_sonnet_subagents(
     assets = tmp_path / "unix/home/.config/mise/assets/claude"
     assets.mkdir(parents=True)
     common = assets / "settings-common.json"
-    common.write_text(
-        '{"advisorModel": "opus", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "haiku"}}'
-    )
+    good = {
+        "model": "opus",
+        "modelSettings": {
+            m: {"effortLevel": "medium"}
+            for m in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2")
+        },
+        "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "opus"},
+    }
+    # The D148 shape this policy replaces.
+    old = {
+        **good,
+        "model": "sonnet",
+        "advisorModel": "fable",
+        "effortLevel": "medium",
+        "modelSettings": {
+            **good["modelSettings"],
+            "claude-fable-5-2": {"effortLevel": "high"},
+        },
+        "env": {
+            "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
+            "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1",
+        },
+    }
+    common.write_text(json.dumps(old))
     # An unregistered asset with the right values must not mask the real fragment.
-    (assets / "other.json").write_text(
-        '{"advisorModel": "fable", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}}'
-    )
+    (assets / "other.json").write_text(json.dumps(good))
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
     assert [e.split(" expected")[0] for e in errors] == [
-        "claude-model-routing: settings-common.json advisorModel='opus',",
-        "claude-model-routing: settings-common.json env.CLAUDE_CODE_SUBAGENT_MODEL='haiku',",
+        "claude-model-routing: settings-common.json model='sonnet',",
+        "claude-model-routing: settings-common.json modelSettings.claude-fable-5-2.effortLevel='high',",
+        "claude-model-routing: settings-common.json advisorModel='fable',",
+        "claude-model-routing: settings-common.json effortLevel='medium',",
+        "claude-model-routing: settings-common.json env.CLAUDE_CODE_SUBAGENT_MODEL='sonnet',",
+        "claude-model-routing: settings-common.json env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE='1',",
     ], errors
-    common.write_text('{"env": "oops"}')
+    common.write_text('{"env": "oops", "modelSettings": []}')
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
-    assert len(errors) == 2 and all("expected" in e for e in errors), errors
-    common.write_text(
-        '{"advisorModel": "fable", "env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}}'
-    )
+    assert len(errors) == 5 and all("expected" in e for e in errors), errors
+    common.write_text(json.dumps(good))
     errors, _ = doc_mod.check_claude_model_routing(tmp_path)
     assert errors == []
+    # Live: a /model fable pick and its saved effort pass; a leftover advisor does not.
+    live = {
+        **good,
+        "model": "fable",
+        "modelSettings": {"claude-fable-5-2": {"effortLevel": "high"}},
+    }
+    routing_errors = doc_mod._claude_model_routing_errors
+    assert routing_errors("live", live, doc_mod._CLAUDE_MODEL_ROUTING_LIVE) == []
+    assert routing_errors(
+        "live", {**live, "advisorModel": "fable"}, doc_mod._CLAUDE_MODEL_ROUTING_LIVE
+    ) == ["claude-model-routing: live advisorModel='fable', expected absent"]
 
 
 def test_agents_config_links_flags_dangling_symlink(tmp_path: Path) -> None:
@@ -5963,7 +6249,7 @@ def test_pr_ship_keeps_cached_gates_skip_explicit(tmp_path) -> None:
             "#!/bin/sh\n"
             'case "$*" in\n'
             '  "config get exclude --json"|"config get skip_hooks --json") echo \'[]\' ;;\n'
-            '  "check --all --plan --json") echo \'{"steps":[]}\' ;;\n'
+            '  "check --all --plan --json") echo \'{"steps":[{"name":"pytest","status":"included","reasons":[]}]}\' ;;\n'
             "  *) exit 2 ;;\n"
             "esac\n",
             encoding="utf-8",
@@ -6241,7 +6527,7 @@ def test_pr_ship_git_adapter_maps_signal_to_shell_exit_status(tmp_path) -> None:
     assert observed.read_text(encoding="ascii") == "143"
 
 
-@pytest.mark.parametrize("lane", ["s1", "s5"])
+@pytest.mark.parametrize("lane", ["s1", "s5", "s12"])
 def test_pr_ship_successful_noop_push_releases_lane(tmp_path, lane: str) -> None:
     """A successful up-to-date Git push is still the release boundary, on every lane."""
     ship_case = tmp_path / "ship"
@@ -6391,7 +6677,7 @@ def test_pr_ship_consumes_one_shot_capability_before_nested_ship(tmp_path) -> No
             pass_fds=(fd,),
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=120,  # two nested ships, over 30 s on a loaded host
             check=False,
         )
         assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -6547,6 +6833,9 @@ def test_mise_lock_fresh_detects_a_stale_env_lock(tmp_path) -> None:
     assert "MISE_ENV=container mise lock --global" in error
     fresh = _env_fresh_repo(tmp_path / "fresh", 'tailscale = "1.104.7"\n')
     assert doc_mod.check_mise_lock_fresh(fresh, fake) == []
+    drop = _fake_mise(tmp_path, _ENV_FAKE_MISE + "mv mise.container.lock ignored\n")
+    (error,) = doc_mod.check_mise_lock_fresh(fresh, drop)
+    assert "removed mise.container.lock" in error
 
 
 def test_mise_lock_fresh_flags_an_uncommitted_env_lock(tmp_path) -> None:
@@ -6826,6 +7115,23 @@ def test_image_build_cache_pins_the_eviction_race_settings(tmp_path: Path) -> No
 
     # The pre-fix export (no ignore-error) is the regression this guard exists for.
     assert any("ignore-error=true" in e for e in errors_for(",ignore-error=true'", "'"))
+    # A dispatch must export its own attempt successfully, then scan only that tag.
+    for old, new in (
+        ("ignore-error=false", "ignore-error=true"),
+        ("{0}-{1}-{2},mode=max", "{0},mode=max"),
+        (
+            "matrix.scope, github.run_id, github.run_attempt",
+            "matrix.scope, github.run_id, 1",
+        ),
+    ):
+        assert any("cache-to" in e for e in errors_for(old, new))
+    for old, new in (
+        ("-${{ github.run_id }}-${{ github.run_attempt }}", ""),
+        ("-${{ github.run_attempt }}", "-1"),
+        ("CACHE_REF: ghcr.io", "# CACHE_REF: ghcr.io"),
+        ('--ref "${CACHE_REF}"', "--ref old"),
+    ):
+        assert any("CACHE_REF" in e for e in errors_for(old, new))
     # Back to the gha backend, whose 10 GB LRU evicted blobs main's index named.
     assert any(
         "type=gha" in e

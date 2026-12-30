@@ -1147,12 +1147,12 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
         "RCLONE_GDRIVE_CLIENT_SECRET",
     }
 
+    launch = ROOT / "unix/home/.config/mise/lib/offload/launch.sh"
+    for wanted in ("-P gdrive --no-defaults exec --", "config.pc.toml", "vm-env.sh"):
+        assert wanted in launch.read_text(encoding="utf-8")
     for task_name in ("run", "verify", "quota"):
         task_path = ROOT / f"unix/home/.config/mise/tasks/offload/{task_name}"
-        text = task_path.read_text(encoding="utf-8")
-        assert "-P gdrive --no-defaults exec --" in text
-        assert "config.pc.toml" in text
-        assert "vm-env.sh" in text
+        assert '&& pwd -P)/offload/launch.sh"' in task_path.read_text(encoding="utf-8")
 
     # Execute actual bash wrappers with a failing fake fnox to verify offline/unprovisioned fallback.
     bindir = tmp_path / "bin"
@@ -1258,6 +1258,18 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
     assert quota_payload["returns"][0]["code"] == "RET_SKIPPED"
     assert quota_payload["errors"][0]["code"] == expected_error
     assert quota_reason in quota_payload["errors"][0]["message"]
+
+    # A file in place of the state directory fails before logging is configured.
+    blocked = subprocess.run(
+        res_quota_json.args,
+        env={**env, "usage_check": "true", "XDG_STATE_HOME": str(policy_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    partial = json.loads(blocked.stdout)
+    assert partial["errors"][0]["code"] == "ERR_QUOTA_FAILED"
+    assert partial["returns"][0]["code"] == "RET_PARTIAL"
     assert list(fake_tmpdir.iterdir()) == []
 
 

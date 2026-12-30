@@ -60,6 +60,7 @@ def test_third_identical_error_blocks(tmp_path: Path) -> None:
     third = _call(tmp_path, p)
     assert third["decision"] == "block"
     assert "3 times" in third["reason"]
+    assert set(third) == {"decision", "reason"}  # the text reaches the model once
     assert _call(tmp_path, p)["decision"] == "block"
 
 

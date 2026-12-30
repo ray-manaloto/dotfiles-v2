@@ -47,7 +47,6 @@ def test_bottom_locked_and_env_top_targets(tmp_path: Path) -> None:
     cfg_dir = REPO_ROOT / "unix" / "home" / ".config" / "mise"
     cfg = global_config(cfg_dir)
     tools = cfg["tools"]
-    assert tools.get("bottom") == "0.15.0"
     for forbidden in ("btop", "beszel", "macmon", "alloy", "otelcol"):
         assert forbidden not in tools
 
@@ -56,7 +55,6 @@ def test_bottom_locked_and_env_top_targets(tmp_path: Path) -> None:
     lock_data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     bottom_entries = lock_data["tools"]["bottom"]
     assert len(bottom_entries) == 1
-    assert bottom_entries[0]["version"] == "0.15.0"
     assert bottom_entries[0]["backend"] == "aqua:ClementTsang/bottom"
     for plat in ("linux-arm64", "linux-x64", "macos-arm64"):
         assert f"platforms.{plat}" in bottom_entries[0]

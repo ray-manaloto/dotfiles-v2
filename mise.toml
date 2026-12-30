@@ -1,12 +1,14 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 # ref: https://mise.jdx.dev/configuration.html
 
-min_version = "2026.12.14"
+min_version = "2026.12.19"
 
 # User/global developer tools live in unix/home/.config/mise/config.toml so
 # this project config never duplicates project-scoped .agents/.claude skills.
 
 [env]
+# Keep unattended worktree removal off pending the session checks in #1270.
+DOTFILES_SYNC_WATCH_LAND = "0"
 PYTEST_XDIST_AUTO_NUM_WORKERS = { default = "6" }
 # Per-project only, never global config.toml: UV_PYTHON outranks a project's .python-version
 # (uv changelog 0.6.0), so a global value would override ty's 3.13 and hermes' 3.14 pins.
@@ -31,26 +33,44 @@ profile = "infra"
 [deps.uv]
 auto = false
 run = "uv sync --locked"
+# mise hashes this value but does not track uv's interpreter itself, so a Python update makes .venv stale only through it.
+env = { UV_PYTHON = "{{ env.UV_PYTHON | default(value='') }}" }
 
 [deps.bun]
 auto = false
 dir = "tasks/doctor/.deps"
 run = "bun install --frozen-lockfile --ignore-scripts"
 
+# Not mise's built-in uv provider: it passes the group's age wait as a fixed `--exclude-newer` date, uv.lock records
+# that date in place of pyproject.toml's `exclude-newer` span, and `uv sync --locked` then refuses the lock (#1398).
+[deps.uv-lock.upgrade]
+files = ["pyproject.toml", "uv.lock"]
+run = "uv lock --upgrade"
+
 [deps.bootstrap-pins.upgrade]
 files = [
   "docker/ubuntu/Dockerfile",
   "docker/apt-mirror/Dockerfile",
   "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
-  ".github/workflows/apt-bump.yml",
+  ".github/workflows/actions-lock.yml",
+  ".github/workflows/ai-pr-agent.yml",
   ".github/workflows/apt-mirror.yml",
   ".github/workflows/ci.yml",
   ".github/workflows/health.yml",
   ".github/workflows/mise-upgrade.yml",
-  ".github/workflows/openai-pr-autofix.yml",
   ".github/workflows/webclaw-browser-release.yml",
 ]
 run = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" bootstrap-pins run'
+
+# The Ubuntu pins and the snapshot date that serves them. With no changed pin the date moves alone, but only after 12
+# days: two days before the workflow's 14-day check turns red.
+[deps.apt.upgrade]
+files = [
+  "unix/home/.config/mise/config.container.toml",
+  "unix/home/.config/mise/config.container-cpp.toml",
+  "unix/home/.config/mise/assets/container/apt-snapshot.conf",
+]
+run = 'mise -C "$MISE_DEPS_ROOT" run deps:apt-pin --group ubuntu --max-snapshot-age 12 --repo "$PWD"'
 
 [deps.gha-runner.upgrade]
 files = ["unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"]
@@ -64,6 +84,11 @@ files = [
 ]
 plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" images plan'
 apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" images apply'
+
+[deps.macos-images.upgrade]
+files = ["tasks/vm/up", ".github/workflows/webclaw-browser-release.yml"]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" macos-images plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" macos-images apply'
 
 [deps.codex-marketplaces.upgrade]
 files = ["unix/home/.config/mise/assets/reviewer-plugins.json"]
@@ -79,6 +104,14 @@ apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" hk-c
 files = ["unix/home/.config/mise/config.macos.toml"]
 plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" herdr-mods plan'
 apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" herdr-mods apply'
+
+[deps.apm-catalog.upgrade]
+files = [
+  "unix/home/.config/mise/assets/apm/apm.yml",
+  "unix/home/.config/mise/assets/apm/live/apm.yml",
+]
+plan = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" apm-catalog plan'
+apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" apm-catalog apply'
 
 # Dependency updates: `mise upgrade --pr` opens one pull request per group below, from the mise-upgrade
 # workflow (.github/workflows/mise-upgrade.yml, docs/deps/upgrade-prs.md). The first group that matches a
@@ -105,6 +138,7 @@ exclude_tools = [
   "http:webclaw",
   "chrome-headless-shell",
   "http:chrome-headless-shell",
+  "lychee",                     # Re-enable when a release restores the Apple Silicon build missing from 0.25.0.
 ]
 bump = true
 
@@ -115,7 +149,7 @@ tools = ["ollama"]
 bump = true
 
 # Held: never scheduled; dispatch the workflow with the group name to open one.
-# hk: a new hk breaks knowledge-base-v2's hk-pin-match check until it follows in lockstep.
+# hk: a new hk breaks the hk-pin-match checks of knowledge-base-v2 and cpp-core until they follow in lockstep.
 [upgrade_prs.groups.held-hk]
 dir = "unix/home"
 tools = ["hk"]
@@ -139,16 +173,17 @@ herdr-mods = ["*"]
 minimum_release_age = "0s"
 
 # The mise release at every binary pin site (images, the pc runner, mise-action `version`), never a floor: a floor
-# rises in its own pull request once the fleet runs the release (docs/deps/upgrade-prs.md); the machines install the
-# floor with host:mise-install. Never auto-merged: a new release needs a live proof on every environment (#858).
+# rises in its own pull request once the fleet runs the release (docs/deps/upgrade-prs.md); the machines update
+# themselves daily with host:mise-update (D407). It merges itself when only pins move in its CI files (D411).
 [upgrade_prs.groups.mise]
 bootstrap-pins = ["*"]
 minimum_release_age = "0s"
 
-# pyproject.toml keeps lower bounds; mise's uv provider refreshes uv.lock as a whole (`uv lock --upgrade`), where
+# pyproject.toml keeps lower bounds; the uv-lock provider refreshes uv.lock as a whole (`uv lock --upgrade`), where
 # the exact versions live. A major version move in uv.lock holds auto-merge (mise_upgrade_policy.lock_majors).
 [upgrade_prs.groups.python]
-uv = ["*"]
+uv-lock = ["*"]
+minimum_release_age = "0s" # uv waits the hour itself: exclude-newer in pyproject.toml
 
 [upgrade_prs.groups.npm]
 dir = "tasks/doctor/.deps"
@@ -183,6 +218,12 @@ dir = "docker/ubuntu/llvm"
 tools = ["*"]
 bump = true
 
+# The Ubuntu packages of the image. How often: APT_EVERY_DAYS in tasks/py/mise_upgrade_policy.py. The workflow then
+# publishes their mirror and commits its digest to the pull request (docs/deps/apt-pins.md).
+[upgrade_prs.groups.apt]
+apt = ["*"]
+minimum_release_age = "0s"
+
 [upgrade_prs.groups.gha-runner]
 gha-runner = ["*"]
 breaking = "separate"
@@ -191,9 +232,21 @@ breaking = "separate"
 images = ["*"]
 breaking = "separate"
 
+# Tart macOS VM base image digest (tasks/vm/up) and newest GitHub macos-arm64 runner label
+# (.github/workflows/webclaw-browser-release.yml); never auto-merged.
+[upgrade_prs.groups.macos-images]
+macos-images = ["*"]
+breaking = "separate"
+
 # Monthly (the workflow's monthly cron): every bump re-prompts Codex hook approval.
 [upgrade_prs.groups.codex-marketplaces]
 codex-marketplaces = ["*"]
+
+# Moves the pinned ray-manaloto/skills release tag in assets/apm/apm.yml and assets/apm/live/apm.yml (owner repo, no age wait).
+[upgrade_prs.groups.apm-catalog]
+apm-catalog = ["*"]
+minimum_release_age = "0s"
+breaking = "separate"
 
 [task_config]
 includes = ["tasks", "unix/home/.config/mise/tasks"]
@@ -201,16 +254,39 @@ includes = ["tasks", "unix/home/.config/mise/tasks"]
 dir = "{{ get_env(name='DOTFILES_CALLER_DIR', default=config_root) }}"
 
 [tasks."py:codegen"]
-description = "Generate Pydantic v2 models from schemas/**/*.schema.json (or verify with --check)"
-usage = 'flag "--check" help="Fail if generated models differ from schemas"'
-run = [
-  "mise deps uv",
-  'uv run --offline --locked datamodel-codegen ${usage_check:+--check}',
-]
+description = "Regenerate changed schemas, check for drift, or repair generated models"
+usage = '''
+flag "--check" help="Check all generated models without writing them"
+flag "--force" help="Repair edited or missing models even if the inputs are unchanged"
+'''
+run = ["mise deps uv", '''
+  if [ -n "${usage_check:-}" ]; then
+    uv run --offline --locked datamodel-codegen --check
+  else
+    mise -E codegen deps codegen ${usage_force:+--force}
+  fi
+  ''']
 
 [tasks."py:test"]
 description = "Run full Python test suite via pytest-xdist in locked .venv"
 run = ["mise deps uv", "python3 -I -B tasks/py/local_gate_receipt.py suite"]
+
+[tasks."ci:pytest"]
+description = "Run the files assigned by mise --shard and report per-test times and skips"
+shard = ["tests/**/test_*.py", "tests/**/*_test.py"]
+run = '''
+set -eu
+set --
+while IFS= read -r file; do
+  [ -f "$file" ] || { echo "Invalid pytest shard path: $file" >&2; exit 1; }
+  set -- "$@" "$file"
+done <<EOF
+${MISE_SHARD_FILES:?expected a nonempty mise --shard selection}
+EOF
+exec uv run --offline --locked python -I -B -m pytest -c pyproject.toml -o addopts=-q \
+  -n auto --dist worksteal -o "junit_suite_name=${PROOF:?}-${SHARD:?}/${TOTAL:?}" \
+  --junitxml="${RUNNER_TEMP:?}/pytest.xml" -- "$@"
+'''
 
 [tasks."ci:metrics"]
 description = "Pull recent GitHub Actions CI run and job history into a Markdown baseline report"

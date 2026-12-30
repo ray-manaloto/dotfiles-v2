@@ -1,4 +1,0 @@
-extend = "../../pyproject.toml"
-cache-dir = "~/.cache/ruff"
-# Review workflows use the runner's system Python. Keep the syntax floor at 3.12.
-target-version = "py312"

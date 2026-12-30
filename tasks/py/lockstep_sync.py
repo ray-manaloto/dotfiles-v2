@@ -10,8 +10,8 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
             dispatcher keeps the same contract directly (all leaves always run, per-target buffered logs, exact
             per-target rc, a leaf with no result counts as failed) rather than going through `report.sh`.
 * `trigger` Called by `pr:land`. Writes the dirty marker and starts a detached runner unless one is already
-            running, in which case that runner does exactly one more sync when it finishes (coalescing).
-* `runner`  Internal: the detached loop holds `runner.lock`, runs `run` per dirty generation, and
+            running. The runner skips a repeat when the last full sync already covers that sha.
+* `runner`  Internal: the detached loop holds `runner.lock`, runs `run` for uncovered markers, and
             requests a gate slot for ctr-mac up. Main CI gate: it syncs a sha only
             when `ci.yml`'s push run for exactly that head sha concluded `success` (read-only `gh api`).
             Queued, running, cancelled (superseded) or missing runs are waited on against the newest
@@ -24,7 +24,8 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
 
 Targets (each runs: optional `*:up`, the sync steps, then its own `env:doctor --target <t>`; the union of the
 five per-target doctors is `env:doctor --target all`, and a held pc is never touched by it):
-mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
+mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted,
+then Claude mirrors, `bootstrap:skills`, `bootstrap:apm`, `bootstrap:zsh-completions` and `host:compose`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
 vm (`vm:sync`).
 proj-<repo> (a dynamic class: every running `proj-*` guest on pc, discovered per run and synced in place with
 `container:sync --project`, then `mise doctor project` inside it; never recreated, volumes never touched; one failing
@@ -58,11 +59,13 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -95,6 +98,8 @@ RERUN_TIMEOUT_S = 300
 RERUN_CAP = 8
 # All re-runs of one target share this budget, so health detail never stretches the run that gates merges.
 RERUN_BUDGET_S = 180
+# How long the target itself gets to stop a re-run that hit its limit, before the local client is killed.
+RERUN_STOP_S = 20
 # A guest doctor that waits longer than this for a slot is a health failure, not an endless wait.
 GUEST_DOCTOR_SLOT_WAIT_S = 1800
 VM_NAME = "dotfiles-v2-macos"
@@ -278,10 +283,14 @@ def discover_proj() -> tuple[list[str], str]:
 
 
 def held_targets() -> tuple[dict[str, str], str]:
-    """Return ({target: reason}, source). A hold file or `DOTFILES_LOCKSTEP_HOLD` holds pc by default.
+    """Return ({target: reason}, source) for the current holds.
+
+    For a merge, use `mise run sync:hold --on`. Sanctioned commands honour only the hold file.
+    `dotfiles-sanctioned` drops `DOTFILES_LOCKSTEP_HOLD`. The variable affects only a sync
+    process that receives it directly.
 
     The file may be empty (a bare `touch`), free text (the reason) or JSON {"targets": [...], "reason": "..."}.
-    The env var is `1`/`true` (hold pc) or a comma list of targets.
+    The variable accepts `1` or `true` for the default targets (`pc` and `ctr-pc`) or a comma-separated list.
     """
     held: dict[str, str] = {}
     source = ""
@@ -318,6 +327,8 @@ def held_targets() -> tuple[dict[str, str], str]:
         for name in names:
             held.setdefault(name, reason or "hold file")
         source = f"{source} + {hold_file}" if source else str(hold_file)
+    if "pc" in held:
+        held.setdefault("ctr-pc", held["pc"])
     return held, source
 
 
@@ -381,6 +392,38 @@ def pending_recreates() -> dict[str, dict[str, Any]]:
     return found
 
 
+def _deferrals_covered(state: Path, last: dict) -> bool:
+    for name, key in PENDING_KEYS.items():
+        path = state / f"pending-recreate-{key}.json"
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode) or not (data := read_json(path)):
+                return False
+            written = path.lstat().st_mtime_ns
+            target = last["targets"][name]
+            start = max(last["started_unix_ns"], target["started_unix_ns"])
+            end = min(last["finished_unix_ns"], target["finished_unix_ns"])
+            since, updated = data["since_unix"], data["updated_unix"]
+            execs, ssh = data["exec_sessions"], data["ssh_logins"]
+        except FileNotFoundError:
+            continue
+        except (OSError, KeyError, TypeError, RecursionError):
+            return False
+        # container:up preserves since_unix. Stat after reading to catch same-second rewrites.
+        if (
+            target.get("up_ran") is not True
+            or data.get("key") != key
+            or not (isinstance(data.get("image"), str) and data["image"].strip())
+            or not all(type(n) is int for n in (start, end, since, updated, execs, ssh))
+            or not 0 < since <= updated
+            or min(execs, ssh) < 0
+            or execs + ssh == 0
+            or not start // 1_000_000_000 <= updated <= end // 1_000_000_000
+            or not start <= written <= end
+        ):
+            return False
+    return True
+
+
 def format_age(seconds: float) -> str:
     seconds = max(0, int(seconds))
     if seconds < 3600:
@@ -391,6 +434,19 @@ def format_age(seconds: float) -> str:
 
 
 # --- one target ------------------------------------------------------------------------------------------
+
+
+def explain_argv(
+    check: str, limit: int, mise: tuple[str, ...] = ("mise",)
+) -> list[str]:
+    """`doctor:explain <check>`, stopped after `limit` seconds on the machine it runs on.
+
+    Killing the local docker, tart or ssh client leaves the command running in the target. mise's own time limit
+    stops the check with all its children, also one that ignores SIGTERM (`timeout` alone leaves that one behind);
+    the outer `timeout` covers a mise that hangs before the task starts.
+    """
+    limited = ["run", "-q", "--timeout", f"{limit}s", "doctor:explain", check]
+    return ["timeout", "-k", "5", str(limit + 10), *mise, *limited]
 
 
 def target_plan(
@@ -442,6 +498,55 @@ def target_plan(
                         str(main_root),
                     ],
                 ),
+                # Reconcile from the deployed checkout even if no postinstall runs. A refusal must
+                # fail rollout before the warning-only skill refresh below can change the sources.
+                (
+                    "claude-mirrors",
+                    [
+                        sys.executable,
+                        "-I",
+                        "-B",
+                        str(main_root / "unix/home/.config/mise/lib/claude_mirrors.py"),
+                        "apply",
+                    ],
+                ),
+                # This target runs no `mise bootstrap`, and a config that only loses a tool installs nothing, so no
+                # postinstall runs either: without this step the removed tool's skill link, its Claude mirror and its
+                # manifest entry stay, and the doctor check mise-skill-links fails once the tool is pruned (#1283, #1447).
+                # A failure only warns, as below; that check and skills-6harness-parity report it.
+                (
+                    "skills",
+                    [
+                        "bash",
+                        "-c",
+                        'mise -C "$HOME" run -q bootstrap:skills </dev/null'
+                        " || echo 'WARN bootstrap:skills failed' >&2",
+                    ],
+                ),
+                # The bootstrap task that installs apm's plugins, for the same reason (#1610). It writes Claude's settings,
+                # so it runs after the dotfiles apply. A failure only warns; the doctor check apm-plugins reports it.
+                (
+                    "apm-plugins",
+                    [
+                        "bash",
+                        "-c",
+                        'mise -C "$HOME" run -q bootstrap:apm </dev/null'
+                        " || echo 'WARN bootstrap:apm failed' >&2",
+                    ],
+                ),
+                # This target runs no `mise bootstrap`, so the bootstrap task that installs mise's zsh completion stubs
+                # (the other targets get it from `--only ...,task`) runs here after the dotfiles apply, which renders the
+                # zsh config that loads them (#1131). Idempotent. A failure only warns, as in land-after: missing tab
+                # completions must not skip the steps below, and the doctor check zsh-completion-stubs reports them.
+                (
+                    "zsh-completions",
+                    [
+                        "bash",
+                        "-c",
+                        'mise -C "$HOME" run -q bootstrap:zsh-completions </dev/null'
+                        " || echo 'WARN bootstrap:zsh-completions failed' >&2",
+                    ],
+                ),
                 # Restart the pitchfork supervisor only when it runs another pitchfork than the installed one (this target
                 # runs no `mise bootstrap`, so the post-tools hook the other targets use never fires here). After the
                 # dotfiles apply (the pitchfork config), before codex-hook-trust, whose verdict must not skip it (a failed
@@ -458,6 +563,18 @@ def target_plan(
                         "run",
                         "-q",
                         "host:pitchfork-refresh",
+                    ],
+                ),
+                # Apply the Mac's compose services (#1821): a merged image update reaches the running container here. The
+                # task puts the old image back when the new one is not healthy. A failure only warns, as above: a red
+                # rollout would block the merge that repairs it, and the doctor check mac-compose-current reports it.
+                (
+                    "compose-services",
+                    [
+                        "bash",
+                        "-c",
+                        'mise -C "$HOME" run -q host:compose </dev/null'
+                        " || echo 'WARN host:compose failed' >&2",
                     ],
                 ),
                 # Trust is recorded only after the apply above renders hooks.json (land-after repairs before it).
@@ -548,17 +665,13 @@ def target_plan(
                 "--json",
             ],
         )
-        plan["explain"] = lambda check: [
+        plan["explain"] = lambda check, limit: [
             *pc_docker(),
             "exec",
             "-w",
             "/workspace",
             name,
-            "mise",
-            "run",
-            "-q",
-            "doctor:explain",
-            check,
+            *explain_argv(check, limit),
         ]
     else:
         plan["doctor"] = (
@@ -593,9 +706,13 @@ def target_plan(
             "-u",
             "MISE_CONFIG_ROOT",
         ]
-        mac_env = [*mac_unset, "MISE_YES=1", "mise", "-C", str(main_root)]
-        plan["project"] = [*mac_env, "doctor", "project", "--json"]
-        plan["explain"] = lambda check: [*mac_env, "run", "-q", "doctor:explain", check]
+        mac_env = [*mac_unset, "MISE_YES=1"]
+        mac_mise = ("mise", "-C", str(main_root))
+        plan["project"] = [*mac_env, *mac_mise, "doctor", "project", "--json"]
+        plan["explain"] = lambda check, limit: [
+            *mac_env,
+            *explain_argv(check, limit, mac_mise),
+        ]
         plan["verify"] = [
             *mac_unset,
             sys.executable,
@@ -630,8 +747,8 @@ def target_plan(
             return [*transport, shlex.join(command)] if transport else command
 
         plan["project"] = on_pc("mise doctor project --json")
-        plan["explain"] = lambda check: on_pc(
-            f"mise run -q doctor:explain {shlex.quote(check)}"
+        plan["explain"] = lambda check, limit: on_pc(
+            "exec " + shlex.join(explain_argv(check, limit))
         )
         plan["verify"] = on_pc(
             'python3 -I -B tasks/py/rollout_verify.py --root "$co" --sha '
@@ -658,19 +775,42 @@ def target_plan(
             CTR_NAME,
             *verify_tail,
         ]
-    elif name == "vm":
-        plan["verify"] = [
-            "tart",
+        plan["explain"] = lambda check, limit: [
+            *docker_target(name),
             "exec",
-            VM_NAME,
-            "/bin/bash",
-            "-lc",
-            # The VM guest's fixed checkout, cloned by tasks/vm/up; trust it as tasks/vm/sync does.
-            'export PATH="/usr/local/bin:$PATH" co="$HOME/dev/dotfiles-v2" && '  # dev-root: ok
-            'export MISE_TRUSTED_CONFIG_PATHS="$co:$HOME/.config/mise" && cd "$co" && '
-            'python3 -I -B tasks/py/rollout_verify.py --root "$co" --sha '
-            + shlex.quote(expect_sha),
+            "-w",
+            "/workspace",
+            CTR_NAME,
+            *explain_argv(check, limit),
         ]
+    elif name == "vm":
+
+        def in_vm(tail: str, shell: str = "-lc") -> list[str]:
+            # The VM guest's fixed checkout, cloned by tasks/vm/up; trust it as tasks/vm/sync does.
+            return [
+                "tart",
+                "exec",
+                VM_NAME,
+                "/bin/bash",
+                shell,
+                'export PATH="/usr/local/bin:$PATH" co="$HOME/dev/dotfiles-v2" && '  # dev-root: ok
+                'export MISE_TRUSTED_CONFIG_PATHS="$co:$HOME/.config/mise" && cd "$co" && '
+                + tail,
+            ]
+
+        plan["verify"] = in_vm(
+            'python3 -I -B tasks/py/rollout_verify.py --root "$co" --sha '
+            + shlex.quote(expect_sha)
+        )
+        # The environment in which tasks/env/doctor runs the guest's doctor (no login shell), or a check could pass
+        # only here.
+        doctor_env = (
+            'export MISE_ENV=vm PATH="$HOME/.local/share/mise/shims:$HOME/.opencode/bin:$HOME/.local/bin:'
+            '/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:$PATH" && '
+        )
+        plan["explain"] = lambda check, limit: in_vm(
+            doctor_env + shlex.join(explain_argv(check, limit)), shell="-c"
+        )
     return plan
 
 
@@ -742,6 +882,57 @@ def run_step(argv: list[str], log, cwd: Path, stdout=None) -> int:
         signal.signal(signal.SIGTERM, old)
 
 
+def run_mirrors(argv: list[str], log, root: Path, rollout: dict) -> int:
+    """Record only the mirror helper's own result, never arbitrary output from other steps."""
+    with (
+        tempfile.TemporaryFile(
+            mode="w+", encoding="utf-8", errors="replace"
+        ) as messages,
+        tempfile.TemporaryFile() as report,
+    ):
+        code = run_step(argv, messages, root, stdout=report)
+        messages.seek(0)
+        output = messages.read().replace(str(Path.home()), "~")
+        log.write(output)
+        if code:
+            rollout["reason"] = next(
+                (
+                    line[:300]
+                    for line in output.splitlines()
+                    if line.startswith("Claude skills: ")
+                ),
+                f"claude-mirrors exited {code}, see Mac log",
+            )
+            return code
+        report.seek(0)
+        try:
+            changes = json.load(report)
+        except ValueError:
+            changes = None
+
+    def skill_links(value: object) -> bool:
+        return isinstance(value, list) and all(
+            isinstance(link, str)
+            and re.fullmatch(r"skills/[^/]+", link)
+            and link not in ("skills/.", "skills/..")
+            for link in value
+        )
+
+    if not (
+        isinstance(changes, dict)
+        and changes.keys() == {"add", "remove"}
+        and skill_links(changes["add"])
+        # The legacy root symlink is replaced as a single unit.
+        and (changes["remove"] == ["skills"] or skill_links(changes["remove"]))
+    ):
+        rollout["reason"] = "claude-mirrors returned no valid add/remove report"
+        log.write(rollout["reason"] + "\n")
+        return 1
+    rollout["claude_mirrors"] = changes
+    log.write(json.dumps(changes) + "\n")
+    return 0
+
+
 @contextlib.contextmanager
 def guest_doctor_slot(run_dir: Path, log):
     """Hold one of GUEST_DOCTOR_SLOTS flock slots shared by this run's leaves (owner: two guest doctors at once)."""
@@ -780,8 +971,8 @@ def guest_doctor_slot(run_dir: Path, log):
     raise TimeoutError(f"no guest doctor slot after {GUEST_DOCTOR_SLOT_WAIT_S}s")
 
 
-def failed_doctor_checks(report: Path) -> list[str] | None:
-    """Names of the `fail` rows in a `mise doctor project --json` report; None when it cannot be read."""
+def failed_doctor_checks(report: Path) -> dict[str, str] | None:
+    """Name and message of each `fail` row in a `mise doctor project --json` report; None when it cannot be read."""
     try:
         data = json.loads(report.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -789,13 +980,114 @@ def failed_doctor_checks(report: Path) -> list[str] | None:
     checks = data.get("checks") if isinstance(data, dict) else None
     if not isinstance(checks, list):
         return None
-    return sorted(
-        c["name"]
-        for c in checks
-        if isinstance(c, dict)
-        and c.get("status") in ("fail", "error")
-        and isinstance(c.get("name"), str)
-    )
+    return {
+        name: str(message or "no message")
+        for name, message in sorted(
+            (c["name"], c.get("message") or "")
+            for c in checks
+            if isinstance(c, dict)
+            and c.get("status") in ("fail", "error")
+            and isinstance(c.get("name"), str)
+        )
+    }
+
+
+# A doctor row inside env:doctor output: `mise doctor project` text (`FAIL name: ...`, `ERROR name: ... timed out`)
+# and pc:doctor rows, which env:doctor indents. `FAIL  pc:doctor (pc)` and re-run lines (`rerun| `) never match.
+_DOCTOR_ROW = re.compile(r"^\s*(?:FAIL|ERROR)\s+([A-Za-z0-9][\w.-]*):\s")
+# env:doctor's own row: `FAIL  <target>  <message>`, unindented.
+_ENV_DOCTOR_ROW = re.compile(r"^FAIL {2}(\S+) +(\S.*)$")
+# env:doctor rows that only wrap a nested doctor, whose own rows are named instead.
+_DOCTOR_WRAPPER = re.compile(r"^(?:mise doctor project|pc:doctor) failed")
+# A printed word is a name only when it is one of these (#1764): a row's word can be anything, also a secret.
+_UNNAMED = "unnamed check"
+# env:doctor's own rows: the targets it takes, and `host` for the smoke run.
+_ENV_DOCTOR_LABELS = frozenset(
+    {*TARGETS, "mac-host", "pc-host", "mac-ctr", "pc-ctr", "host"}
+)
+# Where this repo declares doctor checks.
+_DOCTOR_CONFIGS = (
+    "mise.toml",
+    "mise/**/*.toml",
+    "unix/home/.config/mise/**/*.toml",
+)
+# pc:doctor's rows are not declared checks: each file that prints some, and how their names stand in it.
+_PC_DOCTOR_ROWS = (
+    ("tasks/pc/doctor", r"printf 'FAIL  ([a-z][\w-]*): "),
+    (
+        "tasks/py/pc_stack_doctor.py",
+        r'\(\s*"([a-z][\w-]*)",\s*(?:lambda\b|[a-z_]+\s*,?\s*\))',
+    ),
+    ("tasks/py/hourly_dispatch.py", r'(?m)^TIMER = "([\w.-]+)"'),
+)
+
+
+def declared_checks(root: Path) -> set[str]:
+    """Each `[doctor.checks.*]` name of this repo and each pc:doctor row name; a file that cannot be read adds none."""
+    names: set[str] = set()
+    for pattern in _DOCTOR_CONFIGS:
+        for path in root.glob(pattern):
+            try:
+                config = tomllib.loads(path.read_text(encoding="utf-8"))
+                names.update(config.get("doctor", {}).get("checks", {}))
+            except (OSError, ValueError, AttributeError, TypeError):
+                continue
+    for rel, row in _PC_DOCTOR_ROWS:
+        with contextlib.suppress(OSError, ValueError):
+            names.update(re.findall(row, (root / rel).read_text(encoding="utf-8")))
+    return names
+
+
+def row_name(word: str, root: Path) -> str:
+    """The word of a printed FAIL row as it may be told on: a declared check or a target, else `unnamed check`."""
+    known = declared_checks(root) | _ENV_DOCTOR_LABELS
+    return word if word in known else _UNNAMED
+
+
+def env_doctor_failed_rows(text: str, declared: set[str]) -> list[str]:
+    """What failed in one env:doctor step's output, in order: each nested doctor row by name, and the target of each
+    env:doctor row of its own unless it only wraps a nested doctor whose rows were named. A word that is neither a
+    declared check nor a target is `unnamed check`. Never a row's message."""
+    names: list[str] = []
+    own: list[str] = []
+    wrappers: list[str] = []
+    for line in text.splitlines():
+        if m := _DOCTOR_ROW.match(line):
+            names.append(m.group(1) if m.group(1) in declared else _UNNAMED)
+        elif m := _ENV_DOCTOR_ROW.match(line):
+            label = m.group(1) if m.group(1) in _ENV_DOCTOR_LABELS else _UNNAMED
+            (wrappers if _DOCTOR_WRAPPER.match(m.group(2)) else own).append(label)
+    found = names + own if names else own + wrappers
+    return list(dict.fromkeys(found))
+
+
+# No text that a check, a doctor or an exception printed goes into the receipt: it can hold a secret in any shape.
+# A reason is made of the outcomes below and the place in the leaf log, which keeps the output (folder mode 0700).
+_MISE_TIMEOUT = re.compile(r"mise ERROR mise run timed out after ")
+
+
+def step_outcome(code: int) -> str:
+    return "step time limit" if code == 124 else f"exit {code}"
+
+
+def doctor_outcome(message: str) -> str:
+    """mise's message for a failed check, cut down to an exit code or its time limit."""
+    if m := re.search(r"exit status: (\d{1,3})\b", message):
+        return f"exit {m.group(1)}"
+    return "time limit" if "timed out" in message else "failed"
+
+
+def rerun_outcome(code: int, text: str, limit: int) -> str:
+    """What one second run (the `rerun| ` lines of rerun_check) came to."""
+    if code == 0:
+        return "passed on a second run"
+    lines = [line.removeprefix("rerun| ") for line in text.splitlines()]
+    if code == 124 or any(map(_MISE_TIMEOUT.match, lines)):
+        return f"second run: time limit ({limit}s)"
+    # doctor:explain prints `shell: ...` before the check's own output; without it the check never ran.
+    if not any(line.startswith("shell: ") for line in lines):
+        return f"no second run: exit {code}"
+    return f"second run: exit {code}"
 
 
 def rerun_check(
@@ -872,6 +1164,9 @@ def image_inputs(recipe: str, dockerfile: str) -> list[str] | None:
         dockerfile + ".dockerignore",
         ".dockerignore",
         "tasks/container/up",
+        # up also reconciles launch-time ports, even if the image ID is unchanged.
+        "docker/ubuntu/guest-ports.json",
+        "docker/ubuntu/guest-ports.jq",
         *sources,
     ]
 
@@ -1091,14 +1386,37 @@ def cmd_target(args: argparse.Namespace) -> int:
     steps: list[dict] = []
     up_ran = False
     cleanup_rc = 0
+    cleanup_reason = cleanup_at = cleanup_place = ""
     swap_deferred = False
     rc = 0
+    rollout_details: dict[str, Any] = {}
 
     with log_path.open("w", encoding="utf-8") as log:
 
+        def log_size() -> int:
+            log.flush()
+            return log_path.stat().st_size
+
+        def log_since(start: int) -> str:
+            log.flush()
+            with log_path.open("rb") as fh:
+                fh.seek(start)
+                return fh.read().decode("utf-8", "replace")
+
+        def log_place(start: int) -> str:
+            """`<leaf log>:<line>` of the output that begins at this offset."""
+            log.flush()
+            with log_path.open("rb") as fh:
+                line = fh.read(start).count(b"\n") + 1
+            shown = str(log_path).replace(str(Path.home()), "~", 1)
+            return f"{shown}:{line}"
+
         def step(label: str, argv: list[str]) -> int:
             t0 = time.monotonic()
-            code = run_step(argv, log, root)
+            if label == "claude-mirrors":
+                code = run_mirrors(argv, log, root, rollout_details)
+            else:
+                code = run_step(argv, log, root)
             steps.append(
                 {"name": label, "rc": code, "seconds": round(time.monotonic() - t0, 3)}
             )
@@ -1128,10 +1446,24 @@ def cmd_target(args: argparse.Namespace) -> int:
             import build_cache_cleanup
 
             pc = args.name == "ctr-pc"
+            cleanup_start = log_size()
 
             def fail(label: str) -> int:
+                nonlocal cleanup_reason, cleanup_at, cleanup_place
                 steps.append({"name": label, "rc": 1, "seconds": 0})
+                cleanup_at = ns_stamp()
+                cleanup_reason = f"{label}: could not run"
+                cleanup_place = log_place(cleanup_start)
                 return 1
+
+            def cleanup_step(label: str, argv: list[str]) -> int:
+                nonlocal cleanup_reason, cleanup_at, cleanup_place
+                start = log_size()
+                if code := step(label, argv):
+                    cleanup_at = ns_stamp()
+                    cleanup_reason = f"{label}: {step_outcome(code)}"
+                    cleanup_place = log_place(start)
+                return code
 
             def cleanup_probe(argv: list[str]) -> str | None:
                 try:
@@ -1162,7 +1494,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                 previous=previous,
                 keep_previous=swap_deferred  # the old guest still runs the previous image
                 or PENDING_KEYS[args.name] in pending_recreates(),
-                run=step,
+                run=cleanup_step,
                 probe=cleanup_probe,
                 log=log.write,
                 fail=fail,
@@ -1276,11 +1608,17 @@ def cmd_target(args: argparse.Namespace) -> int:
             )
         elif (eligible or args.needs_up or has_pending) and plan["up"]:
             rc = up()
-        for label, argv in plan["sync"] if rc == 0 else []:
+        sync_steps = plan["sync"] if rc == 0 else []
+        for index, (label, argv) in enumerate(sync_steps):
             rc = step(label, argv)
             if rc == EX_NEEDS_UP and plan["up"] and not up_ran:
                 rc = up() or step(label, argv)
             if rc != 0:
+                if skipped := [name for name, _ in sync_steps[index + 1 :]]:
+                    rollout_details["not_run"] = skipped
+                    log.write(
+                        f"sync:all: {label} failed, not run: {', '.join(skipped)}\n"
+                    )
                 break
         # Rollout verdict (blocks merges): up, the sync steps, then an explicit verify that the target runs the
         # synced sha with strict dotfiles and locked tools installed.
@@ -1292,8 +1630,41 @@ def cmd_target(args: argparse.Namespace) -> int:
         # Health verdict (shown, never blocks): doctors, staging prune and image housekeeping.
         health_failed: list[str] = []
         failed_checks: list[str] = []
+        reasons: list[dict[str, str]] = []
         health_ran = rc == 0
         if health_ran:
+
+            def keep_reason(check: str, outcome: str, at: str, place: str) -> None:
+                reasons.append(
+                    {"check": check, "message": f"{outcome}; log {place}", "at": at}
+                )
+
+            def keep_reasons(checks: dict[str, str], rerun: bool, place: str) -> None:
+                """Record what became of each failed check (#1654): its outcome, what one second run came to, and
+                where the log has the output. `checks` maps a name to the outcome of its first run."""
+                failed_at = ns_stamp()
+                deadline = time.monotonic() + RERUN_BUDGET_S
+                for i, (check, outcome) in enumerate(checks.items()):
+                    left = deadline - time.monotonic()
+                    where = place
+                    if rerun and i < RERUN_CAP and left >= 1:
+                        start = log_size()
+                        where = log_place(start)
+                        limit = int(min(left, RERUN_TIMEOUT_S))
+                        code = rerun_check(
+                            plan["explain"](check, limit),
+                            log,
+                            root,
+                            limit + RERUN_STOP_S,
+                        )
+                        again = rerun_outcome(code, log_since(start), limit)
+                        outcome = f"{outcome}; {again}"
+                    elif rerun:
+                        outcome = f"{outcome}; no second run (limit reached)"
+                        log.write(
+                            f"rerun| {check} not re-run (at most {RERUN_CAP} checks and {RERUN_BUDGET_S}s)\n"
+                        )
+                    keep_reason(check, outcome, failed_at, where)
 
             def doctor(label: str, argv: list[str], slot: bool) -> None:
                 report = run_dir / f"{args.name}.doctor.json"
@@ -1305,6 +1676,7 @@ def cmd_target(args: argparse.Namespace) -> int:
                         else contextlib.nullcontext()
                     ):
                         t0 = time.monotonic()
+                        start = log_size()  # after the messages about the slot
                         with report.open("w", encoding="utf-8") as out:
                             code = run_step(argv, log, root, stdout=out)
                 except TimeoutError as exc:
@@ -1317,6 +1689,12 @@ def cmd_target(args: argparse.Namespace) -> int:
                         }
                     )
                     health_failed.append(f"{label} ({exc})")
+                    keep_reason(
+                        label,
+                        "no doctor slot in time",
+                        ns_stamp(),
+                        log_place(log_size()),
+                    )
                     return
                 steps.append(
                     {
@@ -1329,8 +1707,8 @@ def cmd_target(args: argparse.Namespace) -> int:
                     log.write(f"sync:all: {label}: no failed checks\n")
                     return
                 health_failed.append(label)
-                names = failed_doctor_checks(report)
-                if names is None:
+                messages = failed_doctor_checks(report)
+                if messages is None:
                     log.write(
                         f"sync:all: {label} exited {code} and left no readable JSON report; its first lines:\n"
                     )
@@ -1342,33 +1720,32 @@ def cmd_target(args: argparse.Namespace) -> int:
                         head = []
                     for line in head:
                         log.write(f"rerun| {line}\n")
+                    why = f"no readable report; {step_outcome(code)}"
+                    keep_reason(label, why, ns_stamp(), log_place(start))
                     return
-                failed_checks.extend(names)
+                failed_checks.extend(messages)
                 log.write(
-                    f"sync:all: {label} exited {code}; failed checks: {', '.join(names) or 'none listed'}\n"
+                    f"sync:all: {label} exited {code}; failed checks: {', '.join(messages) or 'none listed'}\n"
                 )
+                if not messages:  # mise failed, but not one of its checks
+                    keep_reason(label, step_outcome(code), ns_stamp(), log_place(start))
                 # Re-run after the slot is released, under one budget for the target.
-                deadline = time.monotonic() + RERUN_BUDGET_S
-                for i, check in enumerate(names[:RERUN_CAP]):
-                    left = deadline - time.monotonic()
-                    if left < 1:
-                        log.write(
-                            f"rerun| re-run budget of {RERUN_BUDGET_S}s spent; {len(names) - i} failed checks not re-run\n"
-                        )
-                        return
-                    rerun_check(
-                        plan["explain"](check), log, root, min(left, RERUN_TIMEOUT_S)
-                    )
-                if len(names) > RERUN_CAP:
-                    log.write(
-                        f"rerun| {len(names) - RERUN_CAP} more failed checks not re-run (cap {RERUN_CAP})\n"
-                    )
+                outcomes = {n: doctor_outcome(m) for n, m in messages.items()}
+                keep_reasons(outcomes, rerun=True, place=log_place(start))
 
             # Health never changes the rollout verdict: an error here is a health failure, and the result is
             # still written below.
             try:
-                if "prune" in plan and step(*plan["prune"]):
-                    health_failed.append(plan["prune"][0])
+                if "prune" in plan:
+                    start = log_size()
+                    if code := step(*plan["prune"]):
+                        health_failed.append(plan["prune"][0])
+                        keep_reason(
+                            plan["prune"][0],
+                            step_outcome(code),
+                            ns_stamp(),
+                            log_place(start),
+                        )
                 if "project" in plan:
                     doctor("mise doctor project", plan["project"], slot=False)
                 label, argv = plan["doctor"]
@@ -1376,18 +1753,51 @@ def cmd_target(args: argparse.Namespace) -> int:
                     doctor(
                         label, argv, slot=True
                     )  # a project guest: at most two at once
-                elif step(label, argv):
-                    health_failed.append(label)
+                else:
+                    start = log_size()
+                    if code := step(label, argv):
+                        failed_at = ns_stamp()
+                        health_failed.append(label)
+                        text = log_since(start)
+                        declared = declared_checks(root)
+                        rows = env_doctor_failed_rows(text, declared)
+                        failed_checks.extend(rows)
+                        log.write(
+                            f"sync:all: {label} failed; failed rows: {', '.join(rows) or 'none named in its output'}\n"
+                        )
+                        checks = {
+                            m.group(1): "failed"
+                            for m in map(_DOCTOR_ROW.match, text.splitlines())
+                            if m and m.group(1) in declared
+                        }
+                        # The Mac and pc ran their checks a second time above.
+                        keep_reasons(
+                            checks, rerun="project" not in plan, place=log_place(start)
+                        )
+                        for row in rows:
+                            if row not in checks:  # a target of env:doctor's own rows
+                                keep_reason(row, "failed", failed_at, log_place(start))
+                        if not rows or code == 124:  # a step out of time may miss rows
+                            keep_reason(
+                                label, step_outcome(code), failed_at, log_place(start)
+                            )
             except (
                 Exception
             ) as exc:  # any health error must leave the rollout verdict intact
                 log.write(f"sync:all: health stopped by an error: {exc!r}\n")
                 health_failed.append(f"health error: {type(exc).__name__}")
+                keep_reason(
+                    "health error",
+                    "stopped by an error",
+                    ns_stamp(),
+                    log_place(log_size()),
+                )
                 steps.append(
                     {"name": "health error", "rc": 1, "seconds": 0.0}
                 )  # health.rc is never 0 here
         if cleanup_rc and health_ran:
             health_failed.append("image housekeeping")
+            keep_reason("image housekeeping", cleanup_reason, cleanup_at, cleanup_place)
 
     health_rcs = [s["rc"] for s in steps[first_health_step:] if s["rc"]]
     result = {
@@ -1397,6 +1807,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             "status": "ok" if rc == 0 else "failed",
             "rc": rc,
             "failed_steps": rollout_steps,
+            **rollout_details,
         },
         "health": {
             "status": (
@@ -1409,6 +1820,7 @@ def cmd_target(args: argparse.Namespace) -> int:
             ),
             "failed_steps": health_failed,
             "failed_checks": failed_checks,
+            **({"reasons": reasons} if reasons else {}),
         },
         "started": ns_stamp(started),
         "started_unix_ns": started,
@@ -1484,8 +1896,9 @@ def publish_receipt(receipt: dict) -> None:
     if (
         receipt["status"] == "ok"
         and receipt["ref"] == "main"
+        and receipt.get("explicit_targets", False) is False
         and set(TARGETS) <= set(receipt["targets"])
-    ):  # a subset or non-main run is never "the last all-target sync"; held targets count (see `held`)
+    ):  # Even a list of all five fixed targets skips project discovery.
         write_json(state / "last-success.json", receipt)
     per_target = read_json(state / "targets.json") or {}
     for name, res in receipt["targets"].items():
@@ -1505,8 +1918,8 @@ def publish_receipt(receipt: dict) -> None:
         import sync_red
 
         outcome = sync_red.notify_red(receipt, state)
-        if outcome not in {"not red", "already notified"}:
-            sys.stderr.write(f"sync:all: red sync notice for the lead: {outcome}\n")
+        if outcome not in {"not red", "nothing new"}:
+            sys.stderr.write(f"sync:all: owner notice for this sync: {outcome}\n")
 
 
 def verdicts(res: dict) -> str:
@@ -1527,7 +1940,18 @@ def verdicts(res: dict) -> str:
             else verdict.get("status")
         )
         parts.append(f"{key}={status}" + (f" ({', '.join(what)})" if what else ""))
+        if reason := verdict.get("reason"):
+            parts.append(reason)
+        if skipped := verdict.get("not_run"):
+            parts.append(f"not run: {', '.join(skipped)}")
     return " ".join(parts)
+
+
+def reason_lines(res: dict) -> str:
+    """One indented line for each failed health check of a target: its name and why it failed."""
+    health = res.get("health")
+    reasons = health.get("reasons") if isinstance(health, dict) else None
+    return "".join(f"      {r['check']}: {r['message']}\n" for r in reasons or [])
 
 
 def print_summary(receipt: dict, run_dir: Path | None) -> None:
@@ -1540,7 +1964,9 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
         if res["status"] == "held":
             out.write(f"HELD: {res.get('reason', '')}\n")
     for name, res in receipt["targets"].items():
-        out.write(f"{res['status'].upper():7s} {name}  {verdicts(res)}\n")
+        out.write(
+            f"{res['status'].upper():7s} {name}  {verdicts(res)}\n{reason_lines(res)}"
+        )
     out.write(
         f"sync:all: {receipt['status'].upper()} sha={receipt['sha'][:12]} run={receipt['run_id']}\n"
     )
@@ -1917,12 +2343,10 @@ def _require_ci_flag(val: str | None = None) -> str:
 
 
 def _dirty_context(
-    raw: str | None, fallback_root: Path, fallback_ref: str
+    raw: str | dict | None, fallback_root: Path, fallback_ref: str
 ) -> tuple[Path, str, str | None]:
-    if not raw:
-        return fallback_root, fallback_ref, None
     try:
-        data = json.loads(raw)
+        data = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:
         return fallback_root, fallback_ref, None
     if not isinstance(data, dict):
@@ -1936,13 +2360,19 @@ def _dirty_context(
 
 
 def _dirty_payload(
-    sha: str, root: Path, ref: str, require_ci: str | None = None
+    sha: str,
+    root: Path,
+    ref: str,
+    require_ci: str | None = None,
+    *,
+    force: bool = False,
 ) -> str:
     return (
         json.dumps(
             {
                 "ts": time.time_ns(),
                 "sha": sha,
+                "force": force or not sha,
                 "root": str(root),
                 "ref": ref,
                 "require_ci": _require_ci_flag(require_ci),
@@ -1950,6 +2380,26 @@ def _dirty_payload(
         )
         + "\n"
     )
+
+
+@contextlib.contextmanager
+def _marker_lock():
+    # runner.lock spans the whole sync. Writers must be able to queue work during it.
+    with (state_dir() / "dirty.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _forced(marker: dict) -> bool:
+    return marker.get("sha") == "" or bool(marker.get("force"))
+
+
+def _mark_dirty(sha: str, root: Path, ref: str) -> None:
+    with _marker_lock():
+        force = _forced(read_json(dirty_path()) or {})
+        tmp = state_dir() / f".dirty.{os.getpid()}"
+        tmp.write_text(_dirty_payload(sha, root, ref, force=force), encoding="utf-8")
+        os.replace(tmp, dirty_path())
 
 
 def _handoff_runner(raw: str, fallback_root: Path, fallback_ref: str, fd: int) -> None:
@@ -2149,6 +2599,44 @@ def refresh_ready_receipts(
     return outcome
 
 
+LOCK_REAPER_TIMEOUT_S = 90
+
+
+def reap_locks(root: Path) -> None:
+    """Kernel-proven lock cleanup (owner ruling 2026-12-20, #1117) before a sync starts git: at the start of every
+    foreground `run` and of every background runner (started by sync:all --trigger, pr:land and the sync-watch cron),
+    on the lead host; a guest never gets here. Any failure only warns: the sync continues."""
+    reaper = root / "unix/home/.config/mise/lib/lock_reaper.py"
+    # DOTFILES_LOCK_REAPER=0 turns it off (the test suite does, so a test runner never reaps the real checkout).
+    if os.environ.get("DOTFILES_LOCK_REAPER") == "0" or not reaper.is_file():
+        return
+    try:
+        rc = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(reaper),
+                "--caller",
+                "sync:all",
+                "--repo",
+                str(root),
+            ],
+            stdin=subprocess.DEVNULL,
+            timeout=LOCK_REAPER_TIMEOUT_S,
+            check=False,
+        ).returncode
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        sys.stderr.write(
+            f"sync:all: WARNING the lock reaper did not finish ({exc}); the sync continues\n"
+        )
+        return
+    if rc != 0:
+        sys.stderr.write(
+            "sync:all: WARNING the lock reaper failed (see above); the sync continues\n"
+        )
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     refuse_in_guest("run the lock-step sync")
     root = Path(args.root)
@@ -2163,6 +2651,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             f"unknown target(s) {bad}; known: {', '.join(TARGETS)}, proj-<repo>",
             2,
         )
+    if args.lock_fd is None:
+        reap_locks(root)
     owned_fd, lock_rc = acquire_run_lock(args.lock_fd, args.wait)
     if lock_rc != 0:
         return lock_rc
@@ -2432,9 +2922,7 @@ def _cmd_run_locked(
         if head_tip and head_tip != sha:
             synced_sha = head_tip  # receipt-only note: a HEAD that differs never converges by re-syncing
         if origin_tip and origin_tip != sha:
-            tmp = state_dir() / f".dirty.{os.getpid()}"
-            tmp.write_text(_dirty_payload("unverified", root, ref), encoding="utf-8")
-            os.replace(tmp, dirty_path())
+            _mark_dirty("unverified", root, ref)
     ci_gate, ci_error = args.ci_gate, ""
     if args.sha and "merge_group" in ci_gate:
         # The push run was not awaited: read it once more at the verdict. A shared job still going then is named in
@@ -2649,7 +3137,7 @@ def ci_wait(root: Path, ref: str, watch_dirty: bool) -> tuple[str, str, str]:
     """Wait until origin/<ref>'s CI is green. Returns (verdict, sha, detail).
 
     verdict: go (green), superseded (a newer land marked dirty: the caller reruns for the newest sha),
-    or skip (red, or no usable verdict before the timeout; `detail` is the receipt reason).
+    defer (recheck a prior success on fallback), or skip (red or timeout).
     A cancelled run is treated as superseded by a newer merge: keep waiting on the newest sha.
     """
     poll = float(os.environ.get("DOTFILES_LOCKSTEP_CI_POLL", CI_POLL_S))
@@ -2686,6 +3174,17 @@ def ci_wait(root: Path, ref: str, watch_dirty: bool) -> tuple[str, str, str]:
             return "go", sha, detail
         if state == "red":
             return "skip", sha, f"main CI red at {sha[:12]}: {detail}{stale}"
+        # A fallback rechecks the saved success even after a skip or a targeted run.
+        if watch_dirty and not fetch_error and ref == "main":
+            marker = read_json(claimed_path()) or {}
+            saved = read_json(state_dir() / "last-success.json") or {}
+            if (
+                not _forced(marker)
+                and marker.get("sha") == sha
+                and sync_watch.covered_sha(saved, require_ci=False) == sha
+                and not sync_watch.covered_sha(saved, require_ci=True)
+            ):
+                return "defer", sha, f"main CI {state} at {sha[:12]}: {detail}"
         if time.monotonic() >= deadline:
             return (
                 "skip",
@@ -2716,12 +3215,29 @@ def gate_note(root: Path) -> tuple[bool, str]:
     return True, "gate:slot"
 
 
+RUNNER_LOG_MAX_BYTES = 8 * 1024 * 1024
+
+
+def rotate_runner_log(path: Path, limit: int = RUNNER_LOG_MAX_BYTES) -> None:
+    """Keep `runner.log` bounded: past `limit` bytes it becomes `runner.log.1` (replacing the older one). Called with
+    runner.lock held, so no live runner opens the file meanwhile; the per-run logs under runs/ keep the details."""
+    try:
+        if path.stat().st_size > limit:
+            os.replace(path, path.with_name(path.name + ".1"))
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        sys.stderr.write(f"sync:all: WARNING could not rotate {path}: {exc}\n")
+
+
 def _spawn_runner_with_fd(
     root: Path, ref: str, fd: int, require_ci: str | None = None
 ) -> bool:
     log = None
     try:
-        log = (state_dir() / "runner.log").open("a", encoding="utf-8")
+        path = state_dir() / "runner.log"
+        rotate_runner_log(path)
+        log = path.open("a", encoding="utf-8")
         subprocess.Popen(
             [
                 sys.executable,
@@ -2762,11 +3278,7 @@ def cmd_trigger(args: argparse.Namespace) -> int:
         sys.stdout.write(f"sync:all: {GUEST_OWNER_LINE}\n")
         return 0
     state = state_dir()
-    tmp = state / f".dirty.{os.getpid()}"
-    tmp.write_text(
-        _dirty_payload(args.sha, Path(args.root), args.ref), encoding="utf-8"
-    )
-    os.replace(tmp, dirty_path())
+    _mark_dirty(args.sha, Path(args.root), args.ref)
     try:
         warn_last(Path(args.root), sys.stderr)
     except Exception as exc:
@@ -2775,7 +3287,8 @@ def cmd_trigger(args: argparse.Namespace) -> int:
     if not _try_lock_ex(fd):
         os.close(fd)
         sys.stdout.write(
-            "sync:all: a lock-step sync is running; exactly one more will run against latest main when it ends\n"
+            "sync:all: a lock-step sync is running. The runner will sync the latest main "
+            "unless the last sync already covers that sha.\n"
         )
         return 0
     runner_meta_path().unlink(missing_ok=True)
@@ -2786,7 +3299,7 @@ def cmd_trigger(args: argparse.Namespace) -> int:
         os.close(fd)
     if ok:
         sys.stdout.write(
-            f"sync:all: lock-step sync started in the background (log: {state / 'runner.log'}, "
+            f"sync:all: lock-step runner started in the background (log: {state / 'runner.log'}, "
             "status: mise run sync:all --status)\n"
         )
     return 0
@@ -2813,6 +3326,11 @@ def run_once(
         verified_sha = sha
         if verdict == "superseded":
             return True  # a newer land is pending: the runner loop gates the newest sha
+        if verdict == "defer":
+            sys.stderr.write(
+                f"sync:all: {detail}. Retry on fallback or run `mise run sync:now`\n"
+            )
+            return False
         if verdict == "skip":
             started = time.time_ns()
             sys.stderr.write(f"sync:all: WARNING skipped: {detail}\n")
@@ -2904,25 +3422,52 @@ def claimed_path() -> Path:
 
 def claim_dirty() -> bool:
     """Atomically take the dirty marker. A trigger landing later recreates `dirty`: no wakeup is lost."""
-    try:
-        os.replace(dirty_path(), claimed_path())
-    except FileNotFoundError:
-        return False
-    return True
+    with _marker_lock():
+        try:
+            os.replace(dirty_path(), claimed_path())
+        except FileNotFoundError:
+            return False
+        return True
 
 
 def recover_claim() -> None:
-    """A previous runner died mid-run: redo its claimed marker, never overwriting a newer trigger's `dirty`."""
-    with contextlib.suppress(OSError):
-        if claimed_path().exists() and not dirty_path().exists():
-            os.link(
-                claimed_path(), dirty_path()
-            )  # create-if-absent: fails when a newer `dirty` appeared
-    with contextlib.suppress(OSError):
-        if dirty_path().exists():
-            claimed_path().unlink(
-                missing_ok=True
-            )  # a pending `dirty` supersedes the stale claim
+    """Retry a crashed or superseded claim, keeping any newer context and any unserved force."""
+    with _marker_lock():
+        if not claimed_path().exists():
+            return
+        if not dirty_path().exists():
+            os.replace(claimed_path(), dirty_path())
+            return
+        if _forced(read_json(claimed_path()) or {}):
+            newer = read_json(dirty_path())
+            if newer is not None:
+                write_json(dirty_path(), {**newer, "force": True})
+        claimed_path().unlink()
+
+
+def _covered_by_last_sync(marker: dict, tip: str) -> bool:
+    """Only a repeat land at the same main tip can reuse a completed rollout."""
+    if (
+        _forced(marker)
+        or marker.get("ref") != "main"
+        or marker.get("sha") != tip
+        or not sync_watch.SHA_RE.fullmatch(tip)
+    ):
+        return False
+    state = state_dir()
+    last = read_json(state / "last.json") or {}
+    require_ci = marker.get("require_ci") != "0"
+    # A deliberate hold counts for last-success, but a repeat must catch up held targets.
+    return (
+        last.get("status") == "ok"
+        and last.get("ref") == "main"
+        and sync_watch.covered_sha(last, require_ci=require_ci) == tip
+        and isinstance(last.get("run_id"), str)
+        and bool(last["run_id"])
+        and last.get("held", []) == []
+        and last == read_json(state / "last-success.json")
+        and _deferrals_covered(state, last)
+    )
 
 
 def cmd_runner(args: argparse.Namespace) -> int:
@@ -2930,6 +3475,8 @@ def cmd_runner(args: argparse.Namespace) -> int:
     fd = args.lock_fd
     root = Path(args.root)
     recover_claim()
+    # In the detached runner, before its first sync starts git: the trigger itself stays fast.
+    reap_locks(root)
     signal.signal(
         signal.SIGTERM, lambda *_: sys.exit(143)
     )  # run finally to unlink runner.json and terminate child run
@@ -2937,18 +3484,17 @@ def cmd_runner(args: argparse.Namespace) -> int:
     try:
         while True:
             while claim_dirty():
-                try:
-                    claimed_raw = claimed_path().read_text(encoding="utf-8")
-                except OSError:
-                    claimed_raw = None
-                run_root, run_ref, run_req_ci = _dirty_context(
-                    claimed_raw, root, args.ref
-                )
-                _write_runner_meta(
-                    git(run_root, "rev-parse", f"origin/{run_ref}") or "unknown",
-                    time.time_ns(),
-                    "land",
-                )
+                marker = read_json(claimed_path()) or {}
+                run_root, run_ref, run_req_ci = _dirty_context(marker, root, args.ref)
+                fetch_error = fetch_tip(run_root, run_ref)
+                tip = git(run_root, "rev-parse", f"origin/{run_ref}") or "unknown"
+                if not fetch_error and _covered_by_last_sync(marker, tip):
+                    sys.stderr.write(
+                        f"sync:all: skipped repeat trigger for {tip[:12]} already covered by the last sync\n"
+                    )
+                    claimed_path().unlink(missing_ok=True)
+                    continue
+                _write_runner_meta(tip, time.time_ns(), "land")
                 try:
                     again = run_once(
                         run_root,
@@ -2970,14 +3516,9 @@ def cmd_runner(args: argparse.Namespace) -> int:
                         )  # fmt: skip
                 finally:
                     runner_meta_path().unlink(missing_ok=True)
-                if again and not dirty_path().exists():
-                    tmp = state_dir() / f".dirty.{os.getpid()}"
-                    tmp.write_text(
-                        _dirty_payload("regate", run_root, run_ref, run_req_ci),
-                        encoding="utf-8",
-                    )
-                    os.replace(tmp, dirty_path())
-                if not again:
+                if again:
+                    recover_claim()
+                else:
                     claimed_path().unlink(missing_ok=True)
             claimed_path().unlink(missing_ok=True)
             runner_meta_path().unlink(missing_ok=True)
@@ -2996,19 +3537,40 @@ def cmd_runner(args: argparse.Namespace) -> int:
 # --- status and doctor -----------------------------------------------------------------------------------
 
 
+class RunnerStateUnknown(OSError):
+    """`runner.lock` exists or may exist but cannot be probed: callers must not report "no runner is alive"."""
+
+
 def runner_active() -> bool:
+    """True while a lock-step runner holds `runner.lock`; False only when the kernel says nobody holds it or the lock
+    file does not exist (no sync ever started here). Any other error raises RunnerStateUnknown (fail closed)."""
     lock = state_dir(False) / "runner.lock"
     try:
-        fd = os.open(lock, os.O_RDWR)
-    except OSError:
+        fd = os.open(lock, os.O_RDONLY)
+    except FileNotFoundError:
         return False
+    except OSError as exc:
+        raise RunnerStateUnknown(
+            exc.errno, f"cannot open {lock}: {exc.strerror or exc}"
+        ) from exc
     try:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         return False
     except BlockingIOError:
         return True
+    except OSError as exc:
+        raise RunnerStateUnknown(
+            exc.errno, f"cannot probe {lock}: {exc.strerror or exc}"
+        ) from exc
     finally:
         os.close(fd)
+
+
+def runner_unknown_line(exc: OSError) -> str:
+    return (
+        f"cannot tell whether a lock-step runner is alive ({exc.strerror or exc}); "
+        f"fix the permissions of {state_dir(False)}, then rerun"
+    )
 
 
 NO_SUCCESS_LINE = (
@@ -3049,7 +3611,12 @@ def warn_lines(root: Path, lag: list[str] | None = None) -> list[str]:
         lines.append(
             f"HELD {sorted(held)} via {source}; clear with `mise run sync:hold --off`"
         )
-    if (dirty_path().exists() or claimed_path().exists()) and not runner_active():
+    try:
+        active: bool | None = runner_active()
+    except RunnerStateUnknown as exc:
+        active = None
+        lines.append(runner_unknown_line(exc))
+    if active is False and (dirty_path().exists() or claimed_path().exists()):
         lines.append(
             "a lock-step sync is pending but no runner is alive; run `mise run sync:all`"
         )
@@ -3119,21 +3686,35 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if guest_signal():
         sys.stdout.write(f"lockstep-sync: not applicable (guest: {GUEST_OWNER_LINE})\n")
         return 0
-    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    if not (Path(base) / "dotfiles-v2" / "lockstep").is_dir():
+    # The same resolver the runner uses (state_dir), so the doctor and the runner always read one directory.
+    state = state_dir(False)
+    try:
+        os.stat(state)
+    except FileNotFoundError:
         sys.stdout.write(
             "lockstep-sync: not applicable (this host never ran sync:all)\n"
         )
         return 0
+    except OSError as exc:
+        sys.stderr.write(
+            f"FAIL  lockstep-sync: cannot read {state} ({exc.strerror or exc})\n"
+        )
+        return 1
     good = read_json(state_dir(False) / "last-success.json")
     lag = lag_lines(Path(args.root), good) if good else [NO_SUCCESS_LINE]
     lines = warn_lines(Path(args.root), lag)
     # The lag FAILS the check: a sync that keeps failing must stop the doctor, not scroll by as a WARN. Not while a
     # runner is live: env:doctor runs this check inside the run, and the success that clears the lag is recorded
     # only after every target's doctor, so failing then would make every recovery run fail itself.
-    failing = bool(lag) and not runner_active()
+    try:
+        active: bool | None = runner_active()
+        unknown = ""
+    except RunnerStateUnknown as exc:
+        active, unknown = None, runner_unknown_line(exc)
+    # Unknown fails closed: the doctor never reads an unprobeable runner.lock as "no runner".
+    failing = (bool(lag) and active is False) or active is None
     for line in lines:
-        level = "FAIL" if failing and line in lag else "WARN"
+        level = "FAIL" if failing and (line in lag or line == unknown) else "WARN"
         out = sys.stderr if level == "FAIL" else sys.stdout
         out.write(f"{level}  lockstep-sync: {line}\n")
     if not lines:
@@ -3185,8 +3766,11 @@ def held_crash_loop_lines(held: dict[str, str]) -> list[str]:
 
 def cmd_status(args: argparse.Namespace) -> int:
     state = state_dir(False)
-    if runner_active():
-        sys.stdout.write(f"RUNNING: {_format_runner_holder()}\n")
+    try:
+        if runner_active():
+            sys.stdout.write(f"RUNNING: {_format_runner_holder()}\n")
+    except RunnerStateUnknown as exc:
+        sys.stdout.write(f"RUNNER UNKNOWN: {runner_unknown_line(exc)}\n")
     for name in ("last", "last-success"):
         data = read_json(state / f"{name}.json")
         sys.stdout.write(f"--- {name} ---\n")
@@ -3198,7 +3782,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         )
         for t, res in data["targets"].items():
             sys.stdout.write(
-                f"  {t:8s} {res['status']:7s} rc={res.get('rc')}  {verdicts(res)}\n"
+                f"  {t:8s} {res['status']:7s} rc={res.get('rc')}  {verdicts(res)}\n{reason_lines(res)}"
             )
         if data.get("held"):
             sys.stdout.write(f"  held: {', '.join(data['held'])}\n")
@@ -3271,6 +3855,14 @@ def main(argv: list[str] | None = None) -> int:
     add("status", cmd_status)
     add("doctor", cmd_doctor)
     args = parser.parse_args(argv)
+    # Releasing a hold triggers catch-up. Check before unlinking it or replacing
+    # a pending main sync's marker, even when another runner already has the lock.
+    releasing_hold = args.cmd == "hold" and args.off
+    if releasing_hold or (args.cmd == "trigger" and not guest_signal()):
+        root = Path(args.root).resolve()
+        common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not common or Path(common).resolve().parent != root:
+            die("run sync:hold --off and sync:all --trigger from the main checkout", 2)
     return args.func(args)
 
 

@@ -18,7 +18,7 @@ Check planning-with-files state without modifying any plan files.
 
 ## Steps
 
-1. Run `mise run pwf:status` via `run_command` in the active workspace:
+1. Run `mise run pwf:status` in the active workspace:
    - Pass `--doctor` if the user asks to diagnose or verify PWF health, format,
      or attestation.
    - Pass `--here` if the user asks only about the current directory without

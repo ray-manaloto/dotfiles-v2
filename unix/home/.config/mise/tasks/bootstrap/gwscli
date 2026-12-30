@@ -128,7 +128,8 @@ if [[ ${action} != "keep" ]]; then
 	mkdir -p "${bin_dir}"
 	tmp_file="$(mktemp "${bin_dir}/.gwscli.XXXXXX")"
 	trap 'rm -f "${tmp_file:-}"' EXIT
-	curl -fsSLo "${tmp_file}" "${BASE_URL}/${platform}/gwscli"
+	curl -fsSLo "${tmp_file}" "${BASE_URL}/${platform}/gwscli" --retry 5 --retry-all-errors --retry-max-time 120 --max-time 120 -w '%{stderr}%{url} HTTP %{http_code}\n'
+	test -s "${tmp_file}"
 	actual_sha="$(file_sha256 "${tmp_file}")"
 	if [[ ${actual_sha} != "${expected_sha}" ]]; then
 		echo "bootstrap:gwscli: checksum mismatch for ${platform} (expected ${expected_sha}, got ${actual_sha}; refresh pin if upstream released newer than ${GWSCLI_VERSION})" >&2

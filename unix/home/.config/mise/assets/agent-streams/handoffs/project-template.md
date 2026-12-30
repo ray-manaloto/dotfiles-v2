@@ -23,4 +23,4 @@ Source: ~/dev/tmp/lead-2026-11-30/retro-2026-12-06-project-template.md (facts an
 5. Docs: docs/project-containers.md "Starting a new project" gains the project:new step, and the readiness list gains "ship route PASS".
 6. Adoption: one project:adopt PR per existing repo (knowledge-base-v2, cpp-core, skills, shipkit), each shipped by that repo's agent and
    merged through `pr:finish --repo`. skills waits for the owner's answer on bot self-merges (open question in trusted-base-all-repos).
-Gates via gate:pc; pr:ship to READY; the lead merges.
+Gates via `gate:slot` and `pr:ship-gates` per task-agent-brief step 4; pr:ship to READY; the lead merges.

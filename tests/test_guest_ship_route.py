@@ -201,6 +201,10 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
 
     bindir = tmp_path / "bin"
     bindir.mkdir()
+    # tasks/pr/ship runs the pre-push reviewers from PATH; stubs keep the test from starting a billed live review.
+    for reviewer in ("codex", "claude"):
+        (bindir / reviewer).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        (bindir / reviewer).chmod(0o755)
     rec_argv, rec_ign, rec_trust, rec_gh = (
         tmp_path / f for f in ("argv.txt", "ign.txt", "trust.txt", "gh.txt")
     )
@@ -216,7 +220,8 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
     )
     shipkit.chmod(0o755)
     real_gh = tmp_path / "real-gh"
-    real_gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    view = '{"url": "https://github.com/o/r/pull/7", "comments": []}'
+    real_gh.write_text(f"#!/bin/sh\necho '{view}'\n", encoding="utf-8")
     real_gh.chmod(0o755)
     (bindir / "mise").write_text(
         f'#!/bin/sh\nif [ "$*" = "which --tool github-cli gh" ]; then echo "{real_gh}"; exit 0; fi\nexit 1\n',
@@ -299,11 +304,26 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
     wrapper_bin = tmp_path / "wrapper-bin"
     wrapper_bin.mkdir()
     guest_gh = wrapper_bin / "gh"
-    guest_gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    guest_gh.write_text(real_gh.read_text())
     guest_gh.chmod(0o755)
     assert _run_ship(
         {**base_env, "PATH": f"{wrapper_bin}:{bindir}:{os.environ['PATH']}"}
     )[3] == str(guest_gh)
+
+    # shipkit may default elsewhere: the reviewed base always reaches it, main included.
+    argv = _run_ship(base_env)[0]
+    assert argv[argv.index("--base") + 1] == "main"
+
+    (work / ".shipkit.toml").write_text('[ship]\nbase_branch = "stable"\n')
+    subprocess.run([*git, "add", ".shipkit.toml"], env=git_env, check=True)
+    subprocess.run([*git, "commit", "-qm", "stable base"], env=git_env, check=True)
+    subprocess.run(
+        [*git, "update-ref", "refs/remotes/origin/stable", "HEAD^"],
+        env=git_env,
+        check=True,
+    )
+    argv = _run_ship(base_env)[0]
+    assert argv[argv.index("--base") + 1] == "stable"
 
 
 def test_probe_exact_trusted_paths_and_non_bot_identity(tmp_path: Path) -> None:
@@ -374,7 +394,11 @@ def test_probe_exact_trusted_paths_and_non_bot_identity(tmp_path: Path) -> None:
         env=git_env,
         check=True,
     )
+    land = home / ".config/fnox/land"
+    land.mkdir(parents=True)
+    (land / "guest-linux.toml").write_text('import = ["guest-proxy.toml"]\n')
     facts_bad = _run_probe()
+    assert "fnox-config" in facts_bad["land"]
     assert facts_bad["repo"] == "ray-manaloto/demo"
     assert f"trusted_config_paths:{work}" in facts_bad["tools"]
     assert facts_bad["identity"] == "fail"
@@ -412,7 +436,9 @@ def test_probe_exact_trusted_paths_and_non_bot_identity(tmp_path: Path) -> None:
         env=git_env,
         check=True,
     )
+    (land / "guest-proxy.toml").write_text("[proxy]\n")
     facts_ok = _run_probe()
+    assert "fnox-config" not in facts_ok["land"]
     assert f"trusted_config_paths:{work}" not in facts_ok["tools"]
     assert facts_ok["identity"] == "ok"
 
@@ -482,9 +508,7 @@ def _doctor_checks():
     return mod
 
 
-def _write_fnox_land_fixture(
-    root: Path, repos: list[str], linux_paths: list[str], vm_paths: list[str]
-) -> None:
+def _write_fnox_land_fixture(root: Path, repos: list[str], paths: list[str]) -> None:
     fnox = root / "unix/home/.config/fnox"
     land = fnox / "land"
     land.mkdir(parents=True)
@@ -492,14 +516,14 @@ def _write_fnox_land_fixture(
         f'[leases.gh-{r}]\ntype = "github-app"\nrepositories = ["{r}"]\n' for r in repos
     )
     (fnox / "agents.toml").write_text(leases, encoding="utf-8")
-    for fname, paths in (
-        ("guest-linux.toml", linux_paths),
-        ("guest-vm.toml", vm_paths),
-    ):
-        quoted = ", ".join(f'"{p}"' for p in paths)
+    quoted = ", ".join(f'"{p}"' for p in paths)
+    (land / "guest-proxy.toml").write_text(
+        f'[[proxy.rules]]\ndomain = "api.github.com"\npaths = [{quoted}]\n',
+        encoding="utf-8",
+    )
+    for fname in ("guest-linux.toml", "guest-vm.toml"):
         (land / fname).write_text(
-            "[daemon]\nenabled = false\n"
-            f'[[proxy.rules]]\ndomain = "api.github.com"\npaths = [{quoted}]\n',
+            'import = ["guest-proxy.toml"]\n[daemon]\nenabled = false\n',
             encoding="utf-8",
         )
 
@@ -507,34 +531,42 @@ def _write_fnox_land_fixture(
 def test_guest_land_paths_passes_when_all_leased_repos_allowed(tmp_path: Path) -> None:
     repos = ["dotfiles-v2", "knowledge-base-v2", "shipkit"]
     paths = ["/graphql", *(f"/repos/ray-manaloto/{r}" for r in repos)]
-    _write_fnox_land_fixture(tmp_path, repos, paths, paths)
+    _write_fnox_land_fixture(tmp_path, repos, paths)
     assert _doctor_checks()._check_guest_land_paths(tmp_path) == []
 
 
-def test_guest_land_paths_flags_missing_repo_or_graphql(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "missing", ["/graphql", "/repos/ray-manaloto/knowledge-base-v2"]
+)
+def test_guest_land_paths_flags_missing_repo_or_graphql(
+    tmp_path: Path, missing: str
+) -> None:
     repos = ["dotfiles-v2", "knowledge-base-v2", "shipkit"]
+    paths = ["/graphql", *(f"/repos/ray-manaloto/{r}" for r in repos)]
+    paths.remove(missing)
+    _write_fnox_land_fixture(tmp_path, repos, paths)
+    errors = _doctor_checks()._check_guest_land_paths(tmp_path)
+    assert len(errors) == 1 and "guest-proxy.toml" in errors[0] and missing in errors[0]
+
+
+def test_guest_land_paths_flags_missing_or_overridden_import(tmp_path: Path) -> None:
     _write_fnox_land_fixture(
-        tmp_path,
-        repos,
-        ["/graphql", "/repos/ray-manaloto/dotfiles-v2", "/repos/ray-manaloto/shipkit"],
-        [
-            "/repos/ray-manaloto/dotfiles-v2",
-            "/repos/ray-manaloto/knowledge-base-v2",
-            "/repos/ray-manaloto/shipkit",
-        ],
+        tmp_path, ["example"], ["/graphql", "/repos/ray-manaloto/example"]
+    )
+    land = tmp_path / "unix/home/.config/fnox/land"
+    (land / "guest-linux.toml").write_text("[daemon]\nenabled = false\n")
+    (land / "guest-vm.toml").write_text(
+        'import = ["guest-proxy.toml"]\n[daemon]\nenabled = false\n[proxy]\n'
     )
     errors = _doctor_checks()._check_guest_land_paths(tmp_path)
     assert len(errors) == 2
-    assert (
-        "guest-linux.toml" in errors[0]
-        and "/repos/ray-manaloto/knowledge-base-v2" in errors[0]
-    )
-    assert "guest-vm.toml" in errors[1] and "/graphql" in errors[1]
+    assert "guest-linux.toml must import" in errors[0]
+    assert "guest-vm.toml must import" in errors[1]
 
 
 def test_guest_land_paths_fails_closed_on_malformed_toml(tmp_path: Path) -> None:
     paths = ["/graphql", "/repos/ray-manaloto/dotfiles-v2"]
-    _write_fnox_land_fixture(tmp_path, ["dotfiles-v2"], paths, paths)
+    _write_fnox_land_fixture(tmp_path, ["dotfiles-v2"], paths)
     (tmp_path / "unix/home/.config/fnox/land/guest-linux.toml").write_text(
         "[proxy\nbroken", encoding="utf-8"
     )
@@ -549,11 +581,11 @@ def test_guest_land_paths_reports_non_list_repositories_and_paths(
     tmp_path: Path,
 ) -> None:
     paths = ["/graphql", "/repos/ray-manaloto/dotfiles-v2"]
-    _write_fnox_land_fixture(tmp_path, ["dotfiles-v2"], paths, paths)
+    _write_fnox_land_fixture(tmp_path, ["dotfiles-v2"], paths)
     (tmp_path / "unix/home/.config/fnox/agents.toml").write_text(
         '[leases.gh-bad]\ntype = "github-app"\nrepositories = 1\n', encoding="utf-8"
     )
-    (tmp_path / "unix/home/.config/fnox/land/guest-linux.toml").write_text(
+    (tmp_path / "unix/home/.config/fnox/land/guest-proxy.toml").write_text(
         '[[proxy.rules]]\ndomain = "api.github.com"\npaths = true\n', encoding="utf-8"
     )
     errors = _doctor_checks()._check_guest_land_paths(tmp_path)
@@ -563,16 +595,14 @@ def test_guest_land_paths_reports_non_list_repositories_and_paths(
 
 def test_guest_land_paths_flags_missing_or_enabled_daemon(tmp_path: Path) -> None:
     paths = ["/graphql", "/repos/ray-manaloto/dotfiles-v2"]
-    _write_fnox_land_fixture(tmp_path, ["dotfiles-v2"], paths, paths)
-    quoted = ", ".join(f'"{p}"' for p in paths)
+    _write_fnox_land_fixture(tmp_path, ["dotfiles-v2"], paths)
     land = tmp_path / "unix/home/.config/fnox/land"
     (land / "guest-linux.toml").write_text(
-        f'[[proxy.rules]]\ndomain = "api.github.com"\npaths = [{quoted}]\n',
+        'import = ["guest-proxy.toml"]\n',
         encoding="utf-8",
     )
     (land / "guest-vm.toml").write_text(
-        "[daemon]\nenabled = true\n"
-        f'[[proxy.rules]]\ndomain = "api.github.com"\npaths = [{quoted}]\n',
+        'import = ["guest-proxy.toml"]\n[daemon]\nenabled = true\n',
         encoding="utf-8",
     )
     errors = _doctor_checks()._check_guest_land_paths(tmp_path)

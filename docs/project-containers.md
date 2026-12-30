@@ -80,10 +80,12 @@ files sit beside it) in the state bind; `KB_QMD_PORT`, `QMD_HOST=127.0.0.1` and 
 Guests keep every tool in `/opt/mise` (`MISE_DATA_DIR`, image `ENV`, profile.d). A launcher that rebuilds the env
 from an allowlist (shipkit's land hooks, Codex plugin MCP servers) drops `MISE_DATA_DIR` and `MISE_ENV`. The image
 links mise's fallback data dir `~/.local/share/mise` to `/opt/mise`, and `/etc/mise/miserc.toml` selects
-`env = ["container"]`, so such a process resolves the same toolset and configuration. Images from before this keep an
-empty read-only fallback dir; there `tasks/pr/land-post` uses `/opt/mise` when `MISE_DATA_DIR` is still unset (and
-stops with the cause anywhere the default data dir is not writable).
-`mise-fallback-dir` checks both.
+`env = ["container"]`, so such a process resolves the same toolset and configuration. A guest from an image before
+this had an empty read-only fallback dir and no `/etc/mise/miserc.toml`: `container:sync` writes the file (bootstrap
+part `files`) and then makes the link (`tasks/lib/link-mise-fallback.sh`); a folder with content is left alone and
+reported. Until that sync, `tasks/pr/land-post` uses `/opt/mise` when `MISE_DATA_DIR` is unset (and stops with the
+cause anywhere the default data dir is not writable). `mise-fallback-dir` checks the link, the file, and that the
+Python named by `TE_PYTHON` and `PWF_TRUSTED_PYTHON` exists.
 
 Container builds and guest bootstrap install the locked Tailscale stable release.
 `config.container.toml` lists versions from the stable channel's JSON index, which names only a version whose
@@ -166,8 +168,14 @@ cannot accidentally change the host checkout used by dotfiles-v2 sync.
 To update a running project guest in place, run
 `mise run container:sync --project ray-manaloto/<repo> --ref main`. An optional `--sha`
 pins a commit reachable from that ref. Sync checks the guest identity, mounts, runtime policy
-and leased checkout at `/project`, pauses the guest while updating its workspace volume,
-then resumes it and applies bootstrap. Schedule this brief pause with the guest's users.
+and leased checkout at `/project`, starts one git-only helper container (`dotfiles-sync-helper-proj-<repo>-<owner>`,
+with Docker's default isolation, a bounded `/bin/sleep` TTL, and only the existing workspace volume
+mounted via `dotfiles-v2.require-existing=true`) so every Git command runs via `docker exec` using
+the image's Git with `core.hooksPath=/dev/null`, pauses the guest while checking and moving its
+workspace volume, drains any active exec sessions and stops and removes that helper without
+`--force` before `unpause` (proving no helper process can still change files), then resumes the
+guest and applies bootstrap. Each step logs
+its elapsed seconds (`container:sync: step <name> <N>s`). Schedule this brief pause with the guest's users.
 After bootstrap, sync runs `tasks/lib/project-checkout-ff.sh` inside the guest: `git fetch origin main` (by name, so a branch the remote deleted is never served from a stale tracking ref), then <!-- env-policy: ok the in-guest fast-forward is the sync mechanism, not a rule -->
 `git merge --ff-only <fetched origin/main commit>` only when `/project` is on `main`, has no merge, rebase, cherry-pick,
 revert or bisect in progress, has no modified or untracked files (including edits hidden by `assume-unchanged` or `skip-worktree`), and is 0 ahead and at least 1 behind.
@@ -214,24 +222,39 @@ scrubbed environment, like an ssh login. A project's own `mise.toml` `[env]` sti
 selects its pinned vcpkg wherever mise resolves it, for example through a shim. A running guest gets the git
 identity (a symlink into its `/workspace`) when
 `container:sync --project ray-manaloto/<repo> --ref <ref>` moves its workspace. `container:sync` runs bootstrap with
-`--only dotfiles,tools,task`, so it does not reinstall the profile.d file: the profile.d export and the image `ENV`
-both need `container:up --project ray-manaloto/<repo>` to recreate the guest (volumes stay). Check every project
-guest with `mise run doctor:guest-identity-env`.
+`--only files,dotfiles,tools,task`, so it also updates the declared system files and folders (the profile.d files,
+`/etc/mise/miserc.toml`). Only the image `ENV` still needs `container:up --project ray-manaloto/<repo>` to recreate
+the guest (volumes stay). Check every project guest with `mise run doctor:guest-identity-env`.
 
 A mise bump alone does not need a recreate or end a session: when the guest's `mise` is older than the `min_version` floor of the
 checkout being synced (the Dockerfile `FROM ghcr.io/jdx/mise` tag, the installed version, may be newer than the floor; the sync
 brings the guest to the floor, not to the tag), `container:sync`
-runs `sudo -n mise self-update <floor> --yes --no-plugins` inside the guest (the guest has passwordless sudo and a root-owned
+runs `sudo -n env HOME=/root MISE_YES=1 mise self-update <floor> --yes --no-plugins` inside the guest (the guest has passwordless sudo and a root-owned
 `/usr/local/bin/mise`), re-reads `mise --version`, and continues only when it equals the floor. A running task keeps its old
 binary (the swap is a rename). A guest at or above the floor is never touched. If the update fails the sync exits 5 with
-mise's output and the usual `container:up` rebuild hint. `mise self-update` verifies the release signature before it replaces the binary. For a `--project` guest the update runs in the preflight, before the
-workspace moves; the default pc and Mac guests run it after `checkout_workspace`, so a failed update there leaves the checkout already moved. The sync rollback does not restore the mise binary: a later failure leaves the newer mise in place, which is
+mise's output and the usual `container:up` rebuild hint. `mise self-update` verifies the release signature before it replaces the binary.
+Both the default and `--project` guests check the floor before moving `/workspace` (#1051).
+A later failure leaves the newer mise in place, which is
 the intended forward-only state. This covers the dotfiles guests and `--project` guests; the pc
-host, the VM and the Mac reach the floor with `host:mise-install` (`mise.run` for a first install, `sudo mise self-update`
+host, the VM and the Mac reach the floor with `host:mise-install` (`mise.run` for a first install, `sudo -H mise self-update`
 otherwise; `pc:up` and `vm:up` pipe it to their machine). Lock-step still runs `container:up` for
 `ctr-pc` and `ctr-mac` when the Dockerfile `FROM` line changes (a changed image); when live sessions defer that recreate, the
 in-place sync is what brings the guest's mise forward. The `guest-mise-not-below-pin` doctor row reports any
 running guest below the pin.
+
+The same preflight reads the selected commit's package declarations and locks from a temporary
+archive. It compares the installed packages, apt snapshot and runtime source with those pins.
+On drift it restores the image's pinned source and refreshes apt against that snapshot.
+Only missing or mismatched packages trigger `mise bootstrap packages apply --yes` and a second status
+check. A failure stops sync before checkout. Apt may already have installed some packages, so correct
+the reported error and repeat sync to finish the repair.
+
+After bootstrap, `host:harden-bins` and `mise-binary-integrity` check versions whose directory change
+time is at least as recent as the start of the last complete hardening pass. Only a successful complete
+pass records that time. A missing or day-old record forces a full scan. `maintenance:daily` runs a full pass
+on the host and in each running development guest. To check an older installation immediately, use
+`mise run host:harden-bins --full --dry-run`, then omit `--dry-run` to repair it. The separate
+`mise-cache-writable` check still checks every owner because cache entries can change inside existing directories.
 
 ## Recording with rr on pc
 
@@ -242,6 +265,36 @@ A systemd sleep hook restarts the unit after resume. The pc doctor checks the
 unit's last result and whether the hook is executable.
 
 After merge, `pc:apply-system` installs the files and enables the service through the pc mise configuration. Preview with `mise run pc:apply-system`. The classifier treats new system resources as protected. Once runner slots are idle, use `mise run pc:apply-system --apply --allow-runner-change`. The task checks slot activity and restores previously active slots after the apply.
+
+## Sign-ins in containers and the VM
+
+"Automatic" means nobody types anything. "Once" means once per container, kept on that container's volume (in the VM,
+on its disk). Credentials are never copied from one container to another. "Project container" is `proj-<repo>`; the
+`container:auth` task serves only those and takes `--project ray-manaloto/<repo>`. Run the `mise run` commands on the Mac
+host and the others inside the container or VM.
+
+| Tool | How it signs in | Automatic or once | Who does the step | How to check | Decision |
+|---|---|---|---|---|---|
+| GitHub (`gh`, `git`) | one-hour GitHub App lease in the read-only secrets mount | automatic | nobody | `gh auth status` | D147, D151, cs:D155 |
+| Claude Code | `CLAUDE_CODE_OAUTH_TOKEN` from the secrets mount (a subscription `claude setup-token`) | automatic | nobody | `claude auth status` shows `oauth_token` | D54, cs:D155 |
+| Claude Remote Control | full `claude auth login`; `mise run container:rc` or `mise run vm:rc` prints the step when it is missing | once | owner | `env -u CLAUDE_CODE_OAUTH_TOKEN ~/.local/bin/claude auth status` shows a login | D98 |
+| Claude's coderabbit and graphify servers | `mise run container:auth --flow claude-mcp --server <name>`, or `claude mcp login "<name>" --no-browser` inside | once | owner, in a browser | For one project container run `mise run doctor:guest-mcp-auth --guest proj-<repo>`. Elsewhere use `claude mcp get "<name>"`. | D128 |
+| Codex | `mise run container:auth --flow codex`, or `mise run bootstrap:codex-device-login` inside (both run `codex login --device-auth`); its `auth.json` is never copied | once | owner approves the code | `codex login status` | cs:D151, cs:D155 |
+| Antigravity (`agy`) | the owner's Google login, seeded from the secrets mount; agy then refreshes its own copy | automatic | nobody | `agy login --status` | D167, D324 |
+| OpenCode | no login: the default model is a free one | automatic | nobody | `jq -r .model ~/.config/opencode/opencode.json` ends in `-free` | cs:D154 |
+| OpenCode's graphify server | `mise run container:auth --flow opencode-graphify`, or `opencode mcp auth graphify` inside | once | owner, in a browser | Run `opencode mcp list` in the project directory and look for `graphify` with status `connected`. | none |
+| ZCode | project container: `mise run container:auth --flow zcode`; otherwise `mise run env:zcode-login --target <pc, mac or vm>` | once | owner, in a browser | the same command with `--status` | none |
+
+OpenCode can list a stored Graphify credential in `opencode auth list` before the plugin registers
+the server. If `opencode mcp list` says `No MCP servers configured`, repeat it in the same directory
+after startup ([OpenCode #54192](https://github.com/anomalyco/opencode/issues/54192)). A list
+that stays empty leaves the connection unverified. OpenCode 2.6.7 prints `✓ graphify  connected`.
+The leading check mark can cause `container:auth` to report failure even when that row confirms
+the connection ([#1519](https://github.com/ray-manaloto/dotfiles-v2/issues/1519)).
+
+The 26 December check in the dotfiles-v2 container on pc covered GitHub, Claude Code, Remote Control,
+Codex, agy and OpenCode. It confirmed only a stored credential for Graphify. The remaining rows
+and the VM and project-container instructions come from the tasks, docs and cited decisions.
 
 ## GitHub and Claude logins in a project guest
 
@@ -260,9 +313,13 @@ These are credential-delivery mechanisms; the rules an agent follows are the sam
   `git credential fill` does not return.
 - **Claude:** `CLAUDE_CODE_OAUTH_TOKEN` comes from `claude-oauth-token`; `claude auth status` shows
   `oauth_token`. Never pass `--bare`, which skips OAuth.
-- **agy:** `agy-oauth-token` is a seed (`docs/secrets.md`): it is copied to `~/.gemini/antigravity-cli/antigravity-oauth-token`
-  only when the guest has none or the seed changed, and the guest's refreshed copy, conversation databases,
-  settings, and `brain/` artifacts then live on the project's labelled `-agy` volume.
+- **agy:** `agy-oauth-token` is a seed (`docs/secrets.md`, D324): `agents:secrets-write` writes it for every
+  `proj-*` guest just like `dotfiles-v2` and the VM, `env.sh` exports `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`
+  and copies the seed atomically to `~/.gemini/antigravity-cli/antigravity-oauth-token` only when the guest
+  has none or the seed changed (moving any leftover `antigravity-oauth-token-unified-session` and
+  `antigravity-oauth-token-unified` aside to `*.pre-seed` so the seeded file wins), and the guest's refreshed
+  copy, conversation databases, settings, and `brain/` artifacts live on the project's labelled `-agy` volume.
+  The `agy-login` row in `native-health` (`agy login --status`) turns red whenever a guest is signed out.
   Older guests with this directory in their writable layer are retained for operator migration.
 - Details of the host side: [secrets.md](secrets.md). <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
@@ -350,9 +407,11 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
   `mise run doctor:guest-ship-route --git-config <file>` proves an unmerged git config against the live guests.
   The Tart VM keeps mise's default data directory, so losing `MISE_DATA_DIR` changes nothing there
   (shipkit issue 23: keeping `MISE_DATA_DIR` in shipkit's allowlist would make these workarounds redundant).
-  `unix/home/.config/fnox/land/guest-{linux,vm}.toml` allow `/graphql` and `/repos/ray-manaloto/<repo>`
-  for every GitHub App lease in `unix/home/.config/fnox/agents.toml` (enforced by `config-hygiene`),
-  matching `shipkit pr land`'s `repo view` and `api repos/<owner>/<repo>` calls.
+  On a host, the helper selects `[leases.gh-<repo>]` from `~/.config/fnox/agents.toml` by GitHub origin.
+  Its temporary fnox rule allows only `/graphql` and `/repos/ray-manaloto/<repo>` for that repository.
+  Both guest profiles import `unix/home/.config/fnox/land/guest-proxy.toml`, which lists those paths
+  for all declared leases (`config-hygiene`). The mounted lease still covers just one repository.
+  The offline `guest-lease-permissions` check requires a matching lease for each project in `guest-ports.json`.
 - **Verification:** `mise -C mise/doctor doctor project` runs `guest-ship-route` across every
   registered `dotfiles-v2` and `proj-*` container on `pc` (`launcher`, `tools`, `gh_wrapper`, `gh`,
   `lease_repo`, non-bot `@users.noreply.github.com` `git user.email` `identity`, `settings`, `land`, mounted `lease_sidecar`, and
@@ -361,10 +420,15 @@ All targets follow the same D103 shipping contract through `~/.local/bin/dotfile
   `~/.local/bin/dotfiles-sanctioned gh:reply --pr N --comment-id ID --body-file F` (or `--issue N`); the repository is
   the checkout's `origin` (or `--repo ray-manaloto/<name>`), and the guest App-lease `gh` posts it. The end state is
   `shipkit pr reply`.
-- **Merging:** PRs merge through `~/.local/bin/dotfiles-sanctioned --slot pr:finish --guest proj-<repo>` (merge, learn review and
-  the project's `pr:land` in one step; docs/shipping/pr-finish.md) under the owner
-  identity (`gh pr merge --match-head-commit <READY sha>`, plus `--author-email ...` on a branch without a merge queue); a GitHub App
-  installation token cannot author a merge commit (`GraphQL: Invalid email address (mergePullRequest)`).
+- **Merging:** The lead runs `dotfiles-sanctioned --slot pr:finish` in the PR's linked worktree to merge,
+  record the learn review and run the project's `pr:land`. The mounted App lease authenticates the merge request.
+  On branches without a merge queue, `pr:finish` passes the owner's noreply address
+  as `--author-email` (D147). GitHub may reject this form for the App.
+  [Scratch #9](https://github.com/ray-manaloto/runner-proof-scratch/pull/9) confirmed the App can merge through a queue.
+  An earlier guest attempt on cpp-core#42 used the configured Git email and failed with
+  `GraphQL: Invalid email address (mergePullRequest)`. [#1141](https://github.com/ray-manaloto/dotfiles-v2/issues/1141#issuecomment-7897693660)
+  tracks verification of the non-queue form. Record any refusal there.
+  For a remote worktree add `--guest proj-<repo>` (see [Finishing a PR](shipping/pr-finish.md)).
 
 ## First-run trust and onboarding in a guest
 
@@ -375,7 +439,7 @@ both, and `theme` is not needed (first runs captured in a scratch copy of a gues
 - `hasCompletedOnboarding: true`, rendered from `assets/claude/onboarding.json` on every target;
 - `projects["/project"].hasTrustDialogAccepted: true`, written by `host:trust`, because `/project` is a trust
   root (`MISE_TRUSTED_CONFIG_PATHS` in docker/ubuntu/Dockerfile and the profile.d file). `container:up` and
-  `container:sync` also append `/project` before `host:trust`, because `/etc/profile.d` is rendered only at image
+  `container:sync` also append `/project` before `host:trust`, because the image `ENV` is set only at image
   build, so a guest on an older image gets the trust at its next sync. The cost: a trust root also lets mise load
   `/project`'s own `mise.toml` (its `[env]`, hooks and tasks) without asking, so whoever can change that checkout,
   including a branch an agent checks out, runs code in the guest. `/project` is only ever a clone of the guest's own
@@ -395,8 +459,12 @@ So a probe that overrides only `HOME` still writes the live volume in a guest, a
 `env -i` with HOME, every XDG base dir, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `TMPDIR` and the mise dirs in one scratch
 dir, and exits 70 when a listed live file changed. The `probe-hermetic` doctor row runs its canary on every target, and
 the dcg pack `custom.probe_hermetic` refuses a bare `HOME=` override in Claude, Codex and agy.
-Every sync path (`container:up`, `container:sync`, `pc:sync`, `vm:up`, `vm:sync` and `pr:land` on the Mac host) runs `host:trust` and then `codex:hook-trust --repair --managed-plugins-only` (D37, D103), which verifies and trusts the same
-managed Codex plugin hooks and the repo-declared user hooks in `hooks.json`, while leaving other modified or untrusted hooks for explicit review.
+
+Every sync path (`container:up`, `container:sync`, `pc:sync`, `vm:up`, `vm:sync` and `pr:land` on the Mac host) runs
+`host:trust` and then `codex:hook-trust --repair --managed-plugins-only` (D37, D103). The repair trusts managed
+Codex plugin hooks and repo-declared user hooks in `hooks.json`. Other modified or untrusted hooks require
+explicit review. On pc and in the guests, `mise deps` prepares the checkout's Python environment before
+the offline repair, including on first boot.
 
 The `guest-harness-trust` deep doctor check (`mise -C mise/doctor doctor project`, macOS host) fails for any
 registered `proj-*` guest that lacks the onboarding flag or `/project` trust in `$CLAUDE_CONFIG_DIR/.claude.json`,
@@ -539,8 +607,9 @@ mise run cpp:guest-accept --project ray-manaloto/agent-pipelines --preset projec
 
 `mise run ready:table` (`--json` for the `ReadyTableResponse`) shows, for mac, pc, vm, ctr-pc, ctr-mac and every running
 `proj-<repo>` guest, four conditions from live read-only probes: (a) D45 C++26 readiness, (b) `mise doctor project` has
-no failure and `claude-permission-drift` passes, (c) an agent can ship through `dotfiles-sanctioned pr:ship`
-(launcher, mise, git, the credential route, and for guests the G32-0 `guest-ship-route` check), (d) a Claude
+no failure, `claude-permission-drift` passes and each guest passes `gh-pr-finish-auth` with its GitHub App lease,
+(c) an agent can ship through `dotfiles-sanctioned pr:ship`
+(launcher, mise, git, a passing `git-hooks-effective` check, the credential route, and for guests the G32-0 `guest-ship-route` check), (d) a Claude
 remote-control session is registered. It exits 1 unless every cell is green. The deep `guest-ship-route` doctor check behind (c) runs by default; `--no-deep` skips it and guest (c) cells then read `missing`. A repo with no
 `/project/CMakePresets.json` reads `exempt` for (a). A target without a `/project` (see GLOSSARY) reads (a) from
 `cpp:smoke` (D119, definition A of the C++-ready target): the same task there runs `cpp:reflection`,
@@ -548,6 +617,12 @@ then compiles and runs a tiny C++26 program with the pinned clang-p2996 and agai
 `cpp:smoke: READY` only when every step passed. The full D45 sequence for a host or VM is definition B, the follow-up
 L2-4. `mise run env:doctor` carries the same smoke as a warn-only row for mac-host, vm and every container; the pc host is a runtime host (drivers, Docker and runners for containers), so its (a), (c) and (d) cells read `n/a: runtime host` through `runtime_hosts` in `ready-table-policy.json` (D120); a `runtime ready` condition for it is a follow-up. ctr-mac
 reads `held` and is never probed.
+
+`git-hooks-effective` checks the current checkout and the guest roots `/project` and `/workspace` when present.
+Pre-push uses `DOTFILES_DOCTOR_SCOPE=repo` to check just the current checkout. Each linked worktree runs its own
+checks, so a broken hook in one worktree does not block another. To inspect all linked worktrees as well, run
+`bash ~/.config/mise/lib/git-hooks-effective.sh --all-worktrees` manually. To limit either mode to specific
+repositories, append their checkout paths.
 
 Cell (a) never builds: it reads the receipt `mise run ready:table --refresh <target>` stores after running
 `cpp:guest-accept` in a `proj-<repo>` guest, or `cpp:smoke` in mac, vm or ctr-pc (stale when the guest's `/project`
@@ -566,15 +641,67 @@ bounded only by `max_receipt_age_hours`. Install the toolchain through `sync:all
 `fail` in `unix/home/.config/mise/assets/ready-table-policy.json` to make it fail.
 
 In a project guest, `cpp:cert`'s B2 probe counts a mise shim as active when `mise which` resolves it in
-the home directory or in the `/project` checkout, so the project's own pinned tools are not stray.
+the home directory or in the `/project` checkout, so a tool the project still pins is not stray.
+New tools are declared in dotfiles-v2, not in the project (D205).
 The GCC and Clang C/C++ drivers (`cc`, `c++`, `gcc`, `g++`, `cpp`, `clang`, `clang++`, `clang-cl`, with any
 target prefix or version suffix) never qualify, so a project cannot pin an extra GCC or LLVM driver past B2.
+
+## Tart VM capacity and side-by-side upgrades
+
+On a fresh clone, `vm:up` pins the Cirrus macOS/Xcode 27.3 image by digest, disables
+auto-prune (`TART_NO_AUTO_PRUNE=1`), clones into `<name>-provisioning`, writes the
+`.dotfiles-base-pending` marker, sets the disk to 192 GB (`tart set --disk-size 192`),
+and renames it to `<name>` before first boot. Existing VMs skip sizing and cleanup.
+
+On that first boot, `tasks/py/vm_provision.py` waits up to 120 seconds for the guest's
+`tart-guest-daemon` to expand the Data APFS container to at least 186 GB while keeping
+the trailing `Apple_APFS_Recovery` partition intact (never delete Recovery). It then
+removes the base image's undeclared `~/flutter`, `~/android-sdk` and `~/.rbenv` trees
+and the two exact Android and Flutter PATH entries in `~/.zprofile`/`~/.profile`, and
+`vm:up` clears `.dotfiles-base-pending`. An interrupted clone stays under
+`<name>-provisioning` or retains `.dotfiles-base-pending` so a retry never replays
+deletion on an existing VM.
+
+`vm:up` and `vm:sync` read the pc Hub's client settings over SSH from the Mac and install them in the
+selected guest before bootstrap generates its AgentsView skill. If pc is unavailable, `vm:up` stops.
+`vm:sync` warns and continues, so a pc outage does not hold up the other targets. To refresh just the
+client files, run `mise run hub:sync-clients --target vm --vm-name <name>` on the Mac.
+
+Bootstrap starts the Pitchfork supervisor. Its hourly maintenance and 04:41 disk reclaim jobs may
+first fire after setup finishes. `vm:up` runs `maintenance:daily --scheduled` with its usual due check.
+It also runs `host:reclaim --scheduled --enforce-cap` when the local log has no record of an
+applying run. Previews do not count. `maintenance:daily --check` verifies both results.
+`vm:sync` leaves the schedule alone.
+
+To stage a replacement VM without touching `dotfiles-v2-macos`, pass a second name:
+
+```sh
+mise run vm:up --name dotfiles-v2-macos-27 --ref main
+mise run vm:shell --name dotfiles-v2-macos-27 'sw_vers && xcodebuild -version && mise doctor project'
+```
+
+`vm:up`, `vm:sync`, `vm:shell` and `vm:stop` accept `--name`. Non-default names default
+to their own Tailscale hostname (`--hostname` overrides it), get their own read-only
+`agent-secrets/<name>` lease folder refreshed by the host's `dev.mise.agents-secrets`
+LaunchAgent, keep guest LaunchAgents and `[dotfiles]` sync isolated inside that VM, and
+stay untouched by `sync:all` and `host:reclaim` (`fleet-drift` warns that the extra VM
+is undeclared until cutover). In the old guest, run
+`/opt/homebrew/bin/tailscale --socket="$HOME/.local/state/tailscale/tailscaled.sock" logout`
+and confirm `status --json` on the same socket reports `NeedsLogin`. Then stop both VMs, delete the old VM (or
+rename it aside if keeping a temporary rollback copy), rename the new VM to
+`dotfiles-v2-macos`, run `mise run vm:up --ref main` to attach the canonical share and
+Tailscale hostname `dotfiles-v2-vm`, and unregister the temporary secret folder.
+`vm:up` waits up to 30 seconds for the hostname and first MagicDNS label to agree with the
+requested name. If the label has a numeric suffix, sign out the node still holding the name.
 
 ## Starting a new project
 
 Owner-only steps, once per repository:
 
-1. Create the repository on GitHub.
+1. Create the repository on GitHub with a first commit on its `main` (`gh repo create ... --add-readme`).
+   If it exists already but is empty, create that commit on GitHub, run `git fetch origin`, and rebase
+   the branch onto `origin/main`. If the base branch has another name, set `[ship] base_branch` in
+   `.shipkit.toml` and commit it.
 2. Add it to the `ray-manaloto-agents` GitHub App installation (Settings → GitHub Apps → Configure →
    Repository access).
 3. Doppler: nothing new when the guest needs only the App token and the Claude login, which every guest
@@ -584,7 +711,7 @@ Owner-only steps, once per repository:
 Agent steps:
 
 1. Add `[leases.gh-<repo>]` (and its `.permissions` table) to `unix/home/.config/fnox/agents.toml`,
-   `/repos/ray-manaloto/<repo>` to both `unix/home/.config/fnox/land/guest-*.toml` path lists, and the
+   `/repos/ray-manaloto/<repo>` to `unix/home/.config/fnox/land/guest-proxy.toml`, and the
    next free port pair for `proj-<repo>` to `docker/ubuntu/guest-ports.json` (plus any `tcp` service port and a
    `docker/ubuntu/guest-state.json` entry when the project keeps host-backed state). Ship them together, then
    `mise run pc:sync` so pc's copy has them.
@@ -622,7 +749,7 @@ one owner and one check.
 | Class | Diverges when | Reviewed mechanism (owner) |
 |---|---|---|
 | Permissions | a Claude, Codex or agy permission or sandbox setting differs by environment | none |
-| Plugins | the loaded plugin set or `CLAUDE_CODE_PLUGIN_DIRS` differs | codex repowise MCP off where the plugin env lacks `MISE_DATA_DIR` (`assets/codex/config-container.toml`) |
+| Plugins | the loaded plugin set or `CLAUDE_CODE_PLUGIN_DIRS` differs | none |
 | Hooks | a hook (for example dcg `PreSkillShellCommand`) runs in one environment only | none |
 | MCP | the MCP server set differs | none |
 | Ship route | an environment lacks `pr:ship` or the READY stop, or has its own merge rule | none |

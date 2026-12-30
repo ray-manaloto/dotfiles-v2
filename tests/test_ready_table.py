@@ -118,28 +118,56 @@ def test_doctor_cell_requires_zero_failures_and_permission_drift():
 GOOD = {"launcher": "ok", "mise": "ok", "git": "ok", "gh": "ok", "lease_age": "60"}
 
 
+def test_ready_requires_authenticated_finish_in_guests():
+    checks = doctor(claude_permission_drift="pass")
+    for status in (None, "skipped", "fail", "pass"):
+        if status:
+            checks = doctor(claude_permission_drift="pass", gh_pr_finish_auth=status)
+        result = rt.doctor_cell(checks, "", "0", require_lease=True)
+        assert result["state"] == ("ok" if status == "pass" else "fail")
+        assert "gh-pr-finish-auth" in result["detail"]
+
+
 def test_ship_cell_host_and_guest_branches():
-    assert rt.ship_cell("host", GOOD, ("ok", ""))["state"] == "ok"
+    checks = doctor(git_hooks_effective="pass")
+    route = ("ok", "")
+    host = rt.ship_cell("host", GOOD, route, checks)
+    assert host["state"] == "ok"
+    assert "git-hooks-effective" in host["detail"]
     assert (
-        rt.ship_cell("host", {**GOOD, "gh": "unauthenticated"}, ("ok", ""))["state"]
+        rt.ship_cell("host", {**GOOD, "gh": "unauthenticated"}, route, checks)["state"]
         == "fail"
     )
     assert (
-        rt.ship_cell("host", {**GOOD, "launcher": "missing"}, ("ok", ""))["state"]
+        rt.ship_cell("host", {**GOOD, "launcher": "missing"}, route, checks)["state"]
         == "fail"
     )
-    assert rt.ship_cell("project", GOOD, ("not_yet", "G32-0"))["state"] == "not_yet"
     assert (
-        rt.ship_cell("project", {**GOOD, "lease_age": "none"}, ("ok", ""))["state"]
+        rt.ship_cell("project", GOOD, ("not_yet", "G32-0"), checks)["state"]
+        == "not_yet"
+    )
+    assert (
+        rt.ship_cell("project", {**GOOD, "lease_age": "none"}, route, checks)["state"]
         == "fail"
     )
     assert (
         rt.ship_cell(
-            "project", {**GOOD, "lease_age": str(rt.LEASE_MAX_AGE_S + 1)}, ("ok", "")
+            "project", {**GOOD, "lease_age": str(rt.LEASE_MAX_AGE_S + 1)}, route, checks
         )["state"]
         == "fail"
     )
-    assert rt.ship_cell("project", GOOD, ("ok", ""))["state"] == "ok"
+    assert rt.ship_cell("project", GOOD, route, checks)["state"] == "ok"
+
+
+def test_ship_cell_requires_effective_hooks_even_with_working_credentials():
+    for checks in (
+        doctor(),
+        doctor(git_hooks_effective="skipped"),
+        doctor(git_hooks_effective="fail"),
+    ):
+        result = rt.ship_cell("project", GOOD, ("ok", ""), checks)
+        assert result["state"] == "fail" and "git-hooks-effective" in result["detail"]
+    assert rt.ship_cell("host", GOOD, ("ok", ""), None)["state"] == "error"
 
 
 def test_reach_hint_names_the_launcher_for_the_target_kind():
@@ -1296,7 +1324,7 @@ def test_cmd_refresh_smoke_marks_script_dirty_when_caller_changes_during_read(
     assert stored["script_clean"] is False
 
 
-def test_smoke_script_wraps_execution_in_timeout_when_available(tmp_path):
+def test_smoke_script_wraps_execution_in_timeout(tmp_path):
     import os
 
     root = tmp_path / "root"

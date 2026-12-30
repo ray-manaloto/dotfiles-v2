@@ -50,6 +50,67 @@ def test_decide(sha, seen, triggered, good, mode, expected):
     assert sync_watch.decide(sha, seen, triggered, good, mode) == expected
 
 
+@pytest.mark.parametrize(
+    "gate",
+    [
+        None,
+        1,
+        "not-checked (manual run)",
+        "bypassed",
+        "verified: ci run 5 concluded success at bbbbbbbbbbbb",
+        "verified: ci run 5 concluded success at aaaaaaaaaaaa0",
+        "verified: ci run 0 concluded success at aaaaaaaaaaaa",
+    ],
+)
+def test_fallback_requires_matching_ci_proof(tmp_path, monkeypatch, capsys, gate):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(sync_watch, "remote_sha", lambda *_: A)
+    saved = sync_watch.lockstep_dir() / "last-success.json"
+    saved.parent.mkdir(parents=True)
+    receipt = {"sha": A}
+    if gate is not None:
+        receipt["ci_gate"] = gate
+    saved.write_text(json.dumps(receipt))
+    for require_ci in ("0", "1"):
+        monkeypatch.setenv("DOTFILES_LOCKSTEP_REQUIRE_CI", require_ci)
+        assert sync_watch.check(tmp_path, "main", "fallback", dry_run=True) == 0
+        assert f"trigger={require_ci == '1'}" in capsys.readouterr().out
+
+
+def test_seen_legacy_success_stays_idle_until_fallback(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_REQUIRE_CI", "1")
+    monkeypatch.setattr(sync_watch, "remote_sha", lambda *_: A)
+    saved = sync_watch.lockstep_dir() / "last-success.json"
+    saved.parent.mkdir(parents=True)
+    saved.write_text(json.dumps({"sha": A}))
+    state = event_source.events_dir() / "sync-watch.json"
+    state.write_text(json.dumps({"seen_sha": A}))
+    for mode, trigger in (("event", False), ("fallback", True)):
+        assert sync_watch.check(tmp_path, "main", mode, dry_run=True) == 0
+        assert f"event=False trigger={trigger}" in capsys.readouterr().out
+    for extra in ({"explicit_targets": True}, {"ci_gate": "bypassed"}):
+        saved.write_text(json.dumps({"sha": A, **extra}))
+        assert sync_watch.check(tmp_path, "main", "event", dry_run=True) == 0
+        assert "event=False trigger=True" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("mode", ["event", "fallback"])
+def test_watch_ignores_historical_explicit_success(tmp_path, monkeypatch, capsys, mode):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(sync_watch, "remote_sha", lambda *_: A)
+    saved = sync_watch.lockstep_dir() / "last-success.json"
+    saved.parent.mkdir(parents=True)
+    receipt = {"sha": A, "ci_gate": f"verified: ci run 5 concluded success at {A[:12]}"}
+    if mode == "fallback":
+        state = event_source.events_dir() / "sync-watch.json"
+        state.write_text(json.dumps({"seen_sha": A, "triggered_sha": A}))
+    for explicit in (True, False):
+        saved.write_text(json.dumps({**receipt, "explicit_targets": explicit}))
+        assert sync_watch.check(tmp_path, "main", mode, dry_run=True) == 0
+        assert f"trigger={explicit}" in capsys.readouterr().out
+
+
 def test_emit_appends_event_and_runs_hooks(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     hooks = tmp_path / "hooks"
@@ -119,7 +180,9 @@ def test_check_triggers_once_per_new_main(tmp_path, monkeypatch):
     # A fake lockstep script records the trigger instead of syncing anything.
     (work / "tasks/py").mkdir(parents=True)
     (work / "tasks/py/lockstep_sync.py").write_text(
-        "import sys, pathlib\npathlib.Path(sys.argv[0]).with_name('calls').open('a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "import sys, pathlib\n"
+        "sha = sys.argv[sys.argv.index('--sha') + 1]\n"
+        "pathlib.Path(sys.argv[0]).with_name('calls').open('a').write(sha + '\\n')\n"
     )
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("DOTFILES_EVENT_HOOKS_DIR", str(tmp_path / "nohooks"))
@@ -137,7 +200,7 @@ def test_check_triggers_once_per_new_main(tmp_path, monkeypatch):
     assert len(events) == 1
     assert json.loads(events[0])["type"] == "dev.dotfiles-v2.main.changed"
     assert sync_watch.check(work, "main", "force", dry_run=False) == 0  # sync:now
-    assert len(calls.read_text().splitlines()) == 2
+    assert calls.read_text().splitlines() == [json.loads(events[0])["data"]["sha"], ""]
 
 
 def test_daemonising_hook_cannot_block_emit(tmp_path, monkeypatch):

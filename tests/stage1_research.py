@@ -17,6 +17,7 @@ ROUTES = (
 
 
 ALTITUDE = {"result": "no-verification-change", "note": "guard fixture"}
+REUSE = {"result": "nothing-new"}
 
 
 def research(**overrides: dict[str, Any]) -> list[dict[str, Any]]:

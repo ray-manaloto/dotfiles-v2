@@ -1,8 +1,7 @@
 # shellcheck shell=bash
 # Resolve the real AgentsView binary, never the ~/.local/bin wrapper: the wrapper routes
 # `session` commands to the configured remote server, while daemon and maintenance commands
-# act on the local archive. Mirrors the resolution in tasks/maintenance/agentsview-retention,
-# but falls back to the configured pin exactly - never to the newest cached install.
+# act on the local archive. It falls back to the configured pin exactly - never to the newest cached install.
 agentsview_bin() {
 	local data_dir=${MISE_DATA_DIR:-${HOME}/.local/share/mise}
 	local candidate=""

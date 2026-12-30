@@ -14,7 +14,7 @@ import tempfile
 import time
 import tomllib
 from pathlib import Path
-from stat import S_ISDIR
+from stat import S_ISDIR, S_ISREG
 from urllib.request import urlopen
 
 # Where the runner-orphans check reads process identity (a test points it at a fixture).
@@ -30,6 +30,7 @@ UNIT_PREFIX = (
 RECURRING_TIMER_KEYS = ("on_calendar", "on_unit_active_sec", "on_unit_inactive_sec")
 # Deployed from assets/pc/disk-health.conf; hw-watch and scrutiny.service read the same file.
 DISK_HEALTH_CONF = Path("/etc/disk-health.conf")
+CPU_ROOT = Path("/sys/devices/system/cpu")
 # Source: cpp-standard python/pctools/src/pctools/data/pc-kernel.json.
 KERNEL = {
     "kernel.kptr_restrict": "0",
@@ -40,6 +41,7 @@ KERNEL = {
     "kernel.printk": "0\t4\t1\t4",
     "kernel.core_pattern": "|/usr/lib/systemd/systemd-coredump %P %u %g %s %t %c %h %d %F %I",
     "fs.protected_regular": "1",
+    "net.bridge.bridge-nf-call-iptables": "1",
 }
 FENCE = {
     "iptables": (
@@ -67,16 +69,24 @@ PC_BOOTSTRAP_REQUIRED = {
     "file:/etc/docker/daemon.json",
     "file:/etc/systemd/system/acu-trial.service",
     "file:/etc/modules-load.d/nct6775.conf",
+    "file:/etc/modules-load.d/br_netfilter.conf",
+    "file:/etc/default/cpupower-service.conf",
+    "service:cpupower.service",
+    "file:/etc/snapper/configs/root",
     "file:/etc/systemd/system/h1-pump-full.service",
     "file:/etc/systemd/system/h1-radfan-curve.service",
     "file:/etc/systemd/system/hw-heartbeat.service",
     "file:/etc/systemd/system/hw-heartbeat.timer",
+    "file:/etc/systemd/system/pc-silent.service",
+    "file:/etc/systemd/system/pc-silent.timer",
+    "file:/etc/systemd/system/pc-silent-cancel.service",
     "file:/etc/systemd/system/hw-watch.service",
     "file:/etc/systemd/system/hw-watch.timer",
     "file:/usr/local/sbin/gha-slot",
     "file:/usr/local/sbin/h1-pump-full",
     "file:/usr/local/sbin/h1-radfan-curve",
     "file:/usr/local/sbin/hw-watch",
+    "file:/usr/local/sbin/pc-silent",
     "file:/etc/systemd/system/rr-zen.service",
     "file:/usr/lib/systemd/system-sleep/rr-zen",
     "file:/usr/local/lib/rr/zen_workaround.py",
@@ -103,6 +113,7 @@ PC_BOOTSTRAP_REQUIRED = {
     "service:h1-pump-full.service",
     "service:h1-radfan-curve.service",
     "service:hw-heartbeat.timer",
+    "service:pc-silent.timer",
     "service:hw-watch.timer",
     "service:nvidia-cdi-refresh.path",
     "service:nvidia-cdi-refresh.service",
@@ -137,7 +148,6 @@ REVIEWER_CLAUDE_PLUGINS = (
     "repowise@repowise",
     "skills@ray-manaloto-skills",
     "tokeneconomizer@tokeneconomizer",
-    "typescript-native-lsp@dotfiles",
 )
 MISE = "/usr/local/bin/mise"
 # pc:sync applies only dotfiles, tools and task; declared files, services and firewall need this task.
@@ -160,7 +170,11 @@ def run(
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ValueError(f"{args[0]}: {type(error).__name__}") from error
     if result.returncode not in accepted:
-        raise ValueError(f"{' '.join(args[:3])} exited {result.returncode}")
+        detail = " ".join(result.stderr.split())[-300:]
+        raise ValueError(
+            f"{' '.join(args[:3])} exited {result.returncode}"
+            + (f": {detail}" if detail else "")
+        )
     return result
 
 
@@ -271,13 +285,52 @@ def reviewer_plugins() -> str:
 
 
 def kernel_watch() -> str:
+    # sysctl exits 1 when a key does not exist and still prints the others; every missing key is reported below.
     values = dict(
-        line.split(" = ", 1) for line in run("sysctl", *KERNEL).stdout.splitlines()
+        line.split(" = ", 1)
+        for line in run("sysctl", *KERNEL, accepted=(0, 1)).stdout.splitlines()
     )
-    changed = [key for key, expected in KERNEL.items() if values.get(key) != expected]
+    changed = [
+        f"{key} is {values[key]}, expected {expected}"
+        if key in values
+        else f"{key} is missing"
+        + (" (br_netfilter is not loaded)" if key.startswith("net.bridge.") else "")
+        for key, expected in KERNEL.items()
+        if values.get(key) != expected
+    ]
     if changed:
         raise ValueError("kernel settings differ: " + ", ".join(changed))
     return f"{len(KERNEL)} kernel settings match"
+
+
+def cpu_limit() -> str:
+    # is-enabled also exits zero for enabled-runtime, which does not survive boot.
+    state = run("systemctl", "is-enabled", "cpupower.service", accepted=(0, 1))
+    if state.returncode or state.stdout.strip() != "enabled":
+        raise ValueError("cpupower.service is not enabled at boot")
+
+    # Compare with the managed source even if the deployed file has drifted.
+    config = MISE_CONFIG_DIR / "assets/pc/cpupower-service.conf"
+    try:
+        setting = re.fullmatch(r"MAX_FREQ=([1-9][0-9]*)\n?", config.read_text())
+        if not setting:
+            raise ValueError(f"expected only MAX_FREQ in kHz in {config}")
+        limit = int(setting[1])
+        cpus = list(CPU_ROOT.glob("cpu[0-9]*"))
+        if not cpus:
+            raise ValueError(f"no CPUs found under {CPU_ROOT}")
+        for cpu in cpus:
+            path = cpu / "cpufreq/scaling_max_freq"
+            value = path.read_text().strip()
+            if not re.fullmatch(r"[1-9][0-9]*", value):
+                raise ValueError(f"invalid frequency in {path}")
+            if int(value) > limit:
+                raise ValueError(
+                    f"{cpu.name} scaling_max_freq {value} kHz exceeds MAX_FREQ={limit} kHz"
+                )
+    except OSError as error:
+        raise ValueError(f"cannot read CPU frequency limit: {error}") from error
+    return f"cpupower.service enabled, {len(cpus)} CPUs at or below {limit} kHz"
 
 
 def rr_zen() -> str:
@@ -487,6 +540,29 @@ def scrub_timer() -> str:
     except ValueError as error:
         raise ValueError(f"{unit} (monthly btrfs scrub) is off ({error})") from error
     return "monthly btrfs scrub timer is enabled and active"
+
+
+PC_SILENT_RENEWED = Path("/var/lib/pc-silent/renewed")
+
+
+def pc_silent_renewed(now: float | None = None) -> str:
+    """An active timer alone cannot prove that ntfy accepted a scheduled message."""
+    try:
+        run("sudo", "-n", "grep", "-q", "[^[:space:]]", "/etc/hw-watch/ntfy-topic")
+    except ValueError:
+        raise ValueError("phone topic missing, unreadable or empty") from None
+    try:
+        stamp = PC_SILENT_RENEWED.lstat()
+    except OSError as error:
+        raise ValueError(
+            "no readable pc-silent renewal stamp, check journalctl -t pc-silent"
+        ) from error
+    age = (time.time() if now is None else now) - stamp.st_mtime
+    if not S_ISREG(stamp.st_mode) or not 0 <= age <= 86400:
+        raise ValueError(
+            "no valid pc-silent renewal in the last 24 hours, check journalctl -t pc-silent"
+        )
+    return f"pc-silent renewed {age / 60:.0f} minutes ago"
 
 
 # agents:secrets-write (systemd timer every 10 min) rewrites a guest's 1-hour GitHub App lease once it is 30 minutes
@@ -1094,12 +1170,14 @@ def main() -> int:
         ("dead-mise-shims", dead_shims),
         ("reviewer-plugins", reviewer_plugins),
         ("kernel-watch", kernel_watch),
+        ("cpu-limit", cpu_limit),
         ("rr-zen", rr_zen),
         ("docker-privileged-flag", privileged),
         ("gpu-cdi", gpu_cdi),
         ("cooling", cooling),
         ("smartd", smartd),
         ("btrfs-scrub-timer", scrub_timer),
+        ("pc-silent-renewed", pc_silent_renewed),
         ("guest-lease-age", guest_lease_age),
         ("scrutiny", scrutiny),
         ("nvme-media-errors", nvme_media_errors),

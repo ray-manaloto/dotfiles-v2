@@ -1,6 +1,6 @@
 ---
 name: egm-adversarial-review
-description: Run cost-optimized, fresh-context Elephant-Goldfish Model (EGM) adversarial reviews across Claude Code, OpenAI Codex, Antigravity, and OpenCode (D141) with mandatory harness_rev fingerprinting and multi-source research gates.
+description: Run cost-optimized, fresh-context Elephant-Goldfish Model (EGM) adversarial reviews across Claude Code, OpenAI Codex, Antigravity, and OpenCode with mandatory harness_rev fingerprinting and multi-source research gates.
 metadata:
   upstream-kind: wrapper
   upstream: google/elephant-goldfish-model
@@ -23,9 +23,9 @@ Prepend this metadata header to every EGM review report so Ring 0–3 re-reviews
 
 Use the cost-tiered reviewers by default and keep synthesis in the lead session. Reserve the Codex deep profile for an explicitly requested deep review.
 
-### Claude Code (`2.1.332+`, lead on `opus` / `medium`, `--advisor opus`)
+### Claude Code (`2.1.332+`, lead on `opus` / `medium`, no advisor)
 
-Pass `--advisor fable` only on final review-gate sessions when flagship verification is explicitly required. All 8 critic personas use plugin-pinned `tools: [Read, Grep, Glob]`:
+The advisor is retired (`docs/harness-config.md`, Choosing a model). When flagship verification is explicitly required on a final review gate, run one extra read-only critic with explicit `model: fable` after `mise run env:quota --harness claude --json` shows headroom in its `Weekly · Fable` window (a missing window means no confirmed headroom). All 8 critic personas use plugin-pinned `tools: [Read, Grep, Glob]`:
 
 | Agent Type | Tier | Explicit `model` / `effort` |
 |---|---|---|
@@ -53,9 +53,9 @@ After syncing the managed dotfiles, launch `mise run codex:egm-deep` when the ow
 
 Invoke read-only subagents (`egm-design`, `egm-inventive-catalyst`, `egm-codebase-details`, `egm-implementation-readiness`, `egm-zoom-out`, `egm-comprehension`, `egm-structural`, `egm-style`) with `Model: "pro"` for architecture/TRIZ/readiness, `"flash"` for structural/comprehension, and `"flash_lite"` for style passes. Keep `~/.gemini/config/plugins/egm/skills/egm-review/SKILL.md` under AGY's 24 KB skill cutoff (`agy-skill-cutoff.py`).
 
-### OpenCode (`2.4.5+`, temporary `D141`)
+### OpenCode (`2.4.5+`)
 
-Upstream OpenCode V2 EGM support is still open (`google/elephant-goldfish-model#644` and `discussions/269`), and the experimental upstream `adapters/opencode/` installer targets OpenCode `1.18.29` V1 only, so OpenCode `2.4.5+` loads `~/.agents/skills/egm-adversarial-review/SKILL.md` natively. Run via the ephemeral read-only `savant` subagent (`model: opencode/subq-savant-1.4-free#max` pinned in `~/.config/opencode/agents/savant.md`) through `opencode-savant-review`; shell is denied there, so shell-based research routes are the lead's job and Savant marks claims needing them `[U]`. Before dispatching, inspect the target plan locally for secrets, private hostnames, or local home-directory paths (fail open if unsafe to redact); afterwards, verify both clean `git status --short` and unchanged `git rev-parse HEAD` / `git show-ref` in `<repo-root>` and `../<worktree-dir>`.
+Upstream OpenCode V2 EGM support is still open (`google/elephant-goldfish-model#644` and `discussions/269`), and the experimental upstream `adapters/opencode/` installer targets OpenCode `1.18.29` V1 only, so OpenCode `2.4.5+` loads `~/.agents/skills/egm-adversarial-review/SKILL.md` natively. Before dispatching, inspect the target plan locally for secrets, private hostnames, or local home-directory paths (fail open if unsafe to redact); afterwards, verify both clean `git status --short` and unchanged `git rev-parse HEAD` / `git show-ref` in `<repo-root>` and `../<worktree-dir>`.
 
 ## 3. Research & Verification Stack
 

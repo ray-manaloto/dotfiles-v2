@@ -7,7 +7,7 @@ repo_root="$(cd "${script_dir}/../.." && pwd -P)"
 zsh_bin="$(command -v zsh || true)"
 failed=0
 
-# Summary line plus every FAIL line from one `mise doctor project` run.
+# Summary plus the names of failures and execution errors, including timeouts.
 report() {
 	local label="$1"
 	shift
@@ -19,7 +19,7 @@ report() {
 	local summary
 	summary="$(printf '%s\n' "${out}" | grep -E '[0-9]+ passed, [0-9]+ failed' | tail -1 || true)"
 	printf '%-36s %s\n' "${label}" "${summary:-no summary (exit ${rc})}"
-	printf '%s\n' "${out}" | grep -E '^FAIL ' | sed 's/^/    /' || true
+	printf '%s\n' "${out}" | grep -E '^(FAIL|ERROR)[[:space:]]' | sed 's/^/    /' || true
 	if [[ ${rc} -ne 0 || -z ${summary} ]]; then
 		failed=1
 	fi
@@ -78,6 +78,16 @@ while IFS= read -r advisory; do
 		failed=1
 	fi
 done <<<"${advisory_output}"
+# The user-global hook check also warns during the #920 rollout. Replay its
+# actual command once, since mise discards a passing check's output.
+if hooks_output="$(cd "${repo_root}" && mise run -q --timeout 120s doctor:explain git-hooks-effective </dev/null 2>&1)"; then
+	printf '%s\n' "${hooks_output}" | grep '^WARN:' >&2 || true
+else
+	printf '%s\n' "${hooks_output}" >&2
+	failed=1
+fi
+# A passing maintenance-last-run warns here while a clean-up waits; its failures are FAIL lines above.
+(MISE_AUTO_INSTALL=0 mise -C ~ run -q maintenance:daily --check </dev/null 2>/dev/null || true) | grep '^WARN' >&2 || true
 # port-ledger is advisory too and lives in `ports:check --warn-only` (WARN lines are indented).
 (cd "${repo_root}" && mise run -q ports:check --warn-only </dev/null) | grep 'WARN:' >&2 || true
 

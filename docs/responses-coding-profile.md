@@ -22,7 +22,7 @@ This example uses a disposable worktree of hk-config.
 mise run api:code --dry-run \
   --worktree ../hk-config-pilot \
   --prompt-file ./pilot-task.txt \
-  --files .github/workflows/claude-pr-review.yml,.github/workflows/openai-pr-review.yml
+  --files .github/workflows/ci.yml,.github/workflows/health.yml
 ```
 
 The command validates the scope and emits JSON with `RET_DRY_RUN`, the target
@@ -47,11 +47,8 @@ and 120 seconds in the agent loop. External SDK tracing and Responses storage ar
 disabled. The usage log under `${XDG_STATE_HOME:-~/.local/state}/dotfiles-v2/responses-agent/`
 records the model, elapsed time, and reported token/request counts.
 
-The model can read or replace text in approved files, run offline pedantic zizmor
-on approved workflows, and run a fixed offline Python unittest command for the
-hk-config reviewer suite. The runner verifies both test files against their
-reviewed content hashes before copying them from the target commit into an
-isolated temporary directory.
+The model can read or replace text in approved files and run offline pedantic zizmor
+on approved workflows.
 
 The live JSON response contains paths to the Git patch, approved command results,
 and final model summary in a private per-run state directory. The summary is

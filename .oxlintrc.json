@@ -1,0 +1,26 @@
+{
+  "$schema": "https://raw.githubusercontent.com/oxc-project/oxc/main/npm/oxlint/configuration_schema.json",
+  "rules": { "no-undef": "error" },
+  "overrides": [
+    { "files": ["**/*.mjs"], "env": { "node": true } },
+    {
+      // Claude Code runs these scripts with its own global functions; no other file has them.
+      "files": [".claude/workflows/*.js", "tasks/doctor/research-routes.block.js"],
+      "globals": {
+        "agent": "readonly",
+        "args": "readonly",
+        "budget": "readonly",
+        "log": "readonly",
+        "parallel": "readonly",
+        "phase": "readonly",
+        "pipeline": "readonly",
+        "workflow": "readonly"
+      }
+    },
+    {
+      // Its functions are used only in the workflow scripts that this text is copied into.
+      "files": ["tasks/doctor/research-routes.block.js"],
+      "rules": { "no-unused-vars": "off" }
+    }
+  ]
+}

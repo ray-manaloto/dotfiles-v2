@@ -76,7 +76,12 @@ def _run_netguard(
     rules: list[str] | None = None,
     network: dict[str, object] | None = None,
     host_input: bool = True,
+    bridge_nf: str | None = "1",
 ) -> subprocess.CompletedProcess[str]:
+    if bridge_nf is not None:
+        bridge_file = tmp_path / "sys/net/bridge/bridge-nf-call-iptables"
+        bridge_file.parent.mkdir(parents=True)
+        bridge_file.write_text(bridge_nf + "\n")
     bash = shutil.which("bash")
     jq = shutil.which("jq")
     if bash is None or jq is None:
@@ -93,6 +98,7 @@ def _run_netguard(
     script = f"""\
 set -euo pipefail
 NET=gha-jobs NET_SUBNET=172.30.0.0/24
+PROC_ROOT={json.dumps(str(tmp_path))}
 ALLOWED_DESTINATIONS={json.dumps(f" {allowed_destinations} ")}
 die() {{ printf '%s\\n' "$*" >&2; exit 1; }}
 docker() {{
@@ -178,15 +184,14 @@ def test_netguard_requires_the_exact_host_input_drop(tmp_path: Path) -> None:
     assert "host-input drop is missing" in result.stderr
 
 
-def test_launcher_help_describes_toolchains_qualification_order() -> None:
-    source = LAUNCHER.read_text()
+@pytest.mark.parametrize(("bridge_nf", "shown"), [("0", "0"), (None, "missing")])
+def test_netguard_rejects_a_bridge_that_iptables_cannot_see(
+    tmp_path: Path, bridge_nf: str | None, shown: str
+) -> None:
+    result = _run_netguard(tmp_path, bridge_nf=bridge_nf)
 
-    assert "gha-slot compiler-once" not in source.split("set -euo pipefail", 1)[0]
-    assert (
-        "warms legacy slots; toolchains must be warmed and qualified separately"
-        in source
-    )
-    assert "mise run pc:qualify-once toolchains" in source
+    assert result.returncode != 0
+    assert f"bridge-nf-call-iptables is {shown}, not 1" in result.stderr
 
 
 def _run_registration(

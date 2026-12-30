@@ -25,7 +25,6 @@ WRAPPER = ROOT / "tasks/pr/finish"
 # Every nested task pr:finish runs is pinned to the repository the script runs from (hk step sanctioned-pinned-mise).
 RUN = f"mise -C {ROOT} run"
 REASON = "No reusable lesson survived this fixture run at all."
-OVERRIDE = "Triaged by the reviewer: every finding is a false positive here."
 PROPOSAL = {
     "dedup_key": "k",
     "title": "t",
@@ -41,12 +40,9 @@ def bot(login: str, cid: int, body: str = "x", **extra) -> dict:
     return {"id": cid, "user": {"login": login, "type": "Bot"}, "body": body, **extra}
 
 
-def advisory(sha: str, rows: list, extra: str = "") -> dict:
-    body = (
-        f"## Advisory OpenAI review for #9\n\nHead: `{sha}`\n\n<pre>\n"
-        + "\n".join(rows or ["No findings passed triage."])
-        + f"\n</pre>{extra}"
-    )
+def advisory(sha: str) -> dict:
+    """A finding posted by the OpenAI review that D259 removed."""
+    body = f"## Advisory OpenAI review for #9\n\nHead: `{sha}`\n\n<pre>\nF1 [high] a.py:3\n</pre>"
     return bot("github-actions[bot]", 900, body)
 
 
@@ -76,7 +72,8 @@ def git(cwd: Path, *cmd: str) -> str:
 
 
 def seed_review_receipt(main: Path, wt: Path, sha: str) -> None:
-    report = wt / ".planning/PID/stage1.md"
+    report = wt / ".planning/PID/reviews/stage1.md"
+    report.parent.mkdir(exist_ok=True)
     report.write_text("independent Stage 1 review")
     receipt = {
         "commit_sha": sha,
@@ -92,7 +89,9 @@ def seed_review_receipt(main: Path, wt: Path, sha: str) -> None:
     )
 
 
-def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
+def make_fx(
+    tmp_path: Path, *, plan_errors: bool = False, branch_change: bool = False
+) -> Fx:
     main, wt = tmp_path / "main", tmp_path / "wt"
     main.mkdir(parents=True)
     subprocess.run(
@@ -103,7 +102,13 @@ def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
     (main / ".gitignore").write_text(".planning/\nmise.local.toml\n")
     git(main, "add", ".gitignore")
     git(main, "commit", "-q", "-m", "i")
+    git(main, "remote", "add", "origin", "https://github.com/o/r.git")
     git(main, "worktree", "add", "-q", "-b", "wt/fixture", str(wt))
+    if branch_change:
+        git(wt, "update-ref", "refs/remotes/origin/main", "main")
+        (wt / "work.py").write_text("value = 1\n")
+        git(wt, "add", "work.py")
+        git(wt, "commit", "-q", "-m", "reviewed change")
     (wt / "mise.local.toml").write_text('[env]\nPLAN_ID = "PID"\n')
     (wt / ".planning/PID").mkdir(parents=True)
     plan = "## Errors Encountered\n| Error | Resolution |\n|---|---|\n"
@@ -129,7 +134,6 @@ def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
         "baseRefName": "main",
         "url": "u",
         "isCrossRepository": False,
-        "files": [{"path": "tasks/x.py"}],
         "commits": [
             {"committedDate": "2026-01-01T00:00:00Z"},
             {"committedDate": "2026-01-02T00:00:00Z"},
@@ -138,28 +142,10 @@ def make_fx(tmp_path: Path, *, plan_errors: bool = False) -> Fx:
     f.put("view.json", view)
     f.put("view_unknown.json", {**view, "mergeable": "UNKNOWN"})
     f.put("view_merged.json", {**view, "state": "MERGED"})
-    f.put("repo.json", {"nameWithOwner": "o/r", "isPrivate": False})
+    f.put("repo.json", {"nameWithOwner": "o/r"})
     f.put("checks.json", [{"name": "CI", "bucket": "pass", "state": "SUCCESS"}])
-    f.put("issues.json", [advisory(sha, [])])
+    f.put("issues.json", [])
     f.put("pulls.json", [])
-    f.put(
-        "runs.json",
-        {
-            "workflow_runs": [
-                {
-                    "id": 77,
-                    "head_sha": sha,
-                    "status": "completed",
-                    "conclusion": "success",
-                    "created_at": "2026-01-01T00:00:00Z",
-                }
-            ]
-        },
-    )
-    f.put(
-        "artifacts.json",
-        {"artifacts": [{"name": f"openai-review-auto-9-main-{sha}-empty"}]},
-    )
     f.put(
         "graphql.json",
         {"data": {"repository": {"pullRequest": {"isMergeQueueEnabled": False}}}},
@@ -176,19 +162,24 @@ case "$*" in
     elif [ "$(cat "$FX/unknown")" -gt 0 ]; then
       echo $(( $(cat "$FX/unknown") - 1 )) > "$FX/unknown"; cat "$FX/view_unknown.json"
     else cat "$FX/view.json"; fi ;;
-  "api graphql"*) cat "$FX/graphql.json" ;;
+  "api graphql"*)
+    if [ -e "$FX/merged" ] && [ -e "$FX/queued-result.json" ]; then cat "$FX/queued-result.json"
+    else cat "$FX/graphql.json"; fi ;;
+  "pr ready"*|"pr comment"*) exit 0 ;;
   "event listen"*) exit 8 ;;
   "pr checks"*) cat "$FX/checks.json" ;;
+  "api"*"/actions/runs/7") cat "$FX/run.json" ;;
+  "api"*"/actions/runs/7/attempts/1/jobs"*) cat "$FX/jobs.json" ;;
+  "run view 7"*--job" 20 --log") cat "$FX/log" ;;
   "api"*"/contents/.shipkit.toml?ref=main") cat "$FX/main-shipkit.toml" ;;
   "api"*issues/9/comments*) cat "$FX/issues.json" ;;
   "api"*pulls/9/comments*) cat "$FX/pulls.json" ;;
   "api"*pulls/9) cat "$FX/premerge.json" ;;
-  "api"*workflows/openai-pr-review.yml/dispatches*) cat "$FX/dispatch.json" ;;
-  "api"*actions/runs/81) cat "$FX/dispatched-run.json" ;;
-  "api"*actions/runs/77) jq '.workflow_runs[0]' "$FX/runs.json" ;;
-  "api"*workflows/openai-pr-review.yml/runs*) cat "$FX/runs.json" ;;
-  "api"*actions/runs/*/artifacts*) cat "$FX/artifacts.json" ;;
-  "pr merge"*) : > "$FX/merged" ;;
+  "pr merge"*)
+    if [ -e "$FX/queued-result.json" ]; then
+      git -C "$FX/../main" merge -q --ff-only "$(jq -r .mergeCommit.oid "$FX/view_merged.json")" || exit 1
+    fi
+    : > "$FX/merged" ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
 """
@@ -196,7 +187,10 @@ esac
     (bindir / "mise").write_text(
         f"""#!/bin/sh
 echo "mise $*" >> '{calls}'
-case "$*" in *pr:land*) echo "land pin=$PLAN_ID hook=$SHIPKIT_PLAN_ID" >> '{calls}' ;; esac
+case "$*" in *pr:land*)
+  echo "land pin=$PLAN_ID hook=$SHIPKIT_PLAN_ID" >> '{calls}'
+  echo "finisher cwd=$(readlink /proc/$PPID/cwd || lsof -a -p $PPID -d cwd -Fn | sed -n 's/^n//p')" >> '{calls}' ;;
+esac
 case "$*" in *learn:propose*) echo '{{"proposal_id": "prop-fixture1"}}' ;; esac
 case "$*" in *learn:record-review*)
   if [ ! -e '{fx}/norecord' ]; then
@@ -255,7 +249,6 @@ def test_merge_rechecks_pool_pass(tmp_path, binding):
     queue.mkdir(parents=True)
     suffix = f.sha[:8] if binding == "short-path" else f.sha
     path = f.wt / f".planning/PID/reviews/agy-stage1-{suffix}.md"
-    path.parent.mkdir()
     path.write_text("reviewed")
     record = {"verdict": "PASS", "report": str(path)}
     if binding != "missing-sha":
@@ -392,39 +385,6 @@ def test_find_proposal_id_parses_nested_json_and_falls_back():
     assert pf.find_proposal_id("nothing") == ""
 
 
-@pytest.mark.parametrize(
-    ("path", "ignored"),
-    [
-        ("docs/pr-shipping-protocol.md", True),
-        ("README.md", True),
-        ("unix/home/.agents/AGENTS.md", False),
-        ("AGENTS.md", False),
-        ("unix/home/.agents/skills/x/SKILL.md", False),
-        ("CLAUDE.md", False),
-        ("docs/CLAUDE.md", False),
-        ("tasks/py/pr_finish.py", False),
-    ],
-)
-def test_openai_ignores_mirrors_the_workflow_paths_filter(path, ignored):
-    assert pf.openai_ignores(path) is ignored
-
-
-def test_workflow_paths_filter_keeps_agent_instruction_markdown():
-    text = (ROOT / ".github/workflows/openai-pr-review.yml").read_text()
-    assert "paths-ignore:" not in text
-    for needle in ("'!**/*.md'", "'**/AGENTS.md'", "'**/SKILL.md'", "'**/CLAUDE.md'"):
-        assert needle in text
-
-
-def test_advisory_findings_parse_severity():
-    body = "F1 [High] a.py:3\nclaim\nF2 [low] b.py:1\nF3 [medium] c.py:9"
-    assert pf.advisory_findings(body) == [
-        ("high", "a.py:3"),
-        ("low", "b.py:1"),
-        ("medium", "c.py:9"),
-    ]
-
-
 def test_parse_ack_ids_splits_commas_and_rejects_text():
     assert pf.parse_ack_ids(["1,2", "3 4"]) == {1, 2, 3, 4}
     with pytest.raises(pf.Fail):
@@ -445,6 +405,38 @@ def test_resolve_plan_id_prefers_mise_local_toml(tmp_path, monkeypatch):
 
 
 # ------------------------------------------------------------------ flow, args and the old gates
+
+
+def test_watcher_claim_excludes_finish_before_any_merge_or_ledger_write(tmp_path):
+    f = make_fx(tmp_path)
+    with pf.land_claim(f.main, 9):
+        result = finish(f, *NO_NEW)
+        assert result.returncode == 1 and "already claimed #9" in result.stderr
+        assert not f.log() and f.wt.exists()
+        with pf.land_claim(f.wt, 10):
+            pass
+    with pf.land_claim(f.wt, 9):
+        pass  # a stale file is never an active claim
+    with pf.land_claim(f.main, 10, watcher=True):
+        result = finish(f, *NO_NEW)
+        assert result.returncode == 1 and "already claimed main" in result.stderr
+        assert not f.log() and f.wt.exists()
+
+
+def test_existing_herdr_handoff_excludes_finish_and_watcher(tmp_path):
+    f = make_fx(tmp_path)
+    path = f.state / "dotfiles-v2/land/9.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"pr": 9, "status": "running"}))
+    with pf.land_claim(f.main, None):
+        with (
+            pytest.raises(pf.LandClaimed, match="already claimed main"),
+            pf.land_claim(f.wt, 9, watcher=True),
+        ):
+            pytest.fail("watcher started while the Herdr worker was running")
+        result = finish(f, *NO_NEW)
+    assert result.returncode == 1 and "pr:land --resume 9" in result.stderr
+    assert not f.log() and f.wt.exists()
 
 
 def test_dry_run_merged_skips_merge_and_has_no_side_effects(tmp_path):
@@ -479,6 +471,8 @@ def test_dry_run_open_prints_merge_without_running_it(tmp_path):
         ({"headRefOid": "b" * 40}, "head"),
         ({"mergeable": "CONFLICTING"}, "MERGEABLE"),
         ({"state": "CLOSED"}, "CLOSED"),
+        ({"isCrossRepository": True}, "same repository"),
+        ({"isCrossRepository": None}, "same repository"),
     ],
 )
 def test_fail_closed_before_merge(tmp_path, patch, needle):
@@ -496,6 +490,39 @@ def test_failing_required_check_refuses(tmp_path):
     r = finish(f, *NO_NEW)
     assert r.returncode == 1 and "required checks not passing" in r.stderr
     assert not merged(f)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["", "Image Build", "head_sha", "id", "run_attempt", "failure", "false", "log"],
+)
+def test_skips_need_matching_docs_proof(tmp_path, bad):
+    f = make_fx(tmp_path)
+    git(f.main, "remote", "set-url", "origin", f"git@github.com:{pf.SYNC_REPO}.git")
+    f.put("repo.json", {"nameWithOwner": pf.SYNC_REPO})
+    run = dict(head_sha=f.sha, run_attempt=1, status="completed")
+    ci = dict(run, id=7, path=".github/workflows/ci.yml", event="pull_request")
+    f.put("run.json", ci)
+    jobs, checks = [], []
+    for i, name in enumerate(("Lint, Gates, and Tests", "Bootstrap Convergence"), 11):
+        link = f"https://github.com/{pf.SYNC_REPO}/actions/runs/7/job/{i}"
+        checks.append(dict(name=name, link=link, bucket="skipping", state="SKIPPED"))
+        jobs.append(dict(run, id=i, run_id=7, name=name, conclusion="skipped"))
+    if bad == "Image Build":
+        checks[0]["name"] = jobs[0]["name"] = bad
+    if bad in ("head_sha", "id", "run_attempt"):
+        jobs[1][bad] = 99
+    verdict = "failure" if bad == "failure" else "success"
+    jobs.append(dict(run, id=20, run_id=7, name="Changes", conclusion=verdict))
+    f.put("jobs.json", [dict(jobs=[j], total_count=len(jobs)) for j in jobs])
+    f.put("checks.json", checks)
+    flag = "false" if bad == "false" else "true"
+    step = "UNKNOWN STEP" if bad == "log" else "Classify changed paths"
+    log = f"Changes\t{step}\t2026-12-03T00:00:00Z docs_only={flag}\n"
+    (f.fx / "log").write_text(log)
+    result = finish(f, *NO_NEW, "--dry-run")
+    assert result.returncode == int(bool(bad)), result.stderr
+    assert ("would run: gh pr merge" in result.stdout) == (not bad)
 
 
 @pytest.mark.parametrize(
@@ -586,9 +613,8 @@ def test_errors_without_error_ref_fail_before_merge(tmp_path):
     r = finish(f, *NO_NEW)
     assert r.returncode == 1 and "--plan-error-ref" in r.stderr
     assert not merged(f)
-    # pure-local accounting: no bot/OpenAI network read happened first
+    # pure-local accounting: no bot-comment read happened first
     assert "issues/9/comments" not in f.log() and "pulls/9/comments" not in f.log()
-    assert "openai-pr-review.yml" not in f.log()
     # dry-run collects it as a warning and carries on (collect-all contract)
     r = finish(f, *NO_NEW, "--dry-run")
     assert r.returncode == 0 and "--plan-error-ref" in r.stdout
@@ -614,222 +640,27 @@ def test_dash_reason_or_blank_error_ref_rejected(tmp_path):
     assert r.returncode == 1 and "must be non-empty" in r.stderr
 
 
-# ------------------------------------------------------------------ OpenAI review disposition
-
-
-def test_openai_clean_empty_review_merges(tmp_path):
-    f = make_fx(tmp_path)
-    r = finish(f, *NO_NEW)
+def test_no_ai_record_needs_no_learn_review(tmp_path):
+    f = make_fx(tmp_path, plan_errors=True)
+    assert finish(f).returncode == 1 and not merged(f)
+    (f.main / ".git/prepush-review").mkdir(parents=True)
+    record = f.main / f".git/prepush-review/no-ai-{f.sha}.json"
+    for broken in ("{", "[]", json.dumps({"commit": f.sha})):
+        record.write_text(broken)
+        r = finish(f)
+        assert r.returncode == 1 and f"no-ai-{f.sha}.json" in r.stderr, r.stderr
+    record.write_text(json.dumps({"commit": "0" * 40, "reason": "quota is empty"}))
+    assert finish(f).returncode == 1 and not merged(f)
+    record.write_text(json.dumps({"commit": f.sha, "reason": "quota is empty"}))
+    r = finish(f)
+    assert r.returncode == 1 and "was not reviewed" in r.stderr and not merged(f)
+    said = f"**Not reviewed** (`pr:ship --no-ai`, commit {f.sha}): quota is empty"
+    f.put("issues.json", [dict(id=1, user=dict(login="o", type="User"), body=said)])
+    r = finish(f)
     assert r.returncode == 0, r.stderr
-    assert "OpenAI review verdict" in r.stdout and "clean" in r.stdout
-    assert merged(f)
-
-
-def test_openai_empty_artifact_without_comment_is_clean(tmp_path):
-    f = make_fx(tmp_path)
-    f.put("issues.json", [])
-    r = finish(f, *NO_NEW, "--dry-run")
-    assert r.returncode == 0 and "verdict" in r.stdout and ": clean" in r.stdout
-
-
-def test_openai_low_only_findings_are_clean(tmp_path):
-    f = make_fx(tmp_path)
-    f.put("issues.json", [advisory(f.sha, ["F1 [low] a.py:1", "claim"])])
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 0, r.stderr
-    assert "1 low" in r.stdout
-
-
-def test_openai_blocking_finding_refuses_then_override_records_note(tmp_path):
-    f = make_fx(tmp_path)
-    f.put(
-        "issues.json",
-        [advisory(f.sha, ["F1 [high] a.py:3", "claim", "F2 [low] b.py:1"])],
-    )
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "OpenAI review blocking" in r.stderr
-    assert "[high] a.py:3" in r.stderr and not merged(f)
-    r = finish(f, *NO_NEW, "--allow-openai-findings")
-    assert r.returncode == 1 and "--openai-review-reason" in r.stderr
-    assert not merged(f)
-    r = finish(
-        f, *NO_NEW, "--allow-openai-findings", "--openai-review-reason", OVERRIDE
-    )
-    assert r.returncode == 0, r.stderr
-    assert merged(f)
-    assert "allowed by --allow-openai-findings" in f.log()
-    assert OVERRIDE.split(":")[0] in f.log()
-
-
-def test_openai_medium_blocks_too(tmp_path):
-    f = make_fx(tmp_path)
-    f.put("issues.json", [advisory(f.sha, ["F1 [medium] a.py:3", "claim"])])
-    assert finish(f, *NO_NEW).returncode == 1 and not merged(f)
-
-
-def test_openai_advisory_for_another_head_is_ignored(tmp_path):
-    f = make_fx(tmp_path)
-    f.put("issues.json", [advisory("c" * 40, ["F1 [high] a.py:3", "claim"])])
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 0, r.stderr  # the empty artifact for this head wins
-
-
-def test_openai_run_in_progress_refuses_even_with_override(tmp_path):
-    f = make_fx(tmp_path)
-    runs = json.loads((f.fx / "runs.json").read_text())
-    runs["workflow_runs"][0].update(status="in_progress", conclusion=None)
-    f.put("runs.json", runs)
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "not finished" in r.stderr and not merged(f)
-    r = finish(
-        f,
-        *NO_NEW,
-        "--allow-openai-findings",
-        "--skip-openai-review",
-        "--openai-review-reason",
-        OVERRIDE,
-    )
-    assert r.returncode == 1 and "not finished" in r.stderr and not merged(f)
-    r = finish(f, *NO_NEW, "--dry-run")
-    assert r.returncode == 0 and "would refuse" in r.stdout
-
-
-def test_openai_failed_run_refuses_then_skip_is_recorded(tmp_path):
-    f = make_fx(tmp_path)
-    runs = json.loads((f.fx / "runs.json").read_text())
-    runs["workflow_runs"][0]["conclusion"] = "failure"
-    f.put("runs.json", runs)
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "OpenAI review failed" in r.stderr
-    r = finish(
-        f, *NO_NEW, "--allow-openai-findings", "--openai-review-reason", OVERRIDE
-    )
-    assert r.returncode == 1 and not merged(f)  # allow is not skip
-    r = finish(f, *NO_NEW, "--skip-openai-review")
-    assert r.returncode == 1 and "at least 20" in r.stderr
-    r = finish(f, *NO_NEW, "--skip-openai-review", "--openai-review-reason", OVERRIDE)
-    assert r.returncode == 0, r.stderr
-    assert merged(f) and "skipped by --skip-openai-review" in f.log()
-
-
-def test_openai_missing_run_refuses_then_skip_works(tmp_path):
-    f = make_fx(tmp_path)
-    f.put("runs.json", {"workflow_runs": []})
-    r = finish(f, *NO_NEW, "--dry-run")
-    assert r.returncode == 0 and "OpenAI review missing" in r.stdout
-    assert "/dispatches" not in f.log()
-    r = finish(f, *NO_NEW, "--skip-openai-review", "--openai-review-reason", OVERRIDE)
-    assert r.returncode == 0, r.stderr
-
-
-def test_openai_run_for_other_sha_does_not_count(tmp_path):
-    f = make_fx(tmp_path)
-    runs = json.loads((f.fx / "runs.json").read_text())
-    runs["workflow_runs"][0]["head_sha"] = "d" * 40
-    f.put("runs.json", runs)
-    assert "OpenAI review missing" in finish(f, *NO_NEW, "--dry-run").stdout
-
-
-@pytest.mark.parametrize(
-    "existing",
-    ["none", "manual", "legacy", "automatic", "skipped", "skipped-and-manual", "saved"],
-)
-def test_finish_requests_only_missing_review(tmp_path, existing):
-    f = make_fx(tmp_path)
-    completed = {
-        "id": 81,
-        "status": "completed",
-        "conclusion": "success",
-        "head_branch": "main",
-        "display_title": f"OpenAI review PR 9 head {f.sha}",
-    }
-    if existing == "legacy":
-        completed["display_title"] = "Manual OpenAI review"
-    if existing != "automatic":
-        runs = (
-            [completed]
-            if existing in {"manual", "legacy", "skipped-and-manual"}
-            else []
-        )
-        if existing.startswith("skipped"):
-            runs.append(
-                {
-                    "id": 77,
-                    "head_sha": f.sha,
-                    "status": "completed",
-                    "conclusion": "skipped",
-                }
-            )
-        f.put("runs.json", {"workflow_runs": runs})
-        f.put(
-            "artifacts.json",
-            {"artifacts": [{"name": f"openai-review-manual-9-main-{f.sha}-empty"}]},
-        )
-    if existing == "saved":
-        (f.main / ".git" / f"pr-review-9-{f.sha}.run").write_text("81")
-    f.put("dispatch.json", {"workflow_run_id": 81})
-    f.put("dispatched-run.json", completed)
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 0, r.stderr
-    dispatch = existing in {"none", "skipped"}
-    assert f.log().count("/dispatches") == int(dispatch)
-    assert ("gh:watch-run" in f.log()) == (dispatch or existing == "saved")
-    if dispatch:
-        assert f"inputs[expected_head]={f.sha}" in f.log()
-        assert f.log().index("gh:watch-run") < f.log().index("pr merge")
-
-
-def test_openai_untriaged_artifact_needs_allow(tmp_path):
-    f = make_fx(tmp_path)
-    f.put(
-        "artifacts.json",
-        {"artifacts": [{"name": f"openai-review-auto-9-main-{f.sha}-untriaged"}]},
-    )
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "OpenAI review untriaged" in r.stderr
-    r = finish(
-        f, *NO_NEW, "--allow-openai-findings", "--openai-review-reason", OVERRIDE
-    )
-    assert r.returncode == 0, r.stderr
-
-
-def test_openai_truncated_comment_is_untriaged(tmp_path):
-    f = make_fx(tmp_path)
-    f.put(
-        "issues.json",
-        [advisory(f.sha, [], "\nSee findings.json for the remaining findings.")],
-    )
-    assert "untriaged" in finish(f, *NO_NEW).stderr
-
-
-def test_openai_docs_only_fork_and_private_skip_cleanly(tmp_path):
-    f = make_fx(tmp_path)
-    f.put("runs.json", {"workflow_runs": []})
-    view = json.loads((f.fx / "view.json").read_text())
-    f.put(
-        "view.json", {**view, "files": [{"path": "docs/a.md"}, {"path": "README.md"}]}
-    )
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 0, r.stderr
-    assert "docs-only" in r.stdout and "actions/workflows" not in f.log()
-    f.put("view.json", {**view, "isCrossRepository": True})
-    (f.fx / "merged").unlink()
-    r = finish(f, *NO_NEW, "--dry-run")
-    assert r.returncode == 0 and "fork PR" in r.stdout
-    f.put("view.json", view)
-    f.put("repo.json", {"nameWithOwner": "o/r", "isPrivate": True})
-    r = finish(f, *NO_NEW, "--dry-run")
-    assert r.returncode == 0 and "private repository" in r.stdout
-
-
-def test_openai_agent_instruction_markdown_is_still_reviewed(tmp_path):
-    f = make_fx(tmp_path)
-    f.put("runs.json", {"workflow_runs": []})
-    view = json.loads((f.fx / "view.json").read_text())
-    f.put(
-        "view.json", {**view, "files": [{"path": "docs/a.md"}, {"path": "AGENTS.md"}]}
-    )
-    assert "OpenAI review missing" in finish(f, *NO_NEW, "--dry-run").stdout
+    assert merged(f) and "not reviewed (pr:ship --no-ai): quota is empty" in r.stdout
+    assert "pr:land --pr 9 --skip-learn-check" in f.log()
+    assert "learn:record-review" not in f.log()
 
 
 # ------------------------------------------------------------------ bot comments
@@ -846,15 +677,24 @@ def test_unaddressed_bot_line_comment_refuses_until_acked(tmp_path):
     assert merged(f)
 
 
-def test_bot_issue_comment_counts_but_openai_advisory_does_not(tmp_path):
+def test_bot_issue_comments_count_but_the_retired_openai_review_does_not(tmp_path):
     f = make_fx(tmp_path)
+    f.put("issues.json", [advisory(f.sha)])
     r = finish(f, *NO_NEW, "--dry-run")
-    assert "unaddressed bot comments on PR #9: 0" in r.stdout
-    f.put("issues.json", [advisory(f.sha, []), bot("greptile-apps[bot]", 66)])
+    assert (
+        "unaddressed bot comments on PR #9: 0" in r.stdout and "WARNING" not in r.stdout
+    )
+    # Another workflow of ours comments as the same github-actions bot and still needs an ack.
+    ours = bot("github-actions[bot]", 67, "## Image size report")
+    f.put("issues.json", [advisory(f.sha), bot("greptile-apps[bot]", 66), ours])
     r = finish(f, *NO_NEW)
     assert r.returncode == 1 and "66 (greptile-apps[bot], issue)" in r.stderr
-    r = finish(f, *NO_NEW, "--ack-comments", "12,66")
+    assert "67 (github-actions[bot], issue)" in r.stderr and "900 (" not in r.stderr
+    r = finish(f, *NO_NEW, "--ack-comments", "12,66,67")
     assert r.returncode == 0, r.stderr
+    assert (
+        merged(f) and "actions/" not in f.log()
+    )  # no workflow run is read, dispatched or waited for
 
 
 def test_human_reply_addresses_a_bot_line_comment(tmp_path):
@@ -863,6 +703,16 @@ def test_human_reply_addresses_a_bot_line_comment(tmp_path):
     f.put("pulls.json", [bot("coderabbitai[bot]", 55), human])
     r = finish(f, *NO_NEW)
     assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize(
+    "page", ["", "[]\n{}", json.dumps([bot("b", 1), {"id": 2, "in_reply_to_id": 1}])]
+)
+def test_incomplete_comment_page_refuses(tmp_path, page):
+    f = make_fx(tmp_path)
+    (f.fx / "pulls.json").write_text(page)
+    r = finish(f, *NO_NEW)
+    assert r.returncode == 1 and "comment" in r.stderr and not merged(f)
 
 
 def test_ack_comments_rejects_non_numeric(tmp_path):
@@ -936,6 +786,8 @@ def test_review_already_recorded_is_not_recorded_twice(tmp_path):
     assert "already recorded" in r.stdout
     assert "learn:record-review" not in f.log() and "learn:propose" not in f.log()
     assert "pr merge" in f.log() and "pr:land" in f.log()
+    # The land removes the worktree while pr:finish waits, so it must not stand in it (#1164).
+    assert f"finisher cwd={f.main.resolve()}\n" in f.log()
 
 
 def test_plan_key_only_row_does_not_count_as_recorded(tmp_path):
@@ -1029,36 +881,27 @@ def test_learn_inputs_are_validated_before_the_merge(tmp_path):
     assert r.returncode == 1 and "substantive" in r.stderr and not merged(f)
 
 
-def test_bad_learn_inputs_refuse_before_any_bot_or_openai_network_call(tmp_path):
+def test_bad_learn_inputs_refuse_before_any_bot_comment_read(tmp_path):
     """Shift-left (P1): a pure-local learn refusal surfaces before any network gate."""
     f = make_fx(tmp_path)
     f.put("pulls.json", [bot("coderabbitai[bot]", 55)])
-    f.put("runs.json", {"workflow_runs": []})  # OpenAI would be missing too
     r = finish(f, *NO_NEW, "--closes-proposal", "prop-unknown")
     assert r.returncode == 1 and "not in the learn ledger" in r.stderr
     assert not merged(f)
     log = f.log()
-    for needle in (
-        "issues/9/comments",
-        "pulls/9/comments",
-        "openai-pr-review.yml",
-        "actions/runs",
-        "/dispatches",
-    ):
+    for needle in ("issues/9/comments", "pulls/9/comments"):
         assert needle not in log, needle
 
 
-def test_dry_run_collects_learn_bot_and_openai_refusals(tmp_path):
+def test_dry_run_collects_learn_and_bot_refusals(tmp_path):
     """Dry-run collect-all (P1): one run surfaces every refusal as a WARNING."""
     f = make_fx(tmp_path)
     f.put("pulls.json", [bot("coderabbitai[bot]", 55)])
-    f.put("issues.json", [advisory(f.sha, ["F1 [high] a.py:3", "claim"])])
     r = finish(f, *NO_NEW, "--closes-proposal", "prop-unknown", "--dry-run")
     assert r.returncode == 0, r.stderr
     assert "WARNING (a real run would refuse):" in r.stdout
     assert "not in the learn ledger" in r.stdout
     assert "55 (coderabbitai[bot], line)" in r.stdout
-    assert "OpenAI review blocking" in r.stdout
     assert not merged(f)
 
 
@@ -1106,12 +949,21 @@ def test_closes_proposal_dry_run_prints_the_mark(tmp_path):
 
 def test_repo_is_detected_dynamically_and_repo_flag_is_passed_through(tmp_path):
     f = make_fx(tmp_path)
+    git(f.main, "remote", "set-url", "origin", "https://github.com/Acme/widgets.git")
     f.put("repo.json", {"nameWithOwner": "acme/widgets", "isPrivate": False})
     assert finish(f, *NO_NEW, "--dry-run").returncode == 0
     assert "pr view 9 -R acme/widgets" in f.log()
     assert "o/r" not in f.log()
     r = finish(f, *NO_NEW, "--repo", "x/y", "--dry-run")
     assert r.returncode == 0 and "gh repo view x/y" in f.log()
+
+
+def test_foreign_repo_cannot_use_local_review(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("repo.json", {"nameWithOwner": "other/copy"})
+    r = finish(f, *NO_NEW, "--repo", "other/copy")
+    assert r.returncode == 1 and "origin" in r.stderr
+    assert "pr view" not in f.log() and not merged(f)
 
 
 def test_unknown_mergeable_is_reread_a_bounded_number_of_times(tmp_path):
@@ -1168,56 +1020,6 @@ def test_wrapper_runs_with_no_usr_bin_on_path(tmp_path):
     assert "/usr/bin/python3" not in WRAPPER.read_text()
 
 
-def test_script_no_longer_names_the_system_python():
-    for path in (SCRIPT, WRAPPER):
-        for line in path.read_text().splitlines():
-            code = line.split("#")[0] if path == WRAPPER else line
-            assert not code.strip().startswith("exec /usr/bin/python3")
-    assert "DEFAULT_REPO" not in SCRIPT.read_text()
-
-
-@pytest.mark.parametrize(
-    ("section", "clean"),
-    [
-        ("**Not reviewed: 2 changed file(s) were skipped**", False),
-        (
-            "### Skipped files (1)\n\n<pre>\nuv.lock (generated-or-lockfile)\n</pre>",
-            True,
-        ),
-        (
-            "### Skipped files (2)\n\n<pre>\nuv.lock (generated-or-lockfile)\nsource.py (missing-patch)\n</pre>",
-            False,
-        ),
-        (
-            "### Skipped files (2)\n\n<pre>\nuv.lock (generated-or-lockfile)\n</pre>",
-            False,
-        ),
-    ],
-)
-def test_openai_partial_review_is_untriaged(tmp_path, section, clean):
-    f = make_fx(tmp_path)
-    f.put(
-        "issues.json",
-        [advisory(f.sha, [], "\n" + section)],
-    )
-    r = finish(f, *NO_NEW)
-    if clean:
-        assert r.returncode == 0 and merged(f), r.stderr
-    else:
-        assert r.returncode == 1 and "partial review" in r.stderr and not merged(f)
-
-
-def test_openai_ready_artifact_without_shown_findings_is_untriaged(tmp_path):
-    f = make_fx(tmp_path)
-    f.put(
-        "artifacts.json",
-        {"artifacts": [{"name": f"openai-review-auto-9-main-{f.sha}-ready"}]},
-    )
-    f.put("issues.json", [advisory(f.sha, [])])
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "does not show" in r.stderr and not merged(f)
-
-
 def test_recorded_review_still_creates_supplied_proposals(tmp_path):
     f = make_fx(tmp_path)
     seed_ledger(f, "reviews.jsonl", [land_row(outcome="proposed")])
@@ -1226,52 +1028,6 @@ def test_recorded_review_still_creates_supplied_proposals(tmp_path):
     r = finish(f, "--proposals", str(props))
     assert r.returncode == 0, r.stderr
     assert "learn:propose" in f.log() and "learn:record-review" not in f.log()
-
-
-def test_openai_artifact_from_another_pr_does_not_satisfy_the_gate(tmp_path):
-    f = make_fx(tmp_path)
-    f.put(
-        "artifacts.json",
-        {"artifacts": [{"name": f"openai-review-auto-88-main-{f.sha}-empty"}]},
-    )
-    f.put("issues.json", [])
-    r = finish(f, *NO_NEW, "--dry-run")
-    assert r.returncode == 0 and "OpenAI review missing" in r.stdout and not merged(f)
-
-
-def test_openai_run_listing_another_pr_is_ignored(tmp_path):
-    f = make_fx(tmp_path)
-    f.put(
-        "runs.json",
-        {
-            "workflow_runs": [
-                {
-                    "id": 78,
-                    "head_sha": f.sha,
-                    "status": "completed",
-                    "conclusion": "success",
-                    "created_at": "2026-01-01T00:00:00Z",
-                    "pull_requests": [{"number": 88}],
-                }
-            ]
-        },
-    )
-    r = finish(f, *NO_NEW, "--dry-run")
-    assert r.returncode == 0 and "no openai-pr-review.yml run" in r.stdout
-    assert not merged(f)
-
-
-def test_openai_advisory_comment_for_another_pr_is_ignored(tmp_path):
-    f = make_fx(tmp_path)
-    other = advisory(f.sha, ["F1 [high] a.py:1", "  bad"]).copy()
-    other["body"] = other["body"].replace("for #9", "for #88")
-    f.put("issues.json", [other])
-    f.put(
-        "artifacts.json",
-        {"artifacts": [{"name": f"openai-review-auto-9-main-{f.sha}-ready"}]},
-    )
-    r = finish(f, *NO_NEW)
-    assert r.returncode == 1 and "merged" not in r.stdout and not merged(f)
 
 
 @pytest.mark.parametrize("commits", [[], None, [{"committedDate": "not-a-date"}]])
@@ -1315,26 +1071,6 @@ def test_missing_commit_times_on_merged_pr_stop_before_ledger(tmp_path):
     assert "pr merge" not in f.log()
     assert "learn:record-review" not in f.log()
     assert "run pr:land" not in f.log()
-
-
-def test_openai_missing_hint_names_the_sanctioned_dispatch_task():
-    args = type(
-        "A",
-        (),
-        {
-            "pr": 564,
-            "sha": "b" * 40,
-            "skip_openai_review": False,
-            "openai_review_reason": "",
-            "allow_openai_findings": False,
-        },
-    )()
-    with pytest.raises(pf.Fail) as err:
-        pf.openai_policy(args, {"kind": "missing", "detail": "no run"})
-    assert (
-        "dotfiles-sanctioned gh:dispatch --workflow openai-pr-review.yml -f pr_number=564 "
-        f"-f expected_head={'b' * 40}" in str(err.value)
-    )
 
 
 def _line(cid, login, kind, created, reply_to=None):
@@ -1382,6 +1118,7 @@ def seed_red_sync(f: Fx) -> None:
 
 def test_red_main_sync_refuses_the_merge_and_the_lead_flag_passes(tmp_path):
     f = make_fx(tmp_path)
+    git(f.main, "remote", "set-url", "origin", f"https://github.com/{pf.SYNC_REPO}")
     f.put("repo.json", {"nameWithOwner": pf.SYNC_REPO, "isPrivate": False})
     seed_red_sync(f)
     refused = finish(f, *NO_NEW)
@@ -1395,6 +1132,32 @@ def test_red_main_sync_refuses_the_merge_and_the_lead_flag_passes(tmp_path):
         "--red-sync-reason",
         "this merge is the fix for the red run",
     )
+    seed_ledger(f, "reviews.jsonl", [land_row()])
+    records = f.state / "dotfiles-v2/lockstep/overrides"
+    assert finish(f, *NO_NEW, *flags, "--dry-run").returncode == 0
+    assert not records.exists()
     passed = finish(f, *NO_NEW, *flags)
     assert passed.returncode == 0, passed.stderr
     assert "RED-SYNC OVERRIDE" in passed.stdout and merged(f)
+    assert "learn:record-review" not in f.log()
+    (record,) = records.glob("*.json")
+    saved = json.loads(record.read_text())
+    assert saved == dict(pr=9, head=f.sha, plan_id="PID", run="r1", reason=flags[-1])
+
+
+def test_review_argv_counts_a_repeated_proposal_once() -> None:
+    argv = pf.review_argv(
+        "/w/.planning/p/task_plan.md",
+        "sha",
+        "proposed",
+        0,
+        ["prop-a", "prop-a"],
+        "step",
+        "p",
+        "slug",
+        "",
+        [],
+        "/w",
+    )
+    assert argv[argv.index("--survivor-count") + 1] == "1"
+    assert argv.count("--proposal-id") == 1

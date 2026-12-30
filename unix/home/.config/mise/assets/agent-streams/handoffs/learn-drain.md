@@ -20,5 +20,5 @@ Drain escalated and pending `agy-learn` proposals into clean, tested, determinis
 4. Enforce `verification-altitude` and same-PR supersession trimming:
    - Facts about repo files belong in `hk.pkl` or `mise doctor project` (with `tests/fixtures/doctor-canaries/<name>/`); logic belongs in `tests/test_*.py`.
    - When adding a Tier 1–3 deterministic check that replaces prose in `SKILL.md`, `rules/*.md`, or `AGENTS.md`, condense or remove the superseded prose in the same commit.
-5. Pass `mise run gate:pc`, `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null`, independent read-only Stage 1 review + `--record`, Stage 2 `--verify`, and ship with `MISE_YES=1 ~/.local/bin/dotfiles-sanctioned --slot pr:ship </dev/null`.
+5. Follow task-agent-brief step 4 for `pr:verification-budget` and slotted `pr:ship-gates`. Complete the independent read-only Stage 1 review, `--record` and Stage 2 `--verify`, then ship with the sanctioned `--slot pr:ship` command in step 8.
 6. Stop at READY (do not merge) and report the PR number, head SHA, and drained proposal IDs to the live shepherd per `AGENTS.md`.

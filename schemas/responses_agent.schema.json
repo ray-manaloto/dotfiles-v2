@@ -37,7 +37,6 @@
         "new": { "type": "string", "maxLength": 8192 }
       }
     },
-    "CodingTestArgs": { "type": "object", "additionalProperties": false },
     "CodingArtifacts": {
       "type": "object",
       "additionalProperties": false,

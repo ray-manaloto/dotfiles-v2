@@ -7,10 +7,9 @@ failing closed at each step and skipping the merge when the PR is already MERGED
 
 Everything that can be checked is checked BEFORE the merge: local `HEAD == --sha` and a clean tree,
 the learn inputs (pure-local, so they surface before any network gate), the PR head, the required
-checks and mergeability (a short bounded re-read while GitHub says UNKNOWN), unaddressed bot
-comments, and the OpenAI review disposition for the exact sha. In `--dry-run` a learn, bot-comment
-or OpenAI refusal becomes a warning and the run carries on past it, so one dry run can surface all
-three kinds of blocker together instead of one at a time. A retry after a partial run
+checks and mergeability (a short bounded re-read while GitHub says UNKNOWN), and unaddressed bot
+comments. In `--dry-run` a learn or bot-comment refusal becomes a warning and the run carries on past
+it, so one dry run can surface both kinds of blocker together. A retry after a partial run
 is safe: the merge is skipped when already merged and the
 review is not recorded twice for the same `(plan_key, plan_sha256)`.
 
@@ -33,6 +32,7 @@ Runs under mise's `python3` (>= 3.11 for tomllib); stdlib only.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -48,11 +48,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import main_checkout_ff
+from pr_ship_receipts import first_commit_ns, iso_to_ns, matches_land, state_dir
 
 OWNER_EMAIL = "1428022+sortakool@users.noreply.github.com"
 # The repository this script runs from: the verified export under `dotfiles-sanctioned`, else the checkout already
 # running this code. Every nested task resolves from here (hk step sanctioned-pinned-mise).
 TRUSTED_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = Path("/project")
+PROJECT_REGISTRATION = Path("/run/agent-secrets/repo")
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 # Direct pr:land, the Herdr worker and guest recovery run the same live doctor.
 LAND_ENV_KEYS = (
@@ -100,17 +103,10 @@ REQUIRED_PROPOSAL_KEYS = (
     "tier",
     "retention_class",
 )
-PASSING_BUCKETS = ("pass", "skipping")
-OPENAI_WORKFLOW = "openai-pr-review.yml"
-ADVISORY_HEADING = "## Advisory OpenAI review"
+DOCS_CHECKS = ("Lint, Gates, and Tests", "Bootstrap Convergence")
 ACTIONS_BOT = "github-actions[bot]"
 # The agents GitHub App every guest agent replies as (unix/home/.config/fnox/agents.toml). Exactly this login, never any Bot.
 AGENT_APP_LOGIN = "ray-manaloto-agents[bot]"
-BLOCKING_SEVERITIES = ("critical", "high", "medium")
-# Markdown files the OpenAI workflow still reviews (see `paths:` in openai-pr-review.yml).
-REVIEWED_MARKDOWN = ("AGENTS.md", "SKILL.md", "CLAUDE.md")
-FINDING_LINE = re.compile(r"^F\d+ \[(critical|high|medium|low)\] (\S.*)$", re.M | re.I)
-MIN_OVERRIDE_REASON = 20
 MERGEABLE_RETRIES = 4
 MERGEABLE_DELAY_S = 2.0
 
@@ -185,9 +181,23 @@ def json_stream(text: str) -> list:
 
 def gh_pages(endpoint: str) -> list:
     """All items of a paginated list endpoint, flattened."""
-    items: list = []
-    for page in json_stream(run(["gh", "api", "--paginate", endpoint])):
-        items.extend(page if isinstance(page, list) else [page])
+    cmd = ["gh", "api", "--paginate", endpoint]
+    pages = json_stream(run(cmd))
+    retry = f"check the response with {' '.join(cmd)}"
+    if not pages or not all(isinstance(p, list) for p in pages):
+        raise Fail(f"missing or invalid comment page; {retry}")
+    items = [c for page in pages for c in page]
+    for c in items:
+        user = c.get("user") if isinstance(c, dict) else None
+        if not (
+            isinstance(user, dict)
+            and user.get("type") in ("User", "Bot")
+            and isinstance(user.get("login"), str)
+            and user["login"].strip()
+            and type(c.get("id")) is int
+            and c["id"] > 0
+        ):
+            raise Fail(f"incomplete comment identity; {retry}")
     return items
 
 
@@ -208,6 +218,20 @@ def red_sync_gate(args, repo: dict) -> str:
         raise Fail(line)
     say(line)
     return line if line.startswith("RED-SYNC OVERRIDE") else ""
+
+
+def record_override(args, plan_id: str) -> None:
+    """An existing READY review must stay intact. Identical retries share a record."""
+    from sync_red import lockstep_sync
+
+    row = dict(pr=args.pr, head=args.sha, plan_id=plan_id)
+    row.update(run=args.red_sync_run, reason=args.red_sync_reason.strip())
+    key = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+    try:
+        path = lockstep_sync.state_dir() / "overrides" / f"{args.pr}-{key}.json"
+        lockstep_sync.write_json(path, row)
+    except OSError as exc:
+        raise Fail(f"fix lockstep/overrides write error ({exc.strerror})") from None
 
 
 def soft_fail(args, msg: str) -> None:
@@ -505,6 +529,7 @@ def review_argv(
     repo_root: str,
 ) -> list:
     """`plan_key` is the absolute task_plan.md path; it is also passed as --plan-path."""
+    ids = list(dict.fromkeys(ids))  # record-review refuses a count that repeats an ID
     argv = [
         *mise_run("learn:record-review"),
         "--plan-key",
@@ -555,15 +580,15 @@ def mark_shipped_argv(proposal_id: str, merge_sha: str, pr: int) -> list:
 
 
 def detect_repo(args) -> dict:
-    """The repository from `gh repo view` (the checkout's, or --repo), with its privacy."""
+    """The repository from `gh repo view` (the checkout's, or --repo)."""
     argv = ["repo", "view"]
     if args.repo:
         argv.append(args.repo)
-    info = gh_json([*argv, "--json", "nameWithOwner,isPrivate"])
+    info = gh_json([*argv, "--json", "nameWithOwner"])
     name = info.get("nameWithOwner")
     if not isinstance(name, str) or "/" not in name:
         raise Fail(f"gh repo view returned no nameWithOwner: {info}")
-    return {"name": name, "private": bool(info.get("isPrivate"))}
+    return {"name": name}
 
 
 def resolve_plan_id(root: str) -> str:
@@ -604,7 +629,7 @@ def local_preflight(args, root: str) -> None:
 
 
 def pr_view(args, repo: str) -> dict:
-    return gh_json(
+    view = gh_json(
         [
             "pr",
             "view",
@@ -612,9 +637,62 @@ def pr_view(args, repo: str) -> dict:
             "-R",
             repo,
             "--json",
-            "state,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,mergeCommit,url,isCrossRepository,files,commits",
+            "state,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,mergeCommit,url,isCrossRepository,commits",
         ]
     )
+    if view.get("isCrossRepository") is not False:
+        raise Fail("use --pr for a branch in the same repository as the base")
+    return view
+
+
+def docs_only_skips(repo: str, sha: str, skipped: list) -> bool:
+    """Verify the skipped jobs and Changes output from the same PR workflow attempt."""
+    prefix = f"https://github.com/{repo}/actions/runs/"
+    run_id = skipped[0]["link"].removeprefix(prefix).split("/")[0]
+    if not re.fullmatch(r"[1-9][0-9]*", run_id):
+        return False
+    path = f"repos/{repo}/actions/runs/{run_id}"
+    info = gh_json(["api", path])
+    common: dict[str, object] = dict(head_sha=sha, status="completed")
+    ci = dict(common, id=int(run_id), path=".github/workflows/ci.yml")
+    attempt = info["run_attempt"]
+    if not ci.items() <= info.items() or info["event"] != "pull_request":
+        return False
+    if type(attempt) is not int or attempt < 1:
+        return False
+    url = f"{path}/attempts/{attempt}/jobs?per_page=100"
+    pages = gh_json(["api", "--paginate", "--slurp", url])
+    jobs = [j for page in pages for j in page["jobs"]]
+    if not pages or any(page["total_count"] != len(jobs) for page in pages):
+        return False
+    if any(type(j["id"]) is not int or j["id"] <= 0 for j in jobs):
+        return False
+    common.update(run_id=int(run_id), run_attempt=attempt)
+    for check in skipped:
+        if check["name"] not in DOCS_CHECKS or check["state"] != "SKIPPED":
+            return False
+        (job,) = [j for j in jobs if j["name"] == check["name"]]
+        if not dict(common, conclusion="skipped").items() <= job.items():
+            return False
+        if check["link"] != f"{prefix}{run_id}/job/{job['id']}":
+            return False
+    (changes,) = [j for j in jobs if j["name"] == "Changes"]
+    if not dict(common, conclusion="success").items() <= changes.items():
+        return False
+    cmd = ["gh", "run", "view", run_id, "-R", repo, "--attempt", str(attempt)]
+    log = run([*cmd, "--job", str(changes["id"]), "--log"])
+    pattern = r"^Changes\t([^\t\n]+)\t(\S+Z) docs_only=(.*)$"
+    ((step, stamp, value),) = re.findall(pattern, log, re.M)
+    if value != "true" or iso_to_ns(stamp) is None:
+        return False
+    label = "Classify changed paths"
+    if step == "UNKNOWN STEP":  # gh loses step labels in archived logs.
+        (source,) = [s for s in changes["steps"] if s["name"] == label]
+        start = datetime.fromisoformat(source["started_at"])
+        end = datetime.fromisoformat(source["completed_at"])
+        second = datetime.fromisoformat(stamp).replace(microsecond=0)
+        return source["conclusion"] == "success" and start <= second <= end
+    return step == label
 
 
 def check_pr(args, view: dict, repo: str) -> tuple:
@@ -639,7 +717,7 @@ def check_pr(args, view: dict, repo: str) -> tuple:
         "-R",
         repo,
         "--json",
-        "name,bucket,state",
+        "name,bucket,state,link",
     ]
     declared = upper  # judge the checks the repository declares in .shipkit.toml, not GitHub's required set
     try:
@@ -686,13 +764,22 @@ def check_pr(args, view: dict, repo: str) -> tuple:
             raise Fail("missing required checks: " + ", ".join(sorted(missing)))
     if not checks:
         raise Fail("no required checks reported; refusing to merge")
+    passing = {"pass"}
+    skipped = [c for c in checks if c.get("bucket") == "skipping"]
+    inspect = f"inspect gh pr checks {args.pr} -R {repo}"
+    if skipped and not declared and repo == SYNC_REPO:
+        try:
+            if docs_only_skips(repo, args.sha, skipped):
+                passing.add("skipping")
+        except (Fail, KeyError, TypeError, ValueError, AttributeError):
+            raise Fail(f"cannot prove docs-only skips; {inspect}") from None
     bad = [
         "{}={}".format(c.get("name"), c.get("bucket"))
         for c in checks
-        if c.get("bucket") not in (("pass",) if upper else PASSING_BUCKETS)
+        if c.get("bucket") not in passing
     ]
     if bad:
-        raise Fail("required checks not passing: " + ", ".join(bad))
+        raise Fail(f"required checks not passing: {', '.join(bad)}; {inspect}")
     say("required checks pass: " + ", ".join(c["name"] for c in checks))
     delay = float(os.environ.get("PR_FINISH_RETRY_DELAY_S", MERGEABLE_DELAY_S))
     for attempt in range(1, MERGEABLE_RETRIES + 1):
@@ -725,11 +812,12 @@ def is_bot(comment: dict) -> bool:
     return user.get("type") == "Bot"
 
 
-def is_openai_advisory(comment: dict) -> bool:
-    """The OpenAI workflow's own issue comments; the OpenAI gate reads those, not the ack list."""
+def is_retired_advisory(comment: dict) -> bool:
+    """A comment by the OpenAI review this repository removed (D259). It never needed an ack and still needs none:
+    PRs opened before the removal carry one, and knowledge-base-v2 and shipkit still run their own copy."""
     body = comment.get("body") or ""
     return (comment.get("user") or {}).get("login") == ACTIONS_BOT and (
-        ADVISORY_HEADING in body
+        "## Advisory OpenAI review" in body
         or body.startswith("## Advisory PR review")
         or body.startswith("not reviewed:")
     )
@@ -743,7 +831,7 @@ def _posted_after(reply: dict, parent: dict) -> bool:
 
 def pending_bot_comments(issue_comments: list, review_comments: list) -> list:
     """Bot comments on the PR that no human, nor our own agent App, replied to later in the same thread (line comments)
-    and that are not OpenAI's own."""
+    and that are not from the retired OpenAI review."""
     by_id = {c.get("id"): c for c in review_comments}
     replied = {
         c.get("in_reply_to_id")
@@ -757,7 +845,7 @@ def pending_bot_comments(issue_comments: list, review_comments: list) -> list:
         for c in comments:
             if (
                 not is_bot(c)
-                or is_openai_advisory(c)
+                or is_retired_advisory(c)
                 or c.get("id") in replied
                 or (c.get("user") or {}).get("login")
                 == AGENT_APP_LOGIN  # our own comments are not review findings
@@ -812,342 +900,7 @@ def bot_comment_gate(args, issue_comments: list, review_comments: list) -> None:
         say("all unaddressed bot comments acknowledged via --ack-comments")
 
 
-# ---------------------------------------------------------------- OpenAI review disposition
-
-
-def openai_ignores(path: str) -> bool:
-    """Mirror the workflow's `paths:` filter: docs/** and *.md, except AGENTS.md, SKILL.md and CLAUDE.md."""
-    if os.path.basename(path) in REVIEWED_MARKDOWN:
-        return False
-    return path.startswith("docs/") or path.endswith(".md")
-
-
-def advisory_findings(body: str) -> list:
-    return [(m.group(1).lower(), m.group(2)) for m in FINDING_LINE.finditer(body)]
-
-
-def run_targets_pr(run: dict, pr: int) -> bool:
-    """A run listing pull requests must list this one; an empty list (fork/target runs) is kept
-    and the artifact name, which carries the PR number, binds it afterwards."""
-    prs = run.get("pull_requests") or []
-    return not prs or any(p.get("number") == pr for p in prs)
-
-
-def partial_review(body: str) -> bool:
-    if "**Not reviewed:" in body:
-        return True
-    if "Skipped files (" not in body:
-        return False
-    sections = re.findall(
-        r"^### Skipped files \(([0-9]+)\)\n\n<pre>\n([^<]*)</pre>$", body, re.M
-    )
-    if len(sections) != 1 or body.count("Skipped files (") != 1:
-        return True
-    count, entries = sections[0]
-    rows = entries.splitlines()
-    return (
-        str(len(rows)) != count
-        or not rows
-        or any(not row.endswith(" (generated-or-lockfile)") for row in rows)
-    )
-
-
-def openai_verdict(args, repo: dict, view: dict, issue_comments: list) -> dict:
-    """Classify the OpenAI review of the exact --sha.
-
-    kind is one of: skipped, clean, blocking, untriaged, running, failed, missing.
-    """
-    if view.get("baseRefName", "").startswith("wt/"):
-        return {
-            "kind": "skipped",
-            "detail": "stack parent (trusted review workflow targets main)",
-        }
-    if repo["private"]:
-        return {"kind": "skipped", "detail": "private repository (no patches are sent)"}
-    if view.get("isCrossRepository"):
-        return {"kind": "skipped", "detail": "fork PR (the workflow declines forks)"}
-    paths = [f.get("path", "") for f in view.get("files") or []]
-    if paths and len(paths) < 100 and all(openai_ignores(p) for p in paths):
-        return {"kind": "skipped", "detail": "docs-only change (workflow paths filter)"}
-    if args.guest and guest_module().project_repo(args.guest):
-        # The review workflow is dotfiles-v2's; a project repository may not have it (a failed lookup refuses).
-        listed = gh_json(
-            [
-                "workflow",
-                "list",
-                "-R",
-                repo["name"],
-                "--all",
-                "--limit",
-                "1000",
-                "--json",
-                "path",
-            ]
-        )
-        if f".github/workflows/{OPENAI_WORKFLOW}" not in {
-            w.get("path") for w in listed
-        }:
-            return {
-                "kind": "skipped",
-                "detail": f"{repo['name']} has no {OPENAI_WORKFLOW} workflow",
-            }
-    out = gh_json(
-        [
-            "api",
-            f"repos/{repo['name']}/actions/workflows/{OPENAI_WORKFLOW}/runs"
-            f"?event=pull_request_target&head_sha={args.sha}&per_page=20",
-        ]
-    )
-    runs = [
-        r
-        for r in out.get("workflow_runs") or []
-        if r.get("head_sha") == args.sha
-        and r.get("conclusion") != "skipped"
-        and run_targets_pr(r, args.pr)
-    ]
-    if runs:
-        latest = max(
-            runs, key=lambda r: r.get("run_started_at") or r.get("created_at", "")
-        )
-        if latest["status"] != "completed" and not args.dry_run:
-            return wait_for_review(args, repo, latest["id"])
-        verdict = classify_review_run(args, repo, issue_comments, latest)
-        # A run at this exact head that was cancelled was superseded by a newer run in the
-        # same per-PR concurrency group (a dispatch); look for that run instead of failing.
-        if verdict["kind"] != "missing" and latest.get("conclusion") != "cancelled":
-            return verdict
-    else:
-        verdict = {
-            "kind": "missing",
-            "detail": f"no {OPENAI_WORKFLOW} run for {args.sha[:12]}",
-        }
-
-    # Dispatches execute trusted main, so GitHub's run head_sha is main's
-    # commit. Identify the request by PR and requested head instead.
-    workflow = f"repos/{repo['name']}/actions/workflows/{OPENAI_WORKFLOW}"
-    title = f"OpenAI review PR {args.pr} head {args.sha}"
-    endpoint = f"{workflow}/runs?event=workflow_dispatch&branch=main&per_page=100"
-    page = 1
-    while True:
-        candidates = gh_json(["api", f"{endpoint}&page={page}"])["workflow_runs"]
-        for candidate in candidates:
-            if candidate.get("head_branch") != "main":
-                continue
-            name = candidate.get("display_title")
-            if (
-                name in {"Manual OpenAI review", "OpenAI PR review"}
-                and candidate.get("conclusion") == "success"
-            ):
-                # Older and ad hoc dispatches omit expected_head from the title.
-                # Only this run's exact PR/head artifact establishes its identity.
-                marks = review_marks(args, repo, candidate)
-                if marks:
-                    return classify_review_run(
-                        args, repo, issue_comments, candidate, marks
-                    )
-            if name == title:
-                if candidate["status"] == "completed" or args.dry_run:
-                    return classify_review_run(args, repo, issue_comments, candidate)
-                return wait_for_review(args, repo, candidate["id"])
-        if len(candidates) < 100:
-            break
-        page += 1
-
-    if args.dry_run or args.skip_openai_review:
-        return verdict
-    # The run list can lag the dispatch response. Concurrent finishers and
-    # retries in this checkout must watch the same run through that window.
-    if args.guest and guest_module().project_repo(args.guest):
-        # No dotfiles-v2 checkout is involved: the marker lives in the state directory, named by repository.
-        git_dir = state_dir() / "review-dispatch"
-        git_dir.mkdir(parents=True, exist_ok=True)
-        marker = git_dir / f"{repo['name'].replace('/', '-')}-{args.pr}-{args.sha}.run"
-    else:
-        git_dir = Path(
-            run(
-                ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
-            ).strip()
-        )
-        marker = git_dir / f"pr-review-{args.pr}-{args.sha}.run"
-    with marker.open("a+") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        handle.seek(0)
-        saved = handle.read().strip()
-        if saved:
-            if not saved.isdecimal():
-                raise Fail("invalid saved OpenAI review run ID")
-            run_id = int(saved)
-        else:
-            response = gh_json(
-                [
-                    "api",
-                    "-X",
-                    "POST",
-                    "-H",
-                    "X-GitHub-Api-Version: 2026-03-10",
-                    f"{workflow}/dispatches",
-                    "-f",
-                    "ref=main",
-                    "-f",
-                    f"inputs[pr_number]={args.pr}",
-                    "-f",
-                    f"inputs[expected_head]={args.sha}",
-                ]
-            )
-            run_id = response.get("workflow_run_id")
-            if type(run_id) is not int or run_id <= 0:
-                raise Fail("dispatch did not return a review run ID")
-            handle.write(str(run_id))
-            handle.flush()
-    return wait_for_review(args, repo, run_id)
-
-
-def wait_for_review(args, repo, run_id):
-    if type(run_id) is not int or run_id <= 0:
-        raise Fail("GitHub returned no valid review run ID")
-    say(f"waiting for OpenAI review run {run_id} of {args.sha[:12]}")
-    run(
-        [
-            *mise_run("gh:watch-run"),
-            "--repo",
-            repo["name"],
-            "--run-id",
-            str(run_id),
-            "--no-exit-status",
-        ]
-    )
-    latest = gh_json(["api", f"repos/{repo['name']}/actions/runs/{run_id}"])
-    comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
-    return classify_review_run(args, repo, comments, latest)
-
-
-def review_marks(args, repo, latest):
-    artifacts = (
-        gh_json(
-            ["api", f"repos/{repo['name']}/actions/runs/{latest['id']}/artifacts"]
-        ).get("artifacts")
-        or []
-    )
-    suffix = re.compile(
-        r"^openai-review-(?:auto|manual)-"
-        + str(int(args.pr))
-        + r"-.+-"
-        + re.escape(args.sha)
-        + r"-(ready|empty|untriaged)$"
-    )
-    return [m.group(1) for a in artifacts if (m := suffix.search(a.get("name", "")))]
-
-
-def classify_review_run(args, repo, issue_comments, latest, marks=None):
-    if latest.get("status") != "completed":
-        return {
-            "kind": "running",
-            "detail": f"run {latest.get('id')} is {latest.get('status')}",
-        }
-    if latest.get("conclusion") != "success":
-        return {
-            "kind": "failed",
-            "detail": f"run {latest.get('id')} concluded {latest.get('conclusion')}",
-        }
-    if marks is None:
-        marks = review_marks(args, repo, latest)
-    advisories = [
-        c
-        for c in issue_comments
-        if (c.get("user") or {}).get("login") == ACTIONS_BOT
-        and f"{ADVISORY_HEADING} for #{args.pr}\n" in (c.get("body") or "")
-        and f"Head: `{args.sha}`" in (c.get("body") or "")
-    ]
-    if "untriaged" in marks:
-        return {
-            "kind": "untriaged",
-            "detail": "the review artifact is marked untriaged",
-        }
-    if advisories:
-        body = advisories[-1].get("body") or ""
-        found = advisory_findings(body)
-        if "See findings.json for the remaining findings" in body:
-            return {
-                "kind": "untriaged",
-                "detail": "the advisory comment is truncated; findings.json holds more",
-            }
-        if partial_review(body):
-            return {
-                "kind": "untriaged",
-                "detail": "the review skipped some changed files (partial review)",
-            }
-        if "ready" in marks and not found:
-            return {
-                "kind": "untriaged",
-                "detail": "the artifact reports findings the advisory comment does not show",
-            }
-        blocking = [
-            f"[{sev}] {rest}" for sev, rest in found if sev in BLOCKING_SEVERITIES
-        ]
-        if blocking:
-            return {
-                "kind": "blocking",
-                "detail": f"{len(blocking)} open critical/high/medium finding(s)",
-                "findings": blocking,
-            }
-        low = len(found)
-        return {
-            "kind": "clean",
-            "detail": "no critical/high/medium findings"
-            + (f" ({low} low)" if low else ""),
-        }
-    if "empty" in marks:
-        return {"kind": "clean", "detail": "the review artifact is empty (no findings)"}
-    return {
-        "kind": "missing",
-        "detail": "the run succeeded but no `Advisory OpenAI review` comment names this head",
-    }
-
-
-def openai_policy(args, verdict: dict) -> str:
-    """Apply the disposition rules. Returns the note recorded in the learn review, or raises Fail."""
-    kind, detail = verdict["kind"], verdict["detail"]
-    reason = args.openai_review_reason.strip()
-    shown = "; ".join(verdict.get("findings") or [])
-    suffix = f": {shown}" if shown else ""
-    if kind in ("skipped", "clean"):
-        say(f"OpenAI review gate: {kind} ({detail})")
-        return f"OpenAI review {kind}: {detail}."
-    if kind == "running":
-        raise Fail(
-            f"OpenAI review is not finished ({detail}); wait for it and re-run, no override exists"
-        )
-    if kind in ("blocking", "untriaged"):
-        if args.allow_openai_findings:
-            say(
-                f"OpenAI review gate: {kind} ({detail}) ALLOWED by --allow-openai-findings"
-            )
-            return (
-                f"OpenAI review {kind} ({detail}{suffix}) allowed by --allow-openai-findings: "
-                f"{reason}."
-            )
-        raise Fail(
-            f"OpenAI review {kind}: {detail}{suffix}. Fix or reject each with evidence, or pass "
-            f'--allow-openai-findings --openai-review-reason "<{MIN_OVERRIDE_REASON}+ chars>"'
-        )
-    # failed or missing
-    if args.skip_openai_review:
-        say(f"OpenAI review gate: {kind} ({detail}) SKIPPED by --skip-openai-review")
-        return f"OpenAI review {kind} ({detail}) skipped by --skip-openai-review: {reason}."
-    raise Fail(
-        f"OpenAI review {kind}: {detail}. Dispatch it with `~/.local/bin/dotfiles-sanctioned gh:dispatch --workflow "
-        f"{OPENAI_WORKFLOW} -f pr_number={args.pr} -f expected_head={args.sha}`, or pass --skip-openai-review "
-        f'--openai-review-reason "<{MIN_OVERRIDE_REASON}+ chars>"'
-    )
-
-
 # ---------------------------------------------------------------- learn ledger (read-only checks)
-
-
-def state_dir() -> Path:
-    xdg = os.environ.get("XDG_STATE_HOME", "").strip()
-    base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "state"
-    return base / "agy-learn"
 
 
 def parse_jsonl(text: str) -> list:
@@ -1183,35 +936,6 @@ def ledger_rows(ledger, name: str) -> list:
     return ledger.rows(name) if ledger else read_jsonl(state_dir() / name)
 
 
-# Outcomes that are a finished review. Mirrors shipkit's is_done_outcome (src/lib/learn.cpp:27),
-# which pr:land uses. A hook-written owing_learn marker, or a row with no outcome, is not a review
-# and must not suppress recording one (pr:land then refused: "no post-task-learn review recorded").
-DONE_OUTCOMES = frozenset({"proposed", "no_new_proposals", "applied"})
-
-
-def iso_to_ns(stamp: str) -> int | None:
-    """An ISO-8601 instant (gh's `committedDate`) as unix nanoseconds, or None when unparsable."""
-    try:
-        moment = datetime.fromisoformat(stamp.strip().replace("Z", "+00:00"))
-    except (ValueError, AttributeError):
-        return None
-    if moment.tzinfo is None:
-        return None
-    return int(moment.timestamp()) * 1_000_000_000 + moment.microsecond * 1000
-
-
-def first_commit_ns(view: dict) -> int | None:
-    """The PR's earliest commit time, exactly as shipkit's pr land reads it (min committedDate)."""
-    stamps = [
-        ns
-        for c in view.get("commits") or []
-        if isinstance(c, dict)
-        and isinstance(c.get("committedDate"), str)
-        and (ns := iso_to_ns(c["committedDate"])) is not None
-    ]
-    return min(stamps) if stamps else None
-
-
 def review_satisfies_land(
     plan_id: str, slug: str, since_ns: int | None, ledger=None
 ) -> bool:
@@ -1223,15 +947,9 @@ def review_satisfies_land(
     """
     if since_ns is None or not (plan_id or slug):
         return False
-    field, want = ("plan_id", plan_id) if plan_id else ("worktree_slug", slug)
     return any(
-        r.get(field) == want
-        and isinstance(r.get("outcome"), str)
-        and r.get("outcome") in DONE_OUTCOMES
-        and isinstance(r.get("timestamp_unix_ns"), int)
-        and not isinstance(r.get("timestamp_unix_ns"), bool)
-        and r["timestamp_unix_ns"] >= since_ns
-        for r in ledger_rows(ledger, "reviews.jsonl")
+        matches_land(row, plan_id, slug, since_ns)
+        for row in ledger_rows(ledger, "reviews.jsonl")
     )
 
 
@@ -1356,7 +1074,7 @@ def main_checkout_preflight(args, main_root: str) -> None:
 
 
 def refresh_uv(args, main_root: str, env: dict) -> None:
-    """Resync main's .venv when uv.lock or pyproject.toml changed (bounded, warn-only, as the normal land does)."""
+    """Resync main's .venv when uv.lock, pyproject.toml or the Python version changed (bounded, warn-only, as the normal land does)."""
     if args.dry_run:
         say(
             f"would run: mise deps uv (in {main_root}) when `mise deps uv --explain` reports it stale"
@@ -1378,7 +1096,7 @@ def refresh_uv(args, main_root: str, env: dict) -> None:
                 timeout=300,
                 env=env,
             )
-            say("uv.lock or pyproject.toml changed; synced main's .venv (mise deps uv)")
+            say("main's .venv was stale; synced it (mise deps uv)")
     except (OSError, subprocess.TimeoutExpired, Fail) as exc:
         say(
             f"WARNING: could not verify or sync main's .venv ({exc}); run `mise deps uv` in main"
@@ -1510,9 +1228,6 @@ def main(argv: list) -> int:
     ap.add_argument("--plan-error-ref", action="append", default=[])
     ap.add_argument("--closes-proposal", action="append", default=[])
     ap.add_argument("--ack-comments", action="append", default=[])
-    ap.add_argument("--allow-openai-findings", action="store_true")
-    ap.add_argument("--skip-openai-review", action="store_true")
-    ap.add_argument("--openai-review-reason", default="")
     ap.add_argument("--red-sync-run", default="")
     ap.add_argument("--red-sync-reason", default="")
     ap.add_argument("--dry-run", action="store_true")
@@ -1529,13 +1244,16 @@ def main(argv: list) -> int:
         return 1
 
 
+ONE_LEARN_INPUT = (
+    "pass exactly one of --proposals <file.json> or --no-new-proposals --reason <text>"
+)
+
+
 def validate_args(args) -> list:
     if not FULL_SHA.match(args.sha):
         raise Fail("--sha must be the full 40-char lowercase sha")
-    if bool(args.proposals) == bool(args.no_new_proposals):
-        raise Fail(
-            "pass exactly one of --proposals <file.json> or --no-new-proposals --reason <text>"
-        )
+    if args.proposals and args.no_new_proposals:
+        raise Fail(ONE_LEARN_INPUT)
     if args.no_new_proposals and len(args.reason.strip()) < 40:
         raise Fail("--no-new-proposals needs --reason of at least 40 characters")
     proposals = load_proposals(args.proposals) if args.proposals else []
@@ -1548,21 +1266,28 @@ def validate_args(args) -> list:
         if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", pid):
             raise Fail(f"--closes-proposal {pid!r} is not a proposal id")
     parse_ack_ids(args.ack_comments)
-    override = args.allow_openai_findings or args.skip_openai_review
-    reason = args.openai_review_reason.strip()
-    if override and len(reason) < MIN_OVERRIDE_REASON:
-        raise Fail(
-            f"--allow-openai-findings/--skip-openai-review need --openai-review-reason "
-            f"of at least {MIN_OVERRIDE_REASON} characters"
-        )
-    if reason.startswith("-"):
-        raise Fail("--openai-review-reason must not start with '-'")
     if bool(args.red_sync_run) != bool(args.red_sync_reason.strip()):
         raise Fail("--red-sync-run and --red-sync-reason go together")
     return proposals
 
 
-def read_guest(args, proposals: list):
+def local_project() -> str:
+    """Identify a project by its mounted registration and Git common directory."""
+    if not (PROJECT_ROOT / ".git").is_dir() or Path(main_root_of_cwd()) != PROJECT_ROOT:
+        return ""
+    if not PROJECT_REGISTRATION.is_file() or PROJECT_REGISTRATION.is_symlink():
+        raise Fail("missing or invalid project App lease registration")
+    try:
+        repo = PROJECT_REGISTRATION.read_text(encoding="utf-8").removesuffix("\n")
+    except (OSError, UnicodeError):
+        raise Fail("cannot read the project App lease registration") from None
+    name = "proj-" + repo.partition("/")[2]
+    if not repo or guest_module().project_repo(name) != repo:
+        raise Fail("invalid project App lease registration")
+    return name
+
+
+def read_guest(args, proposals: list, local_root: Path | None = None):
     """The task worktree's facts, read through the guest transport and bound to the READY sha.
 
     Returns (ctx, None) with the verified facts, or (None, exit_code) when the guest already landed and only the Mac
@@ -1591,8 +1316,14 @@ def read_guest(args, proposals: list):
             )
         if args.base == "main":
             main_checkout_preflight(args, main_root)
-    guest = guest_call(mod.Guest, args.guest, TRUSTED_ROOT, repo["name"])
+    guest = guest_call(
+        mod.Guest, args.guest, TRUSTED_ROOT, repo["name"], local_root=local_root
+    )
     entry = guest_call(guest.discover, branch)
+    if local_root:
+        caller = run(["git", "rev-parse", "--show-toplevel"]).strip()
+        if not entry or entry["worktree"] != caller:
+            raise Fail(f"run from the project worktree on {branch}")
     if entry is None:
         msha = (view.get("mergeCommit") or {}).get("oid", "")
         if (
@@ -1625,6 +1356,7 @@ def read_guest(args, proposals: list):
         state["plan_id"],
         # The Stage 1/2 receipts are dotfiles-v2's shipping protocol; a project repository ships under its own gates.
         view.get("state") != "MERGED" and not project,
+        args.base,
     )
     if facts["plan"] is None:
         raise Fail(
@@ -1680,18 +1412,102 @@ def read_guest(args, proposals: list):
         "plan_id": state["plan_id"],
         "plan_bytes": facts["plan"],
         "receipt": facts["receipt"],
+        "no_ai": facts["no_ai"],
         "ledger": ledger,
         "main_root": main_root,
     }, None
 
 
+class LandClaimed(Fail):
+    """Another local finisher already holds this PR's claim."""
+
+
+def land_journal_path(pr: int) -> Path:
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    return state / "dotfiles-v2/land" / f"{pr}.json"
+
+
+@contextlib.contextmanager
+def land_claim(root: Path, pr: int | None, *, watcher: bool = False):
+    """Exclude duplicate lands and keep the watcher out while any local finish uses main.
+
+    A Herdr worker holds its own per-PR journal lock and passes None to share the
+    checkout lock with its caller. The worker can outlive that caller.
+    """
+    common = run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ]
+    ).rstrip("\n")
+    # Distinct lead finishes can queue together. Only the watcher requires exclusive
+    # access to main. Keep the lock inodes, so a waiter cannot race an unlink.
+    claims = [(str(pr), fcntl.LOCK_EX)] if pr is not None else []
+    claims.append(("main", fcntl.LOCK_EX if watcher else fcntl.LOCK_SH))
+    with contextlib.ExitStack() as stack:
+        locks = []
+        for key, mode in claims:
+            path = Path(common) / f"dotfiles-land-{key}.lock"
+            target = "main" if key == "main" else f"#{pr}"
+            try:
+                fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+                handle = stack.enter_context(os.fdopen(fd, "r+b"))
+                # A detached worker may be the only remaining owner of the
+                # handoff. Wait for a watcher on another PR before resuming.
+                fcntl.flock(handle, mode if pr is None else mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise LandClaimed(
+                    f"another finisher or sync:watch already claimed {target}"
+                ) from None
+            except OSError as exc:
+                raise Fail(f"cannot claim land for {target}: {exc.strerror}") from None
+            locks.append(fd)
+        yield tuple(locks)
+
+
 def finish(args) -> int:
     proposals = validate_args(args)
+    # Select the repository before consulting the dotfiles-only handoff journal.
+    local = "" if args.guest else local_project()
+    if local:
+        args.guest = local
+    # A dotfiles guest finish updates this checkout too, including on resume.
+    if (
+        args.dry_run
+        or args.base != "main"
+        or (args.guest and guest_module().project_repo(args.guest))
+    ):
+        return _finish(args, proposals, local)
+    # Claim before the merge can become visible, including the queue wait and ledger writes.
+    # The Herdr handoff worker uses its own journal lock and must never wait on its caller.
+    with land_claim(Path.cwd(), args.pr):
+        # A worker writes its journal before it can outlive the original
+        # finisher's PR claim. A retry must not launch another land beside it.
+        try:
+            land_journal_path(args.pr).lstat()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise Fail(
+                f"cannot check Herdr handoff for #{args.pr}: {exc.strerror}"
+            ) from None
+        else:
+            raise LandClaimed(
+                f"existing Herdr handoff for #{args.pr}. Check its status and use pr:land --resume {args.pr} from main."
+            )
+        return _finish(args, proposals)
+
+
+def _finish(args, proposals: list, local: str = "") -> int:
     guest = ledger = receipt = None
     repo: dict = {}
     view: dict = {}
     if args.guest:
-        ctx, done = read_guest(args, proposals)
+        ctx, done = read_guest(args, proposals, PROJECT_ROOT if local else None)
         if ctx is None:
             return done
         guest, ledger, repo, view = (
@@ -1707,6 +1523,7 @@ def finish(args) -> int:
             ctx["main_root"],
         )
         plan_key = f"{root}/.planning/{plan_id}/task_plan.md"
+        no_ai = ctx["no_ai"]
     else:
         root = run(["git", "rev-parse", "--show-toplevel"]).strip()
         plan_id = resolve_plan_id(root)
@@ -1724,14 +1541,31 @@ def finish(args) -> int:
             raise Fail(f"plan file {plan_rel} not found")
         plan_key = str(plan_file.resolve())
         plan_bytes = plan_file.read_bytes()
+        common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
+        main_root = str(Path(common.strip()).parent)
+        waived = Path(common.strip()) / f"prepush-review/no-ai-{args.sha}.json"
+        no_ai = waived.read_text(encoding="utf-8") if waived.exists() else ""
     plan_sha = hashlib.sha256(plan_bytes).hexdigest()
     errors = count_plan_errors(plan_bytes.decode("utf-8", "replace"))
+    # The owner's `pr:ship --no-ai` record of exactly this commit: no learn review unless one is passed.
+    try:
+        waiver = json.loads(no_ai) if no_ai else {"commit": "", "reason": ""}
+        no_ai = waiver["reason"] if waiver["commit"] == args.sha else ""
+    except (ValueError, LookupError, TypeError):
+        raise Fail(
+            f"unreadable --no-ai record prepush-review/no-ai-{args.sha}.json: run the same pr:ship again"
+        ) from None
+    skip_learn = bool(no_ai) and not (args.proposals or args.no_new_proposals)
+    if skip_learn:
+        errors = 0
+        say(f"not reviewed (pr:ship --no-ai): {no_ai}")
+    elif not (args.proposals or args.no_new_proposals):
+        raise Fail(ONE_LEARN_INPUT)
     # Learn-input validation is pure-local (plan text, flags, ledger reads):
     # run it here, before any network gate, so a bad --reason/--plan-error-ref
-    # surfaces immediately instead of after a bot/OpenAI cycle. In --dry-run
+    # surfaces immediately instead of after the bot sweep. In --dry-run
     # soft_fail turns each refusal into a warning and the run carries on, so
-    # one dry run can surface a learn, bot-comment and OpenAI refusal together
-    # instead of one bot/OpenAI cycle at a time.
+    # one dry run can surface a learn and a bot-comment refusal together.
     try:
         if errors and not proposals and len(args.plan_error_ref) == 0:
             raise Fail(
@@ -1741,24 +1575,11 @@ def finish(args) -> int:
     except Fail as exc:
         soft_fail(args, str(exc))
     if not guest:
-        main_root = str(
-            Path(
-                run(
-                    [
-                        "git",
-                        "-C",
-                        root,
-                        "rev-parse",
-                        "--path-format=absolute",
-                        "--git-common-dir",
-                    ]
-                ).strip()
-            ).parent
-        )
         repo = detect_repo(args)
+        origin = run(["git", "-C", root, "remote", "get-url", "origin"])
+        if guest_module().repo_from_url(origin) != repo["name"].lower():
+            raise Fail("origin mismatch; run pr:finish from the PR's checkout")
         view = pr_view(args, repo["name"])
-    if args.base != "main" and view.get("isCrossRepository") is not False:
-        raise Fail("a stack layer must belong to the same repository as its parent")
     if view.get("headRefName") != branch or view.get("baseRefName") != args.base:
         msg = (
             f"PR #{args.pr} is {view.get('headRefName')} -> {view.get('baseRefName')}, "
@@ -1768,7 +1589,6 @@ def finish(args) -> int:
             raise Fail(msg)
         say("WARNING (a real run would refuse): " + msg)
     merged, view = check_pr(args, view, repo["name"])
-    openai_note = ""
     override_note = ""
     if first_commit_ns(view) is None:
         msg = (
@@ -1802,6 +1622,8 @@ def finish(args) -> int:
                         root,
                         "--merge-receipt",
                         args.sha,
+                        "--base",
+                        args.base,
                     ]
                 )
         except Fail as exc:
@@ -1809,18 +1631,11 @@ def finish(args) -> int:
         issue_comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
         review_comments = gh_pages(f"repos/{repo['name']}/pulls/{args.pr}/comments")
         bot_comment_gate(args, issue_comments, review_comments)
-        verdict = openai_verdict(args, repo, view, issue_comments)
-        say(
-            f"OpenAI review verdict for {args.sha[:12]}: {verdict['kind']} - {verdict['detail']}"
-        )
-        for finding in verdict.get("findings") or []:
-            say("  " + finding)
-        try:
-            openai_note = openai_policy(args, verdict)
-        except Fail as exc:
-            soft_fail(args, str(exc))
-            openai_note = (
-                f"OpenAI review {verdict['kind']} (dry-run): {verdict['detail']}."
+        note = f"(`pr:ship --no-ai`, commit {args.sha})"
+        if no_ai and not any(note in (c["body"] or "") for c in issue_comments):
+            soft_fail(
+                args,
+                "the PR does not say that this commit was not reviewed; run the same pr:ship --no-ai again",
             )
 
     def step(argv: list, cwd: str | None = None, label: str = "") -> str:
@@ -1871,10 +1686,12 @@ def finish(args) -> int:
                     raise Fail(
                         "the guest worktree changed while the gates ran; nothing was merged, re-run pr:finish"
                     )
-            try:  # the bot and review gates took minutes: read the receipts again right before the merge request
+            try:  # the gates above took time: read the receipts again right before the merge request
                 override_note = red_sync_gate(args, repo) or override_note
             except Fail as exc:
                 soft_fail(args, str(exc))
+            if override_note and not args.dry_run:
+                record_override(args, plan_id)
             try:
                 step(
                     merge_argv(args.pr, repo["name"], args.sha, queue["enabled"]),
@@ -1914,7 +1731,9 @@ def finish(args) -> int:
         if not pid:
             raise Fail(f"learn:propose for {item['dedup_key']} printed no proposal_id")
         ids.append(pid)
-    if recorded:
+    if skip_learn:
+        say("no learn review is recorded for a commit shipped with --no-ai")
+    elif recorded:
         say(
             "a pr:land-satisfying review (plan_id, done outcome, since the first commit) "
             "is already recorded; not recording twice"
@@ -1923,9 +1742,7 @@ def finish(args) -> int:
         outcome = "proposed" if proposals else "no_new_proposals"
         tail = ": " + args.reason.strip() if args.reason else ""
         step_text = f"pr:finish #{args.pr} ({args.sha[:7]}){tail}"
-        notes = " ".join(
-            p for p in (args.reason.strip(), openai_note, override_note) if p
-        )
+        notes = " ".join(p for p in (args.reason.strip(), override_note) if p)
         step(
             review_argv(
                 plan_key,
@@ -1983,8 +1800,16 @@ def finish(args) -> int:
         say(f"Stack parent {args.base}; pr:land deferred until the stack reaches main.")
         return 0
     land_error = None
+    if local and not args.dry_run:
+        # Project land removes the caller's worktree. Keep a valid cwd for the final gh read.
+        os.chdir(PROJECT_ROOT)
+    elif not guest and not args.dry_run:
+        # The sync that pr:land starts runs its own doctor: a cwd in the removed worktree reads as an orphan (#1164).
+        os.chdir(main_root)
     try:
-        step(mise_run("pr:land", "--pr", str(args.pr)), cwd=root, label="pr:land")
+        land = mise_run("pr:land", "--pr", str(args.pr))
+        land += ["--skip-learn-check"] if skip_learn else []
+        step(land, cwd=root, label="pr:land")
     except Fail as exc:
         if not guest:
             raise
@@ -2032,7 +1857,6 @@ def finish(args) -> int:
             f"would print the merge sha and `git -C {main_root}` branch/head after land"
         )
         return 0
-    os.chdir(main_root)  # the worktree is gone after land
     final = gh_json(
         ["pr", "view", str(args.pr), "-R", repo["name"], "--json", "state,mergeCommit"]
     )

@@ -1,12 +1,13 @@
 """Event-driven trigger for the D20 lock-step sync: notice a new `main`, emit an event, start `sync:all --trigger`.
 
-One short check per invocation (a pitchfork cron job or `sync:now` runs it); it holds no loop and sleeps never.
+One check per invocation (a pitchfork cron job or `sync:now` runs it). The scheduled Mac check
+can also land one merged worktree on an idle tick if explicitly enabled (off by default).
 `git ls-remote` reads the public remote anonymously over https (no token, no ssh agent). Producer side only: it emits `dev.dotfiles-v2.main.changed`
 through `event_source.emit` (log plus hooks) and leaves every consumer to subscribe there.
 
 Modes: default (event) acts only when `main` moved since the last check; `--fallback` also retriggers when the last
 all-target sync still differs from `main` (retries a failed run, covers a missed check); `--force` triggers regardless
-of state (what `sync:now` runs). Nothing is dirty when `main` equals the last successful sync: nothing is triggered.
+of state (what `sync:now` runs). A full success needs matching CI proof to cover a CI-gated trigger.
 `sync:all --trigger` already coalesces and CI-gates, so a repeated trigger costs one marker write.
 """
 
@@ -82,6 +83,26 @@ def read_json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def covered_sha(receipt: dict, *, require_ci: bool) -> str:
+    """Which SHA can this success cover? Older last-success files can include explicit runs."""
+    sha = receipt.get("sha")
+    if (
+        receipt.get("explicit_targets", False) is not False
+        or not isinstance(sha, str)
+        or not SHA_RE.fullmatch(sha)
+    ):
+        return ""
+    if require_ci:
+        # The v1 schema stores the verdict in ci_gate. D155 can append push warnings.
+        gate = receipt.get("ci_gate")
+        if not isinstance(gate, str) or not re.fullmatch(
+            rf"verified: (?:merge_group )?ci run [1-9][0-9]* concluded success at {sha[:12]}",
+            gate.partition(" WARNING: ")[0],
+        ):
+            return ""
+    return sha
+
+
 def decide(
     sha: str, seen: str, triggered: str, good: str, mode: str
 ) -> tuple[bool, bool]:
@@ -108,7 +129,9 @@ def write_state(path: Path, state: dict) -> None:
     os.replace(tmp, path)
 
 
-def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
+def check(
+    root: Path, ref: str, mode: str, dry_run: bool, *, land_merged: bool = False
+) -> int:
     edir = event_source.events_dir()
     lock = os.open(edir / "sync-watch.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
@@ -126,7 +149,12 @@ def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
         state = read_json(state_path)
         seen = str(state.get("seen_sha", ""))
         triggered = str(state.get("triggered_sha", ""))
-        good = str(read_json(lockstep_dir() / "last-success.json").get("sha", ""))
+        saved = read_json(lockstep_dir() / "last-success.json")
+        # A seen legacy success keeps the event tick idle for landing. The fallback
+        # still requests CI proof, as does a newly observed SHA.
+        legacy_idle = mode == "event" and sha == seen and "ci_gate" not in saved
+        require_ci = os.environ.get("DOTFILES_LOCKSTEP_REQUIRE_CI") != "0"
+        good = covered_sha(saved, require_ci=require_ci and not legacy_idle)
         emit_event, trigger = decide(sha, seen, triggered, good, mode)
         sys.stdout.write(
             f"sync:watch: {ref}={sha[:12]} seen={seen[:12] or 'none'} synced={good[:12] or 'none'} "
@@ -162,7 +190,8 @@ def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
                     "--ref",
                     ref,
                     "--sha",
-                    sha,
+                    # sync:now must run even at a covered tip.
+                    "" if mode == "force" else sha,
                 ],
                 check=False,
                 timeout=120,
@@ -179,6 +208,10 @@ def check(root: Path, ref: str, mode: str, dry_run: bool) -> int:
         event is not None
     ):  # subscribers run after the sync is started, bounded and detached from our pipes
         event_source.run_hooks(event)
+    if land_merged and mode == "event" and ref == "main" and not trigger:
+        import sync_land
+
+        return sync_land.sweep(root)
     return rc
 
 
@@ -190,10 +223,17 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--fallback", action="store_true")
     mode.add_argument("--force", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--land-merged", action="store_true")
     args = parser.parse_args(argv)
     chosen = "force" if args.force else "fallback" if args.fallback else "event"
     try:
-        return check(Path(args.root), args.ref, chosen, args.dry_run)
+        return check(
+            Path(args.root),
+            args.ref,
+            chosen,
+            args.dry_run,
+            land_merged=args.land_merged,
+        )
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         sys.stderr.write(f"sync:watch: {exc}\n")
         return 1

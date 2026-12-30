@@ -99,7 +99,7 @@ def test_images_plan_and_apply_rewrite_tag_and_digest():
 
 def test_commits_plan_apply_and_refuse_two_different_pins():
     old, new = "a" * 40, "b" * 40
-    url = "https://raw.githubusercontent.com/ray-manaloto/hk-config/{}/presets.pkl"
+    url = "hk:/git/github.com/ray-manaloto/hk-config@{}/presets.pkl"
     texts = {
         "hk.pkl": url.format(old) + "\n" + url.format(old).replace("presets", "helpers")
     }
@@ -115,6 +115,33 @@ def test_commits_plan_apply_and_refuse_two_different_pins():
         prov.commits_plan(
             "hk-config", {"hk.pkl": url.format(old) + url.format(new)}, heads
         )
+
+
+def test_marketplace_coverage_finds_unmanaged_and_retired_pins(tmp_path, monkeypatch):
+    site = prov.MARKETPLACES
+    path = tmp_path / site
+    path.parent.mkdir(parents=True)
+    sites = [(site, "org/pinned", "main")]
+    monkeypatch.setitem(prov.COMMIT_SITES, "codex-marketplaces", sites)
+    sources = {"first": f"org/pinned@{'a' * 40}", "second": "org/floating"}
+    data = {
+        "codex": {"marketplaces": sources},
+        "claude": {"marketplaces": {"other": "org/other@tag"}},
+    }
+    path.write_text(json.dumps(data))
+    assert prov.marketplace_pin_errors(tmp_path) == []
+    sources["second"] += "@" + "b" * 40
+    path.write_text(json.dumps(data))
+    assert prov.marketplace_pin_errors(tmp_path) == [
+        "second: no updater for pinned Codex marketplace"
+    ]
+    sites.append((site, "org/floating", "master"))
+    assert prov.marketplace_pin_errors(tmp_path) == []
+    del sources["first"]
+    path.write_text(json.dumps(data))
+    assert prov.marketplace_pin_errors(tmp_path) == [
+        "org/pinned: no Codex marketplace pin for updater"
+    ]
 
 
 def test_marketplace_pins_match_only_the_named_repo():
@@ -236,3 +263,131 @@ def test_herdr_mods_pin_moves_and_reads_with_its_own_token(monkeypatch):
         "repos/ray-manaloto/herdr-mods/commits/main",
         "DEPS_UPGRADE_HERDR_MODS_TOKEN",
     )
+
+
+def test_apm_catalog_moves_each_file_that_names_the_catalog():
+    latest = ("1.2.0", "2026-12-27T00:00:00Z")
+    texts = {
+        prov.APM_CATALOG_FILE: "    - ray-manaloto/skills/catalog#v1.1.0\n",
+        prov.APM_LIVE_FILE: "    - jdx/mise/packaging/claude-code/mise#abc # v1.0.0\n",
+    }
+    plan = prov.apm_catalog_plan(texts, latest)
+    assert [c["path"] for c in plan] == [prov.APM_CATALOG_FILE]
+    texts[prov.APM_LIVE_FILE] = "    - ray-manaloto/skills/catalog-live#v1.1.0\n"
+    plan = prov.apm_catalog_plan(texts, latest)
+    assert [c["path"] for c in plan] == [prov.APM_CATALOG_FILE, prov.APM_LIVE_FILE]
+    other = {"name": "somebody/else", "path": prov.APM_LIVE_FILE, "to": "9.9.9"}
+    done = prov.apm_catalog_apply(dict(texts), [*plan, other])
+    assert done == {
+        prov.APM_CATALOG_FILE: "    - ray-manaloto/skills/catalog#v1.2.0\n",
+        prov.APM_LIVE_FILE: "    - ray-manaloto/skills/catalog-live#v1.2.0\n",
+    }
+    assert prov.apm_catalog_plan(done, latest) == []
+    with pytest.raises(RuntimeError, match="expected one pinned tag"):
+        prov.apm_catalog_plan({prov.APM_CATALOG_FILE: "dependencies: {}\n"}, latest)
+
+
+@pytest.mark.parametrize(
+    "pin", ["#main", "#v1.2", "", "#main #was ray-manaloto/skills/catalog-live#v1.1.0"]
+)
+def test_apm_catalog_refuses_a_live_pin_it_cannot_read(pin):
+    texts = {prov.APM_LIVE_FILE: f"    - ray-manaloto/skills/catalog-live{pin}\n"}
+    with pytest.raises(RuntimeError, match="expected one pinned tag"):
+        prov.apm_catalog_plan(texts, ("1.2.0", "2026-12-27T00:00:00Z"))
+
+
+def test_macos_images_plan_and_apply_cover_tart_tag_digest_and_runner_label():
+    old_d, new_d = "a" * 64, "b" * 64
+    texts = {
+        prov.MACOS_VM_FILE: (
+            f'DISK_GB=192\nBASE_IMAGE="ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:{old_d}" # tag: 27.3\n'
+        ),
+        prov.MACOS_RUNNER_FILE: (
+            "          - runner: xcode-27\n            platform: macos-arm64\n"
+            "          - runner: ubuntu-24.04\n            platform: linux-x64\n"
+        ),
+    }
+    assert (
+        prov.macos_images_plan(
+            texts,
+            ("27.3", old_d, "2026-12-27T00:00:00Z"),
+            ("xcode-27", "2026-12-27T00:00:00Z"),
+        )
+        == []
+    )
+    # Same-tag monthly digest refresh + xcode-27 -> macos-27 (non-breaking within macOS 27).
+    changes = prov.macos_images_plan(
+        texts,
+        ("27.3", new_d, "2027-01-15T00:00:00Z"),
+        ("macos-27", "2027-01-15T00:00:00Z"),
+    )
+    assert [(c["path"], c["from"], c["to"], c["breaking"]) for c in changes] == [
+        (prov.MACOS_VM_FILE, f"27.3@{old_d[:12]}", f"27.3@{new_d[:12]}", False),
+        (prov.MACOS_RUNNER_FILE, "xcode-27", "macos-27", False),
+    ]
+    out = prov.macos_images_apply(dict(texts), changes, lambda _repo, _tag: new_d)
+    assert f'@sha256:{new_d}" # tag: 27.3' in out[prov.MACOS_VM_FILE]
+    assert (
+        "- runner: macos-27\n            platform: macos-arm64"
+        in out[prov.MACOS_RUNNER_FILE]
+    )
+    assert (
+        "- runner: ubuntu-24.04\n            platform: linux-x64"
+        in out[prov.MACOS_RUNNER_FILE]
+    )
+    assert (
+        prov.macos_images_plan(
+            out,
+            ("27.3", new_d, "2027-01-15T00:00:00Z"),
+            ("macos-27", "2027-01-15T00:00:00Z"),
+        )
+        == []
+    )
+    # Point release on the same macOS 27 codename (non-breaking) + major runner bump (breaking).
+    next_up = prov.macos_images_plan(
+        out, ("27.4", D1, "2027-03-01T00:00:00Z"), ("xcode-28", "2027-10-01T00:00:00Z")
+    )
+    assert [(c["to"], c["breaking"]) for c in next_up] == [
+        (f"27.4@{D1[:12]}", False),
+        ("xcode-28", True),
+    ]
+    out2 = prov.macos_images_apply(dict(out), next_up, lambda _repo, _tag: D1)
+    assert f'@sha256:{D1}" # tag: 27.4' in out2[prov.MACOS_VM_FILE]
+    assert (
+        "- runner: xcode-28\n            platform: macos-arm64"
+        in out2[prov.MACOS_RUNNER_FILE]
+    )
+
+
+def test_macos_images_plan_ignores_older_and_fails_on_missing_pin():
+    old_d = "a" * 64
+    texts = {
+        prov.MACOS_VM_FILE: f'BASE_IMAGE="ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:{old_d}" # tag: 27.3\n',
+        prov.MACOS_RUNNER_FILE: "          - runner: xcode-27\n            platform: macos-arm64\n",
+    }
+    assert (
+        prov.macos_images_plan(
+            texts,
+            ("27.2", D2, "2026-11-01T00:00:00Z"),
+            ("macos-26", "2026-11-01T00:00:00Z"),
+        )
+        == []
+    )
+    with pytest.raises(RuntimeError, match="Tart BASE_IMAGE pin not found"):
+        prov.macos_images_plan(
+            {
+                prov.MACOS_VM_FILE: "BASE_IMAGE=other\n",
+                prov.MACOS_RUNNER_FILE: texts[prov.MACOS_RUNNER_FILE],
+            },
+            ("27.3", old_d, "t"),
+            ("xcode-27", "t"),
+        )
+    with pytest.raises(RuntimeError, match="macos-arm64 runner not found"):
+        prov.macos_images_plan(
+            {
+                prov.MACOS_VM_FILE: texts[prov.MACOS_VM_FILE],
+                prov.MACOS_RUNNER_FILE: "runner: ubuntu-24.04\n",
+            },
+            ("27.3", old_d, "t"),
+            ("xcode-27", "t"),
+        )

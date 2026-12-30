@@ -18,5 +18,7 @@
   { "guest": "proj-renovate-config", "udp": 41711, "proxy": 10561 },
   { "guest": "proj-toolchains", "udp": 41712, "proxy": 10562 },
   { "guest": "proj-runner-proof-private", "udp": 41713, "proxy": 10563 },
-  { "guest": "proj-runner-proof-scratch", "udp": 41714, "proxy": 10564 }
+  { "guest": "proj-runner-proof-scratch", "udp": 41714, "proxy": 10564 },
+  { "guest": "proj-shared-memory-utils", "udp": 41715, "proxy": 10565 },
+  { "guest": "proj-cpp-utilities", "udp": 41716, "proxy": 10566 }
 ]

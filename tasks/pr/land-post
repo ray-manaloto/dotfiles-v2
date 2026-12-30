@@ -18,7 +18,7 @@ fi
 if [[ -z ${MISE_DATA_DIR:-} ]]; then
 	mise_home_data="${XDG_DATA_HOME:-${HOME}/.local/share}/mise"
 	if [[ -d /opt/mise/installs && "$(readlink -f "${mise_home_data}" 2>/dev/null)" != /opt/mise ]]; then
-		echo "pr:land: MISE_DATA_DIR is unset in this container guest; using /opt/mise (recreate the guest to get the ~/.local/share/mise link)" >&2
+		echo "pr:land: MISE_DATA_DIR is unset in this container guest; using /opt/mise (container:sync makes the ~/.local/share/mise link)" >&2
 		export MISE_DATA_DIR=/opt/mise MISE_CACHE_DIR="${MISE_CACHE_DIR:-/opt/mise/cache}"
 	elif [[ -e ${mise_home_data} && ! -w ${mise_home_data} ]]; then
 		echo "pr:land: ERROR: MISE_DATA_DIR is unset and ${mise_home_data} is not writable; mise would fail installing tools." \
@@ -37,29 +37,52 @@ else
 	python3 -I -B "${main_root}/tasks/py/plan_close.py" --main-root "${main_root}" --plan-id "${SHIPKIT_PLAN_ID:-${PLAN_ID:-}}" --pr "${SHIPKIT_PR_NUMBER:-}" --merge-sha "${SHIPKIT_MERGE_COMMIT:-}" </dev/null || echo "pr:land: WARNING: could not close the plan's phases (plan_close.py); run it by hand" >&2
 fi
 
-# 3a. Resync main's .venv when uv.lock or pyproject.toml changed since its last sync (bounded, warn-only).
-sync_out="$(cd "${main_root}" && env -u VIRTUAL_ENV -u DOTFILES_DOCTOR_SCOPE -u MISE_PROJECT_ROOT -u MISE_CONFIG_ROOT \
-	MISE_YES=1 python3 -I -B -c '
-import os, signal, subprocess, sys
+# 3a. Resync main's .venv (uv) and provision the locked offline research doctor (bun), bounded and warn-only.
+run_land_dep() {
+	local provider="$1"
+	(
+		cd "${main_root}" && env -u VIRTUAL_ENV -u DOTFILES_DOCTOR_SCOPE -u MISE_PROJECT_ROOT -u MISE_CONFIG_ROOT \
+			MISE_YES=1 python3 -I -B -c '
+import contextlib, os, signal, subprocess, sys, time
+provider = sys.argv[1]
+def stop_group(proc, grace=5.0):
+    for sig, wait_s in ((signal.SIGTERM, grace), (signal.SIGKILL, 2.0)):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, sig)
+        deadline = time.monotonic() + wait_s
+        while True:
+            reaped = proc.poll() is not None
+            try:
+                os.killpg(proc.pid, 0)
+                alive = True
+            except (ProcessLookupError, PermissionError):
+                alive = False
+            if reaped and not alive:
+                return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=1.0)
 def run(*args, timeout=300):
-    p = subprocess.Popen(["mise", "deps", "uv", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         stdin=subprocess.DEVNULL, text=True, start_new_session=True)
+    p = subprocess.Popen(
+        ["mise", "deps", provider, *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+        text=True,
+        start_new_session=True,
+    )
     try:
         out, _ = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                os.killpg(p.pid, sig)
-                p.wait(timeout=5)
-                break
-            except ProcessLookupError:
-                break
-            except subprocess.TimeoutExpired:
-                continue
+        stop_group(p)
+        if p.stdout is not None:
+            p.stdout.close()
         raise
     return subprocess.CompletedProcess(p.args, p.returncode, out, "")
 try:
-    if run("--explain", timeout=60).returncode == 0:
+    if provider == "uv" and run("--explain", timeout=60).returncode == 0:
         sys.exit(0)
     p = run()
 except (OSError, subprocess.TimeoutExpired) as exc:
@@ -69,39 +92,21 @@ if p.returncode:
     lines = (p.stdout + p.stderr).strip().splitlines()
     print(lines[-1] if lines else "no output")
     sys.exit(p.returncode)
-print("synced")
-' </dev/null 2>&1)" && sync_rc=0 || sync_rc=$?
+if provider == "uv":
+    print("synced")
+' "${provider}" </dev/null 2>&1
+	)
+}
+
+sync_out="$(run_land_dep uv)" && sync_rc=0 || sync_rc=$?
 if ((sync_rc != 0)); then
 	echo "pr:land: WARNING: could not verify or sync main's .venv; 'mise deps uv' failed (rc ${sync_rc}): ${sync_out}; run it in main" >&2
 elif [[ ${sync_out} == synced ]]; then
-	echo "pr:land: uv.lock or pyproject.toml changed; synced main's .venv (mise deps uv)"
+	echo "pr:land: main's .venv was stale; synced it (mise deps uv)"
 fi
 
 # Provision the locked offline research doctor before its first run on the landed checkout.
-bun_out="$(cd "${main_root}" && env -u VIRTUAL_ENV -u DOTFILES_DOCTOR_SCOPE -u MISE_PROJECT_ROOT -u MISE_CONFIG_ROOT \
-	MISE_YES=1 python3 -I -B -c '
-import os, signal, subprocess, sys
-p = subprocess.Popen(["mise", "deps", "bun"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                     stdin=subprocess.DEVNULL, text=True, start_new_session=True)
-try:
-    out, _ = p.communicate(timeout=300)
-except subprocess.TimeoutExpired:
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(p.pid, sig)
-            p.wait(timeout=5)
-            break
-        except ProcessLookupError:
-            break
-        except subprocess.TimeoutExpired:
-            continue
-    print("timed out after 300s")
-    sys.exit(124)
-if p.returncode:
-    lines = out.strip().splitlines()
-    print(lines[-1] if lines else "no output")
-sys.exit(p.returncode)
-' </dev/null 2>&1)" && bun_rc=0 || bun_rc=$?
+bun_out="$(run_land_dep bun)" && bun_rc=0 || bun_rc=$?
 if ((bun_rc != 0)); then
 	echo "pr:land: WARNING: 'mise deps bun' failed (rc ${bun_rc}): ${bun_out}; run it in main before the workflow doctor" >&2
 fi

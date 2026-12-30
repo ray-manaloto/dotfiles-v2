@@ -5,12 +5,13 @@ from __future__ import annotations
 import shutil
 import stat
 import subprocess
-import tomllib
 from pathlib import Path
 
 import pytest
 
-CONFIG = Path(__file__).resolve().parents[1] / "unix/home/.config/mise/config.toml"
+from mise_config_files import global_config
+
+CONFIG = Path(__file__).resolve().parents[1] / "unix/home/.config/mise"
 
 # The check-then-truncate seed the hook used before G23b; kept to prove the race harness can fail.
 LEGACY_SEED = (
@@ -24,9 +25,7 @@ RACE_STUB = "enable -n '['\n"
 
 
 def _seed_line() -> str:
-    hook = tomllib.loads(CONFIG.read_text(encoding="utf-8"))["bootstrap"]["hooks"][
-        "pre-dotfiles"
-    ]["run"]
+    hook = global_config(CONFIG)["bootstrap"]["hooks"]["pre-dotfiles"]["run"]
     lines = [
         ln
         for ln in hook.splitlines()

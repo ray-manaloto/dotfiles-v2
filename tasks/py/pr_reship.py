@@ -80,9 +80,13 @@ def check(
     code, origin = runner(
         ["git", "-C", wt["path"], "config", "--get", "remote.origin.url"]
     )
-    if code != 0 or not ss.GH_REPO.search(origin.strip()):
+    if code == 1 or (code == 0 and not origin.strip()):
+        return [f"{wt['path']} has no GitHub origin (remote.origin.url unset)"], {}
+    if code != 0:
+        return [f"cannot read remote.origin.url in {wt['path']}"], {}
+    if not ss.GH_REPO.search(origin.strip()):
         return [
-            f"{wt['path']} has no GitHub origin ({origin.strip() or 'remote.origin.url unset'})"
+            f"Set remote.origin.url in {wt['path']} to the repository's GitHub URL"
         ], {}
     prs = ss.open_prs(runner, origin)
     if prs is None:
@@ -140,6 +144,8 @@ def check(
             f"HEAD {head} is already on origin/main or merged; nothing to ship"
         )
     if pr:
+        if not pr["base"] or pr["base"].startswith("-"):
+            reasons.append(f"cannot determine the target branch for PR #{pr['number']}")
         if (
             runner(
                 [
@@ -165,8 +171,10 @@ def check(
     return reasons, facts
 
 
-def ship_argv(trusted: Path, title: str, body_file: str) -> list[str]:
+def ship_argv(trusted: Path, title: str, body_file: str, base: str = "") -> list[str]:
     argv = ["mise", "-C", str(trusted), "run", "pr:ship", "--skip-local-gates"]
+    if base:  # an open PR's own target, main included; else pr:ship resolves it
+        argv += ["--base", base]
     if title:
         argv += ["--title", title]
     if body_file:
@@ -216,8 +224,8 @@ def main(argv: list[str] | None = None) -> int:
     if reasons:
         sys.stderr.writelines(f"pr:reship: refused: {r}\n" for r in reasons)
         return EX_REFUSED
-    command = ship_argv(REPO, args.title, args.body_file)
     pr = facts["pr"]
+    command = ship_argv(REPO, args.title, args.body_file, pr["base"] if pr else "")
     sys.stdout.write(
         f"pr:reship: {facts['branch']} at {facts['head'][:8]} is finished (Stage 1, Stage 2 and local gates at HEAD"
         + (

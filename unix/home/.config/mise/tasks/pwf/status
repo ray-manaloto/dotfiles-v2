@@ -74,7 +74,20 @@ find_pwf_scripts() {
 read_local_plan_id() {
 	local cfg="$1/mise.local.toml"
 	[[ -f ${cfg} ]] || return 0
-	sed -n 's/^[[:space:]]*PLAN_ID[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "${cfg}" | head -n 1
+	python3 -I -B - "${cfg}" <<'PY'
+import re, sys, tomllib
+
+try:
+    with open(sys.argv[1], "rb") as cfg:
+        env = tomllib.load(cfg).get("env")
+    if isinstance(env, dict) and "PLAN_ID" in env:
+        pin = env["PLAN_ID"]
+        if not isinstance(pin, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", pin):
+            raise ValueError
+        print(pin)
+except (OSError, ValueError):
+    sys.exit("pwf:status: fix mise.local.toml. Use valid TOML and a single PLAN_ID slug under [env].")
+PY
 }
 
 read_local_issue_num() {
@@ -157,7 +170,11 @@ run_pwf_script() {
 	if [[ -n ${proot} ]]; then
 		env_args+=("PWF_PLAN_ROOT=${proot}")
 	fi
-	(cd "${dir}" && env "${env_args[@]}" sh "${script}" "$@" 2>/dev/null || true)
+	(cd "${dir}" && env "${env_args[@]}" sh "${script}" "$@")
+}
+
+probe_pwf_script() {
+	run_pwf_script "$@" 2>/dev/null || true
 }
 
 resolve_plan_for_dir() {
@@ -168,7 +185,7 @@ resolve_plan_for_dir() {
 	RESOLVED_PLAN_DIR=""
 
 	if [[ -n ${PWF_SCRIPTS_DIR} ]]; then
-		res="$(run_pwf_script "${dir}" "${pid}" "${proot}" "${PWF_SCRIPTS_DIR}/resolve-plan-dir.sh")"
+		res="$(probe_pwf_script "${dir}" "${pid}" "${proot}" "${PWF_SCRIPTS_DIR}/resolve-plan-dir.sh")"
 		if [[ -n ${res} ]]; then
 			RESOLVED_STATE="resolved"
 			RESOLVED_PLAN_DIR="${res}"
@@ -182,7 +199,7 @@ resolve_plan_for_dir() {
 			RESOLVED_STATE="rejected"
 			return 0
 		fi
-		ambig="$(run_pwf_script "${dir}" "${pid}" "${proot}" "${PWF_SCRIPTS_DIR}/resolve-plan-dir.sh" --check-ambiguity)"
+		ambig="$(probe_pwf_script "${dir}" "${pid}" "${proot}" "${PWF_SCRIPTS_DIR}/resolve-plan-dir.sh" --check-ambiguity)"
 		if [[ ${ambig} == "PWF_PLAN_AMBIGUOUS_V1" ]]; then
 			RESOLVED_STATE="ambiguous"
 			return 0
@@ -382,7 +399,7 @@ print_inventory() {
 	[[ -d "${root_base}/.planning" ]] || return 0
 	if [[ -n ${PWF_SCRIPTS_DIR} && -f "${PWF_SCRIPTS_DIR}/set-active-plan.sh" ]]; then
 		local out
-		out="$(run_pwf_script "${dir}" "" "${root_base}" "${PWF_SCRIPTS_DIR}/set-active-plan.sh" --list)"
+		out="$(probe_pwf_script "${dir}" "" "${root_base}" "${PWF_SCRIPTS_DIR}/set-active-plan.sh" --list)"
 		if [[ -n ${out} ]]; then
 			printf '\nNamed plans (%s/.planning):\n' "${root_base}"
 			printf '%s\n' "${out}" | sed 's/^/  /'
@@ -507,7 +524,10 @@ print_worktrees() {
 			mark="*"
 			pid="${primary_pid}"
 		else
-			pid="$(read_local_plan_id "${cpath}")"
+			if ! pid="$(read_local_plan_id "${cpath}")"; then
+				printf '  - %-20s  INVALID mise.local.toml  %s\n' "${branch:-unknown}" "${cpath}"
+				return 0
+			fi
 		fi
 		resolve_plan_for_dir "${cpath}" "${pid}" ""
 		resolve_issue_for_dir "${cpath}" "${RESOLVED_PLAN_DIR}"
@@ -559,10 +579,14 @@ run_doctor() {
 		echo "pwf:status: --doctor requested but upstream plan-doctor.sh is not installed" >&2
 		return 1
 	fi
-	local out
+	local out rc=0
 	printf '\n'
-	out="$(run_pwf_script "${dir}" "${pid}" "${proot}" "${PWF_SCRIPTS_DIR}/plan-doctor.sh")"
+	out="$(run_pwf_script "${dir}" "${pid}" "${proot}" "${PWF_SCRIPTS_DIR}/plan-doctor.sh")" || rc=$?
 	printf '%s\n' "${out}"
+	if ((rc != 0)); then
+		echo "pwf:status: plan-doctor.sh exited ${rc}. Fix the error above and retry with mise run pwf:status --here --doctor." >&2
+		return "${rc}"
+	fi
 	if grep -q '^FAIL ' <<<"${out}"; then
 		return 1
 	fi
@@ -571,25 +595,11 @@ run_doctor() {
 
 print_learn_heal() {
 	local dir="$1"
-	local self_dir lib_dir repo_root venv_py common_dir common_root out
+	local self_dir lib_dir repo_root venv_py common_dir out
 	self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 	[[ -d "${self_dir}/../../lib/agy_learn" ]] || return 0
-	lib_dir="$(cd "${self_dir}/../../lib" && pwd -P)"
-	repo_root="$(cd "${lib_dir}/../../../../.." && pwd -P)"
-	venv_py="${repo_root}/.venv/bin/python"
-	if [[ ! -x ${venv_py} ]] && command -v git >/dev/null 2>&1; then
-		common_dir="$(git -C "${repo_root}" rev-parse --git-common-dir 2>/dev/null || true)"
-		if [[ -n ${common_dir} ]]; then
-			if [[ ${common_dir} == /* ]]; then
-				common_root="$(cd "${common_dir}/.." 2>/dev/null && pwd -P || true)"
-			else
-				common_root="$(cd "${repo_root}/${common_dir}/.." 2>/dev/null && pwd -P || true)"
-			fi
-			if [[ -n ${common_root} && -x "${common_root}/.venv/bin/python" ]]; then
-				venv_py="${common_root}/.venv/bin/python"
-			fi
-		fi
-	fi
+	# shellcheck source=unix/home/.config/mise/lib/venv.sh
+	. "${self_dir}/../../lib/venv.sh"
 	[[ -x ${venv_py} ]] || return 0
 	out="$("${venv_py}" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from agy_learn.cli import main; raise SystemExit(main(sys.argv[2:]))' \
 		"${lib_dir}" heal --check --repo "${dir}" 2>/dev/null || true)"
@@ -606,7 +616,8 @@ local_plan_id="$(read_local_plan_id "${target_dir}")"
 
 if [[ ${target_dir} == "${orig_cwd}" ]]; then
 	primary_pwf_root="${PWF_PLAN_ROOT:-}"
-	if [[ -n ${PLAN_ID:-} ]]; then
+	# An explicit root and ID travel together, as in the PWF guard.
+	if [[ -n ${PLAN_ID:-} && (-n ${primary_pwf_root} || -z ${local_plan_id} || ${PLAN_ID} == "${local_plan_id}") ]]; then
 		primary_plan_id="${PLAN_ID}"
 		if [[ ${PLAN_ID} == "${local_plan_id}" ]]; then
 			primary_pid_source="env + mise.local.toml"

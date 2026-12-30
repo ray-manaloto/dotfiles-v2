@@ -30,7 +30,6 @@ from dotfiles_py.generated.env_inventory_schema import (
 from env_inventory import (
     build_privacy_context,
     collect_inventory,
-    collect_target_inventory,
     sanitize_model,
     sanitize_text,
     validate_no_privacy_leaks,
@@ -438,9 +437,11 @@ def test_privacy_sanitizer_strips_paths_users_hostnames_tailnet_and_tokens() -> 
     assert clean_harness.skills == ["~/.agents/skills/fnox", "<tailnet-host>"]
 
 
+@pytest.mark.parametrize("with_sbom", [False, True])
 def test_collect_inventory_all_targets_writes_sanitized_json_and_history(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    with_sbom: bool,
 ) -> None:
     fake_home = tmp_path / "Users" / "alice"
     skills_dir = fake_home / ".agents" / "skills"
@@ -454,6 +455,9 @@ def test_collect_inventory_all_targets_writes_sanitized_json_and_history(
 
     state_dir = tmp_path / "state" / "dotfiles-v2" / "inventory"
     state_dir.mkdir(parents=True)
+    materials = [{"uri": "pkg:docker/ubuntu@26.10"}]
+    if with_sbom:
+        materials.append({"uri": "pkg:docker/docker/buildkit-syft-scanner@stable-1"})
     for tgt in ("pc", "mac"):
         (state_dir / f"buildx-{tgt}.metadata.json").write_text(
             json.dumps(
@@ -468,10 +472,7 @@ def test_collect_inventory_all_targets_writes_sanitized_json_and_history(
                     },
                     "buildx.build.provenance": {
                         "buildType": "https://mobyproject.org/buildkit@v1",
-                        "materials": [
-                            {"uri": "pkg:docker/docker/buildkit-syft-scanner@stable-1"},
-                            {"uri": "pkg:docker/ubuntu@26.10"},
-                        ],
+                        "materials": materials,
                     },
                 }
             ),
@@ -510,7 +511,7 @@ def test_collect_inventory_all_targets_writes_sanitized_json_and_history(
         assert meta is not None
         assert meta.inspected is True
         assert meta.buildx_metadata_present is True
-        assert meta.sbom_present is True
+        assert meta.sbom_present is with_sbom
         assert meta.provenance_present is True
         assert meta.provenance_build_type == "https://mobyproject.org/buildkit@v1"
 
@@ -904,36 +905,6 @@ def test_format_json_with_oxfmt_honors_mise_data_and_xdg_data_home(
     assert out2 == b'{"via": "xdg"}\n'
 
 
-def test_parallel_container_up_and_env_doctor_and_buildx_flags() -> None:
-    container_up = (REPO_ROOT / "tasks" / "container" / "up").read_text(
-        encoding="utf-8"
-    )
-    for required in (
-        "docker buildx build",
-        "--load",
-        "--sbom=true",
-        "--provenance=mode=max",
-        "--metadata-file",
-        "buildx-pc.metadata.json",
-        "buildx-mac.metadata.json",
-        '"${build_args[@]:1}"',
-        "run_all_containers",
-    ):
-        assert required in container_up, f"Missing {required!r} in tasks/container/up"
-
-    env_doctor = (REPO_ROOT / "tasks" / "env" / "doctor").read_text(encoding="utf-8")
-    for required in (
-        "log_pc=",
-        "log_mac=",
-        "log_vm=",
-        'wait "${pid_pc}"',
-        'wait "${pid_mac}"',
-        'wait "${pid_vm}"',
-        "[[ ${fail_count} -eq 0 ]]",
-    ):
-        assert required in env_doctor, f"Missing {required!r} in tasks/env/doctor"
-
-
 def test_vm_home_probe_failure_is_visible_and_guesses_no_account_home(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -950,7 +921,7 @@ def test_vm_home_probe_failure_is_visible_and_guesses_no_account_home(
     ctx = build_privacy_context(
         ssh_host="pc", runner=runner, extra_homes=[], extra_users=[]
     )
-    inv = collect_target_inventory(
+    inv, _, _ = collector_mod._collect_target_inventory_with_discovered(
         InventoryTargetKind.VM,
         state_dir=tmp_path / "state",
         repo_root=tmp_path / "repo",

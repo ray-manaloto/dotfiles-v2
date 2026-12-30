@@ -34,21 +34,21 @@ releases a slot (admission is resource-based: `mise run gate:slot --status --jso
   the prompt was invisible (nvidia early KMS) is NOT proven.
 - Live read-only on pc: `status`/`preflight` print no-token, exit 10; `boot-health` exits 1 (RED 1745 s and 1695.1 s;
   earlier reboots 35, 52, 92 s are green).
-- `gate:pc` was green on e6c72ea5 (6031 passed, 99 skipped). Hooks (hk) passed on every commit through e6c72ea5.
+- The standalone Linux suite passed on e6c72ea5 (6031 passed, 99 skipped). Hooks (hk) passed on every commit through e6c72ea5.
 - After the round-2 edits only `tests/test_pc_unattended_boot.py` was run (niced, all passed); NOT yet run on the
-  uncommitted edits: gate:pc, pr:ship-gates, hk pre-commit.
+  uncommitted edits: full pytest via pr:ship-gates, hk pre-commit.
 - Round-1 and round-2 reviews were by read-only general-purpose subagents; round-2 findings are fixed but not re-reviewed.
 
 ## Next steps (after the shepherd releases a slot)
 
 1. `git -C <worktree> fetch origin`; merge origin/main if it moved (never rebase).
 2. Commit the uncommitted edits by naming files (stage explicitly; message via file + `git commit -F`; end with
-   the `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>` line). hk pre-commit runs ruff/ty/doctor
+   your harness's attribution line). hk pre-commit runs ruff/ty/doctor
    canary checks; a dcg block on heredoc-written python scripts is a known false positive: write script files
    with the Write tool, then run them.
 3. Spawn a fresh read-only round-2 re-review on the new head (brief in the Stage 1 section of the task-agent-brief
    skill); fix every critical/high/medium; commit.
-4. `MISE_YES=1 mise run gate:pc </dev/null` on the committed HEAD (exit 0 required).
+4. Run `MISE_YES=1 mise run pr:verification-budget </dev/null` on the committed HEAD. Stop on failure and restart this check if HEAD changes.
 5. `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates </dev/null` on the clean commit.
 6. Write `.planning/<PLAN_ID>/reviews/stage1.md` (template: `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py
    --print-template --head <sha> --review-report <path>`), `--record`, then `--verify --run "<cmd>" --proof "<obs>"`.

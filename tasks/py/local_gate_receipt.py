@@ -1,7 +1,8 @@
-"""Reuse a successful local hk + repo doctor run for the same clean worktree and commit."""
+"""Reuse a successful worktree gate at its clean head or across proven main merges."""
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -99,16 +100,100 @@ def clean_head(cwd: Path) -> str:
     return head
 
 
-def matches(receipt: Path, head: str) -> bool:
+def qualified_source(receipt: Path, head: str, repo_root: Path) -> str:
     if not head or os.environ.get("CI"):
+        return ""
+    base = os.environ.get("DOTFILES_PR_BASE", os.environ.get("SHIPKIT_BASE", "main"))
+    helper = Path(__file__).resolve().with_name("pr_ship_receipts.py")
+    if not helper.is_file():
+        # Older standalone copies have no lineage proof. Only exact hits can qualify.
+        try:
+            return head if receipt.read_bytes() == (head + "\n").encode("ascii") else ""
+        except OSError:
+            return ""
+    proof = runpy.run_path(str(helper))
+    return proof["gate_source"](repo_root, receipt, head, base)
+
+
+def reuse_gates(receipt: Path, head: str, repo_root: Path) -> bool:
+    source = qualified_source(receipt, head, repo_root)
+    if not source:
         return False
+    if clean_head(repo_root) != head:
+        sys.exit(
+            "Worktree or HEAD changed during local shipping gates. Run them on the new clean head."
+        )
+    sys.stdout.write(f"Local hk, pytest and repo doctor already passed for {source}.\n")
+    return True
+
+
+def pytest_scope():
+    """The module that picks a commit's tests, imported lazily (-I leaves this script's directory off sys.path)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import pytest_scope
+
+    return pytest_scope
+
+
+def plan_focus(head: str, repo_root: Path) -> str:
+    """The receipt line that a focused run of this commit must earn, or "" for the full suite. Prints the reason."""
+    if os.environ.get("CI"):
+        return ""
+    scope = pytest_scope()
     try:
-        return receipt.read_bytes() == (head + "\n").encode("ascii")
-    except OSError:
+        if os.environ.get("DOTFILES_GATE_FULL") == "1":
+            raise scope.FullRun("requested with --full")
+        basis, modules = scope.focus(repo_root, head, scope.base_from_env())
+    except scope.FullRun as reason:
+        sys.stdout.write(f"Full pytest suite: {reason}.\n")
+        return ""
+    fitting = len(set(modules) - scope.GUEST)
+    sys.stdout.write(
+        f"Focused pytest: {fitting or 'NO'} modules fit the change, {len(scope.GUEST)} always run here. "
+        "GitHub runs the full suite on this commit.\n"
+        + "".join(f"  {module}\n" for module in modules)
+    )
+    return scope.stamp(head, basis, modules)
+
+
+def write_receipt(receipt: Path, text: str) -> None:
+    with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
+        pending = Path(tmp) / "receipt"
+        pending.write_text(text, encoding="ascii")
+        pending.replace(receipt)
+
+
+def read_receipt(receipt: Path) -> str:
+    try:
+        return receipt.read_text(encoding="ascii")
+    except (OSError, UnicodeError):
+        return ""
+
+
+def reuse_focused_gates(receipt: Path, focus: str, head: str, repo_root: Path) -> bool:
+    if not focus or read_receipt(focused_gates(receipt)) != focus:
         return False
+    if clean_head(repo_root) != head:
+        sys.exit(
+            "Worktree or HEAD changed during local shipping gates. Run them on the new clean head."
+        )
+    sys.stdout.write(
+        f"Local hk, focused pytest and repo doctor already passed for {head}.\n"
+    )
+    return True
 
 
-SUITE_SLOTTED_ENV = "DOTFILES_SUITE_SLOTTED"
+def focused_gates(receipt: Path) -> Path:
+    return receipt.with_name(pytest_scope().GATES_RECEIPT)
+
+
+def record_gates(receipt: Path, head: str, focus: str) -> str:
+    """A focused run never writes the full receipt. Returns how to name the pytest leg."""
+    if not focus:
+        write_receipt(receipt, head + "\n")
+        return "pytest"
+    write_receipt(focused_gates(receipt), focus)
+    return "focused pytest"
 
 
 def slot_wanted() -> bool:
@@ -128,32 +213,43 @@ def slotted(command: list[str]) -> list[str]:
     if not slot_wanted():
         return command
     gate = Path(__file__).resolve().with_name("gate_slot.py")
-    return [sys.executable, "-I", "-B", str(gate), "--label", "py:test", "--", *command]
+    return [sys.executable, "-I", "-B", str(gate), "--", *command]
 
 
-def enter_slot(receipt: Path, pytest_args: list[str], repo_root: Path) -> None:
-    """Re-exec `suite` under a lane before the receipt lock is taken, so a queued run never holds that lock.
-    Skipped when the run would only report an existing receipt."""
-    if os.environ.get(SUITE_SLOTTED_ENV) == "1" or not slot_wanted():
-        return
-    if not pytest_args and matches(receipt, clean_head(repo_root)):
-        return
-    os.environ[SUITE_SLOTTED_ENV] = "1"
-    argv = slotted(
-        [
-            sys.executable,
-            "-I",
-            "-B",
-            str(Path(__file__).resolve()),
-            "suite",
-            *pytest_args,
-        ]
+def pytest_environment(env: dict[str, str]) -> dict[str, str]:
+    """Keep the stack base and the focus through qualification, never inside nested test repositories."""
+    private = (
+        "DOTFILES_PR_BASE",
+        "SHIPKIT_BASE",
+        "DOTFILES_PYTEST_BASIS",
+        "DOTFILES_GATE_FULL",
     )
-    os.execv(argv[0], argv)
+    return {k: v for k, v in env.items() if k not in private}
+
+
+def suite_focus(pytest_args: list[str], repo_root: Path) -> tuple[str, list[str]]:
+    """Receipt line and modules when the shipping gates ask for a focused run through hk; empty for every other call.
+
+    gate_slot asks this too, before hk starts, to decide whether the run needs a full lock."""
+    scope = pytest_scope()
+    basis = os.environ.get(scope.BASIS_ENV)
+    forced = os.environ.get("DOTFILES_GATE_FULL") == "1"
+    if not basis or forced or pytest_args or os.environ.get("CI"):
+        return "", []
+    head = clean_head(repo_root)
+    try:
+        modules = scope.select(repo_root, head, basis)
+    except scope.FullRun as exc:
+        sys.exit(f"The shipping gates asked for a focused run, but {exc}.")
+    return scope.stamp(head, basis, modules), modules
+
+
+def suite_receipt(receipt: Path, focus: str) -> Path:
+    return receipt.with_name(pytest_scope().SUITE_RECEIPT) if focus else receipt
 
 
 def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
-    enter_slot(receipt, pytest_args, repo_root)
+    focus, modules = suite_focus(pytest_args, repo_root)
     command = [
         "uv",
         "run",
@@ -167,9 +263,9 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
         "--dist",
         "worksteal",
     ]
-    command.extend(pytest_args)
+    command.extend(modules or pytest_args)
     # A filtered or plugin-modified run may be useful locally but cannot qualify the suite.
-    if pytest_args or any(
+    filtered = pytest_args or any(
         os.environ.get(key)
         for key in (
             "CI",
@@ -179,23 +275,39 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
             "UV_WORKING_DIR",
             "UV_ENV_FILE",
         )
-    ):
-        return subprocess.run(
-            command, close_fds=False, check=False, cwd=repo_root
-        ).returncode
-    head = clean_head(repo_root)
-    if not head or hidden_input_error(repo_root):
-        return subprocess.run(
-            command, close_fds=False, check=False, cwd=repo_root
-        ).returncode
-    try:
-        lock = receipt.with_suffix(".lock").open("a")
-    except OSError:
-        return subprocess.run(
-            command, close_fds=False, check=False, cwd=repo_root
-        ).returncode
-    with lock:
+    )
+    head = "" if filtered else clean_head(repo_root)
+    if head and hidden_input_error(repo_root):
+        head = ""
+
+    def reused() -> bool:
+        source = qualified_source(receipt, head, repo_root)
+        if source and clean_head(repo_root) == head:
+            sys.stdout.write(f"Full pytest already passed for {source}.\n")
+            return True
+        if focus and read_receipt(suite_receipt(receipt, focus)) == focus:
+            sys.stdout.write(f"Focused pytest already passed for {head}.\n")
+            return True
+        return False
+
+    if head and reused():
+        return 0
+    with contextlib.ExitStack() as stack:
+        # Queue before locking the receipt. Only now do we know whether the
+        # actual pytest command has test paths selected by the shipping gate.
+        env = os.environ.copy()
+        if slot_wanted():
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import gate_slot
+
+            env = stack.enter_context(gate_slot.gate_environment(command))
+        env = pytest_environment(env)
+        if not head:
+            return subprocess.run(
+                command, close_fds=False, check=False, cwd=repo_root, env=env
+            ).returncode
         try:
+            lock = stack.enter_context(receipt.with_suffix(".lock").open("a"))
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit(
@@ -203,59 +315,76 @@ def run_suite(receipt: Path, pytest_args: list[str], repo_root: Path) -> int:
             )
         except OSError:
             return subprocess.run(
-                command, close_fds=False, check=False, cwd=repo_root
+                command, close_fds=False, check=False, cwd=repo_root, env=env
             ).returncode
-        if matches(receipt, head) and clean_head(repo_root) == head:
-            sys.stdout.write(f"Full pytest already passed for {head}.\n")
+        if clean_head(repo_root) != head or hidden_input_error(repo_root):
+            sys.exit(
+                "Worktree or HEAD changed while waiting for pytest. Retry the gate."
+            )
+        if reused():
             return 0
-        env = os.environ.copy()
         env.pop("UV_WORKING_DIR", None)
         subprocess.run(command, close_fds=False, check=True, cwd=repo_root, env=env)
         if clean_head(repo_root) != head:
             sys.exit(
                 "Worktree or HEAD changed during pytest. Run it on the new clean head."
             )
-        try:
-            with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
-                pending = Path(tmp) / "receipt"
-                pending.write_text(head + "\n", encoding="ascii")
-                pending.replace(receipt)
-        except OSError:
-            pass
+        with contextlib.suppress(OSError):
+            write_receipt(suite_receipt(receipt, focus), focus or head + "\n")
     return 0
 
 
 def validate_hk_plan(env: dict[str, str], repo_root: Path) -> None:
-    result = subprocess.run(
-        ["hk", "check", "--all", "--plan", "--json"],
-        env=env,
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    plan = json.loads(result.stdout)
-    skipped = [
-        step["name"]
-        for step in plan["steps"]
-        if step["status"] == "skipped"
-        and any(
-            reason["kind"]
-            in {
-                "cli_exclude",
-                "env_exclude",
-                "config_exclude",
-                "profile_exclude",
-                "missing_required_env",
-            }
-            for reason in step["reasons"]
+    command = ["hk", "check", "--all", "--plan", "--json"]
+    hint = f"Run `{' '.join(command)}` in the worktree to inspect the plan."
+    try:
+        result = subprocess.run(
+            command, env=env, cwd=repo_root, capture_output=True, text=True, check=True
         )
-    ]
+        plan = json.loads(result.stdout)
+    except (OSError, subprocess.CalledProcessError, ValueError, RecursionError):
+        sys.exit(f"Cannot read the hk check plan. {hint}")
+    steps = plan.get("steps") if isinstance(plan, dict) else None
+    if not isinstance(steps, list) or not steps:
+        sys.exit(f"Missing or empty hk check plan. {hint}")
+
+    # hk can report positive matches alongside a skip. Only file selection
+    # and false conditions explain a skip without weakening the gate.
+    matches = {
+        "filter_match",
+        "profile_include",
+        "condition_true",
+        "condition_unknown",
+        "cli_include",
+    }
+    allowed_skips = {"filter_no_match", "no_files", "condition_false"}
+    skipped = []
+    for step in steps:
+        if (
+            not isinstance(step, dict)
+            or not isinstance(step.get("name"), str)
+            or not step["name"].strip()
+            or step.get("status") not in ("included", "skipped")
+            or not isinstance(step.get("reasons"), list)
+            or any(
+                not isinstance(reason, dict) or not isinstance(reason.get("kind"), str)
+                for reason in step["reasons"]
+            )
+        ):
+            sys.exit(f"Malformed step in the hk check plan. {hint}")
+        causes = {reason["kind"] for reason in step["reasons"]} - matches
+        if step["status"] == "skipped":
+            if not causes or not causes <= allowed_skips:
+                skipped.append(step["name"])
+        elif causes:
+            sys.exit(f"Inconsistent included step in the hk check plan. {hint}")
+    if sum(step["name"] == "pytest" for step in steps) != 1:
+        sys.exit(f"The hk check plan must list pytest exactly once. {hint}")
     if skipped:
         sys.exit(
             "hk plan excludes required checks "
             + ", ".join(sorted(skipped))
-            + ". No local gates receipt issued."
+            + f". {hint}"
         )
 
 
@@ -308,6 +437,7 @@ def gate_input_environment(
     env.pop("MISE_IGNORED_CONFIG_PATHS", None)
     for key in (
         "DOTFILES_DOCTOR_SCOPE",
+        "DOTFILES_PYTEST_BASIS",
         "PYTEST_ADDOPTS",
         "PYTEST_PLUGINS",
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
@@ -340,16 +470,17 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
         if not head:
             sys.exit("Local shipping gates require a clean, committed worktree.")
         env = gate_input_environment(repo_root)
-        if matches(receipt, head):
-            if clean_head(repo_root) != head:
-                sys.exit(
-                    "Worktree or HEAD changed during local shipping gates. Run them on the new clean head."
-                )
-            sys.stdout.write(
-                f"Local hk, pytest and repo doctor already passed for {head}.\n"
-            )
+        if reuse_gates(receipt, head, repo_root):
             return 0
+        focus = plan_focus(head, repo_root)
+        if reuse_focused_gates(receipt, focus, head, repo_root):
+            return 0
+        if focus:
+            env[pytest_scope().BASIS_ENV] = focus.split()[1]
         with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
+            if focus:
+                # CI is Linux only, so a Mac still owes every test that names its platform.
+                run_macos_host_tests(env, repo_root, Path(tmp))
             junit = Path(tmp) / "hk.xml"
             subprocess.run(
                 ["hk", "check", "--all", "--junit-xml", str(junit)],
@@ -368,11 +499,15 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
                 sys.exit(
                     "hk did not record a passing pytest step. No local gates receipt issued."
                 )
-            if not env.get("CI") and not matches(
-                receipt.with_name("dotfiles-local-pytest-v2"), head
+            suite = receipt.with_name("dotfiles-local-pytest-v2")
+            if (
+                not env.get("CI")
+                and not qualified_source(suite, head, repo_root)
+                and not (focus and read_receipt(suite_receipt(suite, focus)) == focus)
             ):
                 sys.exit(
-                    "The full pytest run did not qualify this commit. No local gates receipt issued."
+                    f"The {'focused' if focus else 'full'} pytest run did not qualify this commit. "
+                    "No local gates receipt issued."
                 )
             subprocess.run(
                 ["mise", "doctor", "project"],
@@ -385,11 +520,12 @@ def run_gates(receipt: Path, repo_root: Path) -> int:
                 sys.exit(
                     "Worktree or HEAD changed during local shipping gates. Run them on the new clean head."
                 )
+            suite_name = "pytest"
             if not env.get("CI"):
-                pending = Path(tmp) / "receipt"
-                pending.write_text(head + "\n", encoding="ascii")
-                pending.replace(receipt)
-            sys.stdout.write(f"Local hk, pytest and repo doctor passed for {head}.\n")
+                suite_name = record_gates(receipt, head, focus)
+            sys.stdout.write(
+                f"Local hk, {suite_name} and repo doctor passed for {head}.\n"
+            )
     return 0
 
 
@@ -435,6 +571,10 @@ MACOS_SKIP_REASONS = (
     "needs herdr-app",
     "exercise the installed Linux launcher",
     "slot-add integration uses the Linux host's stat and flock tools",
+    "Linux guest doctor",
+    "Linux CPU PSI and twelve lanes",
+    "Linux full suite locks",
+    "only Linux takes such a name",
 )
 
 
@@ -457,7 +597,7 @@ def macos_pytest(extra: list[str], env: dict[str, str], repo_root: Path):
         env={
             **{
                 k: v
-                for k, v in env.items()
+                for k, v in pytest_environment(env).items()
                 if k not in ("UV_WORKING_DIR", "UV_ENV_FILE")
             },
             "DOTFILES_GATE_NO_AUTO_SLOT": "1",
@@ -521,6 +661,23 @@ LOCAL_ADVICE = (
 )
 
 
+def release_lane_for_remote_wait() -> None:
+    """Free an inherited Mac gate lane once the Mac-local legs are done: the remote legs only wait on the guest.
+
+    A standalone `gate:slot -- mise run pr:ship-gates` otherwise held its lane idle for the whole remote run. Under
+    pr:ship (`DOTFILES_GATE_KEEP_LANE=1`, set by tasks/pr/ship-gates) the lane is kept for the push that follows."""
+    if os.environ.get("DOTFILES_GATE_KEEP_LANE") == "1":
+        return
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import gate_slot
+
+    lane = gate_slot.release_held()
+    if lane:
+        sys.stdout.write(
+            f"Released gate lane {lane}: the remote legs use no CPU on this machine.\n"
+        )
+
+
 def run_remote_gates(receipt: Path, repo_root: Path) -> int:
     """Same receipt as run_gates, but hk (all but the host-judging steps) and repo doctor ran in the Linux guest.
 
@@ -543,10 +700,10 @@ def run_remote_gates(receipt: Path, repo_root: Path) -> int:
         if not head:
             sys.exit("Local shipping gates require a clean, committed worktree.")
         env = gate_input_environment(repo_root)
-        if matches(receipt, head):
-            sys.stdout.write(
-                f"Local hk, pytest and repo doctor already passed for {head}.\n"
-            )
+        if reuse_gates(receipt, head, repo_root):
+            return 0
+        focus = plan_focus(head, repo_root)
+        if reuse_focused_gates(receipt, focus, head, repo_root):
             return 0
         workdir = None
         try:
@@ -555,8 +712,11 @@ def run_remote_gates(receipt: Path, repo_root: Path) -> int:
             with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
                 run_host_steps(env, repo_root, Path(tmp))
                 run_macos_host_tests(env, repo_root, Path(tmp))
+            release_lane_for_remote_wait()
             workdir = legs.make_workdir(receipt.parent / "gate-remote", head)
-            reasons, scratch = legs.run_remote_legs(repo_root, head, guest, workdir)
+            reasons, scratch = legs.run_remote_legs(
+                repo_root, head, guest, workdir, focus=focus
+            )
         except legs.RemoteLegsError as exc:
             sys.exit(f"Remote gate legs failed closed: {exc}. {LOCAL_ADVICE}")
         if reasons:
@@ -571,13 +731,10 @@ def run_remote_gates(receipt: Path, repo_root: Path) -> int:
             sys.exit(
                 "Worktree or HEAD changed during local shipping gates. Run them on the new clean head."
             )
-        with tempfile.TemporaryDirectory(dir=receipt.parent) as tmp:
-            pending = Path(tmp) / "receipt"
-            pending.write_text(head + "\n", encoding="ascii")
-            pending.replace(receipt)
+        suite_name = record_gates(receipt, head, focus)
         shutil.rmtree(workdir, ignore_errors=True)
         sys.stdout.write(
-            f"Local hk (remote legs), pytest and repo doctor passed for {head}.\n"
+            f"Local hk (remote legs), {suite_name} and repo doctor passed for {head}.\n"
         )
     return 0
 
@@ -599,24 +756,90 @@ def main(mode: str, pytest_args: list[str] | None = None) -> int:
         return run_suite(
             receipt.with_name("dotfiles-local-pytest-v2"), pytest_args or [], repo_root
         )
+    if (
+        mode in {"run", "remote"}
+        and (repo_root / ".mode").exists()
+        and git("rev-parse", "--abbrev-ref", "HEAD", cwd=repo_root).startswith("wt/")
+    ):
+        export = os.environ.get("DOTFILES_TRUSTED_ROOT")
+        helper = (
+            Path(export) / "tasks/py/pr_ship_receipts.py"
+            if export
+            else Path(__file__).resolve().with_name("pr_ship_receipts.py")
+        )
+        proof = runpy.run_path(str(helper))
+        required = {"worktree_plan_error", "require_gate_review"}
+        if not required <= proof.keys():
+            # While this change is landing, the pinned launcher still checks the
+            # plan inline. Never start tests or load a checker from the branch.
+            # Only its trusted reader can confirm an existing full run on HEAD.
+            source = proof.get("gate_source")
+            if (
+                export
+                and required.isdisjoint(proof)
+                and callable(source)
+                and not os.environ.get("CI")
+                and (head := clean_head(repo_root))
+                and source(repo_root, receipt, head) == head
+            ):
+                gate_input_environment(repo_root)
+                if clean_head(repo_root) == head:
+                    sys.stdout.write(f"Using successful local gates for {head}.\n")
+                    return 0
+            sys.stderr.write(
+                "pr:ship-gates: the trusted export lacks the learning checks. "
+                "Record post-task-learn, run `mise run gate:slot -- mise run pr:ship-gates --full` "
+                "on this clean commit, then retry pr:ship.\n"
+            )
+            return 1
+        problem = proof["worktree_plan_error"](repo_root)
+        if not problem:
+            try:
+                proof["require_gate_review"](repo_root, pytest_scope().base_from_env())
+            except ValueError as exc:
+                problem = f"post-task-learn: {exc}"
+        if problem:
+            sys.stderr.write(f"pr:ship-gates: REFUSED before gates: {problem}\n")
+            return 1
     if mode == "run":
         return run_gates(receipt, repo_root)
     if mode == "remote":
         return run_remote_gates(receipt, repo_root)
     head = clean_head(repo_root)
-    if not matches(receipt, head):
-        return 1
+    source = qualified_source(receipt, head, repo_root)
+    focused = False
+    if not source:
+        scope = pytest_scope()
+        focused = bool(head) and scope.qualifies(
+            repo_root,
+            receipt.with_name(scope.GATES_RECEIPT),
+            head,
+            scope.base_from_env(),
+        )
+        if not focused:
+            return 1
+        source = head
     refs: list[list[str]] | None = None
     if mode == "push":
         refs = [line.split() for line in sys.stdin]
         if not refs or any(len(ref) != 4 or ref[1] != head for ref in refs):
             return 1
+        # GitHub's full run happens on a pull request, so a focused receipt covers only a task branch.
+        if focused and any(not ref[2].startswith("refs/heads/wt/") for ref in refs):
+            return 1
+        if source != head:
+            branch = git("symbolic-ref", "HEAD", cwd=repo_root)
+            if os.environ.get("DOTFILES_PR_BASE") != "main" or any(
+                ref[2] != branch for ref in refs
+            ):
+                return 1
     env = os.environ.copy()
     validate_mutable_hk_inputs(env, repo_root)
     validate_hk_plan(env, repo_root)
     if clean_head(repo_root) != head:
         return 1
-    sys.stdout.write(f"Using successful local gates for {head}.\n")
+    kind = "focused local gates" if focused else "local gates"
+    sys.stdout.write(f"Using successful {kind} for {source}.\n")
     return 0
 
 

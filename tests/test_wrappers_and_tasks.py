@@ -18,11 +18,246 @@ TASKS_DIR = REPO_ROOT / "tasks"
 MISE_TASKS_DIR = REPO_ROOT / "unix" / "home" / ".config" / "mise" / "tasks"
 
 
+def _claude_mirrors(home: Path, mode: str) -> subprocess.CompletedProcess[str]:
+    helper = MISE_TASKS_DIR.parent / "lib/claude_mirrors.py"
+    return subprocess.run(
+        [sys.executable, "-I", "-B", str(helper), mode],
+        env={"HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude")},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+
+def test_claude_mirror_preflight_matches_apply(tmp_path: Path) -> None:
+    shared = tmp_path / ".agents/skills"
+    config = tmp_path / ".claude"
+    target = config / "skills"
+    plugin = config / "plugins/demo"
+    (plugin / "skills/tdd").mkdir(parents=True)
+    (plugin / "skills/tdd/SKILL.md").touch()
+    (config / "settings.json").write_text(
+        '{"enabledPlugins":{"demo@builtin":true,"demo@market":true}}'
+    )
+    install = {"scope": "user", "installPath": str(plugin)}
+    (config / "plugins/installed_plugins.json").write_text(
+        json.dumps({"plugins": {"demo@market": [install]}})
+    )
+    for name in ("usage", "openwiki", "tdd", "code-review", "triage", "handoff"):
+        (shared / name).mkdir(parents=True)
+        (shared / name / "SKILL.md").touch()
+    (target / "openwiki").mkdir(parents=True)
+    local = target / "openwiki/SKILL.md"
+    local.write_text("personal")
+    for name in ("usage", "tdd", "code-review"):
+        (target / name).symlink_to(f"../../.agents/skills/{name}")
+
+    preview = _claude_mirrors(tmp_path, "preflight")
+    assert preview.returncode == 0, preview.stderr
+    assert json.loads(preview.stdout) == {
+        "add": ["skills/handoff", "skills/triage"],
+        "remove": ["skills/code-review", "skills/usage"],
+    }
+    for mode in ("shadow", "check"):
+        result = _claude_mirrors(tmp_path, mode)
+        assert result.returncode != 0 and "shadows /code-review" in result.stderr
+    assert sorted(p.name for p in target.iterdir()) == [
+        "code-review",
+        "openwiki",
+        "tdd",
+        "usage",
+    ]
+
+    applied = _claude_mirrors(tmp_path, "apply")
+    assert applied.returncode == 0, applied.stderr
+    # apply reports what it changed in preflight's format (the Mac sync logs it, #1283 item 3).
+    assert json.loads(applied.stdout) == json.loads(preview.stdout)
+    assert sorted(p.name for p in target.iterdir()) == [
+        "handoff",
+        "openwiki",
+        "tdd",
+        "triage",
+    ]
+    assert not local.parent.is_symlink() and local.read_text() == "personal"
+    for name in ("handoff", "tdd", "triage"):
+        assert os.readlink(target / name) == f"../../.agents/skills/{name}"
+    for mode in ("shadow", "check"):
+        result = _claude_mirrors(tmp_path, mode)
+        assert result.returncode == 0, result.stderr
+    assert json.loads(_claude_mirrors(tmp_path, "preflight").stdout) == {
+        "add": [],
+        "remove": [],
+    }
+
+
+def _links(root: Path) -> dict[str, str]:
+    return {
+        str(p.relative_to(root)): os.readlink(p)
+        for p in sorted(root.rglob("*"))
+        if p.is_symlink()
+    }
+
+
+def test_claude_mirror_keeps_a_shared_alias_that_resolves_through_claude(
+    tmp_path: Path,
+) -> None:
+    """#1283 item 2: removing the built-in `usage` mirror would orphan `jdx-usage`."""
+    shared = tmp_path / ".agents/skills"
+    (shared / "usage").mkdir(parents=True)
+    (shared / "usage/SKILL.md").write_text("---\nname: usage\n---\n")
+    target = tmp_path / ".claude/skills"
+    target.mkdir(parents=True)
+    (target / "usage").symlink_to("../../.agents/skills/usage")
+    alias = shared / "jdx-usage"
+    alias.symlink_to("../../.claude/skills/usage")
+    before = _links(tmp_path)
+    assert (alias / "SKILL.md").is_file()
+    for mode in ("preflight", "apply", "check"):
+        result = _claude_mirrors(tmp_path, mode)
+        assert result.returncode != 0, (mode, result.stdout)
+        assert (
+            "shared skill jdx-usage resolves through skills/usage; refusing to remove it"
+            in result.stderr
+        ), (mode, result.stderr)
+    assert (alias / "SKILL.md").is_file()
+    assert _links(tmp_path) == before
+
+    # The state the old writer left behind: the mirror is gone and the alias dangles.
+    (target / "usage").unlink()
+    for mode in ("check", "preflight", "apply"):
+        result = _claude_mirrors(tmp_path, mode)
+        assert result.returncode != 0, (mode, result.stdout)
+        assert (
+            "shared skill jdx-usage no longer resolves through ~/.claude/skills"
+            in result.stderr
+        ), (mode, result.stderr)
+
+    # Control: an alias that resolves inside the shared tree is mirrored as usual.
+    alias.unlink()
+    alias.symlink_to("usage")
+    (target / "usage").symlink_to("../../.agents/skills/usage")
+    applied = _claude_mirrors(tmp_path, "apply")
+    assert applied.returncode == 0, applied.stderr
+    assert json.loads(applied.stdout) == {
+        "add": ["skills/jdx-usage"],
+        "remove": ["skills/usage"],
+    }
+    assert (target / "jdx-usage/SKILL.md").is_file()
+
+    # Same destination, different link text. It is not the managed mirror.
+    (target / "usage").symlink_to(shared / "usage")
+    before = _links(tmp_path)
+    assert "shadows /usage" in _claude_mirrors(tmp_path, "apply").stderr
+    assert _links(tmp_path) == before
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_claude_mirror_preserves_an_indirect_skill_file(
+    tmp_path: Path, legacy: bool
+) -> None:
+    from claude_mirrors import reconcile
+
+    shared = tmp_path / ".agents/skills"
+    (shared / "usage").mkdir(parents=True)
+    (shared / "usage/SKILL.md").touch()
+    (shared / "custom").mkdir()
+    target = tmp_path / ".claude/skills"
+    target.parent.mkdir()
+    if legacy:
+        target.symlink_to("../.agents/skills")
+    else:
+        target.mkdir()
+        (target / "usage").symlink_to("../../.agents/skills/usage")
+    (tmp_path / "via").symlink_to(target / "usage")
+    entry = shared / "custom/SKILL.md"
+    entry.symlink_to("../../../via/SKILL.md")
+    before = _links(tmp_path)
+    for mode in ("preflight", "apply"):
+        with pytest.raises(
+            ValueError, match="shared skill custom resolves through skills"
+        ):
+            reconcile(tmp_path, mode)
+        assert _links(tmp_path) == before
+        assert entry.is_file()
+
+
+def test_claude_mirror_preflight_reports_legacy_root(tmp_path: Path) -> None:
+    shared = tmp_path / ".agents/skills/example"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").touch()
+    target = tmp_path / ".claude/skills"
+    target.parent.mkdir()
+    target.symlink_to("../.agents/skills")
+    result = _claude_mirrors(tmp_path, "preflight")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "add": ["skills/example"],
+        "remove": ["skills"],
+    }
+    assert target.is_symlink()
+
+
+@pytest.mark.parametrize("scope", ["user", "project", "local"])
+def test_claude_plugin_does_not_reserve_short_command(
+    tmp_path: Path, scope: str
+) -> None:
+    from claude_mirrors import reconcile
+
+    config = tmp_path / ".claude"
+    plugin = config / "plugins/example"
+    (plugin / "commands").mkdir(parents=True)
+    (plugin / "commands/deploy.md").touch()
+    (config / "settings.json").write_text('{"enabledPlugins":{"example@market":true}}')
+    install = {"scope": scope, "installPath": str(plugin)}
+    (config / "plugins/installed_plugins.json").write_text(
+        json.dumps({"plugins": {"example@market": [install]}})
+    )
+    shared = tmp_path / ".agents/skills/deploy"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").touch()
+    assert reconcile(tmp_path, "apply") == 1
+    assert (config / "skills/deploy").samefile(shared)
+    assert reconcile(tmp_path, "shadow") == 0
+
+
+def test_claude_mirror_leaves_local_directories_unmanaged(tmp_path: Path) -> None:
+    from claude_mirrors import reconcile
+
+    target = tmp_path / ".claude/skills"
+    category = target / "review"
+    (category / "local").mkdir(parents=True)
+    (category / "local/SKILL.md").touch()
+    shared = tmp_path / ".agents/skills/other"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").touch()
+    assert reconcile(tmp_path, "shadow") == 0
+    (category / "SKILL.md").touch()
+    assert reconcile(tmp_path, "apply") == 1
+    assert (target / "other").samefile(shared)
+    assert (category / "local/SKILL.md").is_file()
+    with pytest.raises(ValueError, match="shadows /review"):
+        reconcile(tmp_path, "shadow")
+
+
 def _make_stub(directory: Path, name: str, script_body: str) -> Path:
     path = directory / name
     path.write_text(f"#!/usr/bin/env bash\n{script_body}", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+@pytest.mark.parametrize("required", [None, [], ["write"], ["read"]])
+def test_stored_login_needs_a_scope_policy(tmp_path: Path, required) -> None:
+    _make_stub(tmp_path, "gh", "echo read")
+    policy = tmp_path / "scopes.json"
+    data = {"$schema": "schema", "required": required, "any_of": []}
+    policy.write_text("" if required is None else json.dumps(data))
+    task = (MISE_TASKS_DIR / "gh/login-check").read_text()
+    cmd = ["bash", "-c", task.replace("/run/agent-secrets", "./no-mount")]
+    env = {"HOME": str(tmp_path), "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    env.update(GH_SCOPES_FILE=str(policy), usage_check="scopes")
+    result = subprocess.run(cmd, cwd=tmp_path, env=env, capture_output=True)
+    assert result.returncode == (0 if required == ["read"] else 1), result.stderr
 
 
 @pytest.mark.parametrize(
@@ -56,6 +291,11 @@ def test_sync_gemini_reads_positive_global_conf_d_declarations(
         REPO_ROOT / "unix/home/.config/mise/lib/gemini_legacy_skills.py",
         mise_lib / "gemini_legacy_skills.py",
     )
+    for module in ("claude_mirrors.py", "plugin_manifest.py"):
+        shutil.copy2(REPO_ROOT / "unix/home/.config/mise/lib" / module, mise_lib)
+    commands = Path("assets/claude/builtin-commands.txt")
+    (mise_dir / commands.parent).mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "unix/home/.config/mise" / commands, mise_dir / commands)
     gemini_config = repo / "unix/home/.gemini/config"
     gemini_config.mkdir(parents=True)
     (gemini_config / "hooks.json").write_text("{}\n", encoding="utf-8")
@@ -270,6 +510,17 @@ def test_host_prune_cleans_zsh_completions_and_reads_imported_fnox_secrets(
     zero_file.write_text("", encoding="utf-8")
     keep_file = zcomp / "_valid"
     keep_file.write_text("#compdef mise\n", encoding="utf-8")
+    # The retired shell-start generator's output and a full-size orphaned mktemp temp (#1131).
+    retired_files = [zcomp / "_mise", zcomp / "_fnox.N8fGzr"]
+    # A temp that a killed `mise completion --install` left; a fresh one may belong to a running install.
+    site = fake_home / ".local" / "share" / "zsh" / "site-functions"
+    site.mkdir(parents=True)
+    retired_files.append(site / "_hk.usage-123-0.tmp")
+    kept_site_files = [site / "_hk", site / "_gh.usage-124-0.tmp"]
+    for path in [*retired_files, *kept_site_files]:
+        path.write_text("#compdef x\n", encoding="utf-8")
+    os.utime(retired_files[-1], (0, 0))
+    os.utime(kept_site_files[0], (0, 0))
 
     fnox_log = tmp_path / "fnox.log"
     _make_stub(
@@ -299,6 +550,9 @@ def test_host_prune_cleans_zsh_completions_and_reads_imported_fnox_secrets(
     assert f"WOULD REMOVE dead symlink: {dead_link}" in dry.stdout
     assert f"WOULD REMOVE zero-byte file: {zero_file}" in dry.stdout
     assert f"WOULD BACK UP & REMOVE untracked {config_local}" in dry.stdout
+    for retired in retired_files:
+        assert f"WOULD REMOVE retired zsh completion: {retired}" in dry.stdout
+        assert retired.is_file()
     assert dead_link.is_symlink()
     assert zero_file.exists()
     assert config_local.is_file()
@@ -320,7 +574,26 @@ def test_host_prune_cleans_zsh_completions_and_reads_imported_fnox_secrets(
         (fake_home / ".local" / "state" / "dotfiles-v2").glob("config.local.toml.bak.*")
     )
     assert "check --all --strict" in fnox_log.read_text(encoding="utf-8")
+    for retired in retired_files:
+        assert f"REMOVED retired zsh completion: {retired}" in app.stdout
+        assert not retired.exists()
     assert keep_file.is_file()
+    assert all(path.is_file() for path in kept_site_files)
+
+    # Behind a symlinked cache directory the files are not the generator's.
+    moved = zcomp.rename(tmp_path / "elsewhere")
+    zcomp.symlink_to(moved)
+    foreign = moved / "_gh"
+    foreign.write_text("#compdef gh\n", encoding="utf-8")
+    linked = subprocess.run(
+        ["bash", str(prune_task)],
+        env={**env, "usage_apply": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert linked.returncode == 0, linked.stderr
+    assert foreign.is_file()
 
 
 def test_host_prune_codex_otel_leaves_mcp_servers_and_plugins_untouched(
@@ -929,31 +1202,39 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
         ),
         encoding="utf-8",
     )
-    (fx_mise / "config.toml").write_text(
-        '[dotfiles]\n"~/.zshenv" = { main_checkout = true }\n'
-        '"~/.config/herdr-app/programs.json" = { main_checkout = true }\n'
-        '"~/.gemini/GEMINI.md" = { mode = "absent" }\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
-    assert doc_mod.check_config_hygiene(fx_repo) == []
-
-    # An `absent` target must NOT satisfy another entry's `source` dependency.
-    (fx_mise / "config.toml").write_text(
+    config = fx_mise / "config.toml"
+    config.write_text(
         '[dotfiles]\n"~/.zshenv" = { main_checkout = true }\n'
         '"~/.config/herdr-app/programs.json" = { main_checkout = true }\n'
         '"~/.gemini/GEMINI.md" = { mode = "absent" }\n'
-        '"~/.gemini/config/AGENTS.md" = { source = "~/.gemini/GEMINI.md" }\n',
+        '"~/.example" = { source = "{{ mise_config_dir }}/assets/example" }\n',
         encoding="utf-8",
     )
+    monkeypatch.setattr(doc_mod, "_load_mise_registry_map", lambda: {})
+    (fx_mise / "assets").mkdir()
+    asset = fx_mise / "assets/example"
+    asset.touch()
+    assert any("Phase 1b input" in e for e in doc_mod.check_config_hygiene(fx_repo))
+    (fx_mise / "conf.d").mkdir()
+    fragment = config.rename(fx_mise / "conf.d/dotfiles.toml")
+    config.touch()
+    assert doc_mod.check_config_hygiene(fx_repo) == []
+
+    # An `absent` target must NOT satisfy another entry's `source` dependency.
+    asset.unlink()
+    with fragment.open("a", encoding="utf-8") as stream:
+        stream.write(
+            '"~/.gemini/config/AGENTS.md" = { source = "~/.gemini/GEMINI.md" }\n'
+        )
     absent_dep_errs = doc_mod.check_config_hygiene(fx_repo)
+    assert any("missing source" in e and "assets/example" in e for e in absent_dep_errs)
     assert any("undeclared tilde source" in e for e in absent_dep_errs)
 
     fake_home = tmp_path / "home"
     (fake_home / ".gemini" / "config" / "skills" / "pwf-status").mkdir(parents=True)
     (
         (fake_home / ".gemini" / "config" / "skills" / "pwf-status") / "SKILL.md"
-    ).symlink_to("../../.agents/skills/pwf-status/SKILL.md")
+    ).symlink_to("../../../../.agents/skills/pwf-status/SKILL.md")
     zcode_skills = fake_home / ".zcode" / "skills"
     zcode_skills.mkdir(parents=True)
     (zcode_skills / "pwf-status").symlink_to("../../.agents/skills/pwf-status")
@@ -961,6 +1242,13 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
     (zcode_skills / "custom-user-skill").mkdir()
     (zcode_skills / "custom-user-skill" / "SKILL.md").write_text(
         "# custom\n", encoding="utf-8"
+    )
+
+    # A legacy Claude wrapper is a personal directory: sync keeps it and --check accepts it.
+    claude_wrapper = fake_home / ".claude" / "skills" / "pwf-status"
+    claude_wrapper.mkdir(parents=True)
+    (claude_wrapper / "SKILL.md").symlink_to(
+        fake_home / ".agents" / "skills" / "pwf-status" / "SKILL.md"
     )
 
     test_path = f"{Path(sys.executable).parent}:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -995,6 +1283,7 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
         check=True,
     )
     assert "OK:" in check_proc.stdout
+    assert (claude_wrapper / "SKILL.md").is_symlink()
 
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
@@ -1015,20 +1304,41 @@ def test_sync_gemini_and_6harness_parity_retire_legacy_mirrors(
     av_dir = fake_home / ".agents" / "skills" / "agentsview-finding-history"
     av_dir.mkdir(parents=True)
     (av_dir / "SKILL.md").write_text("# agentsview\n", encoding="utf-8")
-    # Real Claude dir (not symlink) fails the agentsview symlink assertion.
+    # Personal directories are unmanaged. A mismatched symlink is still an error.
     claude_av_dir = fake_home / ".claude" / "skills" / "agentsview-finding-history"
     claude_av_dir.mkdir(parents=True)
     (claude_av_dir / "SKILL.md").write_text("# agentsview\n", encoding="utf-8")
+    assert not doc_mod.check_skills_6harness_parity(REPO_ROOT)[0]
+    (claude_av_dir / "SKILL.md").unlink()
+    claude_av_dir.rmdir()
+    claude_av_dir.symlink_to("../../.agents/skills/pwf-status")
     bad_claude_errs, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
     assert any(
         "~/.claude/skills/agentsview-finding-history must symlink" in e
         for e in bad_claude_errs
     )
-    (claude_av_dir / "SKILL.md").unlink()
-    claude_av_dir.rmdir()
+    claude_av_dir.unlink()
     claude_av_dir.symlink_to("../../.agents/skills/agentsview-finding-history")
     clean_errs, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
     assert clean_errs == []
+
+    # A malformed skills object must stop reconciliation before removing any link.
+    lock = fake_home / ".agents/.skill-lock.json"
+    stale = fake_home / ".claude/skills/retired"
+    stale.symlink_to("../../.agents/skills/retired")
+    for invalid in ({}, {"skills": None}, {"skills": []}, {"skills": "bad"}):
+        lock.write_text(json.dumps(invalid))
+        errors, _ = doc_mod.check_skills_6harness_parity(REPO_ROOT)
+        assert any("skills must be an object" in e for e in errors)
+        failed = _claude_mirrors(fake_home, "apply")
+        assert failed.returncode != 0 and "skills must be an object" in failed.stderr
+        assert os.readlink(stale) == "../../.agents/skills/retired"
+    lock.write_text('{"skills":{"local":{}}}')
+    preview = _claude_mirrors(fake_home, "preflight")
+    assert json.loads(preview.stdout) == {"add": [], "remove": ["skills/retired"]}
+    assert _claude_mirrors(fake_home, "apply").returncode == 0
+    assert not stale.is_symlink()
+    assert not doc_mod.check_skills_6harness_parity(REPO_ROOT)[0]
 
     # Missing canonical required skill on host fails 6-harness parity.
     saved_req = (fake_home / ".agents" / "skills" / "pwf-status").resolve()
@@ -1301,10 +1611,8 @@ def _run_daily(
         "HOME": str(home),
         "PATH": f"{bin_stub}:/usr/bin:/bin",
         "usage_scheduled": "true",
+        "PYTEST_CURRENT_TEST": "1",  # tell_owner.py --hourly stays off the network
     }
-    if "TZ" in os.environ:
-        # _current_hour() reads the hour in the test process's timezone; the task must see the same.
-        env["TZ"] = os.environ["TZ"]
     env.update(extra_env)
     return subprocess.run(
         ["bash", str(MISE_TASKS_DIR / "maintenance" / "daily")],
@@ -1313,10 +1621,6 @@ def _run_daily(
         text=True,
         check=False,
     )
-
-
-def _current_hour() -> int:
-    return int(subprocess.check_output(["date", "+%H"], text=True).strip())
 
 
 @pytest.mark.parametrize(
@@ -1329,139 +1633,10 @@ def test_maintenance_daily_scheduled_refuses_an_unprovable_darwin_identity(
     """A failed or odd identity probe fails the run; it never silently counts as a fleet host."""
     bin_stub, home, log = _daily_env(tmp_path)
     _make_stub(bin_stub, "sysctl", sysctl_body)
-    proc = _run_daily(
-        bin_stub, home, {"DOTFILES_MAINTENANCE_HOUR": str(_current_hour())}
-    )
+    proc = _run_daily(bin_stub, home, {})
     assert proc.returncode == 1
     assert message in proc.stderr
     assert not log.exists()
-
-
-def test_agentsview_retention_dry_run_wins_over_apply(tmp_path: Path) -> None:
-    """--apply --dry-run is a preview: the archive is never pruned or compacted."""
-    bin_stub = tmp_path / "bin"
-    bin_stub.mkdir()
-    log = tmp_path / "agentsview.log"
-    av = _make_stub(bin_stub, "agentsview", f'printf "%s\\n" "$*" >> "{log}"\n')
-    _make_stub(bin_stub, "mise", f'echo "{av}"')
-    home = tmp_path / "home"
-    home.mkdir()
-    proc = subprocess.run(
-        ["bash", str(MISE_TASKS_DIR / "maintenance" / "agentsview-retention")],
-        env={
-            "HOME": str(home),
-            "PATH": f"{bin_stub}:/usr/bin:/bin",
-            "usage_apply": "true",
-            "usage_dry_run": "true",
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stderr
-    runs = [
-        line
-        for line in log.read_text(encoding="utf-8").splitlines()
-        if line.startswith(("session prune", "db compact"))
-    ]
-    assert runs and all("--dry-run" in line for line in runs)
-    assert not any("--yes" in line for line in runs)
-
-
-def _run_retention_with_owner_daemon(
-    tmp_path: Path, today: str, **flags: str
-) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    """Run the retention task against a stub agentsview whose daemon owns the archive."""
-    bin_stub = tmp_path / "bin"
-    bin_stub.mkdir()
-    log = tmp_path / "agentsview.log"
-    av = _make_stub(
-        bin_stub,
-        "agentsview",
-        f'printf "%s\\n" "$*" >> "{log}"\n'
-        'case "$*" in\n'
-        '"daemon status") printf "agentsview running\\n  pid:     4242\\n" ;;\n'
-        '"session list"*) echo \'{"total": 7}\' ;;\n'
-        '"session prune"*) echo "fatal: refusing to write directly" >&2; exit 1 ;;\n'
-        "esac\n",
-    )
-    _make_stub(bin_stub, "mise", f'echo "{av}"')
-    # Pin "today" so the deferral date in the task never makes these cases rot.
-    _make_stub(
-        bin_stub,
-        "date",
-        f'if [[ "$*" == "+%Y-%m-%d" ]]; then echo "{today}"; else exec /bin/date "$@"; fi',
-    )
-    home = tmp_path / "home"
-    home.mkdir()
-    proc = subprocess.run(
-        ["bash", str(MISE_TASKS_DIR / "maintenance" / "agentsview-retention")],
-        env={"HOME": str(home), "PATH": f"{bin_stub}:/usr/bin:/bin", **flags},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return proc, log.read_text(encoding="utf-8").splitlines()
-
-
-def test_agentsview_retention_defers_while_a_daemon_owns_the_archive(
-    tmp_path: Path,
-) -> None:
-    """An applying run never writes past the owning daemon; inside the deferral it says so and passes."""
-    proc, calls = _run_retention_with_owner_daemon(
-        tmp_path, "2000-01-01", usage_apply="true"
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert "BLOCKED: agentsview-retention" in proc.stdout
-    assert "pid 4242" in proc.stdout
-    assert "DEFERRED until" in proc.stdout
-    assert not any(c.startswith(("session prune", "db compact")) for c in calls), calls
-
-
-def test_agentsview_retention_fails_once_the_deferral_has_ended(
-    tmp_path: Path,
-) -> None:
-    """After the declared date the blocked prune is a failure again, still without a write."""
-    proc, calls = _run_retention_with_owner_daemon(
-        tmp_path, "9999-12-31", usage_apply="true"
-    )
-    assert proc.returncode == 1
-    assert "BLOCKED: agentsview-retention" in proc.stdout
-    assert "DEFERRED" not in proc.stdout
-    assert "deferral for a daemon-owned archive ended" in proc.stderr
-    assert not any(c.startswith(("session prune", "db compact")) for c in calls), calls
-
-
-def test_agentsview_retention_fails_when_a_stopped_daemon_owns_the_archive_again(
-    tmp_path: Path,
-) -> None:
-    """The deliberate stop-prune-restart run never reports a deferral as success."""
-    proc, calls = _run_retention_with_owner_daemon(
-        tmp_path, "2000-01-01", usage_apply="true", usage_daemon_stopped="true"
-    )
-    assert proc.returncode == 1
-    assert "DEFERRED" not in proc.stdout
-    assert "owns the archive again" in proc.stderr
-    assert not any(c.startswith(("session prune", "db compact")) for c in calls), calls
-
-
-def test_agentsview_retention_preview_reads_through_the_owning_daemon(
-    tmp_path: Path,
-) -> None:
-    """A preview never calls prune (it is refused too); it reports the daemon-side estimates."""
-    proc, calls = _run_retention_with_owner_daemon(
-        tmp_path, "9999-12-31", usage_dry_run="true", usage_apply="true"
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert "BLOCKED: agentsview-retention" in proc.stdout
-    if shutil.which("jq", path="/usr/bin:/bin"):
-        assert "estimate: 7 sessions were last active before" in proc.stdout
-        assert any(c.startswith("session list --date-to ") for c in calls), calls
-    else:
-        assert "estimate: unavailable" in proc.stdout
-    assert "db compact --dry-run" in calls
-    assert not any(c.startswith("session prune") for c in calls), calls
-    assert not any("--yes" in c for c in calls), calls
 
 
 def test_host_reclaim_all_rejects_enforce_cap_without_scheduled(
@@ -1491,51 +1666,310 @@ def test_host_reclaim_all_rejects_enforce_cap_without_scheduled(
     assert not log.exists()  # rejected before the fan-out
 
 
-def test_maintenance_daily_scheduled_applies_both_leaves(tmp_path: Path) -> None:
-    """--scheduled is the schedule's entry point: it must apply, not preview, both leaves."""
+def test_maintenance_daily_scheduled_applies_all_leaves(tmp_path: Path) -> None:
+    """With no recorded success, --scheduled applies all leaves and records the run."""
     bin_stub, home, log = _daily_env(tmp_path)
-    proc = None
-    # Two tries: the hour can tick between reading it and the task's own `date`.
-    for _ in range(2):
-        proc = _run_daily(
-            bin_stub, home, {"DOTFILES_MAINTENANCE_HOUR": str(_current_hour())}
-        )
-        if "!= configured" not in proc.stdout:
-            break
-    assert proc is not None and "!= configured" not in proc.stdout, proc.stdout
+    proc = _run_daily(bin_stub, home, {})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune --apply" in lines
-    assert "run maintenance:agentsview-retention --apply" in lines
+    assert "run host:harden-bins --scheduled" in lines
+    assert "run agentsview:maintenance --scheduled" in lines
+    assert [line for line in lines if "host:lock-reap" in line] == [
+        "run host:lock-reap"
+    ]
+    assert "run gh:login-check" in lines
+    assert "run codex:remote-plugins-check --scheduled" in lines
+    record = json.loads(
+        (home / ".local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()[-1]
+    )
+    assert (record["mode"], record["scheduled"], record["outcome"]) == (
+        "apply",
+        True,
+        "ok",
+    )
 
 
-def test_maintenance_daily_scheduled_skips_outside_the_configured_hour(
+def test_maintenance_daily_scheduled_skips_after_a_recent_success(
     tmp_path: Path,
 ) -> None:
+    """A second scheduled trigger after a success (the next hour, or pc's duplicate scheduler) is a no-op."""
     bin_stub, home, log = _daily_env(tmp_path)
-    other = (_current_hour() + 12) % 24
-    proc = _run_daily(bin_stub, home, {"DOTFILES_MAINTENANCE_HOUR": str(other)})
-    assert "SKIP: maintenance:daily --scheduled" in proc.stdout
-    assert "!= configured" in proc.stdout
+    assert _run_daily(bin_stub, home, {}).returncode == 0
+    log.unlink()
+    proc = _run_daily(bin_stub, home, {})
+    assert proc.returncode == 0
+    assert "SKIP: maintenance:daily --scheduled (not due:" in proc.stdout
     assert not log.exists()
 
 
-@pytest.mark.parametrize("flag", ["usage_scheduled", "usage_apply"])
-def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
-    tmp_path: Path, flag: str
+@pytest.mark.parametrize(
+    "failed_task", ["host:prune", "host:lock-reap", "host:harden-bins"]
+)
+def test_maintenance_daily_records_a_failed_leaf_and_runs_the_rest(
+    tmp_path: Path,
+    failed_task: str,
 ) -> None:
-    """--dry-run is explicit: with --scheduled or --apply it still previews both leaves."""
+    """One failing leaf fails the run, the other leaves still run, and the record names the failed step."""
+    bin_stub, home, log = _daily_env(tmp_path)
+    _make_stub(
+        bin_stub,
+        "mise",
+        f'printf "%s\\n" "$*" >> "{log}"\ncase "$*" in *{failed_task}*) echo "mise ERROR denied" >&2; exit 1 ;; esac\nexit 0',
+    )
+    proc = _run_daily(bin_stub, home, {})
+    assert proc.returncode == 1
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert "run agentsview:maintenance --scheduled" in lines
+    assert "run gh:login-check" in lines
+    assert "run codex:remote-plugins-check --scheduled" in lines
+    record = json.loads(
+        (home / ".local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()[-1]
+    )
+    assert record["outcome"] == "failed"
+    assert record["errors"] == [
+        {"code": "STEP_FAILED", "step": failed_task, "message": "mise ERROR denied"}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("scheduled", "apply"), [("true", "false"), ("false", "true"), ("true", "true")]
+)
+def test_maintenance_daily_dry_run_wins_over_the_apply_flags(
+    tmp_path: Path, scheduled: str, apply: str
+) -> None:
+    """--dry-run overrides --scheduled and --apply, including the reaper's apply default."""
     bin_stub, home, log = _daily_env(tmp_path)
     proc = _run_daily(
         bin_stub,
         home,
         {
-            flag: "true",
+            "usage_scheduled": scheduled,
+            "usage_apply": apply,
             "usage_dry_run": "true",
-            "DOTFILES_MAINTENANCE_HOUR": str(_current_hour()),
         },
     )
-    assert "!= configured" not in proc.stdout, proc.stdout
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = log.read_text(encoding="utf-8").splitlines()
     assert "run host:prune" in lines
-    assert "run maintenance:agentsview-retention" in lines
+    assert "run host:harden-bins --scheduled --dry-run" in lines
+    assert "run agentsview:maintenance" in lines
+    assert [line for line in lines if "host:lock-reap" in line] == [
+        "run host:lock-reap --check"
+    ]
+    assert "run codex:remote-plugins-check --dry-run" in lines
     assert not any("--apply" in line for line in lines), lines
+
+
+def test_maintenance_runs_host_then_containers_sequentially(
+    tmp_path: Path,
+) -> None:
+    """Scheduled checks run on the host first, then each running development guest."""
+    bin_stub = tmp_path / "bin"
+    bin_stub.mkdir()
+    home = tmp_path / "home"
+    (home / ".local/bin").mkdir(parents=True)
+    # Place codex ONLY in ~/.local/bin (like pc's systemd unit without ~/.local/bin on PATH).
+    _make_stub(home / ".local/bin", "codex", "exit 0")
+    order_log = tmp_path / "order.log"
+
+    _make_stub(bin_stub, "uname", "echo Darwin")
+    _make_stub(bin_stub, "sysctl", "echo 0")
+    _make_stub(
+        bin_stub,
+        "docker",
+        'if [ -n "${DOCKER_HOST:-}" ]; then echo "ambient DOCKER_HOST leaked" >&2; exit 9; fi\n'
+        'if [ "$1" = "--context" ] && [ "$2" = "desktop-linux" ]; then shift 2; fi\n'
+        'if [ "$1" = "ps" ]; then\n'
+        '  printf "proj-beta|ray-manaloto/beta\\npc-hub-caddy|\\ndotfiles-v2|\\n'
+        "proj-alpha|ray-manaloto/alpha\\nproj-unlabelled|\\n"
+        "proj-gamma-candidate-abc123|ray-manaloto/gamma\\n"
+        'proj-delta-failed-123456789abc|ray-manaloto/delta\\n"\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1" = "exec" ]; then\n'
+        f'  printf "docker:%s\\n" "$*" >> "{order_log}"\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 0",
+    )
+    _make_stub(
+        bin_stub,
+        "python3",
+        f'printf "host:%s timeout=%s\\n" "$*" "${{DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S:-}}" >> "{order_log}"\n'
+        "exit 0",
+    )
+
+    base_env = {
+        "HOME": str(home),
+        "PATH": f"{bin_stub}:/usr/bin:/bin",
+        "DOCKER_HOST": "ssh://should-be-cleared",
+    }
+
+    dry = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "codex" / "remote-plugins-check")],
+        env={**base_env, "usage_dry_run": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dry.returncode == 0, dry.stdout + dry.stderr
+    assert "DRY-RUN: would run full remote Codex plugin check on mac" in dry.stdout
+    assert "container dotfiles-v2" in dry.stdout
+    assert "container proj-alpha" in dry.stdout
+    assert "pc-hub-caddy" not in dry.stdout
+    assert "proj-unlabelled" not in dry.stdout
+    assert "candidate" not in dry.stdout and "failed" not in dry.stdout
+    assert not order_log.exists()
+
+    live = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "codex" / "remote-plugins-check")],
+        env={**base_env, "usage_scheduled": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert live.returncode == 0, live.stdout + live.stderr
+    entries = order_log.read_text(encoding="utf-8").splitlines()
+    assert len(entries) == 4, entries
+    assert entries[0].startswith("host:") and "--force-remote" in entries[0]
+    assert "timeout=2400" in entries[0]
+    assert [e.split()[3] for e in entries[1:]] == [
+        "dotfiles-v2",
+        "proj-alpha",
+        "proj-beta",
+    ], entries
+    assert all(
+        "DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S=2400" in e and "--force-remote" in e
+        for e in entries[1:]
+    ), entries
+
+    # The daily full walk must reach the same running guests in the same order.
+    order_log.unlink()
+    installs = home / "installs"
+    installs.mkdir()
+    harden = ["bash", str(MISE_TASKS_DIR / "host/harden-bins")]
+    harden_env = {**base_env, "usage_dir": str(installs), "usage_scheduled": "true"}
+    preview = subprocess.run(
+        harden,
+        env={**harden_env, "usage_dry_run": "true"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "would run full binary hardening in container proj-alpha" in preview.stdout
+    assert len(order_log.read_text().splitlines()) == 1  # host preview only
+    order_log.unlink()
+    subprocess.run(harden, env=harden_env, check=True)
+    host, *guests = order_log.read_text().splitlines()
+    assert host.startswith("host:") and f"mise_binaries.py {installs} --full" in host
+    assert guests == [
+        "docker:exec -u dev -e MISE_AUTO_INSTALL=0 -e MISE_NOT_FOUND_AUTO_INSTALL=0 "
+        f"{name} mise -E container,linux -C /home/dev run --skip-tools host:harden-bins --full"
+        for name in ("dotfiles-v2", "proj-alpha", "proj-beta")
+    ]
+
+    # F4: docker inspect daemon error mid-exec must fail closed, never SKIP.
+    _make_stub(
+        bin_stub,
+        "docker",
+        'if [ "$1" = "--context" ] && [ "$2" = "desktop-linux" ]; then shift 2; fi\n'
+        'if [ "$1" = "ps" ]; then echo "dotfiles-v2|"; exit 0; fi\n'
+        'if [ "$1" = "exec" ]; then exit 1; fi\n'
+        'if [ "$1" = "inspect" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi\n',
+    )
+    daemon_err = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "codex" / "remote-plugins-check")],
+        env={**base_env, "usage_scheduled": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert daemon_err.returncode == 1
+    assert "docker inspect failed" in daemon_err.stderr
+
+    # F6: non-fleet macOS VM (sysctl 1 without vm-env.sh) skips --scheduled.
+    _make_stub(bin_stub, "sysctl", "echo 1")
+    non_fleet = subprocess.run(
+        ["bash", str(MISE_TASKS_DIR / "codex" / "remote-plugins-check")],
+        env={**base_env, "usage_scheduled": "true"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert non_fleet.returncode == 0
+    assert "not a fleet host: macos-other" in non_fleet.stdout
+
+
+def test_mise_update_moves_the_machine_and_each_running_guest(tmp_path: Path) -> None:
+    """The newest release goes to host:mise-install here and in our own running containers; a failure is reported."""
+    bin_stub, home, _ = _daily_env(tmp_path)
+    tasks = tmp_path / "host"
+    tasks.mkdir()
+    shutil.copy(MISE_TASKS_DIR / "host" / "mise-update", tasks)
+    log = tmp_path / "installs.log"
+    (tasks / "mise-install").write_text(f'echo "${{GUEST:-machine}} $1" >> "{log}"\n')
+    _make_stub(bin_stub, "mise", """echo '{'; echo '  "latest": "2026.12.20",'""")
+    _make_stub(
+        bin_stub,
+        "docker",
+        """[ "$1 $2" = "--context desktop-linux" ] && [ -z "${DOCKER_HOST:-}" ] || exit 9
+shift 2
+case "$1" in
+ps) printf '%s\\n' 'dotfiles-v2|' 'pc-hub-caddy|' 'proj-a|x/a' 'proj-b|x/b' 'proj-none|' 'proj-a-candidate-1|x/a' ;;
+exec) [ "$3" = dotfiles-v2 ] || exit 1; export GUEST="$3"; shift 3; exec "$@" ;;
+inspect) case "$*" in *proj-b) echo running ;; *) echo exited ;; esac ;;
+esac""",
+    )
+
+    def run(**env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(tasks / "mise-update")],
+            env={
+                "HOME": str(home),
+                "PATH": f"{bin_stub}:/usr/bin:/bin",
+                "DOCKER_HOST": "ssh://other-engine",
+                **env,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    assert run().returncode == 0
+    assert not log.exists()  # a preview installs nothing
+    proc = run(usage_apply="true")
+    assert log.read_text().splitlines() == [
+        "machine 2026.12.20",
+        "dotfiles-v2 2026.12.20",
+    ]
+    # proj-a stopped meanwhile, which is no failure; proj-b still runs, so its failure counts.
+    assert proc.returncode == 1
+    assert "proj-b did not reach" in proc.stderr and "proj-a" not in proc.stderr
+    log.unlink()
+    _make_stub(bin_stub, "mise", """echo '{'; echo '  "latest": null'""")
+    assert run(usage_apply="true").returncode == 1
+    assert not log.exists()
+
+
+def test_maintenance_daily_staggers_default_hour_on_vm_without_mise_env(
+    tmp_path: Path,
+) -> None:
+    """F3: VM pitchfork runs without MISE_ENV=vm, so maintenance:daily itself must pick hour 5 on vm."""
+    bin_stub, home, _ = _daily_env(tmp_path)
+    args_log = tmp_path / "py_args.log"
+    _make_stub(bin_stub, "sysctl", "echo 1")
+    (home / ".config/dotfiles-v2").mkdir(parents=True)
+    (home / ".config/dotfiles-v2/vm-env.sh").write_text("", encoding="utf-8")
+    _make_stub(
+        bin_stub,
+        "python3",
+        f'printf "%s\\n" "$*" >> "{args_log}"\nexit 0',
+    )
+    proc = _run_daily(bin_stub, home, {})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "--preferred-hour 5" in args_log.read_text(encoding="utf-8")

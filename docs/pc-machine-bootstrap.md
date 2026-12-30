@@ -21,6 +21,14 @@ check that jobs are idle, stop the active runner slots, apply the reviewed
 file changes, and restore the slots it stopped. Leave services running for
 the task to inventory unless you intend to retire them. Recheck the fence after applying.
 
+Job slots share the bridge `br-gha`. The `DOCKER-USER` rules keep them apart only while the kernel module
+`br_netfilter` is loaded and `net.bridge.bridge-nf-call-iptables` is 1; otherwise iptables never sees traffic
+between two containers on one bridge (#1625). `/etc/modules-load.d/br_netfilter.conf` loads the module at boot, and
+`/etc/sysctl.d/90-dotfiles-dev.conf` sets the value after it, both before Docker and the slots start. The doctor row
+`kernel-watch` is red when the value isn't 1 or is missing (module not loaded), the `bootstrap` rows are red when a
+file is missing, and `gha-slot` starts no job or warm container unless the value is 1. The IPv6 twin
+`bridge-nf-call-ip6tables` isn't declared: the job network has no IPv6, and `gha-slot` refuses one that has.
+
 A slot stop signals only its `gha-slot run` loop (`KillMode=mixed`). The round deregisters
 its JIT runner first, waits up to `GHA_SLOT_DRAIN_SECONDS` (digits only, capped at 330; default 300) for a
 running job, then removes its container. When the drain expires it stops the container first and only then
@@ -185,6 +193,11 @@ Owner rollout sequence:
    `hk check --step pc-runner-config --all` before shipping and `mise run pc:doctor`
    after applying to see each slot's memory, CPU count and service state.
    The GitHub App private key stays on pc in `/etc/gha-runner/app.pem`.
+
+   The hk step `pc-system-files` runs the vendor's checker on every declared pc system file
+   (`systemd-analyze`, `iptables-restore`, `dockerd`, `smartd`, `sysctl`). A checker that is absent prints
+   `NOT CHECKED` with the file name; the CI lint job has them all and fails instead. A unit that names a program or
+   unit which only pc provides needs that name in `PC_PROGRAMS` or `PC_UNITS` in `tasks/py/pc_system_files.py`.
 
 4. Reserve room for the candidate first. The four production slots currently use
    all 32 GiB. Qualification requires a reviewed capacity change before adding
@@ -495,6 +508,77 @@ copy started; anything added or replaced afterwards is left and reported as `not
 verified copy`. A concurrent writer can still race the single unlink of an entry between its
 check and its removal; the source tree is not isolated during the copy.
 
+`maintenance:daily` runs `host:prune --apply` on the Mac, pc host and VM, and `host:prune` runs the same retention
+script sequentially inside running `dotfiles-v2` and `proj-*` containers (via `lib/maintenance-containers.sh`). Set
+`DOTFILES_TRASH_RETENTION_DAYS` in the global mise config (`unix/home/.config/mise/conf.d/dotfiles.toml`) to choose the
+single retention period (default `7` days, D191 / #1348) for both the Trash (Linux freedesktop Trash and macOS
+`~/.Trash`) and unused scratch (`DOTFILES_SCRATCH_ROOT`, `~/.cache/gate-remote.*`, and dev-owned container `/tmp`
+entries including `/tmp/gate-*`). Preview removals with `mise run host:prune`. Age starts at the later of the deletion
+date in the `.trashinfo` file (on macOS the date the file system gives an entry when it comes into a folder, because
+Spotlight has none for `~/.Trash`) and the timestamp in the entry name. Entries with no usable
+date or a different owner stay in place. Orphan records must also be older than the retention period by modification
+time. Unused scratch folders are moved to Trash only when their deepest entry mtime is older than the limit and no
+backup/protected name, `.planning`, `.keep`/`.retain` opt-out marker, key/bundle/`.env` marker, registered worktree,
+dirty/ignored/stashed/unpushed Git repo, active flock, Unix socket, process, lease or Docker container holds them.
+The later of mtime and ctime counts, but for a hard-linked file below `.venv` or `node_modules` only its mtime, because
+each new installation from the package cache renews the ctime in all old copies.
+A Git repo with files marked `assume-unchanged` or `skip-worktree` (also a sparse checkout) stays, because `git status`
+hides changes in them. In `~/.cache/gate-remote.*`, its own `head.bundle` and `*.pem` or `.keep` files inside
+`.venv` or `node_modules` do not count as markers. In its `repo`, ignored folders that can be rebuilt (such as `.venv` or
+`__pycache__`) may lie at any depth, but `target` and `.cache` only at the top. The commit named by `head=` in
+`results/result.txt` counts as pushed. If that line is missing or does not name `HEAD`, the copy stays.
+
+Where a `docker` command exists, each run reads the bind mount sources of all containers, running or stopped, and every
+local folder that the options of a volume name (a bind, or the layers of an overlay). One rule decides which engines are
+asked: every Docker connection this machine knows must answer. A connection is a context (also one in the folder
+`DOCKER_CONFIG` names), `DOCKER_HOST`, or a socket where engines put theirs. If one does not answer within 10 seconds
+per call, or its answer cannot be read, every scratch entry stays and the run names it, without the user part of an
+address; the run fails once no run could ask for three days. A context without an address, or a list of contexts without `default`, keeps everything too. The only
+connections left out are computers named in the code: on macOS the `ssh` context `pc`. A Mac with only the
+command also goes on: the built-in `default` context alone, no file or link at its socket path and nothing else that
+points at an engine. An entry that is a mounted
+folder, holds one or lies inside one stays. On macOS, names that differ only in case or in how accents are stored count
+as the same folder. To let the cleanup run again, start the engine or remove the context or the left-over socket.
+
+A machine without a `docker` command goes on as if there were no Docker only when nothing points at an engine:
+`DOCKER_HOST` and `DOCKER_CONTEXT` unset, no context, no engine socket and no engine data folder. Anything else keeps
+every scratch entry, and the run names it. If an engine was uninstalled, remove what it left there. A scratch root must be a
+folder named `tmp`, also behind a link, and may not be or contain `HOME`, `DOTFILES_REPOS_ROOT` or
+`DOTFILES_WORKTREE_ROOT`.
+
+### What is saved first
+
+Before the task moves a scratch or container `/tmp` entry, it copies what people or agents wrote there (reports,
+notes, tables, scripts, patches, small programs; a README or NOTES without a suffix too; at most 5 MB a file) to plain
+folders that can be searched: `~/dev/saved-research.noindex/cleanup/<scratch|tmp>/<entry>.<time>/`, in a container
+`/build/research/saved` on the `/build` volume, or where `DOTFILES_RESEARCH_DIR` points (never inside a Trash). Every file or folder that is
+not copied is named with the reason, in the run's output and in `NOT-SAVED.txt` beside the copy: cloned repositories
+(an entry only moves when they are clean and pushed), content that a remote branch of a checkout beside dotfiles-v2
+holds, second copies, installed packages and toolchains, caches, build trees, hidden files and folders, and other
+kinds of file (logs and program output among them). Cookie jars, saved browser state and netrc files are never
+copied, nor is a file that betterleaks or its name marks as holding a key or password; in reports and notes only the
+line with it is cut. If the copy or the scan fails, the entry stays and the run fails; free space or fix what the
+warning names. An entry with more than 500 MB or 100,000 files to save stays without failing the run. Entries that
+other tools put into the Trash are not saved.
+
+An old entry stays if anything in its folders was added or removed in the last 7 days, for example by
+`mv build ~/.Trash/build`. On the Mac this also holds after a removal that stopped half way: the rest goes 7 days later.
+
+Only one applying run works at a time. A second one touches nothing, the Trash included, and fails only when the
+first has been at it for more than a day.
+
+After each move the task looks once more for processes, leases, containers and new writes, by the same rules as before
+the move, and puts the entry back if a use began in between. If the old place is taken again by then, the entry stays in the Trash and the run fails.
+
+Before moving an expired Linux Trash entry into `Trash/.prune-staging/payload`, the task writes a recovery record in
+`Trash/.prune-staging/meta` with the selected object's identity, its record's identity and the deletion time.
+The original `.trashinfo` stays in place until removal. Neither staging nor rollback can overwrite another file.
+A later run retries an interrupted removal only with a matching recovery record. Inspect any unpaired objects manually.
+The `trash-retention` doctor check uses the same scanner without writing. It fails on unfinished staging (Linux), an
+unsafe layout or clock, inspection errors, or a live Trash entry more than two days past retention. On Linux an entry
+without a deletion date is named in a warning and does not fail the check. On macOS it fails, because the file system
+dates every entry, also one put into the Trash by hand.
+
 Quote the path. If your shell expands `~` to the local home, the
 task maps it back to the remote home. Add `--dry-run` to preview the move.
 
@@ -518,6 +602,51 @@ on a rebuild. These files carry host-specific notification details. Without
 them, hardware watch still logs sensor readings to the journal, but phone
 and desktop alerts and the weekly heartbeat are unavailable.
 
+### When pc is off or stuck at start (D286)
+
+Every other alert about pc is sent by pc itself, so none reports a power loss. `pc-silent.timer` leaves a message with
+ntfy.sh every 10 minutes that is due in 30 minutes and replaces the one before it. When pc goes silent, nobody replaces
+it and the phone gets "pc is silent" 20 to 30 minutes later. It comes once, with no reminder and no "it is back".
+The regular ten-minute schedule uses 144 of the 250 messages per day that ntfy.sh allows per internet address.
+That leaves about 106 for all other senders at home. Retries and manual renewals can reduce that margin.
+
+- **Restarts:** the timer renews the message one minute after pc starts, so a restart raises no alarm while pc is away
+  for less than about 18 minutes. A restart that hangs at the BIOS screen or the disk password does raise it.
+- **Before you turn pc off on purpose:** run `ssh -t pc sudo systemctl start pc-silent-cancel`. It stops the timer and
+  deletes the waiting message; an error means that the message still comes. The iPhone app may show an empty row.
+  The timer starts again at the next boot, or with `ssh -t pc sudo systemctl start pc-silent.timer`.
+  Running `mise run pc:apply-system --apply` after cancellation can also restart it before shutdown.
+- **False alarms:** two missed renewals in a row are enough, so 10 to 20 minutes without internet at home or without
+  ntfy.sh can also look like a silent pc.
+- **Renewal failures** appear in `journalctl -t pc-silent`. A short outage leaves the timer running. Only a completed
+  HTTP 200 renewal updates `/var/lib/pc-silent/renewed`. Cancellation also requires HTTP 200 and leaves that file alone.
+- **Health check** — `mise run pc:doctor` reports `pc-silent-renewed` as failed if the shared, root-only
+  `/etc/hw-watch/ntfy-topic` is missing, unreadable or blank, or if there is no successful renewal in the last 24 hours.
+  On first installation, allow a minute for the timer to run. Check the journal and restore the private file if needed.
+  Never print its contents.
+
+## Temporary CPU limit
+
+Until pc has its new case and cooler, keep the 1.5 GHz maximum across restarts (D442, #1668).
+The installed `cpupower` package supplies [the boot service](https://github.com/gregkh/linux/blob/v7.3.7/tools/power/cpupower/cpupower.service.in).
+Its [start script](https://github.com/gregkh/linux/blob/v7.3.7/tools/power/cpupower/cpupower.sh)
+uses only `frequency-set -u` when [the configuration](../unix/home/.config/mise/assets/pc/cpupower-service.conf)
+sets just `MAX_FREQ` in kHz. It leaves the minimum and governor alone.
+
+After sync, preview with `mise run pc:apply-system --allow-runner-change`, then add `--apply` when the slots are idle.
+This installs `/etc/default/cpupower-service.conf` and enables and starts `cpupower.service`.
+The `cpu-limit` row in `mise run pc:doctor` checks boot enablement and each thread's `scaling_max_freq`
+against the managed file. After the hardware change, disable the service and restore the package defaults
+when retiring the declarations and check.
+
+No extra boot ordering is needed on this Ryzen. [Omarchy](https://github.com/omacom/omarchy/blob/c93d4aebb176700bcd64f25fd561f776e0fd34b6/bin/omarchy-powerprofiles-set)
+calls `powerprofilesctl`. Its [frequency reset](https://github.com/omacom/omarchy/blob/c93d4aebb176700bcd64f25fd561f776e0fd34b6/install/hardware/n1x.sh#L6-L49)
+is specific to Arm N1x machines. [Power Profiles Daemon's AMD driver](https://gitlab.freedesktop.org/upower/power-profiles-daemon/-/blob/0.30/src/ppd-driver-amd-pstate.c#L188-260)
+sets the governor, energy preference, boost and minimum. [Linux CPUFreq](https://github.com/gregkh/linux/blob/v7.3.7/drivers/cpufreq/cpufreq.c#L582-L604)
+keeps boost separate from the [user maximum](https://github.com/gregkh/linux/blob/v7.3.7/drivers/cpufreq/cpufreq.c#L741-L759),
+and [amd-pstate](https://github.com/gregkh/linux/blob/v7.3.7/drivers/cpufreq/amd-pstate.c#L643-L672)
+[clamps the minimum to that maximum](https://github.com/gregkh/linux/blob/v7.3.7/include/linux/cpufreq.h#L504-L517).
+
 ## Applying system files
 
 `pc:sync` bootstraps only `dotfiles,tools,task`, and `pc:up` installs mise and then runs `pc:sync`.
@@ -525,9 +654,8 @@ Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
 `linux-systemd-units`), so a merged change to pc's system files does not reach the host by itself;
 `mise run pc:doctor` reports it as `pc resources differ` with the command to run.
 
-After syncing the merged D46 change, the owner can install and load the pc development
-sysctls with `mise run pc:apply-system --apply --allow-runner-change && ssh -t pc sudo sysctl -p /etc/sysctl.d/90-dotfiles-dev.conf`.
-The pc doctor checks both the mise-managed fragment and the four effective kernel values.
+`mise run pc:apply-system --apply --allow-runner-change` installs `/etc/sysctl.d/90-dotfiles-dev.conf` (the D46
+development values and the job fence's bridge value) and loads it at once. The pc doctor checks the file and the live values.
 
 `mise run pc:apply-system` is the guarded path (`--host` selects another alias):
 
@@ -537,8 +665,8 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
 2. It prints `mise bootstrap plan` classified (`CHANGE`, `RUNNER`, `MANUAL`, `REFUSE`, `RESTART`) plus
    user-unit drift from `mise bootstrap linux systemd-units status --json` and the
    `--only files,services,firewall,linux-systemd-units --dry-run` output. Without `--apply` it stops here.
-3. Only an allowlist of resources applies without a flag (smartd, scrutiny, disk-health, the hw-watch
-   and hw-heartbeat units, the agents-secrets service and timer, the btrfs scrub timer, the cooling scripts; cooling services need the flag). Every other file, directory,
+3. Only an allowlist of resources applies without a flag (smartd, scrutiny, disk-health, the hw-watch,
+   hw-heartbeat and pc-silent units, the agents-secrets service and timer, the btrfs scrub timer, the cooling scripts; cooling services need the flag). Every other file, directory,
    service or firewall resource (`gha-slot*`, `gha-fence*`, `/etc/gha-runner/*`, `/etc/ufw/*`,
    `acu-trial`, docker, CDI, anything new) is runner-affecting: it is refused unless
    `--allow-runner-change` is passed, and then the task checks every `pc-x86-*` runner container for a
@@ -553,10 +681,14 @@ The pc doctor checks both the mise-managed fragment and the four effective kerne
    `--only services,firewall`. When a user unit differs, the task then runs `--only linux-systemd-units`.
    This part acts on every declared user unit, so the runner guard checks all their names. Files do not notify services, so the task itself runs
    `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
-   (`smartd`, `scrutiny`, the `hw-watch` and `hw-heartbeat` timers), even when a later stage failed (exit 9). Restarts are queued in
+   (`cpupower`, `smartd`, `scrutiny`, the `hw-watch`, `hw-heartbeat` and `pc-silent` timers, and `systemd-modules-load` for
+   `br_netfilter.conf`), even when a later stage failed (exit 9). Restarts are queued in
    `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
    queued, the next `--apply` retries them (even on a clean plan) and drops each entry only when its restart
-   succeeds. It never restarts `gha-fence` or the cooling units.
+   succeeds. A changed `90-dotfiles-dev.conf` is queued as `systemd-sysctl.service`, but the task only runs
+   `sysctl -p` on that file: a full run re-applies every sysctl file (systemd's sets `rp_filter` on all interfaces).
+   Both systemd units are queued even when they failed at boot.
+   It never restarts `gha-fence` or the cooling units.
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
 
@@ -572,10 +704,49 @@ This replaces the earlier rule that upgrading pc needs owner approval each time.
 | `mise run pc:update --detect` | Hourly detector (`pc-update-detect.timer`). Runs `checkupdates` on a temporary database, keeps the relevant classes (kernel, firmware and drivers; container runtime and tailscale; mise and jdx tooling; Omarchy), checks `arch-audit`, Omarchy tags and the `actions/runner` release, and writes `~/.local/state/dotfiles-v2/pc-update/detect.json`. |
 | `mise run pc:update --plan` | Runs the detector (refreshing `detect.json`) and prints what a run would do. Stops and restarts nothing. |
 | `mise run pc:update --dry-run` | The same preflight and a report of what would be drained and stopped. Takes Omarchy's lock and refreshes `detect.json`, but stops nothing, writes no run state and sends no notice. |
-| `mise run pc:update` | The update: take Omarchy's lock, drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly and list any that had a live agent, run `omarchy update -y` (never `pacman`), reboot only when the reboot marker or a kernel mismatch says so, then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
-| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active. |
+| `mise run pc:update` | The update: take Omarchy's lock, drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly after naming the busy guests (a run by hand stops them anyway), run `omarchy update -y` (never `pacman`), reboot only when it is needed and pc can start alone (see below), then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
+| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active or a guest is busy: an exec session, a Tailscale SSH login, an agent process, or a guest it cannot read. A container's own health check does not count. It checks the guests again right before the first container stops. A failed run is tried again after 20 hours; a failed or cut-off update pauses the timer (see below). |
 | `/usr/local/sbin/hw-notify` | Carries the report to the owner (via `sudo -n`). |
-| doctor `pc-updates-current` | Red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours. Skipped in repo scope and when pc is unreachable. |
+| doctor `pc-updates-current` | Red while nightly updates are paused. Also red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours (`restart needed, held: <reason>` while the start is unproven). While red, it also names what the last nightly run deferred for: the guest, the kind of session or process, and its age. Skipped in repo scope and when pc is unreachable. |
+| doctor `pc-snapshot-limit` | On pc: red when snapper's live limit differs from the declared one, when more snapshots exist than that, or when snapper cannot be read. |
+
+### Restart only when pc can start alone
+
+pc's disk is encrypted, so a restart ends at a password prompt unless the boot image holds a key (#678).
+
+- **Needed:** Omarchy's `reboot-required` marker exists, or no package owns the running kernel's modules any more
+  (`pacman -Qo`). When pacman cannot tell, that is not a reason to restart; the doctor row says so.
+- **Allowed:** there is exactly one boot image in `/boot/EFI/Linux`, it is for the installed kernel, it contains the
+  `encrypt` hook and `crypto_keyfile.bin`, and that key opens the disk (`cryptsetup open --test-passphrase`). The start
+  options in the image and in every entry of `/boot/limine.conf` name exactly that disk (`cryptdevice=`) and no other key
+  (`cryptkey=`), and `root=` uses the name that `cryptdevice=` gives it; Limine's win unless Secure Boot is on. The entry
+  that Limine starts by itself (`default_entry`, `timeout`) starts this image, and its checksum in `limine.conf` is current.
+  A second `limine.conf`, or one in an unknown form, means no. The key is only copied and unpacked in a private memory mount.
+  Anything missing, doubled or unreadable means no.
+- Both are checked when a run starts and again right before the restart. While the answer is no, nothing is stopped for
+  the restart, updates still run, and the report says `restart needed, held: <reason>`. A held restart does not make the run itself fail.
+- `mise run pc:update --plan` prints both answers and changes nothing.
+- If a restart is still needed after pc restarted, or pacman cannot tell, the run fails, so the next try waits 20 hours.
+
+### One root snapshot
+
+pc keeps one root snapshot (#1102) until omacom/omarchy#23872 keeps Docker data out of the root snapshots.
+`/etc/snapper/configs/root` is declared in `config.pc.toml`; the lock-step sync does not apply it, so a change needs
+`mise run pc:apply-system --apply`.
+
+`omarchy update` takes its snapshot first and then removes the older one. A retry after a failed update would therefore
+delete the last good snapshot, so the nightly runs pause instead (D195):
+
+- The nightly runs pause when `last-report.json` shows a failed run whose `omarchy-update` step failed, or that was cut off
+  (`update-failed`) before that step was recorded. An unreadable report pauses too. A missing one does not: no run has
+  finished yet.
+- An update step that ended ok does not pause, even when `pc:doctor`, the ready table, a container or the reboot failed
+  after it. The notice reports those, and the next try waits 20 hours.
+- To resume, check pc and roll back first if you need the snapshot. Then run `mise run pc:update`. Only a run that does the
+  update step ends the pause: a refused or busy run, or one that only recovers a dead run or reboots, keeps it.
+- Known limits: a run killed while it drains, or after a good update but before its report, also pauses. So does the
+  recovery of a run that stopped before its update and could not start everything again. While `run.json` exists, the
+  doctor row does not show a pause; the notice does. An update that ends ok but leaves a broken system does not pause.
 
 The schedules are mise-declared systemd user timers <!-- env-policy: ok only the Mac host and VM declare the launchd job that keeps a pitchfork supervisor running, a mechanism --> like `host-reclaim` and `harness-upgrade`. Apply them with
 `mise run pc:apply-system --apply` (add `--allow-runner-change` for the runner Dockerfile).

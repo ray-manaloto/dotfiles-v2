@@ -32,26 +32,15 @@ from dotfiles_py.generated.deps_audit_schema import (
     DepsAuditSummary,
 )
 from dotfiles_py.logging import get_logger
+from dotfiles_py.paths import state_dir as _state_dir
 from dotfiles_py.time_ns import now_ns_pair
 from mise_config_files import global_config, global_config_paths
 
+resolve_deps_audit_state_dir = _state_dir
 logger = get_logger("deps_audit")
 
 _HTTP_TIMEOUT_S = 10
 _CMD_TIMEOUT_S = 15
-
-
-def resolve_deps_audit_state_dir(override: Path | None = None) -> Path:
-    """Resolve `$XDG_STATE_HOME/dotfiles-v2` cleanly."""
-    if override is not None:
-        return override
-    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
-    base = (
-        Path(os.path.expanduser(xdg_state))
-        if xdg_state
-        else Path.home() / ".local" / "state"
-    )
-    return base / "dotfiles-v2"
 
 
 def _clean_mise_env(repo_root: Path | None = None) -> dict[str, str]:
@@ -1013,18 +1002,18 @@ def _audit_hk_preset(repo_root: Path, *, offline: bool) -> list[AuditItem]:
 
     sha_problems: list[str] = []
     cfg_vers = re.findall(
-        r"raw\.githubusercontent\.com/ray-manaloto/hk-config/v([0-9]+\.[0-9]+\.[0-9]+)/",
+        r"ray-manaloto/hk-config[/@]v([0-9]+\.[0-9]+\.[0-9]+)/",
         txt,
     )
-    # SHA-pinned form: raw URLs use a 40-hex commit and a `// hk-config vX.Y.Z` comment names it.
-    if re.search(
-        r"raw\.githubusercontent\.com/ray-manaloto/hk-config/[0-9a-f]{40}/", txt
-    ):
+    # SHA-pinned form: the URIs use a 40-hex commit and a `// hk-config vX.Y.Z` comment names it.
+    if re.search(r"ray-manaloto/hk-config[/@][0-9a-f]{40}/", txt):
         sha_vers = re.findall(
             r"^//\s*hk-config v([0-9]+\.[0-9]+\.[0-9]+)\b", txt, re.MULTILINE
         )
         cfg_vers += sha_vers
-        shas = sorted(set(re.findall(r"ray-manaloto/hk-config/([0-9a-f]{40})/", txt)))
+        shas = sorted(
+            set(re.findall(r"ray-manaloto/hk-config[/@]([0-9a-f]{40})/", txt))
+        )
         if not sha_vers:
             sha_problems.append(
                 f"hk.pkl pins hk-config to {shas[0][:12]} without a `// hk-config vX.Y.Z` comment"

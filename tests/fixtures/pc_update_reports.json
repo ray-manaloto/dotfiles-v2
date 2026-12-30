@@ -1,0 +1,205 @@
+[
+  {
+    "run_id": "20261206T124540",
+    "outcome": "failed",
+    "steps": [
+      "preflight=ok",
+      "drain=ok",
+      "containers=ok",
+      "omarchy-update=ok",
+      "reboot=ok",
+      "boot=ok",
+      "start=ok",
+      "detect=ok",
+      "pc-doctor=failed",
+      "ready-table=failed"
+    ],
+    "errors": []
+  },
+  {
+    "run_id": "20261208T020002",
+    "outcome": "failed",
+    "steps": ["preflight=ok", "update-failed=failed"],
+    "errors": ["update-failed"]
+  },
+  {
+    "run_id": "20261209T020054",
+    "outcome": "failed",
+    "steps": [
+      "preflight=ok",
+      "drain=ok",
+      "containers=ok",
+      "omarchy-update=ok",
+      "start=ok",
+      "detect=ok",
+      "pc-doctor=failed",
+      "ready-table=failed"
+    ],
+    "errors": []
+  },
+  {
+    "run_id": "20261209T191904",
+    "outcome": "failed",
+    "steps": [
+      "preflight=ok",
+      "drain=ok",
+      "containers=ok",
+      "omarchy-update=ok",
+      "start=ok",
+      "detect=ok",
+      "pc-doctor=failed",
+      "ready-table=failed"
+    ],
+    "errors": []
+  },
+  {
+    "run_id": "20261209T214051",
+    "outcome": "failed",
+    "steps": [
+      "preflight=ok",
+      "drain=ok",
+      "containers=ok",
+      "omarchy-update=skipped",
+      "reboot=ok",
+      "update-failed=failed",
+      "start=ok"
+    ],
+    "errors": ["update-failed"]
+  },
+  {
+    "run_id": "20261212T020053",
+    "outcome": "failed",
+    "steps": [
+      "preflight=ok",
+      "drain=ok",
+      "containers=ok",
+      "omarchy-update=ok",
+      "start=ok",
+      "detect=ok",
+      "pc-doctor=failed",
+      "ready-table=failed"
+    ],
+    "errors": []
+  },
+  {
+    "run_id": "20261214T020053",
+    "outcome": "failed",
+    "steps": [
+      "preflight=ok",
+      "drain=ok",
+      "containers=ok",
+      "omarchy-update=ok",
+      "start=ok",
+      "detect=ok",
+      "pc-doctor=failed",
+      "ready-table=failed"
+    ],
+    "errors": []
+  },
+  {
+    "run_id": "20261216T020053",
+    "outcome": "ok",
+    "steps": [
+      "preflight=ok",
+      "drain=ok",
+      "containers=ok",
+      "omarchy-update=ok",
+      "start=ok",
+      "detect=ok",
+      "pc-doctor=ok",
+      "ready-table=ok"
+    ],
+    "errors": []
+  },
+  {
+    "run_id": "20261217T020053",
+    "outcome": "ok",
+    "steps": [
+      "preflight=ok",
+      "drain=ok",
+      "containers=ok",
+      "omarchy-update=ok",
+      "start=ok",
+      "detect=ok",
+      "pc-doctor=ok",
+      "ready-table=ok"
+    ],
+    "errors": []
+  },
+  {
+    "run_id": "20261218T020053",
+    "outcome": "ok",
+    "steps": [
+      "preflight=ok",
+      "drain=ok",
+      "containers=ok",
+      "omarchy-update=ok",
+      "start=ok",
+      "detect=ok",
+      "pc-doctor=ok",
+      "ready-table=ok"
+    ],
+    "errors": []
+  },
+  {
+    "run_id": "20261218T030053",
+    "outcome": "ok",
+    "steps": [
+      "preflight=ok",
+      "drain=ok",
+      "containers=ok",
+      "omarchy-update=ok",
+      "start=ok",
+      "detect=ok",
+      "pc-doctor=ok",
+      "ready-table=ok"
+    ],
+    "errors": []
+  },
+  {
+    "run_id": "20261219T020053",
+    "outcome": "ok",
+    "steps": [
+      "preflight=ok",
+      "drain=ok",
+      "containers=ok",
+      "omarchy-update=ok",
+      "start=ok",
+      "detect=ok",
+      "pc-doctor=ok",
+      "ready-table=ok"
+    ],
+    "errors": []
+  },
+  {
+    "run_id": "20261220T020040",
+    "outcome": "failed",
+    "steps": [
+      "preflight=ok",
+      "drain=ok",
+      "containers=ok",
+      "omarchy-update=ok",
+      "start=ok",
+      "detect=ok",
+      "pc-doctor=failed",
+      "ready-table=ok"
+    ],
+    "errors": []
+  },
+  {
+    "run_id": "20261221T020053",
+    "outcome": "failed",
+    "steps": [
+      "preflight=ok",
+      "drain=ok",
+      "containers=ok",
+      "trim-caches=ok",
+      "omarchy-update=ok",
+      "start=ok",
+      "detect=ok",
+      "pc-doctor=failed",
+      "ready-table=failed"
+    ],
+    "errors": []
+  }
+]

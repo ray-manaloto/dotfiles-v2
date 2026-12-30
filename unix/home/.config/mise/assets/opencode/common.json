@@ -1,0 +1,103 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "opencode/deepseek-v4.1-flash-free",
+  "share": "disabled",
+  "update": "disable",
+  "websearch": {
+    "provider": "random"
+  },
+  "providers": {
+    "experiential": {
+      "name": "Experiential Labs",
+      "env": ["EXPERIENTIAL_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible/responses",
+      "settings": {
+        "baseURL": "https://api.experientiallabs.ai/v1",
+        "apiKey": "{env:EXPERIENTIAL_API_KEY}"
+      },
+      "models": {
+        "gpt-6.3-astra:free": {
+          "disabled": true,
+          "name": "GPT-6.3 Astra (free)",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image", "pdf"],
+            "output": ["text"],
+            "reasoning": {
+              "supported": true
+            }
+          },
+          "limit": {
+            "context": 1050000,
+            "input": 922000,
+            "output": 128000
+          }
+        }
+      }
+    },
+    "meta": {
+      "name": "Meta Model API",
+      "env": ["MUSE_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible/responses",
+      "settings": {
+        "baseURL": "https://api.meta.ai/v1",
+        "apiKey": "{env:MUSE_API_KEY}"
+      },
+      "models": {
+        "muse-spark-1.3": {
+          "name": "Muse Spark 1.3",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image", "pdf", "video"],
+            "output": ["text"],
+            "reasoning": { "supported": true, "effort": ["high"] }
+          },
+          "settings": {
+            "reasoningEffort": "high",
+            "reasoningSummary": "auto",
+            "include": ["reasoning.encrypted_content"]
+          },
+          "limit": { "context": 1048576, "output": 131072 }
+        },
+        "muse-wonder-1.0": {
+          "name": "Muse Wonder 1.0",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image", "pdf", "video"],
+            "output": ["text"],
+            "reasoning": { "supported": true, "effort": ["high"] }
+          },
+          "settings": {
+            "reasoningEffort": "high",
+            "reasoningSummary": "auto",
+            "include": ["reasoning.encrypted_content"]
+          },
+          "limit": { "context": 1048576, "output": 131072 }
+        }
+      }
+    }
+  },
+  "instructions": ["~/.agents/AGENTS.md", "~/.config/opencode/AGENTS.md"],
+  "compaction": {
+    "background": false
+  },
+  "plugins": ["graphify-opencode@1.1.1"],
+  "mcp": {
+    "servers": {
+      "browse": {
+        "type": "local",
+        "command": ["mise", "x", "npm:@opencode/browse", "--", "browse", "mcp"],
+        "environment": { "OPENCODE_BROWSER_AUTO_UPDATE": "off" }
+      },
+      "repowise": {
+        "type": "local",
+        "command": ["repowise", "mcp"],
+        "disabled": true,
+        "environment": {
+          "DO_NOT_TRACK": "1",
+          "REPOWISE_TELEMETRY_DISABLED": "1"
+        }
+      }
+    }
+  }
+}

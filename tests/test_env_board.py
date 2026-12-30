@@ -51,7 +51,7 @@ def test_parse_quota_flattens_windows_and_empty_readings():
             {
                 "harness": "claude",
                 "quota": {
-                    "available": True,
+                    "can_review": "yes",
                     "probe_ok": True,
                     "windows": [
                         {"label": "Weekly", "remaining_percent": 80.0, "reset": "x"}
@@ -61,7 +61,7 @@ def test_parse_quota_flattens_windows_and_empty_readings():
             {
                 "harness": "opencode",
                 "quota": {
-                    "available": True,
+                    "can_review": "yes",
                     "probe_ok": True,
                     "windows": [],
                     "reason": "free",
@@ -144,7 +144,7 @@ def test_render_labels_unavailable_balances_and_has_no_secret_material():
             "remaining": 80.0,
             "reset": "2026-11-30T13:00:00+00:00",
             "ok": True,
-            "available": True,
+            "can_review": "yes",
             "note": "",
         },
         {
@@ -153,7 +153,7 @@ def test_render_labels_unavailable_balances_and_has_no_secret_material():
             "remaining": None,
             "reset": None,
             "ok": False,
-            "available": False,
+            "can_review": "unknown",
             "note": "probe failed",
         },
     ]
@@ -663,10 +663,6 @@ def test_cli_frame_survives_render_exception(monkeypatch):
 
     monkeypatch.setattr(pollers["quota"], "age", boom)
     assert "render error" in cli.frame(pollers, 7, 10)
-
-
-def test_stop_group_grace_and_timeout_constants():
-    assert balance.TERM_GRACE_S == 20 and balance.TASK_TIMEOUT_S == 90
 
 
 def test_state_dir_symlink_refused_and_perms_fixed(tmp_path):

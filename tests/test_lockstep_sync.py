@@ -30,12 +30,18 @@ LOCKSTEP = REPO / "tasks/py/lockstep_sync.py"
 FAKE_MISE = """#!/bin/bash
 # fake mise: `-C DIR run TASK ARGS...` or `-C DIR dot status`; records every call.
 echo "$*" >> "$FAKE_DIR/calls"
+wait_line() {  # FIFO [read options]: wait for a line from the test without starting programs.
+  # Only the test keeps the FIFO open for writing, so the read ends at once when the test or pytest is gone.
+  exec 3<>"$1" 4<"$1" 3>&-
+  shift
+  read -r "$@" _ <&4
+}
 if [ "$3" = dot ]; then
   if [ "$4" = apply ]; then
     [ -e "$FAKE_DIR/dot-apply-noop" ] || rm -f "$FAKE_DIR/dot-status.json"
     exit 0
   fi
-  cat "$FAKE_DIR/dot-status.json" 2>/dev/null || echo '{"files":[],"edits":[]}'
+  cat "$FAKE_DIR/dot-status.json" 2>/dev/null || echo '{"files":[{"target":"~/.a","state":"applied"}],"edits":[]}'
   exit 0
 fi
 task="$4"; shift 4
@@ -56,6 +62,7 @@ case "$task" in
       echo "FAIL  $2  drift: checkout is main@abc1234, origin/main is def5678; run it"
       exit 1
     fi
+    if [ -e "$FAKE_DIR/env-doctor-out-$2" ]; then cat "$FAKE_DIR/env-doctor-out-$2"; exit 1; fi
     exit 0 ;;
   *) exit 0 ;;
 esac
@@ -80,14 +87,14 @@ fi
 case "$task" in *:up) exit 0 ;; esac
 printf '%s\n' "$$" > "$FAKE_DIR/pid-tmp-$key" && mv -f "$FAKE_DIR/pid-tmp-$key" "$FAKE_DIR/started-$key"
 if [ -n "$FAKE_HANDSHAKE" ]; then
-  for _ in $(seq 1 200); do
-    n=$(ls "$FAKE_DIR" | grep -c '^started-')
-    [ "$n" -ge "$FAKE_HANDSHAKE" ] && break
-    sleep 0.05
-  done
-  [ "$n" -ge "$FAKE_HANDSHAKE" ] || { echo "no siblings started ($key)" >&2; exit 99; }
+  # The last sibling to start releases them all (1<> never blocks, even when the test is gone).
+  set -- "$FAKE_DIR"/started-*
+  [ $# -ge "$FAKE_HANDSHAKE" ] && printf '\\n%.0s' "$@" 1<> "$FAKE_DIR/handshake"
+  wait_line "$FAKE_DIR/handshake" -t 30 || { echo "no siblings started ($key)" >&2; exit 99; }
 fi
-while [ -e "$FAKE_DIR/block" ]; do sleep 0.05; done
+if [ -e "$FAKE_DIR/block" ]; then
+  wait_line "$FAKE_DIR/block" || { echo "the test is gone ($key)" >&2; exit 98; }
+fi
 [ -e "$FAKE_DIR/advanced" ] && [ -e "$FAKE_DIR/rc-after-$key" ] && exit "$(cat "$FAKE_DIR/rc-after-$key")"
 if [ -e "$FAKE_DIR/advance" ] && (set -C && : >"$FAKE_DIR/advanced") 2>/dev/null; then
   tip=$(cat "$FAKE_DIR/advance")
@@ -159,6 +166,7 @@ class Env:
         self.fake = tmp / "fake"
         self.state = tmp / "state"
         self.home = tmp / "home"
+        self.fifos: dict[str, int] = {}
         bindir = tmp / "bin"
         for d in (self.root, self.fake, self.home, bindir):
             d.mkdir()
@@ -166,7 +174,7 @@ class Env:
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
         for name, body in {
-            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
+            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "shell: sh -c"; cat "$FAKE_DIR/explain" 2>/dev/null || echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
             + "1" * 64
             + '}}|false" ;; *"image rm"*) exit "${FAKE_RM_RC:-0}" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
@@ -187,6 +195,15 @@ class Env:
             "import os, pathlib\npathlib.Path(os.environ['FAKE_DIR'], 'plugins').touch()\n",
             encoding="utf-8",
         )
+        # Run the real Mac mirror helper from the fake main checkout.
+        for rel in (
+            "lib/claude_mirrors.py",
+            "lib/plugin_manifest.py",
+            "assets/claude/builtin-commands.txt",
+        ):
+            dest = plugins.parent.parent / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes((REPO / dest.relative_to(self.root)).read_bytes())
         (self.root / "docker/ubuntu").mkdir(parents=True)
         # The mac leaf runs the real land-dotfiles helper against a scratch HOME linked into this fake main.
         prune = self.root / "unix/home/.config/mise/tasks/host/prune"
@@ -195,6 +212,22 @@ class Env:
         helper = self.root / "tasks/pr/land-dotfiles"
         helper.parent.mkdir(parents=True)
         helper.write_bytes((REPO / "tasks/pr/land-dotfiles").read_bytes())
+        # The names a printed doctor row may have (#1764): declared checks and pc:doctor's own rows.
+        declared = self.root / "mise/conf.d/doctor-fixture.toml"
+        declared.parent.mkdir(parents=True)
+        declared.write_text(
+            "".join(
+                f'[doctor.checks.{name}]\nrun = "true"\n'
+                for name in (
+                    "git-index-locks",
+                    "mise-lock-integrity",
+                    "mise-prune-health",
+                )
+            )
+        )
+        rows = self.root / "tasks/pc/doctor"
+        rows.parent.mkdir(parents=True)
+        rows.write_bytes((REPO / "tasks/pc/doctor").read_bytes())
         (self.home / ".config").mkdir()
         (self.home / ".config/mise").symlink_to(self.root / "unix/home/.config/mise")
         self.set_pin("2026.12.0")
@@ -202,6 +235,7 @@ class Env:
             **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
             "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
             "HOME": str(self.home),
+            "CLAUDE_CONFIG_DIR": str(self.home / ".claude"),
             "XDG_STATE_HOME": str(self.state),
             "FAKE_DIR": str(self.fake),
             "FAKE_ROOT": str(self.root),
@@ -218,6 +252,15 @@ class Env:
             "container",
         ):
             self.env.pop(var, None)
+
+    def fifo(self, name: str) -> None:
+        """A FIFO that the fakes wait on. It stays open here: a line waits for a late reader, and our end is theirs."""
+        os.mkfifo(self.fake / name)
+        self.fifos[name] = os.open(self.fake / name, os.O_RDWR)
+
+    def unblock(self) -> None:
+        """Let the fake syncs that wait on `block` go on; the spare lines let later ones pass."""
+        os.write(self.fifos["block"], b"\n" * 64)
 
     def set_pin(self, version: str) -> None:
         (self.root / "docker/ubuntu/Dockerfile").write_text(
@@ -303,12 +346,16 @@ class Env:
 
 
 @pytest.fixture
-def lk(tmp_path: Path) -> Env:
-    return Env(tmp_path)
+def lk(tmp_path: Path) -> Generator[Env]:
+    env = Env(tmp_path)
+    yield env
+    for fd in env.fifos.values():
+        os.close(fd)
 
 
 def test_fans_out_concurrently_and_writes_a_valid_receipt(lk: Env) -> None:
     # pc, ctr-pc, ctr-mac and vm each wait for the other three: only a concurrent dispatcher passes.
+    lk.fifo("handshake")
     proc = lk.run("run", FAKE_HANDSHAKE="4")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     receipt = lk.last()
@@ -338,6 +385,8 @@ def test_fans_out_concurrently_and_writes_a_valid_receipt(lk: Env) -> None:
         ("README.md", False),
         ("payload", True),
         ("docker/ubuntu/Dockerfile", True),
+        ("docker/ubuntu/guest-ports.json", True),
+        ("docker/ubuntu/guest-ports.jq", True),
         (".dockerignore", True),
         ("assets/local.json.lock", True),
     ],
@@ -372,6 +421,64 @@ def test_skip_only_unchanged_image_inputs(lk: Env, change: str, rebuild: bool) -
     git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
     assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
     for result in lk.last()["targets"].values():
+        assert result["up_ran"] is rebuild
+        labels = [step["name"] for step in result["steps"]]
+        assert "container:sync" in labels
+        assert any("build skipped" in label for label in labels) is (not rebuild)
+
+
+@pytest.mark.parametrize(
+    "instruction,change,rebuild",
+    [
+        ("ONBUILD COPY", "NOTES.md", True),
+        ("ONBUILD COPY", "notes/2026.md", True),
+        ("ONBUILD COPY", "README.md", True),
+        ("COPY", "README.md", False),
+    ],
+)
+def test_an_inherited_input_refuses_the_build_skip(
+    lk: Env, instruction: str, change: str, rebuild: bool
+) -> None:
+    """#466: a prior build can cover unrelated docs only when the inputs are known."""
+    recipe = lk.root / "docker/ubuntu/Dockerfile"
+    recipe.write_text(
+        recipe.read_text() + "FROM scratch AS base\n"
+        f"{instruction} NOTES.md /notes.md\n{instruction} notes /notes\nFROM base\n"
+    )
+    (lk.root / "NOTES.md").write_text("before")
+    (lk.root / "notes").mkdir()
+    (lk.root / "notes/2026.md").write_text("before")
+    git(lk.root, "add", "docker/ubuntu/Dockerfile", "NOTES.md", "notes/2026.md")
+    git(lk.root, "commit", "-qm", "inherited inputs")
+    # The old reader recorded builds for ONBUILD recipes. The new one cannot prove
+    # their inputs, so running it here would leave no prior record to check.
+    lk.record_build()
+    state = lk.state / "dotfiles-v2"
+    (state / "lockstep").mkdir()
+    sha = git(lk.root, "rev-parse", "HEAD")
+    for target in ("mac", "pc"):
+        metadata = json.loads(
+            (state / f"inventory/buildx-{target}.metadata.json").read_text()
+        )
+        record = {
+            "git_check_dirty": True,
+            "sha": sha,
+            "target": f"ctr-{target}",
+            "image_id": metadata["containerimage.digest"],
+            "metadata": metadata,
+            "up_failed": False,
+        }
+        (state / f"lockstep/build-ctr-{target}.json").write_text(json.dumps(record))
+
+    with (lk.root / change).open("a") as out:
+        out.write("# change\n")
+    git(lk.root, "add", change)
+    git(lk.root, "commit", "-qm", "new revision")
+    git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert lk.run("run", "--targets", "ctr-mac,ctr-pc").returncode == 0
+    targets = lk.last()["targets"]
+    assert set(targets) == {"ctr-mac", "ctr-pc"}
+    for result in targets.values():
         assert result["up_ran"] is rebuild
         labels = [step["name"] for step in result["steps"]]
         assert "container:sync" in labels
@@ -549,6 +656,10 @@ def test_mac_cleanup_failure_still_syncs_and_verifies(lk: Env) -> None:
     assert result["rollout"] == {"status": "ok", "rc": 0, "failed_steps": []}
     assert result["health"]["status"] == "failed"
     assert result["health"]["failed_steps"] == ["image housekeeping"]
+    assert [
+        (r["check"], r["message"].split("; log ")[0])
+        for r in result["health"]["reasons"]
+    ] == [("image housekeeping", "prune build cache: exit 9")]
     assert [(step["name"], step["rc"]) for step in result["steps"]] == [
         ("up", 0),
         ("prune build cache", 9),
@@ -607,6 +718,153 @@ def test_mac_sync_fails_while_a_declared_dotfile_is_still_missing(lk: Env) -> No
     assert result["status"] != "ok" and result["rc"] != 0
 
 
+def test_a_refused_mirror_step_names_its_reason_and_the_steps_it_skipped(
+    lk: Env,
+) -> None:
+    shared = lk.home / ".agents/skills"
+    (shared / "usage").mkdir(parents=True)
+    (shared / "usage/SKILL.md").touch()
+    target = lk.home / ".claude/skills"
+    target.mkdir(parents=True)
+    (target / "usage").symlink_to("../../.agents/skills/usage")
+    (shared / "jdx-usage").symlink_to(target / "usage")
+    assert lk.run("run", "--targets", "mac").returncode == 1
+    assert (shared / "jdx-usage/SKILL.md").is_file()
+    assert not (target / "jdx-usage").exists()
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    result = receipt["targets"]["mac"]
+    assert result["rollout"] == {
+        "status": "failed",
+        "rc": 1,
+        "failed_steps": ["claude-mirrors"],
+        "reason": "Claude skills: shared skill jdx-usage resolves through skills/usage; "
+        "refusing to remove it",
+        "not_run": [
+            "skills",
+            "apm-plugins",
+            "zsh-completions",
+            "pitchfork-supervisor",
+            "compose-services",
+            "codex-hook-trust",
+        ],
+    }
+    assert result["steps"][-1]["name"] == "claude-mirrors"
+    log = Path(result["log"]).read_text(encoding="utf-8")
+    skipped = "not run: " + ", ".join(result["rollout"]["not_run"])
+    assert skipped in log
+    status = lk.run("status").stdout
+    assert result["rollout"]["reason"] in status
+    assert skipped in status
+    assert not any("host:pitchfork-refresh" in c for c in lk.calls())
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "",
+        "{}",
+        '{"add": "skills/new", "remove": []}',
+        '{"add": [], "remove": ["/elsewhere"]}',
+        '{"add": ["skills/.."], "remove": []}',
+    ],
+)
+def test_mac_mirror_step_requires_a_change_report(tmp_path: Path, output: str) -> None:
+    mirror = tmp_path / "mirror.py"
+    mirror.write_text(f"import sys\nsys.stdout.write({output!r})\n")
+    result = {}
+    with (tmp_path / "log").open("w") as log:
+        assert (
+            _load_lockstep().run_mirrors(
+                [sys.executable, "-I", "-B", str(mirror)], log, tmp_path, result
+            )
+            == 1
+        )
+    assert "no valid add/remove report" in result["reason"]
+
+
+def test_mac_sync_reports_legacy_root_replacement(lk: Env) -> None:
+    shared = lk.home / ".agents/skills/example"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").touch()
+    target = lk.home / ".claude/skills"
+    target.parent.mkdir()
+    target.symlink_to("../.agents/skills")
+    assert lk.run("run", "--targets", "mac").returncode == 0
+    assert not target.is_symlink() and (target / "example").samefile(shared)
+    assert lk.last()["targets"]["mac"]["rollout"]["claude_mirrors"] == {
+        "add": ["skills/example"],
+        "remove": ["skills"],
+    }
+
+
+def test_mac_sync_reconciles_a_stale_mirror_with_the_real_helper(lk: Env) -> None:
+    """#1283: stale usage plus a new skill. Check the actual plan twice."""
+    helper = lk.root / "unix/home/.config/mise/lib/claude_mirrors.py"
+    for name in ("foo", "new", "usage"):
+        (lk.home / ".agents/skills" / name).mkdir(parents=True)
+        (lk.home / ".agents/skills" / name / "SKILL.md").touch()
+    target = lk.home / ".claude/skills"
+    target.mkdir(parents=True)
+    (target / "personal").mkdir()
+    (target / "personal/SKILL.md").write_text("mine")
+    (target / "custom").symlink_to("../personal-target")
+    for name in ("foo", "usage"):
+        (target / name).symlink_to(f"../../.agents/skills/{name}")
+
+    def rows() -> list[int]:
+        # claude-skill-shadow runs shadow. skills-6harness-parity calls reconcile in check mode.
+        return [
+            subprocess.run(
+                [sys.executable, "-I", "-B", str(helper), mode],
+                env={"HOME": str(lk.home)},
+                capture_output=True,
+                timeout=30,
+            ).returncode
+            for mode in ("shadow", "check")
+        ]
+
+    assert rows() == [1, 1]
+    assert lk.run("run", "--targets", "mac").returncode == 0
+    assert rows() == [0, 0]
+    assert sorted(p.name for p in target.iterdir()) == [
+        "custom",
+        "foo",
+        "new",
+        "personal",
+    ]
+    assert (target / "personal/SKILL.md").read_text() == "mine"
+    assert os.readlink(target / "custom") == "../personal-target"
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    result = receipt["targets"]["mac"]
+    steps = [s["name"] for s in result["steps"]]
+    assert steps[steps.index("dotfiles") : steps.index("codex-hook-trust") + 1] == [
+        "dotfiles",
+        "claude-mirrors",
+        "skills",
+        "apm-plugins",
+        "zsh-completions",
+        "pitchfork-supervisor",
+        "compose-services",
+        "codex-hook-trust",
+    ]
+    assert result["rollout"]["claude_mirrors"] == {
+        "add": ["skills/new"],
+        "remove": ["skills/usage"],
+    }
+    log = Path(result["log"]).read_text(encoding="utf-8")
+    assert '{"add": ["skills/new"], "remove": ["skills/usage"]}' in log
+    assert "keeping personal Claude directory skills/personal" in log
+    links = {p.name: p.lstat().st_ino for p in target.iterdir()}
+    assert lk.run("run", "--targets", "mac").returncode == 0
+    assert {p.name: p.lstat().st_ino for p in target.iterdir()} == links
+    assert lk.last()["targets"]["mac"]["rollout"]["claude_mirrors"] == {
+        "add": [],
+        "remove": [],
+    }
+
+
 def test_lost_leaf_is_a_failure(lk: Env) -> None:
     (lk.root / "unix/home/.config/mise/lib/reviewer_plugins.py").write_text(
         "raise SystemExit(7)\n"
@@ -642,10 +900,15 @@ def test_up_runs_first_when_the_pin_changed_and_after_a_floor_exit(lk: Env) -> N
     assert ctr == ["container:sync", "container:up", "container:sync"]
 
 
-@pytest.mark.parametrize("how", ["file", "env", "file-json"])
+@pytest.mark.parametrize("how", ["file", "env", "file-json", "pc-only"])
 def test_hold_switch_holds_pc_and_everything_else_proceeds(lk: Env, how: str) -> None:
     extra: dict[str, str] = {}
-    if how == "env":
+    if how == "pc-only":
+        assert (
+            lk.run("hold", "--on", "--targets", "pc", "--reason", "work").returncode
+            == 0
+        )
+    elif how == "env":
         extra["DOTFILES_LOCKSTEP_HOLD"] = "1"
     else:
         hold = lk.state / "dotfiles-v2/lockstep/hold"
@@ -661,6 +924,9 @@ def test_hold_switch_holds_pc_and_everything_else_proceeds(lk: Env, how: str) ->
     LockstepReceipt.model_validate(receipt)
     assert receipt["status"] == "ok"  # held targets never block ok; `held` names them
     assert receipt["held"] == ["ctr-pc", "pc"]
+    if how == "pc-only":
+        assert receipt["targets"]["ctr-pc"]["reason"] == "work"
+        assert not (lk.fake / "started-ctr-pc").exists()
     assert receipt["targets"]["pc"]["status"] == "held"
     assert (
         receipt["targets"]["ctr-pc"]["status"] == "held"
@@ -675,6 +941,25 @@ def test_hold_switch_holds_pc_and_everything_else_proceeds(lk: Env, how: str) ->
     )  # held-aware: it advances
     assert "held: ctr-pc, pc" in lk.run("status", **extra).stdout
     assert "HELD" in lk.run("doctor", **extra).stdout
+
+
+def test_pc_hold_skips_floor_repair_for_guest_only_selection(tmp_path, monkeypatch):
+    ls = _load_lockstep()
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_HOLD", "pc")
+    monkeypatch.setattr(
+        ls, "run_floor_repair", lambda *a, **kw: pytest.fail("floor repair")
+    )
+    held, _ = ls.held_targets()
+    assert not ls.repair_floor_before_targets(["ctr-pc", "proj-alpha"], held, tmp_path)
+
+
+def test_container_hold_keeps_its_own_reason_and_does_not_hold_pc(monkeypatch):
+    ls = _load_lockstep()
+    ls.write_json(ls.state_dir() / "hold", {"targets": ["ctr-pc"], "reason": "guest"})
+    monkeypatch.delenv("DOTFILES_LOCKSTEP_HOLD", raising=False)
+    assert ls.held_targets()[0] == {"ctr-pc": "guest"}
+    monkeypatch.setenv("DOTFILES_LOCKSTEP_HOLD", "pc")
+    assert ls.held_targets()[0]["ctr-pc"] == "guest"
 
 
 def test_hold_task_roundtrip(lk: Env) -> None:
@@ -699,7 +984,7 @@ def test_clearing_a_hold_syncs_the_targets_that_were_held(lk: Env) -> None:
 
 
 def test_three_rapid_triggers_run_exactly_two_syncs(lk: Env) -> None:
-    (lk.fake / "block").write_text("")
+    lk.fifo("block")
     first = lk.run("trigger", "--sha", "a")
     assert "started in the background" in first.stdout, first.stdout + first.stderr
     deadline = time.monotonic() + 30
@@ -708,9 +993,9 @@ def test_three_rapid_triggers_run_exactly_two_syncs(lk: Env) -> None:
         time.sleep(0.05)
     second = lk.run("trigger", "--sha", "b")
     third = lk.run("trigger", "--sha", "c")
-    assert "exactly one more will run" in second.stdout
-    assert "exactly one more will run" in third.stdout
-    (lk.fake / "block").unlink()
+    assert "unless the last sync already covers that sha" in second.stdout
+    assert "unless the last sync already covers that sha" in third.stdout
+    lk.unblock()
     lk.idle()
     receipts = sorted((lk.state / "dotfiles-v2/lockstep/receipts").glob("*.json"))
     assert len(receipts) == 2
@@ -719,11 +1004,207 @@ def test_three_rapid_triggers_run_exactly_two_syncs(lk: Env) -> None:
     assert lk.last()["gate"].startswith("ungated")
 
 
+@pytest.mark.parametrize("status, count", [("ok", 1), ("failed", 2)])
+def test_repeat_trigger_for_same_sha_retries_only_after_failure(
+    lk: Env, status: str, count: int
+) -> None:
+    sha = git(lk.root, "rev-parse", "origin/main")
+    state = lk.state / "dotfiles-v2/lockstep"
+    if status == "failed":
+        (lk.fake / "rc-pc").write_text("3")
+    lk.fifo("block")
+    try:
+        assert "started in the background" in lk.run("trigger", "--sha", sha).stdout
+        _wait_for(lk.fake / "started-pc")
+        assert lk.run("trigger", "--sha", sha).returncode == 0
+        assert (state / "dirty").exists()  # The running sync can still fail.
+    finally:
+        lk.unblock()
+    lk.idle()
+    receipts = [json.loads(p.read_text()) for p in (state / "receipts").glob("*.json")]
+    assert len(receipts) == count
+    assert all(r["sha"] == sha and r["status"] == status for r in receipts)
+
+
+def _deferral(key: str, updated: int | str) -> str:
+    return json.dumps(
+        {
+            "key": key,
+            "since_unix": 1,
+            "updated_unix": updated,
+            "exec_sessions": 1,
+            "ssh_logins": 0,
+            "image": "dev",
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["plain", "force", "recreate", "deferred", "stale", "offline"]
+)
+def test_repeat_skips_only_if_no_work_is_pending(lk: Env, case: str) -> None:
+    first = latest = git(lk.root, "rev-parse", "origin/main")
+    state = lk.state / "dotfiles-v2/lockstep"
+    lk.env["DOTFILES_LOCKSTEP_CI_TIMEOUT"] = "0"
+    lk.fifo("block")
+    try:
+        assert lk.run("trigger", "--sha", first).returncode == 0
+        _wait_for(lk.fake / "started-pc")
+        if case == "force":
+            assert lk.run("trigger", "--sha", "").returncode == 0
+        elif case == "recreate":
+            (state / "pending-recreate-mac.json").write_text('{"key":"mac"}')
+        elif case == "deferred":
+            _wait_for(lk.fake / "started-ctr-pc")
+            (state / "pending-recreate-pc.json").write_text(
+                _deferral("pc", int(time.time()))
+            )
+        elif case in {"stale", "offline"}:
+            origin = lk.tmp / "origin"
+            if case == "stale":
+                git(lk.tmp, "clone", "-q", str(lk.root), str(origin))
+                git(origin, "commit", "-q", "--allow-empty", "-m", "new main")
+                latest = git(origin, "rev-parse", "HEAD")
+            git(lk.root, "remote", "add", "origin", str(origin))
+        assert lk.run("trigger", "--sha", first).returncode == 0
+        assert git(lk.root, "rev-parse", "origin/main") == first
+    finally:
+        lk.unblock()
+    lk.idle()
+    receipts = [
+        json.loads(p.read_text()) for p in sorted((state / "receipts").glob("*.json"))
+    ]
+    assert receipts[0]["status"] == "ok"
+    assert len(receipts) == (1 if case in {"plain", "deferred"} else 2)
+    if case == "deferred":
+        assert (state / "pending-recreate-pc.json").exists()
+    if case == "offline":
+        assert receipts[-1]["status"] == "skipped"  # Normal CI gate could not fetch.
+    else:
+        assert receipts[-1]["status"] == "ok" and receipts[-1]["sha"] == latest
+
+
+def _repeat_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, up_ran: bool):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    mod = _load_lockstep()
+    state = mod.state_dir()
+    sha = "a" * 40
+    target = {
+        "status": "ok",
+        "up_ran": up_ran,
+        "started_unix_ns": 10_250_000_000,
+        "finished_unix_ns": 12_750_000_000,
+    }
+    targets = dict.fromkeys(mod.TARGETS, target)
+    last = mod.make_receipt("run", sha, "main", "land", 10_100_000_000, targets, "slot")
+    last["ci_gate"] = f"verified: ci run 1 concluded success at {sha[:12]}"
+    last["finished_unix_ns"] = 12_800_000_000
+    for name in ("last.json", "last-success.json"):
+        mod.write_json(state / name, last)
+    path = state / "pending-recreate-mac.json"
+    return mod, path, sha
+
+
+@pytest.mark.parametrize(
+    "updated,mtime,up_ran,covered",
+    [
+        (10, 10_500_000_000, True, True),  # date +%s truncates the first second
+        (10, 10_500_000_000, False, False),  # no container:up for this guest
+        (9, 10_500_000_000, True, False),  # stale update, even if the file was touched
+        (13, 13_000_000_000, True, False),  # same since_unix, newer update
+        (12, 12_900_000_000, True, False),  # rewritten after finish in the same second
+        ("10", 10_500_000_000, True, False),  # malformed marker
+    ],
+)
+def test_repeat_requires_a_deferral_seen_by_the_container_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    updated: int | str,
+    mtime: int,
+    up_ran: bool,
+    covered: bool,
+) -> None:
+    mod, path, sha = _repeat_state(tmp_path, monkeypatch, up_ran)
+    path.write_text(_deferral("mac", updated))
+    os.utime(path, ns=(mtime, mtime))
+    assert mod._covered_by_last_sync({"ref": "main", "sha": sha}, sha) is covered
+
+
+def test_repeat_refuses_a_marker_replaced_during_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod, path, sha = _repeat_state(tmp_path, monkeypatch, up_ran=True)
+    path.write_text(_deferral("mac", 10))
+    os.utime(path, ns=(10_500_000_000, 10_500_000_000))
+    # Another container:up replaces the marker after the receipt, still in second 12.
+    replacement = path.with_suffix(".tmp")
+    replacement.write_text(_deferral("mac", 12))
+    os.utime(replacement, ns=(12_900_000_000, 12_900_000_000))
+    read_json = mod.read_json
+
+    def replace_before_read(source: Path):
+        if source == path:
+            replacement.replace(path)
+        return read_json(source)
+
+    monkeypatch.setattr(mod, "read_json", replace_before_read)
+    assert not mod._covered_by_last_sync({"ref": "main", "sha": sha}, sha)
+
+
+@pytest.mark.parametrize("case", ["same", "newer", "held"])
+def test_watch_during_sync_repeats_only_for_newer_sha_or_held_targets(
+    lk: Env, case: str
+) -> None:
+    # Give the real watcher a local origin and the real trigger in the fake checkout.
+    origin = lk.tmp / "origin"
+    git(lk.tmp, "clone", "-q", str(lk.root), str(origin))
+    git(lk.root, "remote", "add", "origin", str(origin))
+    state = lk.state / "dotfiles-v2/lockstep"
+    first = git(lk.root, "rev-parse", "HEAD")
+    if case == "held":
+        lk.env["DOTFILES_LOCKSTEP_HOLD"] = "1"
+    scripts = lk.root / "tasks/py"
+    scripts.symlink_to(LOCKSTEP.parent)
+    lk.fifo("block")
+    try:
+        assert lk.run("trigger", "--sha", first).returncode == 0
+        _wait_for(lk.fake / "started-vm")
+        if case == "newer":
+            git(origin, "commit", "-q", "--allow-empty", "-m", "next land")
+        watched = git(origin, "rev-parse", "HEAD")
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(LOCKSTEP.with_name("sync_watch.py")),
+                "--root",
+                str(lk.root),
+            ],
+            env={**lk.env, "DOTFILES_EVENT_HOOKS_DIR": str(lk.tmp / "hooks")},
+            check=True,
+            timeout=30,
+        )
+        assert json.loads((state / "dirty").read_text())["sha"] == watched
+    finally:
+        scripts.unlink()  # Leave the checkout clean for the next fast-forward.
+        lk.unblock()
+    lk.idle()
+    receipts = [
+        json.loads(p.read_text()) for p in sorted((state / "receipts").glob("*.json"))
+    ]
+    assert [r["sha"] for r in receipts] == (
+        [first] if case == "same" else [first, watched]
+    )
+    assert all(r["status"] == "ok" for r in receipts)
+    assert bool(receipts[0].get("held")) == (case == "held")
+
+
 def test_two_lands_that_move_main_during_one_running_sync_end_at_the_latest_main(
     lk: Env,
 ) -> None:
     """The lead-override merge lands while a sync runs (sync_red.gate): pr:land fast-forwards main, then triggers."""
-    (lk.fake / "block").write_text("")
+    lk.fifo("block")
     assert "started in the background" in lk.run("trigger", "--sha", "a").stdout
     deadline = time.monotonic() + 30
     while not (lk.fake / "started-pc").exists():
@@ -733,9 +1214,9 @@ def test_two_lands_that_move_main_during_one_running_sync_end_at_the_latest_main
         git(lk.root, "commit", "-q", "--allow-empty", "-m", msg)
         git(lk.root, "update-ref", "refs/remotes/origin/main", "HEAD")
         out = lk.run("trigger", "--sha", git(lk.root, "rev-parse", "HEAD")).stdout
-        assert "exactly one more will run" in out
+        assert "unless the last sync already covers that sha" in out
     latest = git(lk.root, "rev-parse", "origin/main")
-    (lk.fake / "block").unlink()
+    lk.unblock()
     lk.idle()
     lock = lk.state / "dotfiles-v2/lockstep"
     assert lk.last()["sha"] == latest and lk.last()["status"] == "ok"
@@ -837,6 +1318,67 @@ def test_receipt_records_how_main_ci_was_handled(lk: Env) -> None:
     assert lk.last()["ci_gate"].startswith("not-checked")
 
 
+@pytest.mark.parametrize("prior", ["manual", "bypassed"])
+def test_repeat_requires_ci_after_unchecked_success(lk: Env, prior: str) -> None:
+    sha = git(lk.root, "rev-parse", "origin/main")
+
+    def retry(state: str) -> None:
+        (lk.fake / "ci-state").write_text(state)
+        proc = lk.run("trigger", "--sha", sha)
+        assert proc.returncode == 0, proc.stderr
+        lk.idle()
+
+    if prior == "manual":
+        assert lk.run("run", DOTFILES_LOCKSTEP_HOLD="vm").returncode == 0
+    else:
+        lk.env["DOTFILES_LOCKSTEP_REQUIRE_CI"] = "0"
+        retry("red")
+    first = lk.last("last-success")
+    assert first["sha"] == sha and prior in first["ci_gate"]
+    assert not (lk.fake / "gh_calls").exists()
+
+    # A watcher retry must not keep the merge gate busy while CI is pending.
+    lk.env.update(DOTFILES_LOCKSTEP_REQUIRE_CI="1", DOTFILES_LOCKSTEP_CI_TIMEOUT="1")
+    for checks, state in enumerate(("running", "cancelled", "unreadable"), 1):
+        retry(state)
+        assert lk.last() == first
+        assert (lk.fake / "gh_calls").read_text().count("event=push") == checks
+
+    pending = lk.state / "dotfiles-v2/lockstep/pending-recreate-mac.json"
+    pending.write_text('{"key":"mac"}')
+    retry("running")
+    assert lk.last() == first
+    pending.unlink()
+    retry("red")
+    assert lk.last()["status"] == "skipped"
+    retry("running")
+    assert "main CI red" in lk.last()["skipped"]
+    assert lk.run("run", "--targets", "mac").returncode == 0
+    retry("running")
+    assert lk.last()["explicit_targets"]
+    assert _syncs(lk) == 1
+
+    for _ in range(2):
+        retry("success")
+        assert _syncs(lk) == 2
+
+
+def test_legacy_success_needs_at_most_one_verified_rollout(lk: Env) -> None:
+    assert lk.run("run").returncode == 0
+    old = lk.last()
+    del old["ci_gate"]
+    for name in ("last", "last-success"):
+        (lk.state / f"dotfiles-v2/lockstep/{name}.json").write_text(json.dumps(old))
+    for required, count in (("0", 1), ("1", 2), ("1", 2)):
+        proc = lk.run(
+            "trigger", "--sha", old["sha"], DOTFILES_LOCKSTEP_REQUIRE_CI=required
+        )
+        assert proc.returncode == 0, proc.stderr
+        lk.idle()
+        assert _syncs(lk) == count
+    assert lk.last("last-success")["ci_gate"].startswith("verified: ci run ")
+
+
 def _syncs(lk: Env) -> int:
     return sum(c.split(" --sha")[0].endswith("pc:sync") for c in lk.calls())
 
@@ -851,6 +1393,9 @@ def test_a_green_merge_queue_run_starts_the_sync_without_the_push_run(lk: Env) -
     assert "merge_group ci run 9" in receipt["ci_gate"]
     assert "WARNING" in receipt["ci_gate"] and "not finished" in receipt["ci_gate"]
     assert "WARNING" in lk.run("status").stdout
+    assert lk.run("trigger", "--sha", receipt["sha"]).returncode == 0
+    lk.idle()
+    assert lk.last()["run_id"] == receipt["run_id"]
 
 
 def test_a_failed_image_cache_export_on_the_push_run_only_warns(lk: Env) -> None:
@@ -1236,12 +1781,6 @@ def test_a_mise_pin_bump_triggers_up_for_the_vm(lk: Env) -> None:
     assert any("vm:up" in c for c in lk.calls()[before:])
 
 
-def test_hold_shim_default_covers_pc_and_ctr_pc() -> None:
-    """The shim must not override the python default (pc, ctr-pc) with its own."""
-    shim = (REPO / "tasks/sync/hold").read_text()
-    assert 'default="pc"' not in shim and "usage_targets:-pc" not in shim
-
-
 def test_an_unpushed_mac_checkout_head_fails_the_mac_target_but_is_never_regated(
     lk: Env,
 ) -> None:
@@ -1338,7 +1877,8 @@ def test_a_stopped_step_gets_sigterm_before_sigkill(
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     marker = tmp_path / "cleaned-up"
-    loop = "while :; do sleep 0.1; done"
+    # The loops end with pytest: a killed run must not leave them behind.
+    loop = f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 0.1; done"
     if shape == "cleans-up":
         script = f"trap 'touch {marker}; exit 143' TERM; {loop}"
     elif shape == "ignores-term":
@@ -1376,7 +1916,7 @@ def test_a_cancelled_target_kills_its_step_before_the_parent_deadline(
         f"spec = importlib.util.spec_from_file_location('ls_cancel', {str(LOCKSTEP)!r})\n"
         "mod = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(mod)\n"
-        f"script = \"echo $$ > {pidfile}; trap '' TERM; while :; do sleep 0.1; done\"\n"
+        f"script = \"echo $$ > {pidfile}; trap '' TERM; while kill -0 {os.getpid()} 2>/dev/null; do sleep 0.1; done\"\n"
         f"with open({str(tmp_path / 'log')!r}, 'w') as log:\n"
         f"    mod.run_step(['bash', '-c', script], log, Path({str(tmp_path)!r}))\n"
     )
@@ -1700,6 +2240,9 @@ def test_mac_sync_from_a_worktree_verifies_the_main_checkout(
 ) -> None:
     wt = tmp_path / "wt"
     git(lk.root, "worktree", "add", "-q", "-b", "wt/x", str(wt))
+    (wt / "unix/home/.config/mise/lib/claude_mirrors.py").write_text(
+        "raise SystemExit(7)\n"
+    )
     _declare_missing_dotfile(lk)
     env = {**lk.env}
     proc = subprocess.run(
@@ -1838,6 +2381,7 @@ def _proj_calls(lk: Env) -> list[str]:
 
 def test_running_proj_guests_are_synced_in_place_concurrently(lk: Env) -> None:
     # pc, ctr-pc, ctr-mac, vm and both guests wait for each other: only a concurrent dispatcher passes.
+    lk.fifo("handshake")
     proc = lk.run(
         "run", FAKE_HANDSHAKE="6", FAKE_PROJ="proj-alpha,proj-beta-2,not-proj"
     )
@@ -1873,6 +2417,15 @@ def test_one_failing_proj_guest_does_not_block_the_others(lk: Env) -> None:
     assert (
         "=== sync:all [proj-alpha] failed" in proc.stdout
     )  # per-target buffered output
+    assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
+
+
+def test_explicit_fixed_targets_cannot_clear_a_failed_project(lk: Env) -> None:
+    (lk.fake / "rc-proj-alpha").write_text("9")
+    assert lk.run("run", FAKE_PROJ="proj-alpha").returncode == 1
+    assert lk.last()["targets"]["proj-alpha"]["status"] == "failed"
+    assert lk.run("run", "--targets", "mac,pc,ctr-pc,ctr-mac,vm").returncode == 0
+    assert lk.last()["status"] == "ok" and lk.last()["explicit_targets"]
     assert not (lk.state / "dotfiles-v2/lockstep/last-success.json").exists()
 
 
@@ -2211,6 +2764,28 @@ def _popen_run(lk: Env, *extra: str) -> subprocess.Popen[str]:
     )
 
 
+@pytest.mark.parametrize("command", [("hold", "--off"), ("trigger",)])
+def test_worktree_cannot_replace_a_pending_main_sync(
+    lk: Env, tmp_path: Path, command: tuple[str, ...]
+) -> None:
+    linked = tmp_path / "linked"
+    git(lk.root, "worktree", "add", "-q", "--detach", str(linked))
+    assert lk.run("hold", "--on", "--targets", "vm").returncode == 0
+    state = lk.state / "dotfiles-v2/lockstep"
+    with _held_lock(state / "runner.lock"):
+        assert (
+            lk.run("trigger", "--sha", git(lk.root, "rev-parse", "HEAD")).returncode
+            == 0
+        )
+        pending = (state / "dirty").read_bytes()
+        hold = (state / "hold").read_bytes()
+        lk.root = linked
+        refused = lk.run(*command)
+    assert refused.returncode == 2 and "main checkout" in refused.stderr
+    assert (state / "hold").read_bytes() == hold
+    assert (state / "dirty").read_bytes() == pending
+
+
 def test_foreground_run_refuses_when_runner_lock_held(lk: Env) -> None:
     assert lk.run("run").returncode == 0
     prior_run_id = lk.last()["run_id"]
@@ -2275,7 +2850,7 @@ def test_forged_lock_fd_refused(lk: Env) -> None:
 
 
 def test_runner_spawned_run_succeeds_while_foreign_run_refuses(lk: Env) -> None:
-    (lk.fake / "block").write_text("")
+    lk.fifo("block")
     try:
         assert "started in the background" in lk.run("trigger", "--sha", "abc").stdout
         _wait_for(lk.fake / "started-pc")
@@ -2289,25 +2864,25 @@ def test_runner_spawned_run_succeeds_while_foreign_run_refuses(lk: Env) -> None:
         )
         assert foreign.returncode == 75 and "--status" in foreign.stderr
     finally:
-        (lk.fake / "block").unlink(missing_ok=True)
+        lk.unblock()
     lk.idle()
     assert lk.last()["status"] == "ok" and lk.last()["trigger"] == "land"
 
 
 def test_trigger_during_foreground_run_produces_followup_sync(lk: Env) -> None:
-    (lk.fake / "block").write_text("")
+    lk.fifo("block")
     fg = _popen_run(lk)
     try:
         _wait_for(lk.fake / "started-pc")
         trig = lk.run("trigger", "--sha", "newland")
-        assert trig.returncode == 0 and "exactly one more will run" in trig.stdout
+        assert trig.returncode == 0 and "a lock-step sync is running" in trig.stdout
         assert (lk.state / "dotfiles-v2/lockstep/dirty").exists()
-        (lk.fake / "block").unlink()
+        lk.unblock()
         out, err = fg.communicate(timeout=30)
         assert fg.returncode == 0, out + err
     finally:
         if fg.poll() is None:
-            (lk.fake / "block").unlink(missing_ok=True)
+            lk.unblock()
             fg.kill()
             fg.wait(timeout=10)
     lk.idle()
@@ -2389,7 +2964,7 @@ def test_status_prints_running_line_only_while_lock_held(lk: Env) -> None:
 def test_sigterm_to_runner_cleans_runner_json_and_stops_child(lk: Env) -> None:
     import signal
 
-    (lk.fake / "block").write_text("")
+    lk.fifo("block")
     try:
         assert "started in the background" in lk.run("trigger", "--sha", "abc").stdout
         _wait_for(lk.fake / "started-pc")
@@ -2413,7 +2988,7 @@ def test_sigterm_to_runner_cleans_runner_json_and_stops_child(lk: Env) -> None:
             raise AssertionError("runner.lock stayed held after SIGTERM to cmd_runner")
         assert not meta.exists()
     finally:
-        (lk.fake / "block").unlink(missing_ok=True)
+        lk.unblock()
 
 
 def test_stop_leaf_groups_waits_escalates_and_reaps_stubborn_group(
@@ -2536,7 +3111,7 @@ def test_sigterm_during_collect_stops_active_leaf_before_releasing_lock(
 ) -> None:
     import signal
 
-    (lk.fake / "block").write_text("")
+    lk.fifo("block")
     fg = _popen_run(lk, "--targets", "pc")
     leaf_pid: int | None = None
     try:
@@ -2553,7 +3128,7 @@ def test_sigterm_during_collect_stops_active_leaf_before_releasing_lock(
         with pytest.raises(ProcessLookupError):
             os.kill(leaf_pid, 0)
     finally:
-        (lk.fake / "block").unlink(missing_ok=True)
+        lk.unblock()
         if fg.poll() is None:
             fg.kill()
             fg.communicate(timeout=5)
@@ -2947,6 +3522,14 @@ def test_a_red_guest_doctor_is_health_only_and_its_checks_are_rerun_into_the_log
         "rc": 1,
         "failed_steps": ["mise doctor project"],
         "failed_checks": ["host-hygiene"],
+        "reasons": [
+            {
+                "check": "host-hygiene",
+                "message": "exit 1; second run: exit 1; log "
+                + alpha["health"]["reasons"][0]["message"].rsplit("; log ", 1)[1],
+                "at": alpha["health"]["reasons"][0]["at"],
+            }
+        ],
     }
     log = Path(alpha["log"]).read_text(encoding="utf-8")
     assert "failed checks: host-hygiene" in log
@@ -2957,6 +3540,232 @@ def test_a_red_guest_doctor_is_health_only_and_its_checks_are_rerun_into_the_log
     assert "proj-alpha  rollout=ok health=FAILED (host-hygiene)" in proc.stdout
     status = lk.run("status")
     assert "rollout=ok health=FAILED (host-hygiene)" in status.stdout
+    assert "      host-hygiene: exit 1; second run: exit 1; log " in status.stdout
+
+
+def test_a_red_env_doctor_names_its_failed_rows(lk: Env) -> None:
+    """#1233: env:doctor targets name the doctor rows that failed inside the step, not only `env:doctor`."""
+    # The 5a704a8 sync's shapes: pc-host wraps pc:doctor (indented rows), pc-ctr prints mise doctor text.
+    stack = lk.root / "tasks/py/pc_stack_doctor.py"
+    stack.parent.mkdir(parents=True)
+    stack.write_bytes((REPO / "tasks/py/pc_stack_doctor.py").read_bytes())
+    (lk.fake / "env-doctor-out-pc-host").write_text(
+        "PASS  pc-host  drift: checkout is main@5a704a8 (origin/main), clean\n"
+        "FAIL  pc-host  pc:doctor failed; failure and trailing lines follow\n"
+        "        FAIL  bootstrap-status: pc resources differ: file:/etc/smartd.conf (update)\n"
+        "        FAIL  bootstrap-plan: pc resources differ: file:/etc/smartd.conf (update)\n"
+        "        FAIL  mise-shim: a has no installed tool\n"
+        "        FAIL  mise-shim: b has no installed tool\n"
+        "              official linux 1 -> 2\n"
+        "        FAIL  pc:doctor (pc)\n"
+        "FAIL  pc-host  reviewer plugins: x is missing\n",
+        encoding="utf-8",
+    )
+    (lk.fake / "env-doctor-out-pc-ctr").write_text(
+        "PASS mise-lock-integrity: fine\n"
+        "FAIL mise-prune-health: mise prune is unblocked\n"
+        "  Command exited with exit status: 1\n"
+        "ERROR git-index-locks: timed out after 30s\n"
+        "FAIL  pc      mise doctor project failed\n",
+        encoding="utf-8",
+    )
+    (lk.fake / "env-doctor-out-vm").write_text(
+        "FAIL  vm      mise doctor project failed\n", encoding="utf-8"
+    )
+    proc = lk.run("run", "--targets", "pc,ctr-pc,vm")
+    assert proc.returncode == 0, proc.stdout + proc.stderr  # health never fails the run
+    targets = lk.last()["targets"]
+    assert targets["pc"]["health"]["failed_checks"] == [
+        "bootstrap-status",
+        "bootstrap-plan",
+        "mise-shim",
+        "pc-host",
+    ]
+    # pc:doctor rows have no doctor:explain: the log has their messages.
+    assert [
+        (r["check"], r["message"].split("; log ")[0])
+        for r in targets["pc"]["health"]["reasons"]
+    ] == [
+        (name, "failed")
+        for name in ("bootstrap-status", "bootstrap-plan", "mise-shim", "pc-host")
+    ]
+    assert targets["ctr-pc"]["health"]["failed_checks"] == [
+        "mise-prune-health",
+        "git-index-locks",
+    ]
+    # No nested row in the output: the wrapper row itself is the name, never a bare `env:doctor`.
+    assert targets["vm"]["health"]["failed_checks"] == ["vm"]
+    assert "health=FAILED (mise-prune-health, git-index-locks)" in proc.stdout
+    log = Path(targets["ctr-pc"]["log"]).read_text(encoding="utf-8")
+    assert "env:doctor failed; failed rows: mise-prune-health, git-index-locks" in log
+    # #1654: a container's checks get a second run too.
+    # The fixture's pc has no fleet registry, so its image housekeeping fails as well.
+    reasons = [
+        (r["check"], r["message"].split("; log ")[0])
+        for r in targets["ctr-pc"]["health"]["reasons"]
+    ]
+    assert reasons.pop() == (
+        "image housekeeping",
+        "prune build cache: could not run",
+    )
+    assert reasons == [
+        (name, "failed; second run: exit 1")
+        for name in ("mise-prune-health", "git-index-locks")
+    ]
+
+
+def test_a_word_from_a_printed_row_is_a_name_only_when_it_is_declared(lk: Env) -> None:
+    """#1764: a printed line shaped like a doctor row can hold a secret where the name goes."""
+    word = "sk" + "-proj-" + "a1" * 18
+    (lk.fake / "env-doctor-out-pc-ctr").write_text(
+        f"FAIL {word}: said\nERROR git-index-locks: timed out after 30s\n"
+        "FAIL  pc      mise doctor project failed\n",
+        encoding="utf-8",
+    )
+    (lk.fake / "env-doctor-out-vm").write_text(
+        f"FAIL  {word}  said\n", encoding="utf-8"
+    )
+    proc = lk.run("run", "--targets", "ctr-pc,vm")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    targets = lk.last()["targets"]
+    assert targets["ctr-pc"]["health"]["failed_checks"] == [
+        "unnamed check",
+        "git-index-locks",
+    ]
+    assert targets["vm"]["health"]["failed_checks"] == ["unnamed check"]
+    assert word not in json.dumps(lk.last())
+    assert word not in lk.run("status").stdout
+    # Nor is it asked for again with doctor:explain.
+    calls = [f.read_text(errors="replace") for f in lk.fake.iterdir() if f.is_file()]
+    assert not [c for c in calls if f"doctor:explain {word}" in c]
+
+
+def test_every_kind_of_pc_doctor_row_name_is_known() -> None:
+    """#1764: pc:doctor's rows come from three files; a name the reading misses shows as `unnamed check`."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_names", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    assert {
+        "mise-shim",
+        "bootstrap-status",
+        "cooling",
+        "apt-cache-route",
+        "dev.mise.hourly-dispatch-timer.timer",
+    } <= ls.declared_checks(REPO)
+
+
+def test_no_text_that_a_check_printed_reaches_the_receipt(lk: Env) -> None:
+    """#1654: a failed check's output can hold a secret in any shape, so the receipt and `--status` take none of it:
+    not mise's message, not a row of env:doctor and not a line of the second run. The leaf log keeps all of it."""
+    word = "a1" * 18
+    secrets = [
+        "FOO_SEC" + "RET=" + word + "1",
+        '"access_tok' + 'en": "' + word + '2"',
+        "bob:" + word + "3@host.example",
+        "\\nnpm" + "_" + word + "4",
+        "Bear" + "er " + word + "5",
+        "https://u:x/" + word + "6@host",
+        word + "7",
+    ]
+    said = " ".join(secrets)
+    (lk.fake / "explain").write_text(f"FAIL  x: {said}\n")
+    (lk.fake / "env-doctor-out-vm").write_text(f"FAIL  vm      drift {said}\n")
+    (lk.fake / "env-doctor-out-pc-ctr").write_text(f"error: {said}\n")
+    report = lk.tmp / "report.json"
+    checks = [{"name": "host-hygiene", "status": "fail", "message": said}]
+    report.write_text(json.dumps({"checks": checks}))
+    proc = lk.run(
+        "run",
+        "--targets",
+        "ctr-pc,vm,proj-alpha",
+        FAKE_EXEC_RC="1",
+        FAKE_DOCTOR_JSON=str(report),
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    # The terminal output of `run` echoes the leaf logs, as before; the receipt and `--status` are what is kept.
+    shown = json.dumps(receipt) + lk.run("status").stdout
+    assert not [n for n in range(1, 8) if f"{word}{n}" in shown]
+    logs = "".join(
+        Path(t["log"]).read_text(encoding="utf-8") for t in receipt["targets"].values()
+    )
+    assert all(f"{word}{n}" in logs for n in range(1, 8))
+    reasons = receipt["targets"]["proj-alpha"]["health"]["reasons"]
+    place = Path(receipt["targets"]["proj-alpha"]["log"]).name
+    assert [(r["check"], r["message"].split("; log ")[0]) for r in reasons] == [
+        ("host-hygiene", "failed; second run: exit 1")
+    ]
+    name, line = reasons[0]["message"].rsplit("/", 1)[1].split(":")
+    assert name == place and int(line) > 1
+
+
+@pytest.mark.parametrize(
+    ("script", "outcome"),
+    [
+        ("echo 'shell: sh -c'; echo cause; exit 3", "second run: exit 3"),
+        ("echo 'shell: sh -c'", "passed on a second run"),
+        ("echo 'shell: sh -c'; sleep 9", "second run: time limit (2s)"),
+        (
+            "echo 'mise ERROR mise run timed out after 9s'; exit 1",
+            "second run: time limit (2s)",
+        ),
+        ("echo 'doctor:explain: unknown check'; exit 2", "no second run: exit 2"),
+    ],
+)
+def test_a_second_run_ends_in_a_fixed_outcome(tmp_path: Path, script, outcome) -> None:
+    import importlib.util
+    import io
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_outcome", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    log = io.StringIO()
+    timeout = 2 if "sleep" in script or "mise ERROR" in script else 20
+    code = ls.rerun_check(["bash", "-c", script], log, tmp_path, timeout=timeout)
+    assert ls.rerun_outcome(code, log.getvalue(), 2) == outcome
+
+
+@pytest.mark.parametrize("target", ["ctr-pc", "ctr-mac", "proj-alpha", "vm"])
+def test_a_second_run_is_limited_inside_the_guest(
+    tmp_path: Path, monkeypatch, target: str
+) -> None:
+    """Killing the local client leaves the command running in the guest, so the limit travels with it. Fake clients
+    run it here: the guest's `mise` gets the limit, below `timeout`, in the environment of the guest's doctor."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("lockstep_sync_limit", LOCKSTEP)
+    assert spec and spec.loader
+    ls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ls)
+    home = tmp_path / "home"
+    guest_bin = home / ".local/share/mise/shims"
+    for folder in (guest_bin, home / "dev/dotfiles-v2", tmp_path / "bin"):
+        folder.mkdir(parents=True)
+    for path, body in {
+        guest_bin / "mise": 'echo "$(ps -o comm= -p $PPID)|$MISE_ENV|$*"',
+        tmp_path
+        / "bin/docker": 'while [ "$1" != exec ]; do shift; done; shift 4; exec "$@"',
+        tmp_path / "bin/tart": 'shift 2; exec "$@"',
+    }.items():
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("MISE_ENV", "image")
+    path = [str(tmp_path / "bin"), os.environ["PATH"]]
+    if target != "vm":  # the VM's command has to find its shims by itself
+        path.insert(0, str(guest_bin))
+    monkeypatch.setenv("PATH", ":".join(path))
+    argv = ls.target_plan(target, REPO, "main")["explain"]("some-check", 7)
+    proc = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+    parent, mise_env, args = proc.stdout.strip().split("|")
+    assert parent.endswith("timeout"), proc.stderr
+    assert args == "run -q --timeout 7s doctor:explain some-check"
+    assert mise_env == ("vm" if target == "vm" else "image")
 
 
 def test_a_failed_rollout_verify_fails_the_rollout_and_skips_health(lk: Env) -> None:

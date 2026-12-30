@@ -1,0 +1,12 @@
+[Unit]
+Description=Renew the ntfy message that reaches the owner's phone only when this PC goes silent
+After=network-online.target
+Wants=network-online.target
+
+# ntfy.sh holds the message for 30 minutes; each run replaces the waiting one (same sequence ID, pc-silent).
+# Log short outages without failing this unit. pc:doctor checks the last successful renewal.
+[Service]
+Type=oneshot
+SyslogIdentifier=pc-silent
+StateDirectory=pc-silent
+ExecStart=-/usr/local/sbin/pc-silent renew

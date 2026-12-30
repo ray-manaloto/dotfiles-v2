@@ -1,11 +1,33 @@
 #:schema https://mise.jdx.dev/schema/mise.json
 
+[doctor.checks.herdr-agent-resume]
+description = "Every live local agent terminal has a kept resume command"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else "$HOME/.local/bin/herdr-resume" check; fi'
+hint = "Apply the managed hooks, verify hook trust and use --keep for new agent tabs. See docs/harness-config.md for pc container launches."
+timeout = "30s"
+
+# Every machine has it, macOS too (/usr/bin/timeout, #1614): call `timeout` directly, never gtimeout or a fallback.
+[doctor.checks.timeout-command]
+description = "`timeout` is on PATH and accepts -k"
+run = 'timeout -k 1 5 true || { echo "timeout-command: timeout is missing or refuses -k" >&2; exit 1; }'
+hint = "It is /usr/bin/timeout on macOS and Linux: put /usr/bin back on PATH, or remove the other `timeout` that comes before it."
+timeout = "10s"
+
 [doctor.checks.rsync-mkpath]
 description = "The rsync on PATH accepts --mkpath (3.2.3 or newer); macOS /usr/bin/rsync is openrsync 2.6.9 and copies nothing with it"
 os = "macos"
 run = 'rsync --mkpath --version >/dev/null 2>&1 || { echo "rsync-mkpath: $(command -v rsync) has no --mkpath" >&2; exit 1; }'
 hint = "Install the managed brew:rsync (config.macos.toml [bootstrap.packages]) with `mise -C ~ bootstrap packages apply --yes`, and keep /opt/homebrew/bin ahead of /usr/bin on PATH."
 timeout = "15s"
+
+# mise's package status calls any installed version of a `latest` package fine and mise doctor has no "behind" field, so
+# the row uses the upgrade preview (#1453). It reads one timestamp and previews only when that is older than 3 days.
+[doctor.checks.brew-packages-current]
+description = "On the Mac host, the declared Homebrew packages (git, monit, rsync) were current within the last 3 days, and no installed formula has lost a library that it loads"
+os = "macos"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else MISE_AUTO_INSTALL=0 mise -C ~ run --skip-tools host:packages --check; fi'
+hint = "maintenance:daily upgrades them. Run `mise run host:packages` to see the plan and `mise run host:packages --apply` to upgrade; a refused plan names the formula that needs a decision. For a lost library, go back to the version before it (docs/mise-services.md)."
+timeout = "60s"
 
 # Host disk (2026-12-02 disk-full incident; docs/disk-watch.md): the fleet disk-pressure rule (fail at the registry's
 # 95%), a warning when Content Caching has no CacheLimit or the monit disk watch is not running, and the Docker.raw
@@ -17,11 +39,42 @@ run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "doc
 hint = "Run `mise run disk:check` for the details. Preview what can go with `mise run host:reclaim`, then add --apply; start the watch with `mise run host:services --apply-files` (docs/disk-watch.md)."
 timeout = "60s"
 
+[doctor.checks.trash-retention]
+description = "Trash holds no unfinished prune or entry older than DOTFILES_TRASH_RETENTION_DAYS + 2 days"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else python3 -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/trash_retention.py" --check; fi'
+hint = "Run `mise run host:prune` to preview expired entries. On Linux, inspect any unfinished work under Trash/.prune-staging; check the maintenance:daily schedule (pitchfork on Mac/VM, systemd timer on pc)."
+timeout = "30s"
+
 [doctor.checks.mise-fallback-dir]
-description = "In containers, mise's fallback data dir resolves to /opt/mise and /etc/mise/miserc.toml selects the container env (an image from before that keeps the empty read-only dir)"
+description = "TE_PYTHON and PWF_TRUSTED_PYTHON are set and name a program (CI and repo scope: only where set); in containers, mise's fallback data dir is the link to /opt/mise and /etc/mise/miserc.toml selects the container env"
 os = "linux"
-run = '[ "${container:-}" != "docker" ] || [ "${MISE_DATA_DIR:-}" != "/opt/mise" ] || { d="$HOME/.local/share/mise"; { { [ -L "$d" ] && [ "$(readlink -f "$d")" = /opt/mise ] && grep -Eq "^env *= *\[\"container\"\]" /etc/mise/miserc.toml; } || { [ ! -L "$d" ] && [ -d "$d" ] && [ "$(stat -c %a "$d")" = 555 ] && [ -z "$(ls -A "$d")" ] && echo "mise-fallback-dir: legacy read-only fallback dir; a recreate links it to /opt/mise"; }; } && awk "/^\\[/ { s = (\$0 == \"[plugins.\\\"codex@repowise\\\".mcp_servers.repowise]\") } s && /^enabled *= *false/ { f = 1 } END { exit !f }" "$HOME/.codex/config.toml"; }'
-hint = "~/.local/share/mise must be the image's symlink to /opt/mise with /etc/mise/miserc.toml selecting env [\"container\"] (docker/ubuntu/Dockerfile, config.container.toml), so a launcher that drops MISE_DATA_DIR and MISE_ENV uses the same toolset. A real directory there means something built a second toolset: rename it aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`) and recreate the guest. The repowise plugin MCP server stays disabled (assets/codex/config-container.toml)."
+run = '''
+rc=0; bad() { echo "mise-fallback-dir: $1" >&2; rc=1; }
+# Claude hooks read both names from settings.json, Codex hooks read TE_PYTHON from ~/.codex/.env.
+s="$HOME/.claude/settings.json"; e="$HOME/.codex/.env"; c=; x=
+missing() { [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ] || bad "$1"; }
+sets() { case "$1" in "$2="*|*"
+$2="*) ;; *) missing "$3 does not set $2" ;; esac; }
+if [ ! -e "$s" ] && [ ! -L "$s" ]; then missing "$s is missing"
+elif c=$(jq -nr 'input | .env // {} | to_entries[] | select(.key == "TE_PYTHON" or .key == "PWF_TRUSTED_PYTHON") | "\(.key)=\(.value)"' "$s"); then sets "$c" TE_PYTHON "$s"; sets "$c" PWF_TRUSTED_PYTHON "$s"
+else bad "cannot read $s"; fi
+if [ ! -e "$e" ] && [ ! -L "$e" ]; then missing "$e is missing"
+elif x=$(sed -n '/^TE_PYTHON=/p' "$e"); then sets "$x" TE_PYTHON "$e"
+else bad "cannot read $e"; fi
+while IFS= read -r l; do
+  p=${l#*=}; [ -z "$l" ] || { [ -f "$p" ] && [ -x "$p" ]; } || bad "a hook setting names no program: $l"
+done <<EOF
+$c
+$x
+EOF
+[ "${container:-}" = docker ] && [ "${MISE_DATA_DIR:-}" = /opt/mise ] || exit $rc
+d="$HOME/.local/share/mise"
+[ -L "$d" ] && [ "$(readlink -f "$d")" = /opt/mise ] || bad "$d is not the link to /opt/mise"
+grep -Eq '^env *= *\["container"\]' /etc/mise/miserc.toml || bad "/etc/mise/miserc.toml does not select the container env"
+awk '/^\[/ { s = ($0 == "[plugins.\"codex@repowise\".mcp_servers.repowise]") } s && /^enabled *= *false/ { f = 1 } END { exit !f }' "$HOME/.codex/config.toml" || bad "~/.codex/config.toml does not disable the repowise MCP server"
+exit $rc
+'''
+hint = "`mise dot apply` writes a missing setting or settings file. In a container run `mise run container:sync`: it writes /etc/mise/miserc.toml and turns an empty or missing folder into the link (tasks/lib/link-mise-fallback.sh). ~/.local/share/mise must be the image's symlink to /opt/mise with /etc/mise/miserc.toml selecting env [\"container\"] (docker/ubuntu/Dockerfile, config.container.toml), so a launcher that drops MISE_DATA_DIR and MISE_ENV uses the same toolset. A real directory there means something built a second toolset: rename it aside (`mv ~/.local/share/mise ~/.local/share/mise.stray-$(date -u +%Y%m%d)`) and sync again. The repowise plugin MCP server stays disabled (assets/codex/config-common.toml)."
 
 # `skills.auto_sync` links a tool's skill into ~/.agents/skills after every install, for whichever data dir ran it. A
 # probe with a scratch MISE_DATA_DIR but the real HOME repoints the links into the scratch dir (2026-12-19), and
@@ -152,6 +205,116 @@ description = "The running pitchfork supervisor runs the installed pitchfork ver
 run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else MISE_AUTO_INSTALL=0 mise -C ~ run -q host:pitchfork-refresh --check; fi'
 hint = "Run `mise -C ~ run host:pitchfork-refresh`: it prints the daemons it stops, restarts the supervisor through its launchd job (kickstart -k) or, for an auto-started one, `pitchfork supervisor start --force`, and fails unless the new one answers on the installed version. Never run `supervisor start --force` against the launchd-managed supervisor. The lock-step sync runs the refresh on every target."
 timeout = "300s"
+
+# Scheduled maintenance must never fail or do nothing silently (#872; owner ruling 2026-12-20: "Red: blocks land").
+# maintenance:daily and host:reclaim each append one JSONL record per run under ~/.local/state/dotfiles-v2/; this row
+# reads them on every fleet host (Mac, pc, VM alike) and skips where no schedule runs (dev containers, repo scope, CI).
+[doctor.checks.maintenance-last-run]
+description = "On a fleet host, the last applying maintenance:daily and host:reclaim runs succeeded and are under 26h old; warns (printed by doctor:matrix and doctor:explain) while the weekly agentsview clean-up waits"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else MISE_AUTO_INSTALL=0 mise -C ~ run -q maintenance:daily --check; fi'
+hint = "The message names the failed step and its fix. Re-run with `mise run maintenance:daily --apply` (records the run) or `mise run host:reclaim --apply`; a stale run means the hourly trigger is not firing (pitchfork global/maintenance-daily on Mac and VM, the dev.mise.maintenance-daily timer on pc). Details: `mise run doctor:explain maintenance-last-run`."
+timeout = "60s"
+
+# mise records every config file it loads and reads them all in `mise doctor`, `mise prune` and `mise upgrade`: 11,772
+# records took 84 s of processor time, 4,158 took 26 s (#1563), so 8,000 are about a minute. A worktree of dotfiles-v2
+# adds 20 to 35; 130 of them and the trusted exports had 4,262 on 29 December.
+# A failed find is red, because its count is partial; only a missing folder or a link that vanished meanwhile is not.
+[doctor.checks.tracked-configs]
+description = "mise tracks at most 8000 config files on this host"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; exit 0; fi
+d="${MISE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/mise}/tracked-configs"
+errf=$(mktemp); trap 'rm -f "$errf"' EXIT
+rc=0; links=$(LC_ALL=C find "$d/" -type l 2>"$errf") || rc=$?
+errs=$(grep -v ': No such file or directory$' "$errf") || errs=
+if [ -n "$errs" ] || { [ "$rc" -ne 0 ] && [ ! -s "$errf" ]; }; then
+  echo "tracked-configs: find could not read all of $d (exit $rc: $(printf '%s\n' "${errs:-no message}" | head -1)), so the count is unproven" >&2
+  exit 1
+fi
+n=$(printf '%s\n' "$links" | grep -c .) || n=0
+[ "$n" -gt 8000 ] || exit 0
+echo "tracked-configs: mise tracks $n config files, more than 8000. The biggest folders:" >&2
+find "$d/" -type l -exec readlink {} + | sed "s|^$HOME/|~/|" | cut -d/ -f1-4 | sort | uniq -c | sort -rn | head -5 >&2
+exit 1
+'''
+hint = "Delete finished copies and worktrees (`mise run worktree:audit`), then run `mise run host:prune --apply`: it forgets deleted configs and those in scratch folders. Details: `mise run doctor:explain tracked-configs`."
+timeout = "30s"
+
+# A root-owned entry in the mise cache (inferred: a past `sudo mise` run) makes `mise cache prune` fail, which failed
+# host:prune and host:reclaim every night on the Mac (2026-12). mise resolves its cache from XDG_CACHE_HOME in a shell
+# but from the OS default under launchd/pitchfork, so the row checks both directories.
+# mise doctor runs `run` under its inline shell, `sh -o errexit -c` (#1125): a failing command substitution such as
+# `grep -c` on zero matches or a non-zero find ends the script silently, so every status is captured with `|| rc=$?`.
+# An entry that vanishes mid-scan (a concurrent prune or install) is not a failure; any other find error (an unreadable
+# directory) is, because the ownership of what lies beneath it is unproven.
+[doctor.checks.mise-cache-writable]
+description = "Every entry in the mise cache directories (mise cache path and the OS default) is owned by this user and readable"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; exit 0; fi
+case "$(uname -s)" in Darwin) os_default="$HOME/Library/Caches/mise" ;; *) os_default="${XDG_CACHE_HOME:-$HOME/.cache}/mise" ;; esac
+resolved=$(MISE_AUTO_INSTALL=0 mise cache path 2>/dev/null) || resolved=
+uid=$(id -u); user=$(id -un); bad=0; seen=
+errf=$(mktemp); hitf=$(mktemp); err2=$(mktemp); hit2=$(mktemp); trap 'rm -f "$errf" "$hitf" "$err2" "$hit2"' EXIT
+enoent=': No such file or directory$'
+for d in "${MISE_CACHE_DIR:-}" "$resolved" "$os_default"; do
+  [ -n "$d" ] && [ -d "$d" ] || continue
+  case "|$seen|" in *"|$d|"*) continue ;; esac
+  seen="$seen|$d"
+  # Hits are NUL-separated, so a name holding a newline stays one entry.
+  rc=0; LC_ALL=C find "$d" ! -user "$uid" -print0 >"$hitf" 2>"$errf" || rc=$?
+  errs=$(grep -v "$enoent" "$errf") || errs=
+  # GNU find lists an entry that vanished between readdir and stat as a `! -user` match, so after a scan that saw a
+  # vanished entry the hits are re-checked in batches (only then: a large foreign-owned tree stays fast). The re-check
+  # keeps its errors: only a vanished entry is ignored, any other error line turns the row red.
+  if [ -s "$hitf" ] && grep -q "$enoent" "$errf"; then
+    # Each batch decides on its own: find's exit 1 with error lines becomes 0 (the lines go on to the filter), which
+    # keeps the xargs status portable (GNU xargs returns 123 for a child's exit 1, BSD xargs returns 1); an exit 1 with
+    # no error line (find could not write its output) or any other status exits 2, so xargs fails and the row is red.
+    batch='e=$(mktemp) || exit 2; s=0; find "$@" -prune ! -user "$0" -print0 2>"$e" || s=$?
+cat "$e" >&2 || s=2; [ "$s" -ne 1 ] || [ -s "$e" ] || { echo "re-check find exited 1 without an error line" >&2; s=2; }
+rm -f "$e"; [ "$s" -le 1 ]'
+    xrc=0; LC_ALL=C xargs -0 sh -c "$batch" "$uid" <"$hitf" >"$hit2" 2>"$err2" || xrc=$?
+    errs2=$(grep -v "$enoent" "$err2") || errs2=
+    if [ "$xrc" -ne 0 ]; then errs2="${errs2:+$errs2
+}re-check exited $xrc"; fi
+    if [ -n "$errs2" ]; then errs="${errs:+$errs
+}$errs2"; fi
+    cp "$hit2" "$hitf"
+  fi
+  n=$(tr -cd '\000' <"$hitf" | wc -c | tr -d ' ')
+  if [ "$n" -gt 0 ]; then
+    first=$(tr '\n\000' '?\n' <"$hitf" | head -1)
+    echo "mise-cache-writable: $n entries in $d are not owned by $user (first: $first); fix (needs your password): sudo chown -R \"\$(id -un)\" \"$d\"" >&2
+    bad=1
+  fi
+  if [ -n "$errs" ]; then
+    echo "mise-cache-writable: find could not read all of $d (exit $rc: $(printf '%s\n' "$errs" | head -1)), so ownership is unproven; inspect with: find \"$d\" ! -user \"$user\"" >&2
+    bad=1
+  elif [ "$rc" -ne 0 ] && [ ! -s "$errf" ]; then
+    echo "mise-cache-writable: find exited $rc on $d without an error line, so ownership is unproven; inspect with: find \"$d\" ! -user \"$user\"" >&2
+    bad=1
+  fi
+done
+exit "$bad"
+'''
+hint = "Run the one-line `sudo chown -R \"$(id -un)\" <dir>` the message prints (macOS: ~/Library/Caches/mise; Linux: ~/.cache/mise); it needs the owner's password. Never run mise with sudo; on macOS the sudo-resets-home row keeps new ones from appearing. Details: `mise run doctor:explain mise-cache-writable`."
+timeout = "60s"
+
+# The stock macOS sudoers keeps the caller's HOME, so any sudo that reaches mise (sudo mise, sudo <shimmed tool>) writes
+# root-owned entries into the user's mise cache (#1118). config.macos.toml declares the drop-in that turns on
+# always_set_home; mise bootstrap files apply installs it. The file is 0440 root:wheel, so the row checks its owner,
+# mode and size and leaves the content to mise bootstrap.
+[doctor.checks.sudo-resets-home]
+description = "On macOS, the sudoers drop-in that makes sudo use root's HOME (always_set_home) is installed root-owned 0440"
+run = '''
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ] || [ "$(uname -s)" != Darwin ]; then echo "SKIP: macOS host check"; exit 0; fi
+f=/etc/sudoers.d/dotfiles-v2-set-home
+if [ "$(stat -f '%u %Lp' "$f" 2>/dev/null)" = "0 440" ] && [ -s "$f" ]; then exit 0; fi
+echo "sudo-resets-home: $f is missing or not root-owned 0440, so sudo keeps your HOME and a sudo that reaches mise writes root-owned entries into your mise cache; install it once (needs your password): mise -C ~ bootstrap files apply --yes" >&2
+exit 1
+'''
+hint = "Run `mise -C ~ bootstrap files apply --yes` from a terminal (it asks for the sudo password and installs every declared system file, this drop-in included). Details: `mise run doctor:explain sudo-resets-home`."
+timeout = "10s"
 
 # #1096: an agent harness's Bash-tool timeout can return while the command runs on, and pr:land / worktree:rm then remove
 # the worktree under it (two scans sat 9h in removed worktrees). One rule everywhere: no process of this user keeps its

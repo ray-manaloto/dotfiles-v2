@@ -317,17 +317,17 @@
       "name": "plugin:repowise:repowise",
       "kind": "server",
       "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Declared Repowise reviewer connection.",
-      "replacement": null
+      "decision": "cli",
+      "reason": "No project has an index, which all but the change review need, and each session keeps one or more copies in memory (#1634).",
+      "replacement": "repowise health check and the other CLI commands"
     },
     {
       "name": "repowise",
       "kind": "server",
       "harnesses": ["codex", "opencode"],
-      "decision": "keep",
-      "reason": "Repowise reviewer connection.",
-      "replacement": null
+      "decision": "cli",
+      "reason": "Same reason as the Claude plugin server (#1634).",
+      "replacement": "repowise health check and the other CLI commands"
     },
     {
       "name": "codex-app-tools@openai-bundled",
@@ -538,6 +538,14 @@
       "replacement": "Upstream standalone engineering skills"
     },
     {
+      "name": "mise",
+      "kind": "plugin",
+      "harnesses": ["claude"],
+      "decision": "keep",
+      "reason": "A skill and a SessionStart hook, no MCP server; owner decisions D407 and D423 (#1610). Documentation only: apm installs it as mise@apm-u-<hash of the home path>, which the mcp-policy check does not see; the doctor check apm-plugins refuses an apm plugin that brings an MCP server (assets/apm/live/apm-policy.yml).",
+      "replacement": "mise skills sync and mise shims"
+    },
+    {
       "name": "next-steps@claude-community",
       "kind": "plugin",
       "harnesses": ["claude"],
@@ -592,14 +600,6 @@
       "decision": "keep",
       "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
       "replacement": "TokenEconomizer local scripts"
-    },
-    {
-      "name": "typescript-native-lsp@dotfiles",
-      "kind": "plugin",
-      "harnesses": ["claude"],
-      "decision": "keep",
-      "reason": "Reproduce the enabled harness plugin with its native integration on supported environments.",
-      "replacement": "TypeScript native CLI where the dotfiles TypeScript toolchain is provisioned"
     },
     {
       "name": "firebase",

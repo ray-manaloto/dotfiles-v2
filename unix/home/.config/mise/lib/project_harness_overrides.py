@@ -646,6 +646,15 @@ def check_opencode(
     mcp = _opt(data, "mcp", {})
     if expect(out, rel, mcp, dict, "mcp"):
         servers = dict(mcp)
+        if "timeout" in servers:
+            timeout = servers.pop("timeout")
+            if not isinstance(timeout, dict) or any(
+                key not in {"startup", "catalog", "execution"}
+                or type(value) is not int
+                or not 0 < value <= 2**53 - 1
+                for key, value in timeout.items()
+            ):
+                out.add(rel, "parse", "invalid mcp.timeout")
         nested = servers.get("servers")
         if isinstance(nested, dict) and not {"type", "command", "url"} & set(nested):
             del servers["servers"]
@@ -763,7 +772,10 @@ def remote_owner(url: str) -> str | None:
         return None
     if match.group("repo") in {".", ".."} or any(c.isspace() for c in url.strip()):
         return None
-    if scheme not in {"https", "http", "ssh", "git"} or host not in TRUSTED_HOSTS:
+    if (
+        scheme not in {"https", "http", "ssh", "git+ssh", "git"}
+        or host not in TRUSTED_HOSTS
+    ):
         return None
     return owner.lower() if _OWNER_NAME.match(owner) else None
 

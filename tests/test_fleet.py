@@ -1549,6 +1549,85 @@ def test_failure_keeps_the_real_error_and_the_tail_not_the_footer() -> None:
     assert len(runner.calls) == 1
 
 
+def _mise_eacces(entry: Path) -> str:
+    return (
+        f"INFO  pruning {entry}\n"
+        f"   0: failed to remove: {entry}\n"
+        "   1: Permission denied (os error 13)\n"
+    )
+
+
+def _eacces_cache(tmp_path: Path) -> Path:
+    cache = tmp_path / "mise-cache"
+    (cache / "ruff" / "0.15.11").mkdir(parents=True)
+    (cache / "ruff" / "0.15.11" / "bin_paths-1.msgpack.z").write_bytes(b"x")
+    return cache
+
+
+def test_root_owned_mise_cache_is_skipped_with_its_fix(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """#1118: entries another user owns are reported with the chown line, not failed."""
+    cache = _eacces_cache(tmp_path)
+    (cache / "mine").mkdir()
+    foreign = {
+        cache / "ruff" / "0.15.11",
+        cache / "ruff" / "0.15.11" / "bin_paths-1.msgpack.z",
+    }
+    real_lstat = Path.lstat
+
+    def lstat(self: Path):  # the two ruff entries are "root-owned"
+        st = real_lstat(self)
+        if self in foreign:
+            return os.stat_result(
+                (st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 0, *tuple(st)[5:10])
+            )
+        return st
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    runner = FakeRunner(
+        {
+            "mise cache prune": (1, "", _mise_eacces(cache / "ruff" / "0.15.11")),
+            "mise cache path": (0, f"{cache}\n", ""),
+        }
+    )
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])], runner
+    )
+    assert done.status is ReclaimStatus.SKIPPED
+    note = done.note or ""
+    assert note.startswith(f"2 entries in {cache} are owned by another user")
+    assert str(cache / "ruff" / "0.15.11") in note and "mine" not in note
+    assert note.endswith(f'sudo chown -R "$(id -un)" {cache}')
+    assert done.rc == 1
+    # The same foreign entries do not excuse a Permission denied on an entry they do not explain.
+    runner = FakeRunner(
+        {
+            "mise cache prune": (1, "", _mise_eacces(cache / "mine")),
+            "mise cache path": (0, f"{cache}\n", ""),
+        }
+    )
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])], runner
+    )
+    assert done.status is ReclaimStatus.FAILED
+
+
+def test_mise_cache_eacces_without_foreign_entries_still_fails(tmp_path: Path) -> None:
+    cache = _eacces_cache(tmp_path)
+    runner = FakeRunner(
+        {
+            "mise cache prune": (1, "", _mise_eacces(cache / "ruff" / "0.15.11")),
+            "mise cache path": (0, f"{cache}\n", ""),
+        }
+    )
+    (done,) = reclaim.apply_actions(
+        [_planned(ReclaimSource.MISE_CACHE, ["mise", "cache", "prune", "-v"])], runner
+    )
+    assert done.status is ReclaimStatus.FAILED
+    assert "Permission denied" in (done.note or "")
+
+
 def test_tail_is_bounded() -> None:
     noisy = "\n".join(f"line {i}" for i in range(50)) + "\nerror: boom\n"
     runner = FakeRunner({"npm": (1, "", noisy)})

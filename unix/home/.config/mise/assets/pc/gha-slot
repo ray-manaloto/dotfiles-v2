@@ -156,6 +156,10 @@ job_args() {
 }
 
 netguard() { # fail closed: no job or warm container starts unless the jobs network is fenced off
+  # Without br_netfilter (no such file) or with 0, iptables never sees traffic between two containers on br-gha.
+  local bridge_nf
+  bridge_nf=$(cat "$PROC_ROOT/sys/net/bridge/bridge-nf-call-iptables" 2>/dev/null) || bridge_nf=missing
+  [[ "$bridge_nf" == 1 ]] || die "bridge-nf-call-iptables is $bridge_nf, not 1 (is br_netfilter loaded?); job containers could reach each other"
   # Tailscale's ts-forward chain accepts anything routed out tailscale0 before DOCKER-USER runs, so the tailnet
   # block lives in mangle FORWARD (Tailscale and ufw don't manage that chain); re-added here if a reboot dropped it.
   iptables -t mangle -C FORWARD -i br-gha -o tailscale0 -j DROP 2>/dev/null \
@@ -488,7 +492,7 @@ PY
 check_toolchains_memory_budget() {
   local require_candidate=${1:-0} planned_memory_cap=${2:-}
   local limit slot memory bytes total=0 unit active_rc enabled_rc enabled_state reserve slots_raw candidate_present=0
-  local slice_rc container_ids cid detail cname parent allocation running matched_slot managed_slot round_id
+  local slice_rc container_ids cid detail still cname parent allocation running matched_slot managed_slot round_id
   local untracked_total=0 budget_description
   local -a configured_slots=()
   local -A reservations=() live_round_allocations=() live_manual_allocations=()
@@ -575,9 +579,14 @@ check_toolchains_memory_budget() {
   container_ids=$(docker ps --format '{{.ID}}') || die "cannot list live containers for the runner budget"
   while IFS= read -r cid; do
     [[ -n "$cid" ]] || continue
-    detail=$(docker inspect --format '{{.Name}}|{{.HostConfig.CgroupParent}}|{{.HostConfig.Memory}}|{{.State.Running}}|{{index .Config.Labels "gha-slot.service-slot"}}|{{index .Config.Labels "gha-slot.round"}}' "$cid") ||
-      die "cannot inspect a live container for the runner budget"
+    detail=$(docker inspect --format '{{.Name}}|{{.HostConfig.CgroupParent}}|{{.HostConfig.Memory}}|{{.State.Running}}|{{index .Config.Labels "gha-slot.service-slot"}}|{{index .Config.Labels "gha-slot.round"}}' "$cid") || detail=
     IFS='|' read -r cname parent allocation running managed_slot round_id <<<"$detail"
+    if [[ "$running" != true ]]; then
+      # It may have ended since the listing (#918): skip it only when a new listing answers and no longer names it.
+      still=$(docker ps --format '{{.ID}}') || die "cannot list live containers for the runner budget"
+      [[ $'\n'"$still"$'\n' == *$'\n'"$cid"$'\n'* ]] || continue
+      [[ -n "$detail" ]] || die "cannot inspect a live container for the runner budget"
+    fi
     case "$parent" in
       ghajobs.slice|/ghajobs.slice|ghajobs.slice/*|/ghajobs.slice/*) ;;
       *) continue ;;

@@ -67,10 +67,10 @@
         "sha": null
       },
       "status": "ported",
-      "location": "docs/decisions/decisions-log.md,docs/decisions/owner-directives.md",
+      "location": "docs/decisions/decisions-log.md,docs/decisions/owner-directives.md,docs/decisions/cpp-standard-decisions.md,docs/decisions/rulings",
       "slug": null,
-      "notes": "Delivered by PR #314 (tracked log, directive ledger, decisions:check). D-ids imported from cpp-standard were not re-verified end to end.",
-      "verified": "2026-12-01"
+      "notes": "Delivered by PR #314 (tracked log, directive ledger, decisions:check). The archived cpp-standard log is imported as cs:D<n> and compared with its main on 2026-12-26; the pre-dotfiles-v2 owner rulings are in docs/decisions/rulings.",
+      "verified": "2026-12-26"
     },
     {
       "id": "runner-admission-policy",
@@ -123,9 +123,9 @@
         "sha": null
       },
       "status": "ported",
-      "location": ".github/workflows/apt-bump.yml",
+      "location": ".github/workflows/mise-upgrade.yml",
       "slug": null,
-      "notes": "Delivered: daily cron (line 19), snapshot-age freshness check (line 77) and per-group bump PRs for llvm and ubuntu (line 93). The liveness standing issue is tracked separately in apt-liveness-standing-issue.",
+      "notes": "Delivered: the apt group of mise upgrade --pr (APT_EVERY_DAYS in tasks/py/mise_upgrade_policy.py), the mirror and digest jobs and the 14-day snapshot check. The liveness standing issue is tracked separately in apt-liveness-standing-issue.",
       "verified": "2026-12-01"
     },
     {
@@ -167,7 +167,7 @@
       "status": "pending",
       "location": null,
       "slug": "pin-parity",
-      "notes": "Wave 1. docs/test-inventory.md promises pin-parity; only mise-version-parity exists.",
+      "notes": "Wave 1. The #95 test inventory proposed pin-parity; only mise-version-parity exists.",
       "verified": "2026-11-30"
     },
     {
@@ -822,11 +822,11 @@
         "path": "prototype sync",
         "sha": null
       },
-      "status": "ported",
-      "location": "tasks/openai-review/sync-kb",
+      "status": "dropped",
+      "location": null,
       "slug": null,
-      "notes": "Synthesis section 4.",
-      "verified": "2026-11-30"
+      "notes": "Was tasks/openai-review/sync-kb. Removed with our OpenAI review (D259).",
+      "verified": "2026-12-25"
     },
     {
       "id": "board-pc-only",

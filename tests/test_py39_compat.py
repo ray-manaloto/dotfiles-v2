@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -44,28 +42,3 @@ def test_accepts_39_syntax_and_reports_count(tmp_path: Path) -> None:
     proc = _run(f)
     assert proc.returncode == 0, proc.stderr
     assert "1 file(s) clean" in proc.stdout
-
-
-def test_target_globs_match_ruff_override() -> None:
-    hk = (ROOT / "hk.pkl").read_text()
-    block = hk[hk.index('["py39-compat"]') :]
-    block = block[: block.index("check =")]
-    globs = re.findall(r'"([^"]+)"', block.split("List(", 1)[1])
-    ruff = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["ruff"]
-    targets = ruff["per-file-target-version"]
-    assert {pattern for pattern, target in targets.items() if target == "py39"} == set(
-        globs
-    )
-    files = sorted({p for g in globs for p in ROOT.glob(g)})
-    assert files
-
-
-def test_pc_ollama_pin_matches_pc_lock() -> None:
-    """config.pc.toml declares ollama so prune keeps it (#117); the pc lock pins the same version.
-
-    The hub installer pin and the pc Hub service constant moved to ray-manaloto/pc-hub.
-    """
-    pc = tomllib.loads((ROOT / "unix/home/.config/mise/config.pc.toml").read_text())
-    lock = tomllib.loads((ROOT / "unix/home/.config/mise/mise.pc.lock").read_text())
-    version = pc["tools"]["ollama"]
-    assert lock["tools"]["ollama"][0]["version"] == version

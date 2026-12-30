@@ -6,6 +6,8 @@
 [env]
 # Also loaded on the Tart VM (auto_env adds macos there).
 SCCACHE_DIR = { default = "{{ xdg_cache_home }}/sccache" }
+# Days `agentsview:maintenance` keeps AI sessions on the Mac and the VM; pc keeps a year (config.pc.toml, D288).
+DOTFILES_AGENTSVIEW_RETENTION_DAYS = "90"
 HERMES_TUI_DIR = "{{ env.HOME }}/.local/share/hermes-cli.noindex/tui"
 # The Herdr panels (and layouts/main-stats.json) installed by `mise run bootstrap:herdr-mods` and verified by the
 # herdr-mods-drift doctor check: <owner>/<repo>@<full commit>. The one place this pin is declared; bumped by a reviewed PR (docs/deps/upgrade-prs.md).
@@ -31,6 +33,19 @@ mode = "symlink-each"
 exclude = ["*"]
 
 [dotfile_groups.macos-host.entries]
+# Docker's ssh://pc helper uses the user's ssh_config. The first value wins,
+# so put only an Include before the existing aliases, keys and Host * defaults.
+"~/.ssh" = { permissions = "0700" }
+"~/.ssh/config/dotfiles-v2" = { line = "Include ~/.ssh/dotfiles-pc.conf", position = "prepend" }
+"~/.ssh/dotfiles-pc.conf" = { permissions = "0600", content = '''
+# Share Docker's transport only. A leased forward can also run a command.
+Match originalhost pc command "docker system dial-stdio"
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%C
+    ControlPersist 90s
+    ServerAliveInterval 5
+    ServerAliveCountMax 3
+''' }
 "~/.config/herdr-app/programs.json" = { source = ".config/herdr-app/programs.json", mode = "symlink", main_checkout = true }
 # Mac-host-only Claude settings (PreSkillShellCommand pops a blocking startup dialog on <= 2.1.331;
 # keep gated to macos-host until containers/VM reach >= 2.1.332, then promote PreSkillShellCommand to config.toml).
@@ -84,9 +99,18 @@ environment = { PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin
 stdout_path = "~/Library/Logs/dev.mise.beszel-agent.out.log"
 stderr_path = "~/Library/Logs/dev.mise.beszel-agent.err.log"
 
+# The Mac host's compose services (docs/mise-services.md). host:compose applies them and goes back when one is not
+# healthy. config.vm.toml skips them: the VM has no Docker.
+[bootstrap.compose.mac-agent]
+# config_root is the home folder here; ~/.config/mise links into the checkout.
+project_dir = "{{ [config_root, '.config/mise'] | join_path | canonicalize | dirname | dirname | dirname | dirname }}/docker/mac-agent"
+files = ["compose.yaml"]
+command = ["docker", "--context", "desktop-linux", "compose"]
+wait_timeout = 60
+
 # Disk watch (docs/disk-watch.md), ported from the sunset dotfiles (owner, 2026-12-02: reuse monit, no new cron).
 # monit checks the data volume every minute. Its thresholds match the fleet registry (assets/fleet-registry.json:
-# warn 85%, fail 95%; tests/test_disk_watch.py keeps them equal) with the old absolute floors kept: under 150 and
+# warn 85%, fail 95%; the doctor check disk-watch-config keeps them equal) with the old absolute floors kept: under 150 and
 # 100 GiB free. Each rule runs the global task monit:alert (a macOS notification plus monit-alert.json for agents),
 # again every 240 cycles (4 hours) while it holds. Every minute disk:log records free space and the top writers;
 # at the fail line, under 100 GiB, or on a 20 GiB drop between two lines, disk:snapshot records what fills the disk.
@@ -97,10 +121,47 @@ stderr_path = "~/Library/Logs/dev.mise.beszel-agent.err.log"
 # Apply on the Mac host: mise run host:services --apply-files. Check: mise run disk:check (and the global
 # `mise -C ~ doctor project`).
 [bootstrap.packages]
+# Apple's /usr/bin/git trails upstream, security fixes included. `latest` accepts any installed version: the daily
+# host:packages step does the upgrades (docs/mise-services.md).
+"brew:git" = "latest"
 "brew:monit" = "latest"
 # macOS /usr/bin/rsync is openrsync 2.6.9 (no --mkpath); /opt/homebrew/bin must stay ahead of
 # /usr/bin on PATH (zsh/path.zsh does; doctor: rsync-mkpath checks the result).
 "brew:rsync" = "latest"
+
+# The stock macOS /etc/sudoers keeps the caller's HOME (Defaults env_keep += "HOME MAIL") and PATH, so any sudo that
+# reaches mise (`sudo mise ...`, `sudo <tool>` resolving to a mise shim, `sudo npm` through the node shim) runs as root
+# against the user's ~/Library/Caches/mise and leaves root-owned entries that agents cannot prune (#1118). With HOME in
+# env_keep, always_set_home makes sudo use the target user's HOME, as Linux sudo already does (man sudoers). The file
+# name has no dot, which sudo's #includedir would skip. Mac host: the owner applies it once with
+# `mise bootstrap files apply` (asks for the sudo password). In the Tart guest, vm:up and vm:sync select this
+# declaration after validating the existing policy. Doctor row sudo-resets-home fails while it is missing.
+[bootstrap.files."/etc/sudoers.d/dotfiles-v2-set-home"]
+content = """
+# Managed by dotfiles-v2 (unix/home/.config/mise/config.macos.toml); do not edit.
+Defaults always_set_home
+"""
+owner = "root"
+group = "wheel"
+mode = "0440"
+
+# Lets host:mise-install move mise forward without a password, so a new release does not wait for the owner (#1345). Only
+# this exact command, from /, as root: `self-update <version> --yes --no-plugins`. The pattern accepts 2026.12.18 and
+# newer, so going back below it still asks, but a later mise can go back to 2026.12.18: sudo cannot compare versions.
+# macOS sudo keeps the caller's HOME and PATH. Through them the caller would choose root's mise config and the `codesign`
+# that mise runs, and so run anything as root: the Defaults line stops both for this command. {{ env.USER }} is the
+# account that applies it, once, as for the drop-in above.
+[bootstrap.files."/etc/sudoers.d/dotfiles-v2-mise-update"]
+template = true
+content = '''
+# Managed by dotfiles-v2 (unix/home/.config/mise/config.macos.toml); do not edit.
+Cmnd_Alias MISE_UP = /usr/local/bin/mise ^self-update (2026\.12\.(1[89]|[2-9][0-9])|20(2[7-9]|[3-9][0-9])\.[0-9]{1,2}\.[0-9]{1,3}) --yes --no-plugins$
+Defaults!MISE_UP env_keep -= "HOME", secure_path = "/usr/bin:/bin:/usr/sbin:/sbin"
+{{ env.USER }} ALL=(root) CWD=/ NOPASSWD: NOSETENV: MISE_UP
+'''
+owner = "root"
+group = "wheel"
+mode = "0440"
 
 [bootstrap.directories."~/.config/monit"]
 mode = "0700"
@@ -150,9 +211,10 @@ check program disk-log with path "{{ env.HOME }}/.config/mise/tasks/disk/log" wi
     if status > 1 then exec "{{ mise_bin }} run --skip-tools monit:probe-slow"
         repeat every 240 cycles
 
-# Swap lives on the data volume: on 2026-12-02 it held 40 GB while the disk was full.
+# macOS grows swap in steps. Even 2 GB of 3 GB looks full by percentage. Catch sustained growth toward the
+# 40 GB that swap occupied on the data volume on 2026-12-02.
 check system $HOST
-    if swap usage > 25% for 5 cycles then exec "{{ mise_bin }} run --skip-tools monit:alert"
+    if swap usage > 10 GB for 5 cycles then exec "{{ mise_bin }} run --skip-tools monit:alert"
         repeat every 240 cycles
 """
 
@@ -185,9 +247,9 @@ environment = { HOME = "{{ env.HOME }}", MISE_YES = "1", PATH = "{{ env.HOME }}/
 stdout_path = "~/Library/Logs/dev.mise.agents-secrets.log"
 stderr_path = "~/Library/Logs/dev.mise.agents-secrets.log"
 
-# Codex remote plugin catalog warmer (Mac host and Tart VM). Codex caches the ~120 MB `openai-curated-remote` catalog for
-# 3 hours and refetches it synchronously (~140 s, longer than the lock-step `bootstrap:reviewer-plugins` bound; a killed fetch
-# writes nothing). This agent pays the fetch in the background: every 10 minutes `codex:catalog-warm` calls
+# Codex remote plugin catalog warmer (Mac host and Tart VM). Codex caches the ~360 MB (357-359 MB as of 2026-12-27;
+# grew from ~120 MB) `openai-curated-remote` catalog for 3 hours and refetches it synchronously (several minutes, longer
+# than the 180 s `bootstrap:reviewer-plugins` bound; a killed fetch writes nothing). This agent pays the fetch in the background: every 10 minutes `codex:catalog-warm` calls
 # `codex plugin list -m openai-curated-remote` (15 minute bound) only once the cache has outlived its TTL (181 minutes),
 # under a lock so runs never overlap. No login shell, no credentials (Codex reads its own); log and lock:
 # ~/.local/state/dotfiles-v2/codex-catalog-warm/. Doctor: `codex-catalog-warmer` (declaration) and `codex-catalog-cache` (age).
@@ -206,8 +268,8 @@ stderr_path = "~/.local/state/dotfiles-v2/codex-catalog-warm/launchd.log"
 mode = "0700"
 
 # Codex hook monitor (Mac host and VM; the plist was hand-written 2026-09-28 and is not in the repo). The watchdog
-# runs on Apple's /usr/bin/python3 but its hook children spawn bare `node`/`python3`, so the wrapper gives them a
-# shims-first PATH. Keep /usr/bin/python3 until the third-party hook implementations are live-tested against mise
+# runs on Apple's /usr/bin/python3 but its hook children spawn bare `node`/`python3`, so `environment` gives
+# them a shims-first PATH; the wrapper sets none. Keep /usr/bin/python3 until the third-party hook implementations are live-tested against mise
 # python. The wrapper is [dotfiles]-managed (~/.local/bin/codex-hook-monitor) and exits 0 where the watchdog is not
 # installed. Retire the old plist after a live hook test: launchctl bootout gui/$(id -u)/com.rmanaloto.codex-hook-monitor;
 # rm ~/Library/LaunchAgents/com.rmanaloto.codex-hook-monitor.plist

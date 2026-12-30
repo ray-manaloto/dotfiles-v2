@@ -1,8 +1,14 @@
 # Guest secrets: hosts mint, guests get leases
 
-Agent containers and the Tart VM ("guests") never hold a Doppler token or the GitHub App private key. <!-- env-policy: ok credential delivery: the host holds the Doppler token, a mechanism -->
-The hosts that run them (pc for its containers; the Mac host for its containers and the VM) write
-short-lived files into a per-guest folder, and each guest mounts that folder read-only.
+`agents:secrets-write` on pc or the Mac host mints a one-hour GitHub App lease for each
+registered repository. Each container or Tart VM mounts its own folder read-only. The lead's
+`pr:finish` uses this lease through the same `gh` wrapper as `pr:ship`. The signing key and
+Doppler access stay with the writer. The lease lives outside the image and checkout.
+
+`gh-pr-finish-auth` in `mise doctor project` checks that the lease covers just the registered
+repository and that `ray-manaloto-agents[bot]` can read its pull requests. It names the
+credential source. The ready table requires this check to pass. GitHub evaluates merge
+permission and branch rules when the lead requests a merge.
 
 ## Host side <!-- env-policy: ok credential-delivery docs split by where the secret lives -->
 
@@ -24,7 +30,7 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   home, `/Users/<user>/` and `/home/<user>/`: a guest's own home is the public image account, so its `privacy:scan`
   refuses these host paths instead and exits 2 when no file is delivered (#1115). After each mint it records the requested permissions in
   `gh-token.permissions.json` (not secret; fnox does not return the token's own permissions object).
-  `doctor:online` compares that file with the declared set, then reads issues, Actions runs, check runs and commit statuses with the guest's own token. The writer skips a guest when both GitHub files match and are under 30 minutes old.
+  `doctor:online` compares that file with the declared set, then reads issues, Actions runs, check runs and commit statuses with the guest's own token. Every registered guest (including `proj-*` project containers, D324) gets `agy-oauth-token`; a missing `AGY_OAUTH_TOKEN_JSON` is logged and fails the guest's run while keeping any existing file. The writer skips a guest when `private-paths` and `agy-oauth-token` are present and both GitHub files match and are under 30 minutes old.
   `--out <dir>` writes elsewhere for side-by-side checks.
 - **GitHub lease migration:** The writer publishes the same repository lease in the legacy raw
   `gh-token` and the keyed `gh-token.env`. Each file is replaced by rename with mode 0600.
@@ -40,7 +46,7 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   The raw writer can retire in a later change once `mise run doctor:guest-gh-lease-readers` reports
   zero raw-only consumers and accounts for every registered guest.
 - **Schedule:** pc runs the `dev.mise.agents-secrets-timer.timer` systemd timer, which starts `dev.mise.agents-secrets.service` (`config.pc.toml`); the Mac host runs
-  the `dev.mise.agents-secrets` LaunchAgent (`config.macos.toml`), both every 10 minutes. Apply with
+  the `dev.mise.agents-secrets` LaunchAgent (`config.macos.toml`), both every 10 minutes. `pc:sync` also invokes `agents:secrets-write` right after bootstrap (bounded with `timeout -k 10 60`), and `container:up` / `container:sync` ensure the seed is present (bounded with SSH and command timeouts) and apply `env.sh` after bootstrap so guests need no interactive login shell. Apply with
   `pc:sync` and `host:services`.
 - **Registration:** `container:up` and `vm:up` call `mise run agents:register <guest> <owner/repo>`,
   which prints the folder to mount. `--unregister` requires the expected repository and removes its registration and issued credential files.
@@ -76,12 +82,11 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   leaves a correct one alone, replaces a stale or dangling one, and keeps a regular file. `env.sh` also creates
   the link at login when the path is free. The user-level doctor check `agent-private-patterns` reports a link
   that is missing, points elsewhere, is not mode 600 or is empty, without reading the patterns.
-- `agy-oauth-token` is a seed. It is copied to `~/.gemini/antigravity-cli/antigravity-oauth-token`
+- `agy-oauth-token` is a seed delivered to every registered guest (including `proj-*` project containers and the VM, D324). `env.sh` serializes installation with a per-guest lock (`.agy-seed.lock`), stages the seed through a per-shell `mktemp` file, hashes the staged copy so token and `.agy-seed.sha256` always match, backs up any pre-existing unseeded `antigravity-oauth-token` (no `.agy-seed.sha256`) to `antigravity-oauth-token.pre-seed` (0600), and renames the seed to `~/.gemini/antigravity-cli/antigravity-oauth-token`
   (0600 in a 0700 folder) only when the guest has none or the seed changed, so agy keeps refreshing
-  its own copy. The VM sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so agy does not move it into the
-  Keychain.
+  its own copy. Every guest exports `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (closing headless Linux keyring fallback `#2802` and preventing macOS VM Keychain migration), and only during a seed install (never on steady-state shells) `env.sh` moves any leftover `antigravity-oauth-token-unified-session` and `antigravity-oauth-token-unified` files aside to `*.pre-seed` (never deleting them) so `agy 1.6.4`'s slotted token storage reads the seeded file. The `agy-login` row in `native-health` runs `agy login --status` on the Mac, containers and the VM (omitting the bare `pc` runtime host, D39/D120).
 - `env.sh` also marks agy's onboarding cache (`~/.gemini/antigravity-cli/cache/onboarding.json`) complete,
-  with the seeded login or the guest's own (`DOTFILES_AGY_GUEST_LOGIN=1`), so a guest agy shows neither the theme picker nor the pre-ticked "Terms of Service & Data Use"
+  so a guest agy shows neither the theme picker nor the pre-ticked "Terms of Service & Data Use"
   screen (#1070). agy 1.6.1 has no setting or flag for either. It sets only the two flags, keeping every other
   key, through `/usr/bin/python3`, and falls back to a fixed three-key file when that is missing; each shell
   renames its own temp file into place. The data-sharing answer is saved with the Google
@@ -90,8 +95,8 @@ short-lived files into a per-guest folder, and each guest mounts that folder rea
   when this was checked on 2026-12-20. The user-level doctor check `agy-guest-onboarding` fails
   wherever an agent-secrets folder is mounted and the cache does not mark onboarding complete.
 
-The seeded agy login is a consumer OAuth login: use it for humans and deterministic scripts only.
-Agent-driven agy runs need a Gemini API key (google-antigravity/antigravity-cli#1493).
+Lead-launched interactive agy tabs use the owner's seeded consumer OAuth login (D18).
+Headless `agy -p` and `agy acp` mapper or judge loops remain prohibited.
 
 ## Owner gh login scopes
 
@@ -101,8 +106,10 @@ the doctor checks `gh-scopes` and `gh-email-readable` (both run `mise run gh:log
 required scopes are `repo`, `workflow` and `user:email`, plus one of `read:org`, `write:org` or `admin:org`.
 Scopes needed on one machine only (`write:packages` for `tasks/deps/apt-mirror`) stay out of the list.
 `gh-email-readable` is the capability probe: `gh api user/emails` returns a verified primary address; it
-prints `verified=true` or `verified=false`, never the address. The check skips where the credential is a
-GitHub App lease or CI token (neither has a user): the VM marker file, `container=docker` and `GITHUB_ACTIONS`.
+prints `verified=true` or `verified=false`, never the address. For an App lease, `gh-email-readable`
+checks the bot's noreply identity and `gh-scopes` checks the requested contents and pull request
+write permissions. Git transport uses the configured HTTPS helper for the lease. A GitHub Actions
+workflow token has no stored user login to assess.
 
 Granting an OAuth scope cannot be automated: GitHub needs one owner consent click (device flow). A failing
 check prints the exact command built from the list, for example

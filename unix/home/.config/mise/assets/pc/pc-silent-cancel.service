@@ -1,0 +1,10 @@
+[Unit]
+Description=Before a planned shutdown: stop the "pc is silent" timer and delete the waiting message
+Conflicts=pc-silent.timer pc-silent.service
+After=pc-silent.timer pc-silent.service
+
+# Run by hand. The enabled timer starts again at the next boot. A failure is shown, because the message then still comes.
+[Service]
+Type=oneshot
+SyslogIdentifier=pc-silent-cancel
+ExecStart=/usr/local/sbin/pc-silent cancel

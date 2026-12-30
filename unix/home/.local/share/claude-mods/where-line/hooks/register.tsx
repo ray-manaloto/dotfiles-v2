@@ -53,8 +53,8 @@ const KEYS: readonly (keyof Where)[] = [
   "style",
 ];
 
-// C0 and C1 controls and DEL; built from an escaped string, like the width tables below.
-const CONTROL = new RegExp("[\\u0000-\\u001f\\u007f-\\u009f]", "gu");
+// Cc is C0, DEL and C1.
+const CONTROL = /\p{Cc}/gu;
 
 /** Parses one helper line; anything that is not the expected object is null. */
 export function parseWhere(stdout: string): Where | null {
@@ -185,6 +185,7 @@ export function packRows(segs: Segment[], columns: number, maxRows: number): Seg
 
 // statusline.sh joins its segments with a dim " │ " (C_DIM ... C_R).
 const SEP = "\u001b[38;5;245m │ \u001b[0m";
+// eslint-disable-next-line no-control-regex -- terminal escapes start with a control character
 const ESCAPES = /\u001b\[[0-9;?]*[A-Za-z]|\u001b\]8;[^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
 
 /** Terminal cells a line takes once its SGR and OSC 8 escapes are left out. */

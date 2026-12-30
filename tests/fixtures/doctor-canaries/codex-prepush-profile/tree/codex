@@ -1,0 +1,2 @@
+#!/bin/sh
+echo '[]' # a Codex that ignores the profile without a word

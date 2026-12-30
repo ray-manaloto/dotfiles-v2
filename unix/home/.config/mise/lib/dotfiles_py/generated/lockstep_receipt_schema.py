@@ -63,6 +63,44 @@ class LockstepVerdictStatus(StrEnum):
     HELD = "held"
 
 
+class ClaudeMirrorChanges(BaseModel):
+    """
+    Links changed by the Mac claude-mirrors step, relative to the Claude config directory.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    add: list[StrictStr]
+    remove: list[StrictStr]
+
+
+class LockstepCheckReason(BaseModel):
+    """
+    Why one doctor check or health step failed.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    check: StrictStr
+    """
+    The check, the target of a row of env:doctor itself, or the step that failed without naming a check.
+    """
+    message: StrictStr
+    """
+    Fixed outcomes (exit code, time limit, passed on a second run, no readable report) and the place in the leaf log as `log <file>:<line>`. Never text that a check printed.
+    """
+    at: StrictStr
+    """
+    When the doctor run that found it ended.
+    """
+
+
 class LockstepVerdict(BaseModel):
     """
     One of a target's two verdicts.
@@ -82,9 +120,22 @@ class LockstepVerdict(BaseModel):
     """
     Names of this verdict's steps that failed.
     """
+    claude_mirrors: ClaudeMirrorChanges | None = None
+    reason: StrictStr | None = None
+    """
+    Rollout only. Why the Mac mirror step failed.
+    """
+    not_run: list[StrictStr] | None = None
+    """
+    Rollout only, on a failed sync step: the sync steps after it, which never ran.
+    """
     failed_checks: list[StrictStr] | None = None
     """
-    Health only: the `mise doctor project` checks that failed (their output is re-run into the leaf log).
+    Health only: the `mise doctor project` checks that failed (their output is re-run into the leaf log), or for an `env:doctor` step the doctor rows its output names as failed, else the targets of its own rows. Names only, never a row's message.
+    """
+    reasons: list[LockstepCheckReason] | None = None
+    """
+    Health only: why each doctor check or health step failed. The full output of the second run is in the leaf log.
     """
 
 

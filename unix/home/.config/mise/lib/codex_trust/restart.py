@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from codex_trust.sessions import record_trust_change
+from codex_trust.sessions import overrides_thread_model, record_trust_change
 from codex_trust.trust import default_codex_home
 from dotfiles_py.generated.codex_trust_schema import RestartStatus, RestartTab
 from fleet.core import FleetHost, default_runner, detect_local_host
@@ -140,7 +140,8 @@ def _resume(fg: dict, home: Path, folder: Path) -> list[str] | None:
             value = next(args, None)
             if value is None:
                 return None
-            flags.extend([arg, value])
+            if not overrides_thread_model(arg, value):
+                flags.extend([arg, value])
         elif arg == "resume":
             session = _uuid(next(args, ""))
             if not session:
@@ -364,19 +365,6 @@ def main() -> int:
         )
     else:
         sys.stdout.write((summary or "No stale Codex tabs") + "\n")
-    if summary and not dry:
-        try:
-            lead = _get("t45n")
-        except RuntimeError:
-            lead = {}  # no lead tab at that address: the restarts above stand, nobody to tell
-        if (lead.get("status") or {}).get("app") == "claude-code" and _layout(
-            "t45n"
-        ) == (
-            lead["labels"]["herdr.space"],
-            lead["labels"]["herdr.tab"],
-            "dotfiles-v2-lead-claude",
-        ):
-            _run("hc", "send", "t45n", f"codex-restart: {summary}")
     return int(
         bool(repair_failure) or any(r.status == RestartStatus.FAILED for r in results)
     )

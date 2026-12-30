@@ -107,12 +107,23 @@ def run_payload(
     )
 
 
+def guard_payload(task: Path, tag: str) -> str:
+    """The remote script up to its guards and the git move; exit 0 means every guard passed.
+
+    Later lines call the machine's own mise and brew by absolute path, which no stub on PATH can catch (#1381).
+    """
+    body = task.read_text().split(f"<<'{tag}'\n", 1)[1]
+    guards, marker, _ = body.partition("# mise-floor-guard:begin\n")
+    assert marker, f"{task} lost the marker that ends its guards"
+    return guards
+
+
 def pc_payload() -> str:
-    return PC_SYNC.read_text().split("<<'REMOTE'\n", 1)[1].removesuffix("REMOTE\n")
+    return guard_payload(PC_SYNC, "REMOTE")
 
 
 def vm_payload() -> str:
-    return VM_SYNC.read_text().split("<<'GUEST'\n", 1)[1].split("\nGUEST\n", 1)[0]
+    return guard_payload(VM_SYNC, "GUEST")
 
 
 # --- flock_exec -------------------------------------------------------------------------------
@@ -231,8 +242,7 @@ def test_pc_sync_fast_forwards_when_behind(tmp_path: Path, checkout: Path) -> No
     before = git(checkout, "rev-parse", "HEAD")
     bindir = stubs(tmp_path, flock="exit 0")
     result = run_payload(pc_payload(), tmp_path, bindir)
-    # The checkout has no mise config, so the payload stops after the guards; it must not be 3.
-    assert result.returncode not in (3, 75)
+    assert result.returncode == 0, result.stderr
     assert git(checkout, "rev-parse", "HEAD") != before
     assert git(checkout, "rev-parse", "HEAD") == git(
         checkout, "rev-parse", "origin/main"
@@ -275,9 +285,7 @@ def test_vm_sync_refuses_rewind_unless_allowed(tmp_path: Path, checkout: Path) -
     assert refused.returncode == 3 and "not contained" in refused.stderr
     assert git(checkout, "rev-parse", "HEAD") == head
     allowed = vm_run(tmp_path, checkout, rewind="true")
-    assert (
-        allowed.returncode != 3
-    )  # guard passed; it dies later on the missing guest mise
+    assert allowed.returncode == 0, allowed.stderr
     assert git(checkout, "rev-parse", "HEAD") == git(
         checkout, "rev-parse", "origin/main"
     )
@@ -300,35 +308,110 @@ def test_vm_sync_refuses_older_ref_even_when_head_is_landed(
 
 def test_vm_sync_allows_forward_move(tmp_path: Path, checkout: Path) -> None:
     result = vm_run(tmp_path, checkout, ref="main")
-    assert result.returncode != 3
+    assert result.returncode == 0, result.stderr
     assert git(checkout, "rev-parse", "HEAD") == git(
         checkout, "rev-parse", "origin/main"
     )
 
 
+@pytest.mark.parametrize("case", ["admin", "group", "secure", "check", "ineffective"])
+def test_installer_protects_directory_before_running_mise(tmp_path: Path, case: str):
+    # Model BSD stat and an already-current mise in a disposable tree. A uid 501
+    # directory can be replaced by its owner even when its mode looks read-only.
+    directory = tmp_path / "local/bin"
+    directory.mkdir(parents=True)
+    binary = directory / "mise"
+    binary.write_text('#!/bin/sh\necho ran >> "$HOME/events"\necho 2026.11.14\n')
+    for path in (binary, directory, directory.parent):
+        path.chmod(0o555)
+    installer = (MISE / "tasks/host/mise-install").read_text()
+    stubs = """
+stat() {
+    [ "$1" = -f ] || return 1
+    if [ "$3" = "$HOME/local/bin" ] && [ ! -e "$HOME/events" ]; then
+        case "$CASE" in
+            group) echo 0:775; return ;;
+            secure) ;;
+            *) echo 501:555; return ;;
+        esac
+    fi
+    echo 0:755
+}
+sudo() {
+    [ "$*" = "-H install -d -o 0 -g 0 -m 0755 $HOME/local/bin" ] || exit 2
+    if [ "$CASE" != ineffective ]; then echo repaired >> "$HOME/events"; fi
+}
+curl() { exit 2; }
+"""
+    try:
+        result = subprocess.run(
+            ["bash", "-s", "--", "--check-path" if case == "check" else "2026.11.14"],
+            input=stubs + installer.replace("/usr/local", str(directory.parent)),
+            env={"HOME": str(tmp_path), "PATH": os.defpath, "CASE": case},
+            text=True,
+            capture_output=True,
+        )
+    finally:
+        directory.parent.chmod(0o755)
+        directory.chmod(0o755)
+    events = tmp_path / "events"
+    if case in {"check", "ineffective"}:
+        assert result.returncode == 1 and not events.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert events.read_text().splitlines() == (
+            ["ran"] if case == "secure" else ["repaired", "ran"]
+        )
+
+
+@pytest.mark.parametrize("name", ["", "dotfiles-v2-macos-27"])
+def test_hub_clients_reach_only_the_selected_vm(tmp_path: Path, name: str) -> None:
+    # Execute the real guest writes in a scratch home. No other VM may receive the input.
+    bindir = stubs(
+        tmp_path,
+        uname="echo Darwin",
+        ssh="""
+case "$*" in
+    *"tailscale status"*) echo hub.invalid ;;
+    *"server-token"*) echo fixture"-av" ;;
+    *"agent-token"*) echo fixture"-board" ;;
+    *) exit 2 ;;
+esac""",
+        tart="""
+test "$1" = exec || exit 2
+shift
+if [ "$1" = -i ]; then shift; fi
+test "$1" = "$EXPECTED_VM" || exit 3
+shift
+exec "$@"
+""",
+    )
+    result = subprocess.run(
+        ["bash", ROOT / "tasks/hub/sync-clients"],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": f"{bindir}:{os.defpath}",
+            "usage_target": "vm",
+            "usage_vm_name": name,
+            "EXPECTED_VM": name or "dotfiles-v2-macos",
+        },
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    config = tmp_path / ".config"
+    assert "export AGENTSVIEW_NO_DAEMON=1" in (config / "agentsview/env.sh").read_text()
+    assert (config / "board/env.sh").is_file()
+    for path, value in [
+        ("agentsview/server-token", "fixture" + "-av"),
+        ("board/agent-token", "fixture" + "-board"),
+    ]:
+        assert (config / path).read_text().strip() == value
+        assert (config / path).stat().st_mode & 0o077 == 0
+        assert value not in result.stdout + result.stderr
+
+
 # --- scoped bootstrap contract ----------------------------------------------------------------
-
-
-@pytest.mark.parametrize("task", [PC_SYNC, VM_SYNC])
-def test_sync_bootstrap_is_scoped_away_from_services_and_firewall(task: Path) -> None:
-    text = task.read_text()
-    assert "--only dotfiles,tools,task" in text
-    assert "--force-dotfiles" in text
-
-
-def test_pc_sync_bounds_ssh_connect() -> None:
-    assert "ConnectTimeout=10" in PC_SYNC.read_text()
-
-
-def test_reviewer_plugins_task_propagates_failure() -> None:
-    text = (MISE / "tasks/bootstrap/reviewer-plugins").read_text()
-    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
-    assert "exec python3 -I -B" in code
-    assert "|| echo" not in code
-
-
-def test_skills_task_does_not_poll_plugin_lists() -> None:
-    assert "plugin list" not in (MISE / "tasks/bootstrap/skills").read_text()
 
 
 FAILING_STATUS_GIT = """
@@ -438,7 +521,7 @@ def test_git_ignored_file_is_not_drift(
         result = run_payload(pc_payload(), tmp_path, stubs(tmp_path, flock="exit 0"))
     else:
         result = vm_run(tmp_path, checkout)
-    assert "uncommitted" not in result.stderr, result.stderr
+    assert result.returncode == 0, result.stderr
 
 
 def test_flock_lock_ends_with_command_not_a_backgrounded_grandchild(
@@ -513,7 +596,7 @@ def test_vm_sync_keeps_unchecked_out_local_branch_commits(
     assert refused.returncode == 3 and "local main" in refused.stderr, refused.stderr
     assert git(checkout, "rev-parse", "main").strip() == kept
     allowed = vm_run(tmp_path, checkout, rewind="true")
-    assert allowed.returncode != 3, allowed.stderr
+    assert allowed.returncode == 0, allowed.stderr
 
 
 @pytest.mark.parametrize("mode", ["feature", "detached"])

@@ -36,4 +36,4 @@ D67 (dotfiles-v2 docs/decisions/decisions-log.md:75): "The worker can change its
 
 Skills' App self-merges: exempt them by D-id (automated sync with no human-authored code), or route them through the lead? A policy choice. Ask once the check is red, citing D103 and naming the affected check (c) and repo (skills); every option names the items it affects (shepherd rule). Not decided.
 
-Gates via gate:pc; pr:ship to READY; the lead merges.
+Gates via `gate:slot` and `pr:ship-gates` per task-agent-brief step 4; pr:ship to READY; the lead merges.

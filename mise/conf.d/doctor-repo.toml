@@ -28,6 +28,13 @@ run = "python3 -I -B tasks/py/sync_red.py --doctor"
 timeout = "60s"
 hint = "Wait for any running sync. Run `mise run sync:all` from the up-to-date main checkout to prove the head. A targeted retry cannot clear a failure. See `mise run doctor:explain sync-red`."
 
+# Asks pc for the route only; it never sends a message.
+[doctor.checks.sync-notice-route]
+description = "A failed sync can reach the owner's phone: pc's hw-notify and its topic exist, no current message failed to reach it, and the hourly check ended well in the last 12 hours (skipped in CI, repo scope, guests and hosts without local sync history)"
+run = "python3 -I -B tasks/py/tell_owner.py --doctor"
+timeout = "60s"
+hint = "Check that pc is reachable and `/usr/local/sbin/hw-notify` exists there (docs/pc-machine-bootstrap.md). An undelivered message is retried while the trouble lasts, and its `.unsent` marker in ~/.local/state/dotfiles-v2/notices goes away when a message gets through or the trouble is over. An overdue hourly check: run `python3 -I -B tasks/py/tell_owner.py --hourly` to see its error (it can send a due message)."
+
 # Warn-only until the C++-ready plan ends: reads the snapshot `mise run ready:table` stores and never probes (the row runs
 # inside the doctor that ready:table itself runs). Flip it with doctor_mode "fail" in assets/ready-table-policy.json.
 [doctor.checks.cpp-ready-table]
@@ -63,24 +70,49 @@ timeout = "30s"
 hint = "See docs/shipping/review-and-receipts.md (Enforcement). Restore the hk.pkl review-receipts step, the DOTFILES_PR_SHIP marker in tasks/pr/ship, or the dcg pack, then `mise dot apply`. Details: `mise run doctor:explain ship-protocol`."
 
 [doctor.checks.prepush-review-wired]
-description = "pr:ship runs the pre-push Codex review before its shipkit exec, the review task exists, and the global AGENTS.md has a Code Review Rules section"
+description = "pr:ship runs the pre-push review before its shipkit exec, stops on its exit 3 and writes its PR comment, the review task exists, and the global AGENTS.md has a Code Review Rules section"
 timeout = "30s"
 run = '''
 set -eu
-review=$(grep -n 'py/prepush_review.py' tasks/pr/ship | head -n 1 | cut -d: -f1)
+grep -q '^prepush=(.* -I -B "${here}/../py/prepush_review.py" --repo \. ' tasks/pr/ship
+review=$(grep -n '^[[:space:]]*"${prepush\[@\]}" --answer=' tasks/pr/ship | head -n 1 | cut -d: -f1)
+stop=$(grep -n '^[[:space:]]*((review_rc != 3)) || exit 3$' tasks/pr/ship | head -n 1 | cut -d: -f1)
+comment=$(grep -n '^[[:space:]]*"${prepush\[@\]}" --comment ' tasks/pr/ship | head -n 1 | cut -d: -f1)
 exec_line=$(grep -n '^DOTFILES_PR_SHIP=1 sh -c .*DOTFILES_DRAFT_PARENT=\$\$.*exec "\$@".* sh "\${adapter_pinned:-0}" "\${shipkit_bin}" pr ship' tasks/pr/ship | head -n 1 | cut -d: -f1)
 test -n "$review"
+test -n "$stop"
+test -n "$comment"
 test -n "$exec_line"
 test "$review" -lt "$exec_line"
-marker=$(grep -n '^export DOTFILES_PREPUSH_REVIEW=1$' tasks/pr/ship | head -n 1 | cut -d: -f1)
+marker=$(grep -n '^[[:space:]]*export DOTFILES_PREPUSH_REVIEW=1$' tasks/pr/ship | head -n 1 | cut -d: -f1)
 test -n "$marker"
-test "$review" -lt "$marker"
+test "$review" -lt "$stop"
+test "$stop" -lt "$marker"
+test "$exec_line" -lt "$comment"
 test "$marker" -lt "$exec_line"
 test -x tasks/pr/review-prepush
 ls tasks/*/prepush_review.py >/dev/null
 grep -q '^## Code Review Rules$' unix/home/.agents/AGENTS.md
 '''
-hint = "Restore the prepush_review.py call before the shipkit exec in tasks/pr/ship, tasks/pr/review-prepush, or the '## Code Review Rules' section of unix/home/.agents/AGENTS.md. See docs/shipping/review-and-receipts.md (Pre-push Codex review). Details: `mise run doctor:explain prepush-review-wired`."
+hint = "Restore the prepush_review.py call, its exit-3 stop and the export marker before the shipkit exec in tasks/pr/ship, the --comment call after it, tasks/pr/review-prepush, or the '## Code Review Rules' section of unix/home/.agents/AGENTS.md. See docs/shipping/review-and-receipts.md (Pre-push review). Details: `mise run doctor:explain prepush-review-wired`."
+
+[doctor.checks.review-md-eval]
+description = "REVIEW.md (read by Claude /code-review) is at the repo root with its rules inline, and the code-review eval names the level and model of the pr:ship Claude review"
+timeout = "30s"
+run = "tasks/doctor/review-md-eval"
+hint = "Restore a non-empty REVIEW.md at the repo root with no @ include lines, and keep `review.level` in .claude/code-review/eval/config.yaml equal to CLAUDE_LEVEL, and its `# model:` line equal to CLAUDE_MODEL, in tasks/py/prepush_review.py. See docs/shipping/review-and-receipts.md (Pre-push review). Details: `mise run doctor:explain review-md-eval`."
+
+# Warn-only like worktree-stale (#1217). READY is what pr:ship records: it opens every PR as a draft and its draft
+# adapter (libexec/pr-draft/gh) runs `gh pr ready` only after the exact-head receipt check passes, so an open
+# non-draft same-repo PR on a wt/* branch is READY. Only branches with a local wt/* ref are judged: a guest-shipped
+# PR keeps its receipts in the guest's git common dir. The receipt condition is the merge check's
+# (pr_ship_receipts.py draft_receipt_error accepts a proven original after a merge of main).
+# Read the store directly, never through argv. Protected tips can grow it past the argument limit.
+[doctor.checks.ready-pr-receipts]
+description = "Warn-only, always passes (mise hides its output; `mise run doctor:explain ready-pr-receipts` prints it): every open READY (non-draft) PR on a local wt/* branch has the Stage 1 receipt the merge check needs (its own review report or a verified original after a merge of main) in the shared receipt store; skipped on CI and in repo scope"
+timeout = "60s"
+run = "python3 -I -B tasks/py/pr_ship_receipts.py --ready-pr-receipts"
+hint = "Re-record Stage 1 (the guard's --record --review-report) for the named head in its worktree, and Stage 2 (--verify) unless it is docs-only, then ship it again with `~/.local/bin/dotfiles-sanctioned --slot pr:ship`. Details: `mise run doctor:explain ready-pr-receipts`."
 
 # Warn-only like worktree-stale: `ports:check --warn-only` prints WARN lines and always exits 0.
 [doctor.checks.port-ledger]
@@ -107,7 +139,8 @@ hint = "Refresh the audit with mise run gh:actions-audit --weekly and inspect th
 # {{ vars.dev_root }} / {{ vars.repos_root }} / {{ vars.worktree_root }} or $DOTFILES_DEV_ROOT / $DOTFILES_REPOS_ROOT /
 # $DOTFILES_WORKTREE_ROOT. Generated inventory/ snapshots (`env:inventory --write-repo`), the roots fragment and this file are
 # not counted; a line that must show a literal example carries `dev-root: ok`. The working tree is counted. Without
-# origin/main or a merge base outside CI, or on main itself, the check skips with a message. In GitHub Actions (GITHUB_ACTIONS set) it fetches origin/main at depth 1 when absent and fails if the fetch fails; with no merge base (shallow) it compares with the first parent of the merge ref (the main commit the merge was built on, fetched by sha; the origin/main tip when HEAD is not a merge).
+# origin/main or a merge base, or on main itself, the check skips with a message. In GitHub Actions (GITHUB_ACTIONS set) a
+# missing origin/main or merge base fails instead: ci.yml checks out the full history (fetch-depth: 0).
 [doctor.checks.dev-root-literals]
 description = "Code lines holding a literal dev-root path (~/dev/, $HOME/dev/, ${HOME}/dev/, dev/github/ray-manaloto, Path.home() / \"dev, expanduser(\"~/dev) do not rise above the merge base with origin/main"
 run = '''
@@ -115,11 +148,9 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 pat='(~|\$HOME|\$\{HOME\}).?/dev([^-[:alnum:]_.]|$)|dev/github/ray-manaloto|home\(\) */ *.dev|expanduser\(.~/dev'
 cnt() { r=; for s in ':!*.md' '*.md'; do o=$(git -c core.quotePath=false grep --no-color -I -h -E "$pat" $1 -- "$s" ':!inventory' ':!mise/conf.d/doctor-repo.toml' ':!unix/home/.config/mise/conf.d/roots.toml'); [ $? -le 1 ] || return 1
   r="$r$(printf '%s\n' "$o" | grep -v 'dev-root: ok' | grep -c .) "; done; echo "$r"; }
-git rev-parse -q --verify origin/main >/dev/null || { [ -n "$GITHUB_ACTIONS" ] || { echo "dev-root-literals: skipped, no origin/main (shallow checkout)"; exit 0; }
-  git fetch -q --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main || { echo "dev-root-literals: cannot fetch origin/main in CI" >&2; exit 1; }; }
-base=$(git merge-base HEAD origin/main 2>/dev/null) || { [ -n "$GITHUB_ACTIONS" ] || { echo "dev-root-literals: skipped, no merge base with origin/main"; exit 0; }
-  git fetch -q --no-tags --depth=2 origin "$(git rev-parse HEAD)" || { echo "dev-root-literals: cannot deepen the CI checkout" >&2; exit 1; }
-  base=$(git rev-parse -q --verify HEAD^2 >/dev/null && git rev-parse HEAD^1 || git rev-parse origin/main); }
+base=$(git merge-base HEAD origin/main 2>/dev/null) || {
+  [ -z "$GITHUB_ACTIONS" ] || { echo "dev-root-literals: no merge base with origin/main in CI, check out with fetch-depth: 0" >&2; exit 1; }
+  echo "dev-root-literals: skipped, no merge base with origin/main"; exit 0; }
 [ "$base" != "$(git rev-parse HEAD)" ] || ! git diff --quiet HEAD || { echo "dev-root-literals: on origin/main, nothing to compare"; exit 0; }
 a=$(cnt "$base") || { echo "dev-root-literals: git grep failed at the base" >&2; exit 1; }
 b=$(cnt "") || { echo "dev-root-literals: git grep failed" >&2; exit 1; }
@@ -137,10 +168,10 @@ run = '''python3 -I -B -c 'import re,sys,tomllib;k=[x for x in tomllib.load(open
 hint = "Add the key to the `unset UV_PYTHON ...` line in tasks/pr/ship (a project-scoped key must not reach the caller repo's gates), or move a key that every repo needs to the global mise config. Issue #909."
 
 [doctor.checks.upgrade-prs-groups]
-description = "Every [upgrade_prs] group in mise.toml has exactly one schedule in tasks/py/mise_upgrade_policy.py (scheduled, monthly or held), held groups and the mise group are never auto-merged (a mise release reaches every host's bootstrap and needs a live proof per environment first, #858), and the mise-upgrade workflow reads that policy"
+description = "Every upgrade group has one schedule, held groups require approval, every pinned Codex marketplace has a monthly updater and the workflow reads that policy"
 run = "python3 -I -B tasks/py/mise_upgrade_policy.py check mise.toml .github/workflows/mise-upgrade.yml"
 timeout = "30s"
-hint = "Add the group to SCHEDULED, MONTHLY or HELD in tasks/py/mise_upgrade_policy.py (once), keep `mise` and every held group in NO_AUTOMERGE, and keep .github/workflows/mise-upgrade.yml calling the policy. Details: docs/deps/upgrade-prs.md."
+hint = "List the group once in SCHEDULED, MONTHLY or HELD, keep held groups in NO_AUTOMERGE and keep the workflow calling the policy. Match pinned Codex marketplaces to COMMIT_SITES in tasks/py/deps_upgrade_providers.py. See docs/deps/upgrade-prs.md."
 
 [doctor.checks.renovate-disabled]
 description = "Renovate stays off: .github/renovate.json5 holds only $schema and enabled = false (owner ruling 2026-12-20, \"Tiny config: enabled false (Recommended)\"); without the file the org-wide Renovate App opens an onboarding pull request"
@@ -155,3 +186,16 @@ description = "The App-trusted mise-upgrade workflow has no pull_request or pull
 run = "if grep -vE '^[[:space:]]*#' .github/workflows/mise-upgrade.yml | grep -nE 'pull_request'; then echo 'mise-upgrade.yml names a pull_request trigger'; exit 1; fi"
 timeout = "30s"
 hint = "Remove the pull_request trigger from .github/workflows/mise-upgrade.yml; the scheduled run already redoes pull requests whose rebase box is ticked, and the owner can dispatch with `rebase`. Details: docs/deps/upgrade-prs.md."
+
+[doctor.checks.bootstrap-download-retry]
+description = "Every download in the bootstrap tasks and the webclaw release workflow retries within a time limit, prints its URL and HTTP status, and is checked for content on the next line, because curl exits 0 without a file when Retry-After is longer than --retry-max-time (#886)"
+timeout = "30s"
+run = '''
+want="--retry 5 --retry-all-errors --retry-max-time 120 --max-time 120 -w '%{stderr}%{url} HTTP %{http_code}" awk '
+  unchecked && !/^[ \t]*test -s / { print unchecked ": no test -s on the next line"; bad = 1 }
+  { unchecked = "" }
+  !/^[ \t]*#/ && /(^|[^[:alnum:]_.-])(curl|wget)([ \t]|$)/ { n++; unchecked = FILENAME ":" FNR; if (!index($0, ENVIRON["want"])) { print unchecked ": retry options missing"; bad = 1 } }
+  END { if (!n) print "no downloads found"; exit bad || !n || unchecked != "" }
+' unix/home/.config/mise/tasks/bootstrap/* .github/workflows/webclaw-browser-release.yml
+'''
+hint = "Copy the curl options and the test -s line from unix/home/.config/mise/tasks/bootstrap/claude."

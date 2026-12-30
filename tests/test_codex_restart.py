@@ -38,19 +38,18 @@ elif cmd == "lsof":
         print("n" + str(path))
 elif args[0] == "ls" and cmd == "herdr-app":
     write({"spaces": [{"id":"space","tabs":[{"id":"old","name":"task","terminals":[{"terminal":"t1"}]},
-                                             {"id":"lead","name":"dotfiles-v2-lead-claude","terminals":[{"terminal":"t45n"}]}]}]})
+                                             {"id":"other","name":"other","terminals":[{"terminal":"t9"}]}]}]})
 elif args[0] == "ls":
     write({"terminals":[{"address":"t1","agent":"claude" if case == "other" else "codex"}]})
 elif args[0] == "get":
-    if args[1] == "t45n":
-        if case == "no-lead": sys.exit(3)
-        write({"status":{"app":"claude-code"}, "labels":{"herdr.space":"space","herdr.tab":"lead"}})
-    else:
-        busy = case.startswith("working") and not has("waited")
-        state = "working" if busy or case=="working-timeout" else "idle"
-        argv = ["codex", "--no-daemon"] if case=="no-id" else ["codex","resume",os.environ["RESTART_UUID"],"--no-daemon","-m","model","-c","a=b","-C",str(root)]
-        write({"state":"finished" if has("quit") else "live", "status":{"state":state,"app":"codex"},
-               "cwd":str(root),"foreground":{"pid":101 if case=="fresh" else 100,"argv":argv,"cwd":str(root)}})
+    busy = case.startswith("working") and not has("waited")
+    state = "working" if busy or case=="working-timeout" else "idle"
+    argv = ["codex", "--no-daemon"] if case=="no-id" else [
+        "codex","resume",os.environ["RESTART_UUID"],"--no-daemon",
+        "-m","model","-c","model_reasoning_effort=high","-c","a=b","-C",str(root),
+    ]
+    write({"state":"finished" if has("quit") else "live", "status":{"state":state,"app":"codex"},
+           "cwd":str(root),"foreground":{"pid":101 if case=="fresh" else 100,"argv":argv,"cwd":str(root)}})
 elif args[0] == "wait":
     touch("waited")
 elif args[0] == "send":
@@ -66,7 +65,7 @@ elif args[:2] == ["do","tab.new"]:
     resume=json.loads(args[args.index("--argv")+1])
     assert resume[:2] == ["/usr/bin/env","CODEX_HOME="+str(root)]
     resume=resume[2:]
-    assert resume[:-1]==["codex","resume",os.environ["RESTART_UUID"],"--no-daemon","-m","model","-c","a=b","-C",str(root)]
+    assert resume[:-1]==["codex","resume",os.environ["RESTART_UUID"],"--no-daemon","-c","a=b","-C",str(root)]
     (root / "prompt").write_text(resume[-1])
     write({"terminal":"t2"})
 elif args[0] == "read":
@@ -127,7 +126,6 @@ def _fixture(case, tmp_path, monkeypatch):
     ("case", "rc"),
     [
         ("idle", 0),
-        ("no-lead", 0),
         ("no-stale", 0),
         ("repair-left-findings", 0),
         ("repair-fails", 1),

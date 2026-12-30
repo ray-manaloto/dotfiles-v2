@@ -43,6 +43,13 @@ requires a non-zero exit with that substring. Any registered check missing a can
 listed in `uncovered.txt`; a new check enters with its canary, and the step refuses a name
 added to the list since `origin/main`. A check already on `origin/main` without a canary only warns, so a concurrent merge never fails your branch. The runner takes a simple argv `run` command. A check whose `run` calls nothing under `tasks/py/` (a one-line shell command) needs no fixture: its proof is one red and one green run in the PR body.
 
+For a replacement, take the failing input from history or the old assertion. When a message repeats a
+command, mutate only the command. When a check requires a file to exist, try a deletion-only change. An hk step can skip a
+deleted path. Put the existence check where it still runs without the file and prove the deletion fails.
+
+For cancellation, signal the same process the runner targets. Check that descendants stop writing,
+including one that ignores TERM. Test an internal deadline separately.
+
 Done when `mise exec -- hk check --all --step check-canaries` is green and your check has a canary (or an entry in
 `uncovered.txt` that an existing reduction step already owns).
 
@@ -101,7 +108,7 @@ point here instead of restating the rules.
 
 ## 8. Enforcement: checks and the reviewer agent
 
-Two enforcers ride this policy in OpenCode sessions:
+Two enforcers back this policy in every harness:
 
 - Machine: `check-canaries` and `test-altitude` hk steps (pre-commit / check),
   plus every project doctor row.

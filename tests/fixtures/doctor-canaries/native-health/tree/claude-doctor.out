@@ -1,0 +1,8 @@
+Claude Code doctor
+
+Running: package-manager (2.1.358)
+
+Invalid settings
+- /tmp/nh-broken/claude-bad/claude/settings.json › permissions.allow: Expected array, but received string
+  Suggested fix: Permission rules must be in an array. Format: ["Tool(specifier)"]. Examples: ["Bash(npm run build)", "Edit(docs/**)", "Read(~/.zshrc)"]. Use * for wildcards.
+- /tmp/nh-broken/claude-bad/claude/settings.json › model: Expected string, but received number

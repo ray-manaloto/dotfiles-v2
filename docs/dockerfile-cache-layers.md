@@ -6,10 +6,23 @@ a task-only edit from reinstalling every locked tool. **Decision: no change.** T
 measured ceiling is about 70 s of a 680 s rebuild, and the layer key would have to
 track inputs the install reads indirectly.
 
-## Measurements
+## Local image export
+
+`container:up` and `cpp:cert --build` load the image into the selected Docker
+engine with `--output=type=docker,compression=zstd`. This is the explicit form
+of `--load` with zstd for new layers. Existing gzip layers can be reused.
+The [pc comparison](https://github.com/ray-manaloto/dotfiles-v2/issues/1538)
+measured 26.6 s for default zstd versus 102.7 s for gzip on a 686 MB change.
+
+Local builds skip the SBOM scan (D143), so `sbom_present: false` is expected
+in their inventory. Older records can still show `true`.
+Keep `--provenance=mode=max` because lock-step reads the invocation in
+`buildx.build.provenance` to check the image against the requested inputs.
+
+## Historical measurements
 
 Mac (`desktop-linux`, arm64), a throwaway `docker-container` buildx builder, scratch
-tags, and the exact `docker buildx build` flags of `tasks/container/up`
+tags, and the then-current `docker buildx build` flags of `tasks/container/up`
 (`--progress=plain --load --sbom=true --provenance=mode=max`, apt cache arg included).
 Host load at build start was 19 to 30 under a gate slot. Bytes are the builder container's network RX.
 
@@ -70,3 +83,14 @@ of cache. Build B, after editing `tasks/herdr/tidy` and `lib/dotfiles_py/__init_
 (non-inputs), ran in 4 s with every layer `CACHED`, including the phase 1b RUN. Over the last 40
 first-parent merges the old inputs would have rebuilt on 33; the narrowed inputs on 15
 (`config.toml`, `mise.lock` and `config.container.toml` still change often and stay inputs).
+
+## Runtime settings and Phase 1b
+
+Phase 1b runs `mise install --locked` and the task `mise run bootstrap`. Keep
+tool pins, install settings, locks, postinstall hooks and that task in the named
+build inputs. Guest startup and sync use the full checkout for `mise bootstrap`.
+Put shared dotfiles, groups, bootstrap hooks and directories in
+`unix/home/.config/mise/conf.d/dotfiles.toml`. Its model variables read
+`data/models.json`. Neither file belongs in the Phase 1b COPY list that CI and
+lock-step sync use to decide when to rebuild. In a fragment, anchor asset sources
+at `{{ mise_config_dir }}/assets/` because relative paths start at the fragment.

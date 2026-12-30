@@ -1,17 +1,149 @@
-import importlib.machinery
+import contextlib
 import json
 import os
 import runpy
+import shlex
+import shutil
 import subprocess
 import sys
+import time
 import tomllib
 import types
 from pathlib import Path
 
 import pytest
+from test_opencode_paid import assert_gone
+
+from mise_config_files import global_config
 
 LAND = Path(__file__).resolve().parents[1] / "tasks/pr/land"
 REPO_ROOT = LAND.parents[2]
+
+
+def test_retire_only_managed_host_landing_links(tmp_path: Path) -> None:
+    home = tmp_path / "isolated home"
+    land = home / ".config/fnox/land"
+    land.mkdir(parents=True)
+    config = REPO_ROOT / "unix/home/.config/mise"
+    hook = (
+        global_config(config)["bootstrap"]["hooks"]["pre-dotfiles"]["run"]
+        .replace("{{ config_root }}", str(home))
+        .replace("{{ mise_config_dir }}", str(config))
+    )
+
+    def apply_twice() -> None:
+        for _ in range(2):
+            subprocess.run(
+                ["sh", "-ec", hook],
+                cwd=home,
+                env={
+                    "HOME": str(home),
+                    "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+                    "CLAUDE_CONFIG_DIR": str(home / ".claude"),
+                    "CODEX_HOME": str(home / ".codex"),
+                },
+                stdin=subprocess.DEVNULL,
+                check=True,
+                timeout=30,
+            )
+
+    first = land / "host-dotfiles-v2.toml"
+    second = land / "host-shipkit.toml"
+    source = tmp_path / "old/unix/home"
+    first.symlink_to(source / ".config/mise/../../.config/fnox/land" / first.name)
+    second.symlink_to(source / ".config/fnox/land" / second.name)
+    apply_twice()
+    assert not os.path.lexists(first) and not os.path.lexists(second)
+
+    first.write_text("keep")
+    other = tmp_path / "custom" / second.name
+    second.symlink_to(other)
+    apply_twice()
+    assert first.read_text() == "keep"
+    assert second.readlink() == other
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://github.com/ray-manaloto/guest-example",
+        "git@github.com:ray-manaloto/guest-example.git",
+        "ssh://git@github.com/ray-manaloto/guest-example.git",
+    ],
+)
+def test_host_landing_scopes_proxy_to_declared_origin(tmp_path, monkeypatch, origin):
+    home = tmp_path / 'home with "quotes"'
+    agents = home / ".config/fnox/agents.toml"
+    agents.parent.mkdir(parents=True)
+    agents.write_text("[leases.gh-other]\n[leases.gh-guest-example] # project\n")
+    monkeypatch.setattr(os, "environ", {"HOME": str(home)})
+    main = runpy.run_path(str(REPO_ROOT / "unix/home/.local/bin/shipkit-land-gh"))[
+        "main"
+    ]
+    monkeypatch.setitem(main.__globals__, "profile", lambda: None)
+    monkeypatch.setitem(
+        main.__globals__,
+        "command",
+        lambda *args: origin if args[0] == "git" else args[-1],
+    )
+    monkeypatch.setattr(sys, "argv", ["shipkit-land-gh", "repo", "view"])
+    captured = []
+
+    def run(cmd, **kwargs):
+        config = Path(cmd[cmd.index("-c") + 1])
+        captured.append(config)
+        assert config.parent == Path(os.environ["GH_CONFIG_DIR"])
+        assert kwargs["stderr"] == subprocess.DEVNULL
+        assert "--no-defaults" in cmd and "--no-daemon" in cmd
+        assert tomllib.loads(config.read_text()) == {
+            "import": [str(agents)],
+            "proxy": {
+                "egress": "strict",
+                "rules": [
+                    {
+                        "lease": "gh-guest-example",
+                        "domain": "api.github.com",
+                        "header": "authorization",
+                        "methods": ["GET", "POST"],
+                        "paths": ["/graphql", "/repos/ray-manaloto/guest-example"],
+                    }
+                ],
+            },
+        }
+        return types.SimpleNamespace(returncode=7)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert main() == 7
+    assert len(captured) == 1 and not captured[0].parent.exists()
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://github.com/ray-manaloto/test",
+        "https://github.com/other/test-tools",
+        "git@github.com.other:ray-manaloto/test-tools",
+        "https://github.com/ray-manaloto/../test-tools",
+        "ssh://git@github.com/ray-manaloto/test-tools.git?query",
+    ],
+)
+def test_host_landing_rejects_undeclared_or_foreign_origin(
+    tmp_path, monkeypatch, origin
+):
+    agents = tmp_path / ".config/fnox/agents.toml"
+    agents.parent.mkdir(parents=True)
+    agents.write_text(
+        "# [leases.gh-test]\n[leases.gh-test.permissions]\n[leases.gh-test-tools]\n"
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    helper = runpy.run_path(str(REPO_ROOT / "unix/home/.local/bin/shipkit-land-gh"))
+    host_config = helper["host_config"]
+    monkeypatch.setitem(host_config.__globals__, "command", lambda *args: origin)
+    with pytest.raises(
+        ValueError, match=r"^no landing lease configured for this origin$"
+    ):
+        host_config(tmp_path)
+    assert not (tmp_path / "land.toml").exists()
 
 
 @pytest.mark.parametrize(
@@ -137,20 +269,31 @@ def _copy_shipkit_hooks(dest_repo: Path) -> None:
         "self-credential-url",
         "self-resume",
         "self-sync-retry",
-        "self-notify",
         "self-launch-fails",
         "force-live-tabs",
         "scan-error",
         "no-tabs",
         "no-herdr",
         "plan-close",
+        "watch-land",
+        "watch-disabled",
+        "watch-live",
+        "watch-process",
+        "watch-after-lead",
+        "watch-no-review",
+        "watch-doctor-fails",
     ],
 )
 def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
+    watch = case.startswith("watch-")
+    close_plan = case == "plan-close" or watch
     ahead = case == "ahead"
-    doctor_fails = case == "doctor-fails"
+    doctor_fails = case in {"doctor-fails", "watch-doctor-fails"}
     dot_drift = case in {"dotfiles-drift", "self-resume"}
     self_land = case.startswith("self-")
+    resume = case in {"self-resume", "self-sync-retry"}
+    # Only these two (a direct land and a handoff) sync real targets and check main's roadmap: both are slow.
+    full = case in {"in-sync", "self-land"}
     origin = tmp_path / "origin"
     main = tmp_path / "main"
     feature = tmp_path / "feature"
@@ -190,7 +333,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         ).strip()
 
     git("init", "-q", "-b", "main", str(origin))
-    if case == "plan-close":
+    if close_plan:
         # The landed plan is copied into main, so keep it out of the fixture commit.
         (origin / ".gitignore").write_text(".planning/\n", encoding="utf-8")
     # The merged main still lists a shipped path as Remaining: pr:land surfaces the drift.
@@ -205,14 +348,12 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         "pr_ship_receipts.py",
         "mise_host_floor.py",
         "deps_bulk_floor.py",
+        *(["doctor_checks.py"] if full else []),
     ):
         (origin / "tasks/py" / helper).write_bytes(
             (LAND.parents[1] / "py" / helper).read_bytes()
         )
     (origin / "tasks/env").mkdir(parents=True, exist_ok=True)
-    (origin / "tasks/py/doctor_checks.py").write_bytes(
-        (LAND.parents[1] / "py/doctor_checks.py").read_bytes()
-    )
     (origin / "tasks/env/quota").write_text("#!/bin/sh\n", encoding="utf-8")
     for module in (
         "lockstep_sync.py",
@@ -238,12 +379,28 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         "- [ ] Work. **Remaining:** `tasks/env/quota`.\n", encoding="utf-8"
     )
     git("-C", str(origin), "add", ".shipkit.toml", "ROADMAP.md", "tasks")
-    if case == "plan-close":
+    if close_plan:
         git("-C", str(origin), "add", ".gitignore")
-    git("-C", str(origin), "commit", "-q", "-m", "Merged PR")
+    if watch:
+        git("-C", str(origin), "commit", "-q", "-m", "Before merge")
+        git("clone", "-q", str(origin), str(main))
+        git("-C", str(origin), "commit", "-q", "--allow-empty", "-m", "Merged PR")
+        git("-C", str(main), "fetch", "-q", "origin")
+    else:
+        git("-C", str(origin), "commit", "-q", "-m", "Merged PR")
+        git("clone", "-q", str(origin), str(main))
     merged = git("-C", str(origin), "rev-parse", "HEAD")
-    git("clone", "-q", str(origin), str(main))
-    git("-C", str(main), "worktree", "add", "-q", "-b", "wt/fixture", str(feature))
+    git(
+        "-C",
+        str(main),
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "wt/fixture",
+        str(feature),
+        merged,
+    )
     with (main / ".git/info/exclude").open("a") as exclude:
         exclude.write("\nmise.local.toml\n")
     (feature / "mise.local.toml").write_text('[env]\nPLAN_ID = "fix-land-test"\n')
@@ -321,7 +478,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
     ]
     # Launch outside the target and change into a subdirectory after launch.
     tabs[1]["cwd"] = str(main)
-    inside = self_land or case in {"busy-tab", "force-live-tabs"}
+    inside = self_land or case in {"busy-tab", "force-live-tabs", "watch-live"}
     nested = feature / "tasks"
     detail = {
         "address": "t2",
@@ -338,28 +495,18 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         tabs = []
     hc = bin_dir / "hc"
     stopped = tmp_path / "caller-stopped"
-    lead = {"address": "lead", "where": "s / dotfiles-v2-lead-claude", "state": "live"}
+    lead = {"address": "lead", "where": "s / lead", "state": "live"}
     lead_detail = {**lead, "foreground": {"cwd": str(main)}}
     if self_land:
         (main / ".git/agy-code-review-receipt.json").write_text(
             json.dumps({"receipts": {merged: {"commit_sha": merged}}})
         )
         tabs.append(lead)
-    notification_failure = tmp_path / "fail-notice"
-    if case == "self-notify":
-        notification_failure.touch()
     docker = (
         bin_dir / "docker"
     )  # the lock-step run lists proj-* guests; never ask the real pc
     docker.write_text("#!/bin/sh\nexit 0\n")
     docker.chmod(0o755)
-    sender = bin_dir / "agent-send"
-    sender.write_text(
-        f'#!/bin/sh\ntest "$2" = --file && test -f "$3" || exit 1\n'
-        f'echo "report $1 $(jq -r .status "$3")" >> "{hc_log}"\n'
-        f'test ! -f "{notification_failure}"\n'
-    )
-    sender.chmod(0o755)
     hc.write_text(
         '#!/bin/sh\nif [ "$1" = run ]; then\n'
         '  test -z "${GH_TOKEN:-}${HTTPS_PROXY:-}" || exit 12\n'
@@ -377,7 +524,6 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         f"  if [ '{int(self_land)}' = 1 ]; then jq -e '.status == \"running\" and .learn_verified and .review_receipt.commit_sha == \"{merged}\"' "
         f"'{tmp_path}/state/dotfiles-v2/land/1.json' >/dev/null || exit 8; fi\n"
         f"  touch '{stopped}'; fi\n"
-        f"if [ \"$1\" = send ]; then test ! -f '{notification_failure}'; exit $?; fi\n"
         f"if [ \"$1 $2\" = 'rm t2' ]; then test -f '{stopped}'; exit $?; fi\n"
         f"if [ \"$1\" = ls ] && [ -f '{stopped}' ]; then "
         f"printf '%s\\n' '{json.dumps([*tabs[:1], lead])}'; exit 0; fi\n"
@@ -398,14 +544,13 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
     env.pop("HERDR_TERMINAL", None)
     env.pop("SHIPKIT_LAND_PARENT", None)
     env.pop("usage_force_live_tabs", None)
-    if case == "self-no-learn":
+    if case in {"self-no-learn", "watch-no-review"}:
         reviews.write_text("")
     if self_land:
         env["HC_TERMINAL_ID"] = "t2"
     if case == "self-land":
         env.pop("usage_pr")
-    if case in {"self-land", "in-sync"}:
-        env["DOTFILES_LOCKSTEP_HOLD"] = "ctr-pc"
+    env["DOTFILES_LOCKSTEP_HOLD"] = "ctr-pc" if full else "mac,pc,ctr-pc,ctr-mac,vm"
     if case == "self-credential":
         env.update(
             GH_TOKEN="fixture-secret", HTTPS_PROXY="http://fixture-proxy.invalid"
@@ -415,7 +560,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
     if case == "force-live-tabs":
         env["usage_force_live_tabs"] = "true"
     plan_scripts = home / ".agents/skills/planning-with-files/scripts"
-    if case == "plan-close":
+    if close_plan:
         # The writer is stubbed (host state is doctor pwf-plan-close's job); this pins the
         # land-post wiring: shipkit's SHIPKIT_* env reaches plan_close before the plan copy.
         (main / "tasks/py/plan_close.py").write_bytes(
@@ -450,6 +595,10 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         (plan_dir / "progress.md").write_text("# Progress\n")
         (plan_dir / ".attestation").write_text("0" * 64 + "\n")
 
+    if watch:
+        _watch_fixture(case, main, feature, bin_dir, env, local_head, merged, git)
+        return
+
     result = subprocess.run(
         ["bash", str(feature / "tasks/pr/land")],
         cwd=feature,
@@ -471,7 +620,10 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         return
     if self_land:
         result_dir = tmp_path / "state/dotfiles-v2/land"
-        record = json.loads((result_dir / "1.json").read_text())
+        journal = result_dir / "1.json"
+        # A refusal during --print-self-tab precedes journal creation.
+        assert journal.is_file(), (result.returncode, result.stderr)
+        record = json.loads(journal.read_text())
         trace = (result_dir / "1.log").read_text()
         if case == "self-auth-fails":
             assert result.returncode and record["status"] == "failed"
@@ -486,29 +638,25 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
                     text=True,
                 )
                 assert retry.returncode and feature.exists() and not stopped.exists()
-                current = json.loads((result_dir / "1.json").read_text())
+                current = json.loads(journal.read_text())
                 assert ("--force-live-tabs" in current["args"]) == (force == "true")
             return
         if case == "self-launch-fails":
             assert result.returncode == 4 and feature.exists() and not stopped.exists()
             assert record["status"] == "failed" and record["error"] in trace
-            assert "report lead failed" in hc_log.read_text()
             return
-        if case in {"self-resume", "self-notify", "self-sync-retry"}:
-            assert result.returncode and not feature.exists(), (record, trace)
+        if resume:
+            assert result.returncode, trace
+            assert not feature.exists(), trace
             if case == "self-resume":
                 assert record["status"] == "failed" and "dotfiles not in sync" in trace
-                assert "report lead failed" in hc_log.read_text()
                 mise.write_text(
                     mise.read_text().replace("if [ 1 = 1 ]", "if [ 0 = 1 ]")
                 )
-            elif case == "self-sync-retry":
+            else:
                 assert record["status"] == "failed" and not record.get("sync_triggered")
                 assert "could not trigger the lock-step sync" in trace
                 sync_failure.unlink()
-            else:
-                assert record["status"] == "success" and record["notification_error"]
-                notification_failure.unlink()
             for _ in range(2):
                 result = subprocess.run(
                     ["bash", str(main / "tasks/pr/land")],
@@ -519,17 +667,14 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
                 )
                 assert result.returncode == 0, result.stderr
             assert hc_log.read_text().count("kill t2") == 1
-            record = json.loads((result_dir / "1.json").read_text())
-            assert record["status"] == "success" and not record.get(
-                "notification_error"
-            )
-            assert "report lead success" in hc_log.read_text()
-            return
-        assert record["status"] == "success", (record, trace)
-        assert record["learn_verified"] and "Starting land #1" in trace
-        assert "report lead success" in hc_log.read_text()
-        result.stdout += trace
-        result.stderr += trace
+            record = json.loads(journal.read_text())
+            assert record["status"] == "success"
+            assert record["sync_triggered"]
+        else:
+            assert record["status"] == "success", (record, trace)
+            assert record["learn_verified"] and "Starting land #1" in trace
+            result.stdout += trace
+            result.stderr += trace
 
     assert git("-C", str(main), "rev-parse", "HEAD") == local_head
     assert git("-C", str(main), "rev-parse", "origin/main") == merged
@@ -550,8 +695,11 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         receipt = _wait_for_lockstep_receipt(lockstep_state)
         assert receipt["sha"] == merged and receipt["trigger"] == "land", receipt
         assert set(receipt["targets"]) == {"mac", "pc", "ctr-pc", "ctr-mac", "vm"}
-        if case in {"self-land", "in-sync"}:
-            assert receipt["targets"]["ctr-pc"]["status"] == "held"
+        held = {n for n, t in receipt["targets"].items() if t["status"] == "held"}
+        assert held == ({"ctr-pc"} if full else set(receipt["targets"])), receipt
+        if resume:
+            # The resume can return while the detached sync still owns the fixture.
+            return
     if ahead:
         assert not lockstep_state.exists()  # a refused land triggers nothing
         assert result.returncode == 3, result.stdout + result.stderr
@@ -591,7 +739,7 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
             retirement = (tmp_path / "state/shipkit/land/retired-tabs.log").read_text()
             assert "busy (t2) resume fixture-session" in retirement
         # Warn-only roadmap drift on the merged main is printed, never fatal.
-        assert (
+        assert not full or (
             "pr:land: WARNING: roadmap-drift: ROADMAP.md:1 " in result.stderr
             and "`tasks/env/quota`" in result.stderr
         ), result.stderr
@@ -609,6 +757,144 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
             )
             plan_text = (kept / "task_plan.md").read_text(encoding="utf-8")
             assert plan_text.count("**Status:** complete") == 2, plan_text
+
+
+def _watch_fixture(case, main, feature, bin_dir, env, before, merged, git):
+    """Real Git, watcher, Shipkit and land hooks. Only the host services and GitHub are fixtures."""
+    assert before != merged
+    env["DOTFILES_SYNC_WATCH_LAND"] = "0" if case == "watch-disabled" else "1"
+    # Restrict the watcher's process inventory to its real PID. Other gate users may
+    # have non-dumpable processes whose /proc links cannot be read. Keep the normal
+    # ps fixture for Shipkit and read the watcher's actual cwd via /proc or lsof.
+    ps = shutil.which("ps", path=env["PATH"])
+    assert ps
+    (bin_dir / "ps").write_text(
+        "#!/bin/sh\n"
+        'if [ "$*" = "-axo pid=,uid=,stat=" ]; then\n'
+        '  echo "$PPID $(id -u) S"; exit 0\nfi\n'
+        f'exec {shlex.quote(ps)} "$@"\n'
+    )
+    (bin_dir / "ps").chmod(0o755)
+    if sys.platform == "darwin":
+        lsof = shutil.which("lsof", path=env["PATH"])
+        assert lsof
+        (bin_dir / "lsof").write_text(
+            f'#!/bin/sh\nexec {shlex.quote(lsof)} -p "$PPID" "$@"\n'
+        )
+        (bin_dir / "lsof").chmod(0o755)
+    node = {
+        "number": 1,
+        "headRefName": "wt/fixture",
+        "headRefOid": merged,
+        "state": "MERGED",
+        "baseRefName": "main",
+        "isCrossRepository": False,
+        "mergeCommit": {"oid": merged},
+        "commits": {"nodes": [{"commit": {"committedDate": "1970-01-01T00:00:00Z"}}]},
+    }
+    repo = {
+        "nameWithOwner": "ray-manaloto/dotfiles-v2",
+        "b0": {"nodes": [node], "pageInfo": {"hasNextPage": False}},
+    }
+    response = json.dumps({"data": {"repository": repo}})
+    scoped = bin_dir / "shipkit-land-gh"
+    scoped.write_text(
+        '#!/bin/sh\nif [ "$1 $2" = "api graphql" ]; then\n'
+        f"  printf '%s\\n' '{response}'; exit 0\nfi\n"
+        'exec gh "$@"\n'
+    )
+    calls = main.parent / "land-calls"
+    mise = bin_dir / "mise"
+    mise.write_text(
+        "#!/bin/sh\n"
+        f'if [ "$1 $2" = "which shipkit" ]; then echo "{env["DOTFILES_SHIPKIT_BIN"]}"; exit 0; fi\n'
+        'if [ "$3 $4" = "run pr:land" ]; then\n'
+        f'  test "$2" = "{main}" && test "$5 $6" = "--pr 1" && test "$#" = 6 || exit 23\n'
+        '  test -z "${usage_force_live_tabs:-}${usage_skip_learn_check:-}${HC_TERMINAL_ID:-}${SHIPKIT_LAND_PARENT:-}" || exit 24\n'
+        f'  echo land >> "{calls}"\n'
+        '  cd "$DOTFILES_CALLER_DIR" || exit 25\n'
+        '  export usage_pr="$6"; exec bash "$2/tasks/pr/land"\nfi\n' + mise.read_text()
+    )
+    state = Path(env["XDG_STATE_HOME"]) / "dotfiles-v2"
+    # Run the existing lead path first in the no-op case. No watcher has claimed the PR yet.
+    if case == "watch-after-lead":
+        subprocess.run(
+            ["bash", str(LAND)], cwd=feature, env=env, capture_output=True, check=True
+        )
+        assert _wait_for_lockstep_receipt(state / "lockstep")["sha"] == merged
+        assert not feature.exists()
+    start = git("-C", str(main), "rev-parse", "HEAD")
+    assert start == (merged if case == "watch-after-lead" else before)
+    present = feature.is_dir()
+    (state / "lockstep").mkdir(parents=True, exist_ok=True)
+    (state / "lockstep/last-success.json").write_text(json.dumps({"sha": merged}))
+    # Even a previous observation of this head must retry a formerly occupied worktree.
+    (state / "events").mkdir(exist_ok=True)
+    (state / "events/sync-watch.json").write_text(json.dumps({"seen_sha": merged}))
+    env.update(
+        HC_TERMINAL_ID="t2",
+        SHIPKIT_LAND_PARENT="t2",
+        usage_force_live_tabs="true",
+        usage_skip_learn_check="true",
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            str(REPO_ROOT / "tasks/py/sync_watch.py"),
+            "--root",
+            str(main),
+            "--land-merged",
+        ],
+        cwd=feature / "tasks" if case == "watch-process" else main,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if present and not feature.exists():
+        assert _wait_for_lockstep_receipt(state / "lockstep")["sha"] == merged
+    doctor_failed = case == "watch-doctor-fails"
+    assert result.returncode == int(doctor_failed), (result.stdout, result.stderr)
+    retained = case in {
+        "watch-disabled",
+        "watch-live",
+        "watch-process",
+        "watch-no-review",
+    }
+    end = git("-C", str(main), "rev-parse", "HEAD")
+    assert end == (before if retained else merged)
+    assert (
+        feature.exists()
+        == bool(git("-C", str(main), "branch", "--list", "wt/fixture"))
+        == retained
+    )
+    assert (calls.read_text().splitlines() if calls.exists() else []) == (
+        ["land"] if case == "watch-land" or doctor_failed else []
+    )
+    assert not (state / "land/1.json").exists()
+    notice = state / "land/1.watch.md"
+    assert notice.exists() == (case == "watch-no-review" or doctor_failed)
+    if doctor_failed:
+        assert "pr:land exited 1" in notice.read_text()
+    if retained:
+        assert not (main / ".planning").exists()
+        if case == "watch-disabled":
+            assert (state.parent / "agy-learn/reviews.jsonl").read_text()
+        elif case in {"watch-live", "watch-process"}:
+            assert "live" in result.stdout
+        else:
+            assert "Missing current post-task-learn review" in notice.read_text()
+            assert not (state.parent / "agy-learn/reviews.jsonl").read_text()
+    else:
+        kept = main / ".planning/fix-land-test"
+        assert (kept / "task_plan.md").read_text().count("**Status:** complete") == 2
+        assert (kept / "progress.md").read_text().count("Landed: PR #1") == 1
+    sys.stdout.write(
+        f"{case} main={start[:10]}->{end[:10]} merged={merged[:10]} worktree={present}->{feature.is_dir()} "
+        f"branch={'present' if retained else 'absent'} watcher-lands={int(calls.exists())} notice={notice.exists()} rc={result.returncode}\n"
+    )
 
 
 # The fake mise treats main's .venv as fresh while uv.lock + pyproject.toml match the stamp its last
@@ -738,7 +1024,7 @@ def test_pr_land_syncs_stale_venv(
     calls = log.read_text(encoding="utf-8").splitlines()
     clean = " venv= root="
     assert calls[0] == "deps uv --explain" + clean, calls
-    synced_line = "uv.lock or pyproject.toml changed; synced main's .venv"
+    synced_line = "main's .venv was stale; synced it"
     assert ("deps uv" + clean in calls) is (expect != "fresh"), calls
     assert (synced_line in result.stdout) is (expect == "synced"), out
     if expect == "synced":
@@ -939,29 +1225,6 @@ def test_land_post_warns_but_does_not_fail_or_apply_for_source_missing(tmp_path)
     assert applies == []
     assert "WARNING: dotfile source missing" in p.stderr
     assert "~/.codex/AGENTS.md=source_missing" in p.stderr
-
-
-@pytest.mark.parametrize(("rc", "ok"), [(0, True), (66, True), (1, False)])
-def test_land_notice_to_a_claude_lead_accepts_deferral(rc, ok, monkeypatch):
-    path = Path(__file__).resolve().parents[1] / "tasks/py/pr_land_handoff.py"
-    loader = importlib.machinery.SourceFileLoader(
-        "pr_land_handoff_under_test", str(path)
-    )
-    module = types.ModuleType(loader.name)
-    module.__file__ = loader.path
-    loader.exec_module(module)
-    lead = {"address": "t1", "where": "s / dotfiles-v2-lead-claude", "state": "live"}
-    monkeypatch.setattr(module, "output", lambda *a: json.dumps([lead]))
-    monkeypatch.setattr(
-        module.subprocess,
-        "run",
-        lambda argv, **k: subprocess.CompletedProcess(argv, rc),
-    )
-    if ok:
-        module.notify({}, "/x/notice.json")
-    else:
-        with pytest.raises(subprocess.CalledProcessError):
-            module.notify({}, "/x/notice.json")
 
 
 def test_shipkit_land_gh_resolves_gh_without_mise_data_dir_in_minimal_helper_env(
@@ -1185,8 +1448,10 @@ def test_shipkit_land_gh_passes_no_daemon_to_fnox(
     ]
 
 
-def _land_dotfiles_strict(tmp_path, status: dict) -> subprocess.CompletedProcess:
-    """Run `land-dotfiles --check --strict` against a fake `mise dot status`; nothing real is read or applied."""
+def _land_dotfiles_strict(
+    tmp_path, status: object, *, mode="--check", mise_cmd='cat "$STATUS_JSON"'
+) -> subprocess.CompletedProcess:
+    """Run the strict helper against a fake mise. Nothing real is read or applied."""
     main, home, bin_dir = tmp_path / "main", tmp_path / "home", tmp_path / "bin"
     for d in (main / "unix/home/.config/mise", home / ".config", bin_dir):
         d.mkdir(parents=True)
@@ -1202,16 +1467,62 @@ def _land_dotfiles_strict(tmp_path, status: dict) -> subprocess.CompletedProcess
     subprocess.run(["git", "init", "-q", "-b", "main", str(main)], check=True, env=env)
     (tmp_path / "status.json").write_text(json.dumps(status), encoding="utf-8")
     shim = bin_dir / "mise"
-    shim.write_text('#!/bin/sh\ncat "$STATUS_JSON"\n')
+    shim.write_text(f"#!/bin/sh\n{mise_cmd}\n")
     shim.chmod(0o755)
     return subprocess.run(
-        ["bash", str(LAND.parent / "land-dotfiles"), "--check", "--strict", str(main)],
+        ["bash", str(LAND.parent / "land-dotfiles"), mode, "--strict", str(main)],
         capture_output=True,
         text=True,
         env=env,
         stdin=subprocess.DEVNULL,
         check=False,
     )
+
+
+@pytest.mark.parametrize("mode", ["--check", "--apply"])
+def test_failed_dot_status_cannot_report_success(tmp_path, mode) -> None:
+    proc = _land_dotfiles_strict(
+        tmp_path, {}, mode=mode, mise_cmd='printf "broken\\nOK tail\\n" >&2; exit 1'
+    )
+    assert proc.returncode == 1
+    assert "dot status failed (rc 1)" in proc.stderr
+    assert "OK tail" in proc.stderr and not proc.stdout
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        {},
+        {"files": None, "edits": None},
+        {"files": [], "edits": []},
+        {"files": [{"target": "~/.a", "state": "applied"}], "edits": {}},
+        {"files": [None]},
+        {"files": [{"target": "~/.a", "state": ""}]},
+        [],
+    ],
+)
+def test_strict_dotfiles_requires_inventory(tmp_path, status) -> None:
+    proc = _land_dotfiles_strict(tmp_path, status)
+    assert proc.returncode == 1
+    assert "inventory" in proc.stderr and "dot status --json" in proc.stderr
+    assert "dot apply" not in proc.stderr
+
+
+def test_strict_dotfiles_rechecks_inventory_after_apply(tmp_path) -> None:
+    proc = _land_dotfiles_strict(
+        tmp_path,
+        {"files": [{"target": "~/.a", "state": "missing"}]},
+        mode="--apply",
+        mise_cmd='if [ "$4" = apply ]; then echo "{}" > "$STATUS_JSON"; else cat "$STATUS_JSON"; fi',
+    )
+    assert proc.returncode == 1 and "inventory" in proc.stderr
+    assert "APPLIED" not in proc.stdout
+
+
+def test_strict_dotfiles_accepts_edits_alone(tmp_path) -> None:
+    status = {"edits": [{"path": "~/.a", "state": "applied"}]}
+    proc = _land_dotfiles_strict(tmp_path, status)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_strict_dotfiles_check_is_an_allowlist_and_fails_on_orphans(tmp_path) -> None:
@@ -1241,3 +1552,198 @@ def test_strict_dotfiles_check_is_an_allowlist_and_fails_on_orphans(tmp_path) ->
     assert (
         _land_dotfiles_strict(tmp_path / "stateless", stateless).returncode == 1
     )  # fail closed
+
+
+def _prep_land_post_env(
+    tmp_path: Path, *, mise_body: str | None
+) -> tuple[Path, Path, dict[str, str]]:
+    """Build a scratch main checkout and environment for exercising land-post's dep runner."""
+    main = tmp_path / "main"
+    home = tmp_path / "home"
+    bin_dir = tmp_path / "bin"
+    for d in (main / "tasks/pr", home / ".config", bin_dir):
+        d.mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(
+        HOME=str(home),
+        PATH=f"{bin_dir}{os.pathsep}{env['PATH']}",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        XDG_STATE_HOME=str(tmp_path / "state"),
+        XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_DATA_HOME=str(home / ".local/share"),
+        MISE_DATA_DIR=str(home / "mise-data"),
+        MISE_CONFIG_DIR=str(home / "mise-cfg"),
+        MISE_STATE_DIR=str(home / "mise-state"),
+        SHIPKIT_MAIN_ROOT=str(main),
+        SHIPKIT_PLAN_ID="fixture",
+        VIRTUAL_ENV=str(tmp_path / "caller-venv"),
+        DOTFILES_DOCTOR_SCOPE="repo",
+        MISE_PROJECT_ROOT=str(tmp_path / "caller-root"),
+        MISE_CONFIG_ROOT=str(tmp_path / "caller-cfg"),
+    )
+    subprocess.run(["git", "init", "-q", "-b", "main", str(main)], check=True, env=env)
+    (main / "tasks/pr/land-dotfiles").write_text(
+        "#!/bin/sh\nexit 0\n", encoding="utf-8"
+    )
+    (main / "tasks/pr/land-dotfiles").chmod(0o755)
+    (main / "tasks/py").mkdir(parents=True)
+    (main / "tasks/py/plan_close.py").write_text(
+        "import sys; sys.exit(0)\n", encoding="utf-8"
+    )
+    (main / "tasks/py/doctor_checks.py").write_text(
+        "import sys; sys.exit(0)\n", encoding="utf-8"
+    )
+    if mise_body is not None:
+        mise = bin_dir / "mise"
+        mise.write_text("#!/bin/sh\n" + mise_body, encoding="utf-8")
+        mise.chmod(0o755)
+    return main, bin_dir, env
+
+
+def test_land_post_deps_order_env_failures_and_continuation(tmp_path: Path) -> None:
+    """Failed uv still runs bun; failed bun warns with one-line detail; env/cwd/stdin stay clean."""
+    log = tmp_path / "mise.log"
+    mise_body = f"""
+if [ "$1" = "deps" ]; then
+  stdin_bytes=$(wc -c | tr -d ' ')
+  printf '%s|cwd=%s|yes=%s|data=%s|venv=%s|scope=%s|proot=%s|croot=%s|stdin=%s\\n' \\
+    "$*" "$PWD" "${{MISE_YES:-}}" "${{MISE_DATA_DIR:-}}" "${{VIRTUAL_ENV:-}}" \\
+    "${{DOTFILES_DOCTOR_SCOPE:-}}" "${{MISE_PROJECT_ROOT:-}}" "${{MISE_CONFIG_ROOT:-}}" "$stdin_bytes" >> '{log}'
+  if [ "$2 $3" = "uv --explain" ]; then exit 1; fi
+  if [ "$2" = "uv" ]; then printf 'uv first noise\\nuv tail error\\n'; exit 2; fi
+  if [ "$2" = "bun" ]; then printf 'bun first noise\\nbun tail error\\n'; exit 3; fi
+fi
+exit 0
+"""
+    main, _, env = _prep_land_post_env(tmp_path, mise_body=mise_body)
+    proc = subprocess.run(
+        ["bash", str(LAND_POST)],
+        cwd=tmp_path,
+        env=env,
+        input="caller-stdin-should-not-reach-mise\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    entries = log.read_text(encoding="utf-8").splitlines()
+    assert [e.split("|", 1)[0] for e in entries] == [
+        "deps uv --explain",
+        "deps uv",
+        "deps bun",
+    ]
+    expected_ctx = (
+        f"cwd={main.resolve()}|yes=1|data={env['MISE_DATA_DIR']}"
+        "|venv=|scope=|proot=|croot=|stdin=0"
+    )
+    assert all(e.split("|", 1)[1] == expected_ctx for e in entries), entries
+    assert (
+        "WARNING: could not verify or sync main's .venv; 'mise deps uv' failed (rc 2): uv tail error"
+        in proc.stderr
+    )
+    assert "uv first noise" not in proc.stderr
+    assert "WARNING: 'mise deps bun' failed (rc 3): bun tail error" in proc.stderr
+    assert "bun first noise" not in proc.stderr
+
+
+def test_land_post_deps_handles_missing_mise_without_extra_attempt(
+    tmp_path: Path,
+) -> None:
+    """Missing mise on PATH produces bounded rc 124 warnings for both uv and bun and continues."""
+    main, bin_dir, env = _prep_land_post_env(tmp_path, mise_body=None)
+    # Build a minimal PATH without `mise` while retaining real binaries (never a mise shim for python3).
+    (bin_dir / "python3").symlink_to(Path(sys.executable).resolve())
+    for tool in ("bash", "sh", "env", "readlink", "git"):
+        resolved = shutil.which(tool)
+        assert resolved, f"missing {tool}"
+        (bin_dir / tool).symlink_to(resolved)
+    env["PATH"] = str(bin_dir)
+    proc = subprocess.run(
+        ["bash", str(LAND_POST)],
+        cwd=main,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert (
+        "WARNING: could not verify or sync main's .venv; 'mise deps uv' failed (rc 124): did not complete:"
+        in proc.stderr
+    )
+    assert "WARNING: 'mise deps bun' failed (rc 124): did not complete:" in proc.stderr
+
+
+def test_land_post_deps_timeout_kills_term_resistant_child_after_leader_exits(
+    tmp_path: Path,
+) -> None:
+    """Explain timeout skips extra uv attempt; bun timeout SIGKILLs a TERM-resistant orphan holding stdout."""
+    script = tmp_path / "land-post-fast"
+    text = LAND_POST.read_text(encoding="utf-8")
+    for literal in ("timeout=300", "timeout=60", "grace=5.0"):
+        assert literal in text, f"missing expected literal {literal} in land-post"
+    patched = (
+        text.replace("timeout=300", "timeout=1.0")
+        .replace("timeout=60", "timeout=1.0")
+        .replace("grace=5.0", "grace=0.3")
+    )
+    script.write_text(patched, encoding="utf-8")
+    script.chmod(0o755)
+
+    log = tmp_path / "calls.log"
+    child_pid_file = tmp_path / "orphan.pid"
+    mise_body = f"""
+if [ "$1" = "deps" ]; then
+  printf '%s\\n' "$*" >> '{log}'
+  if [ "$2 $3" = "uv --explain" ]; then
+    exec sleep 30
+  fi
+  if [ "$2" = "bun" ]; then
+    # Wait until the TERM-resistant child installs its trap and writes its PID atomically, then let the leader exit first.
+    sh -c 'trap "" TERM; printf "%s\\n" "$$" > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 30' sh '{child_pid_file}' &
+    i=0
+    while [ ! -f '{child_pid_file}' ] && [ "$i" -lt 40 ]; do
+      sleep 0.05
+      i=$((i + 1))
+    done
+    exit 0
+  fi
+fi
+exit 0
+"""
+    main, _, env = _prep_land_post_env(tmp_path, mise_body=mise_body)
+    try:
+        started = time.monotonic()
+        proc = subprocess.run(
+            ["bash", str(script)],
+            cwd=main,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        elapsed = time.monotonic() - started
+        assert proc.returncode == 0, proc.stderr
+        assert elapsed < 10.0, f"unbounded wait: {elapsed:.2f}s"
+        calls = log.read_text(encoding="utf-8").splitlines()
+        # Explain timeout must not trigger a second `deps uv` call, and `deps bun` still runs.
+        assert calls == ["deps uv --explain", "deps bun"], calls
+        assert "'mise deps uv' failed (rc 124): did not complete:" in proc.stderr
+        assert "'mise deps bun' failed (rc 124): did not complete:" in proc.stderr
+        assert child_pid_file.is_file()
+        orphan_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+        # The new parent may not have reaped the killed child yet.
+        assert_gone(orphan_pid)
+    except BaseException:
+        if child_pid_file.is_file():
+            raw = child_pid_file.read_text(encoding="utf-8").strip()
+            if raw.isdigit():
+                with contextlib.suppress(OSError):
+                    os.kill(int(raw), 9)
+        raise

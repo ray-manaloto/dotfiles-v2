@@ -11,6 +11,7 @@ import json
 import os
 import pwd
 import re
+import runpy
 import shlex
 import subprocess
 import sys
@@ -29,7 +30,7 @@ _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"})
+DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".adoc"})
 # Markdown that steers agents is behavior, not documentation: a change to it needs review.
 AGENT_INSTRUCTION_NAMES = frozenset(
     {
@@ -40,6 +41,7 @@ AGENT_INSTRUCTION_NAMES = frozenset(
         "codex.md",
         "copilot-instructions.md",
         "gemini.md",
+        "review.md",
         "skill.md",
         "soul.md",
     }
@@ -99,6 +101,7 @@ MAX_OUTPUT_TAIL = 800
 MIN_PROOF_LEN = 15
 MIN_EVIDENCE_LEN = 20
 ZERO_SHA_RE = re.compile(r"^0+$")
+OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 PREPUSH_REVIEW_ENV = "DOTFILES_PREPUSH_REVIEW"  # exported by pr:ship only after it ran tasks/py/prepush_review.py
 SHIP_PUSH_ENV = "DOTFILES_PR_SHIP"
 OWNER_PUSH_ENV = "DOTFILES_OWNER_PUSH"
@@ -564,32 +567,43 @@ def _receipt_lock(
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
+class _ReceiptStoreError(RuntimeError):
+    """A damaged store must not discard other Stop reasons."""
+
+
 def _load_receipts(
     common_dir: Path, *, locked: bool = True
 ) -> dict[str, dict[str, Any]]:
     path = _receipt_path(common_dir)
-    if not path.is_file():
-        return {}
+    error = f"Cannot read receipt store {path.name}. Restore read access and a writable lock or restore a valid backup."
     try:
         if locked:
             with _receipt_lock(common_dir, shared=True):
-                raw = json.loads(path.read_text(encoding="utf-8"))
-        else:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+                return _load_receipts(common_dir, locked=False)
+        raw = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=_strict_json_object,
+            parse_constant=_reject_json_constant,
+        )
+    except FileNotFoundError as exc:
+        if locked or path.is_symlink():
+            raise _ReceiptStoreError(error) from exc
         return {}
+    except (OSError, ValueError, RecursionError) as exc:
+        raise _ReceiptStoreError(error) from exc
     if not isinstance(raw, dict):
-        return {}
+        raise _ReceiptStoreError(error)
     receipts = raw.get("receipts")
     if not isinstance(receipts, dict):
-        return {}
+        raise _ReceiptStoreError(error)
     out: dict[str, dict[str, Any]] = {}
     for k, v in receipts.items():
         if isinstance(k, str) and isinstance(v, dict):
             commit_sha = v.get("commit_sha")
             tree_sha = v.get("tree_sha")
-            if isinstance(commit_sha, str) and isinstance(tree_sha, str):
+            if k and k == commit_sha and isinstance(tree_sha, str) and tree_sha:
                 entry: dict[str, Any] = {
+                    **v,
                     "commit_sha": commit_sha,
                     "tree_sha": tree_sha,
                     "recorded_at": str(v.get("recorded_at", "")),
@@ -598,23 +612,77 @@ def _load_receipts(
                 rec_ns = v.get("recorded_at_unix_ns")
                 if isinstance(rec_ns, int) and not isinstance(rec_ns, bool):
                     entry["recorded_at_unix_ns"] = rec_ns
-                verification = v.get("verification")
-                if isinstance(verification, dict):
-                    entry["verification"] = verification
+                for key in ("verification", "merged_verification"):
+                    if isinstance(v.get(key), dict):
+                        entry[key] = v[key]
+                    elif key in v:
+                        raise _ReceiptStoreError(error)
                 review_report = v.get("review_report")
                 if isinstance(review_report, dict):
                     entry["review_report"] = review_report
+                elif "review_report" in v:
+                    raise _ReceiptStoreError(error)
                 out[k] = entry
+    if len(out) != len(receipts):
+        raise _ReceiptStoreError(error)
     return out
+
+
+def _protected_wt_receipts(common_dir: Path, receipts: dict) -> set[str] | None:
+    """Keep tips and possible sources for unmerged wt/* branches. None means unreadable.
+
+    Without either base every `wt/*` tip counts as unmerged, since merged state cannot be judged.
+    Retention grants no approval. The reader still has to prove every hop and validate the report.
+    """
+    merged_filter: list[str] = []
+    for ref in ("refs/remotes/origin/main", "refs/remotes/origin/master"):
+        if _git_output(common_dir, "rev-parse", "--verify", "--quiet", ref)[0] == 0:
+            merged_filter = ["--no-merged", ref]
+            break
+    rc, out = _git_output(
+        common_dir,
+        "--no-replace-objects",
+        "for-each-ref",
+        "--format=%(objectname) %(parent)",
+        *merged_filter,
+        "refs/heads/wt",
+        "refs/remotes/origin/wt",
+    )
+    protected: set[str] = set()
+    while rc == 0:
+        prior: set[str] = set()
+        for row in out.splitlines():
+            sha, *parents = row.split()
+            protected.add(sha)
+            if sha not in receipts and len(parents) == 2:
+                prior.add(parents[0])
+        # Only follow consecutive two-parent merges, and stop at the first receipt.
+        prior.difference_update(protected)
+        if not prior:
+            return protected
+        rc, out = _git_output(
+            common_dir,
+            "--no-replace-objects",
+            "rev-list",
+            "--parents",
+            "--no-walk",
+            *prior,
+        )
+    return None
 
 
 def _write_receipts(
     common_dir: Path, latest_sha: str, receipts: dict[str, dict[str, Any]]
 ) -> Path:
+    # A READY PR waits for the lead's merge with its receipt in this shared store, so an unmerged `wt/*` tip is
+    # never evicted by the count (#1217); the cap applies to the rest. Unreadable branch state evicts nothing.
     keys = list(receipts.keys())
     if len(keys) > MAX_STORED_RECEIPTS:
-        for old_key in keys[:-MAX_STORED_RECEIPTS]:
-            receipts.pop(old_key, None)
+        protected = _protected_wt_receipts(common_dir, receipts)
+        if protected is not None:
+            evictable = [k for k in keys if k not in protected and k != latest_sha]
+            for old_key in evictable[: max(0, len(keys) - MAX_STORED_RECEIPTS)]:
+                receipts.pop(old_key, None)
 
     path = _receipt_path(common_dir)
     payload = {"latest": latest_sha, "receipts": receipts}
@@ -660,7 +728,10 @@ def _has_valid_verification_receipt(
         or entry.get("tree_sha") != tree_sha
     ):
         return False
-    ver = entry.get("verification")
+    return _valid_verification(entry, entry.get("verification"))
+
+
+def _valid_verification(entry: dict, ver: Any) -> bool:
     if not isinstance(ver, dict):
         return False
     recorded_at = entry.get("recorded_at")
@@ -711,6 +782,10 @@ def _worktree_plan_id(root: Path) -> str:
 
     The caller's shell can carry a stale PLAN_ID from another checkout, so the file wins.
     """
+    resolver = _receipt_proof().get("worktree_plan_id")
+    if resolver:
+        return resolver(root)
+    # Standalone copies have no adjacent helper and never inherit a review.
     local = root / "mise.local.toml"
     if local.is_file():
         match = PLAN_ID_LINE_RE.search(
@@ -767,6 +842,13 @@ STAGE1_ALTITUDE_MIGRATION = (
     f"Regenerate a skeleton with `{STAGE1_GUARD_CMD} --print-template --head <sha> --review-report <new file>` "
     "and copy your findings over (docs/pr-shipping-protocol.md, Stage 1)"
 )
+STAGE1_REUSE_MIGRATION = (
+    'Add a top-level `"reuse": {"result": "nothing-new"}`, or, when the change adds or grows a script, wrapper, shim or '
+    'hook, or uses mise or a jdx tool in a new way, `{"result": "new-code", "needed": "...", "shared": "...", '
+    '"tools": "..."}` (docs/shipping/review-and-receipts.md, Reuse)'
+)
+# D422: a branch whose first commit is older only gets a warning, so that no pull request in flight stops on the item.
+STAGE1_REUSE_SINCE = datetime(2026, 12, 30, tzinfo=timezone.utc)
 STAGE1_LINE_SLACK = 20
 STAGE1_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@", re.MULTILINE)
 STAGE1_MIGRATION = (
@@ -800,19 +882,38 @@ def _research_todo_problems(research: Any) -> list[str]:
     return problems
 
 
-def _altitude_todo_problems(altitude: Any) -> list[str]:
-    """`TODO` placeholders left by --print-template in `verification_altitude`."""
-    if not isinstance(altitude, dict):
+def _started_before_reuse(repo_root: Path | None, head: str) -> bool:
+    """True when the first commit of this branch is older than the `reuse` item; False when git cannot tell."""
+    if repo_root is None:
+        return False
+    base = _branch_base(repo_root, head)
+    if not base:
+        return False
+    code, out = _git_output(
+        repo_root,
+        "log",
+        "--no-show-signature",
+        "--reverse",
+        "--format=%at",
+        f"{base}..{head}",
+    )
+    first = out.split("\n", 1)[0].strip()
+    return code == 0 and first.isdigit() and int(first) < STAGE1_REUSE_SINCE.timestamp()
+
+
+def _todo_problems(field: str, entry: Any) -> list[str]:
+    """`TODO` placeholders left by --print-template in the top-level object `field`."""
+    if not isinstance(entry, dict):
         return []
     left = [
         key
-        for key, val in altitude.items()
+        for key, val in entry.items()
         if isinstance(val, str) and val.strip().upper().rstrip(".:!") == "TODO"
     ]
     if not left:
         return []
     return [
-        f"$.verification_altitude: {', '.join(left)} still the TODO placeholder from --print-template; fill it in"
+        f"$.{field}: {', '.join(left)} still the TODO placeholder from --print-template; fill it in"
     ]
 
 
@@ -1039,7 +1140,7 @@ def _fix_binding_problem(
 # Byte-for-byte copy of schemas/stage1_findings.schema.json (the canonical Draft 2020-12 schema); a test keeps
 # the two equal and checks `_schema_errors` against the real `jsonschema` library. The hook is stdlib-only.
 STAGE1_SCHEMA: dict[str, Any] = json.loads(
-    r"""{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://dotfiles-v2.local/schemas/stage1_findings.schema.json","title":"Stage1Findings","description":"The machine-checked block of a Stage 1 review report: one fenced `json stage1-findings` block that `agy-code-review-guard.py --record` validates. Prose around it is never parsed. The guard computes the open count itself; it is never written down.","type":"object","additionalProperties":false,"required":["schema","head","reviewer","research","rounds"],"properties":{"schema":{"const":"dotfiles-v2/stage1-findings/1"},"head":{"type":"string","description":"Full 40-hex sha of the reviewed head; must equal the commit being recorded.","pattern":"^[0-9a-f]{40}$"},"reviewer":{"type":"string","minLength":1,"maxLength":200},"research":{"type":"array","description":"The research gate, machine-checked: one entry per route (the eight canonical routes local, history, openwiki, ctx7, exa, firecrawl, last30days, github must each appear exactly once; extra routes are allowed). At least one of the eight canonical routes must be `used`. used, no-hit and failed need a `query`; failed and not-applicable need a `note`; `TODO` placeholders are refused.","minItems":1,"maxItems":40,"items":{"$ref":"#/$defs/ResearchEntry"}},"verification_altitude":{"$ref":"#/$defs/VerificationAltitude"},"rounds":{"type":"array","description":"One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/Round"}}},"$defs":{"VerificationAltitude":{"type":"object","description":"The machine-checked form of the `Verification altitude:` line (skill verification-altitude): which altitude verified this change. `note` says what verified it, or why nothing at this layer changed; `TODO` placeholders are refused.","additionalProperties":false,"required":["result","note"],"properties":{"result":{"type":"string","description":"checks-only: facts about repo files are verified by a doctor check or hk step, no test added. project-code-tests: the added or changed tests exercise logic in our own code. both: each. reduction-step: a step of the planned reduction series (test-reduction-plan), replacement proven first. no-verification-change: nothing at this layer changed (docs, prose).","enum":["checks-only","project-code-tests","both","reduction-step","no-verification-change"]},"note":{"type":"string","minLength":1,"maxLength":1000}}},"ResearchEntry":{"type":"object","additionalProperties":false,"required":["route","result"],"properties":{"route":{"type":"string","description":"local (repo files/docs), history (session and git history), openwiki, ctx7 (Context7 via the ctx7 CLI), exa, firecrawl, last30days, github (issues/PRs/discussions/code), or an extra route you ran.","pattern":"^[a-z0-9][a-z0-9_-]{0,39}$"},"query":{"type":"string","description":"What was searched or read. Required (non-empty) when result is used, no-hit or failed.","maxLength":500},"result":{"type":"string","description":"used: the route informed the work. no-hit: ran, found nothing relevant. failed: the route errored (note names the error and remediation). not-applicable: the route cannot bear on this change (note says why).","enum":["used","no-hit","failed","not-applicable"]},"note":{"type":"string","description":"Required (non-empty) when result is failed or not-applicable.","maxLength":1000}}},"Severity":{"type":"string","description":"critical, high and medium block a receipt until closed; low and nit never do.","enum":["critical","high","medium","low","nit"]},"Round":{"type":"object","additionalProperties":false,"required":["round","findings"],"properties":{"round":{"type":"integer","minimum":1,"maximum":100000},"findings":{"type":"array","maxItems":1000,"items":{"$ref":"#/$defs/Finding"}}}},"Finding":{"description":"fixed needs file (or files) and sha; a null file (plus file_reason) is allowed only on low/nit; rejected and deferred need reason (deferred does not close critical/high/medium); open takes neither. file and lines are optional on rejected, deferred and open findings.","oneOf":[{"$ref":"#/$defs/FixedBlockingFinding"},{"$ref":"#/$defs/FixedMinorFinding"},{"$ref":"#/$defs/ReasonedFinding"},{"$ref":"#/$defs/OpenFinding"}]},"ReasonedFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","reason"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"enum":["rejected","deferred"]},"reason":{"type":"string","minLength":1,"maxLength":1000},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"}}},"OpenFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"open"},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"}}},"File":{"description":"Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file. A fixed critical/high/medium finding may not be null (use `files`); a fixed low/nit null needs `file_reason`.","oneOf":[{"type":"string","minLength":1,"maxLength":500},{"const":null}]},"Lines":{"type":"array","description":"Optional [start, end] line range (1-based, start <= end) in `file` as the reviewer saw it. When given on a fixed finding, the fix must change lines near it (pre-image, +/-20 lines of slack); omit it when only the file is known.","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":10000000}},"Sha":{"type":"string","pattern":"^[0-9a-f]{7,40}$"},"FixShas":{"description":"One fixing commit, or a list of commits when the fix is spread over several; each must be a non-merge ancestor of the reviewed head that touches `file`.","oneOf":[{"$ref":"#/$defs/Sha"},{"type":"array","minItems":1,"maxItems":10,"items":{"$ref":"#/$defs/Sha"}}]},"Files":{"type":"array","description":"Cross-cutting fix: every listed repo-relative path (same rules as `file`) must be changed by the cited sha(s), and every cited sha must change at least one of them. Use instead of `file`; not combinable with `file` or `lines`.","minItems":1,"maxItems":20,"items":{"type":"string","minLength":1,"maxLength":500}},"BlockingSeverity":{"type":"string","description":"critical, high and medium: a fixed finding of this severity must name its location.","enum":["critical","high","medium"]},"MinorSeverity":{"type":"string","description":"low and nit: a fixed finding of this severity may use a null file plus file_reason.","enum":["low","nit"]},"FilePath":{"type":"string","description":"A repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head.","minLength":1,"maxLength":500},"FixedBlockingFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","sha"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/BlockingSeverity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"fixed"},"sha":{"$ref":"#/$defs/FixShas"},"file":{"$ref":"#/$defs/FilePath"},"lines":{"$ref":"#/$defs/Lines"},"file_reason":{"type":"string","description":"Required when `file` is null (low/nit only): why no single file applies. critical/high/medium fixed findings may not use a null file; name `file`, or `files` for a cross-cutting fix.","minLength":1,"maxLength":1000},"files":{"$ref":"#/$defs/Files"}},"allOf":[{"oneOf":[{"required":["file"]},{"required":["files"]}]}],"description":"A fixed critical/high/medium finding: `file` must be a path (never null); use `files` for a cross-cutting fix."},"FixedMinorFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","sha"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/MinorSeverity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"fixed"},"sha":{"$ref":"#/$defs/FixShas"},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"},"file_reason":{"type":"string","description":"Required when `file` is null (low/nit only): why no single file applies. critical/high/medium fixed findings may not use a null file; name `file`, or `files` for a cross-cutting fix.","minLength":1,"maxLength":1000},"files":{"$ref":"#/$defs/Files"}},"allOf":[{"oneOf":[{"required":["file"]},{"required":["files"]}]}],"description":"A fixed low/nit finding: `file` may be null when `file_reason` says why no single file applies."}}}"""
+    r"""{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://dotfiles-v2.local/schemas/stage1_findings.schema.json","title":"Stage1Findings","description":"The machine-checked block of a Stage 1 review report: one fenced `json stage1-findings` block that `agy-code-review-guard.py --record` validates. Prose around it is never parsed. The guard computes the open count itself; it is never written down.","type":"object","additionalProperties":false,"required":["schema","head","reviewer","research","rounds"],"properties":{"schema":{"const":"dotfiles-v2/stage1-findings/1"},"head":{"type":"string","description":"Full 40-hex sha of the reviewed head; must equal the commit being recorded.","pattern":"^[0-9a-f]{40}$"},"reviewer":{"type":"string","minLength":1,"maxLength":200},"research":{"type":"array","description":"The research gate, machine-checked: one entry per route (the eight canonical routes local, history, openwiki, ctx7, exa, firecrawl, last30days, github must each appear exactly once; extra routes are allowed). At least one of the eight canonical routes must be `used`. used, no-hit and failed need a `query`; failed and not-applicable need a `note`; `TODO` placeholders are refused.","minItems":1,"maxItems":40,"items":{"$ref":"#/$defs/ResearchEntry"}},"verification_altitude":{"$ref":"#/$defs/VerificationAltitude"},"reuse":{"$ref":"#/$defs/Reuse"},"rounds":{"type":"array","description":"One entry per review round, `round` strictly increasing. A finding id is stable across rounds; its latest disposition counts.","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/Round"}}},"$defs":{"VerificationAltitude":{"type":"object","description":"The machine-checked form of the `Verification altitude:` line (skill verification-altitude): which altitude verified this change. `note` says what verified it, or why nothing at this layer changed; `TODO` placeholders are refused.","additionalProperties":false,"required":["result","note"],"properties":{"result":{"type":"string","description":"checks-only: facts about repo files are verified by a doctor check or hk step, no test added. project-code-tests: the added or changed tests exercise logic in our own code. both: each. reduction-step: a step of the planned reduction series (test-reduction-plan), replacement proven first. no-verification-change: nothing at this layer changed (docs, prose).","enum":["checks-only","project-code-tests","both","reduction-step","no-verification-change"]},"note":{"type":"string","minLength":1,"maxLength":1000}}},"Reuse":{"description":"Scripts, wrappers, shims and hooks that this change adds or grows, and its use of mise and the jdx tools. `new-code` needs all three answers; `TODO` placeholders are refused.","oneOf":[{"$ref":"#/$defs/ReuseNothingNew"},{"$ref":"#/$defs/ReuseNewCode"}]},"ReuseNothingNew":{"type":"object","description":"No script, wrapper, shim or hook was added or grown, and nothing uses mise or a jdx tool in a new way.","additionalProperties":false,"required":["result"],"properties":{"result":{"const":"nothing-new"}}},"ReuseNewCode":{"type":"object","description":"Anything else, with all three answers.","additionalProperties":false,"required":["result","needed","shared","tools"],"properties":{"result":{"const":"new-code"},"needed":{"type":"string","description":"Why it cannot go away, and why no doctor check, hk step, hk builtin or existing tool can do it.","minLength":1,"maxLength":1000},"shared":{"type":"string","description":"Which library functions exist already, and where the shared part lives (shipkit; until its move, the Python library).","minLength":1,"maxLength":1000},"tools":{"type":"string","description":"`documented` when mise and the jdx tools are used the documented way or not at all; else the link to the documentation and the reason.","minLength":1,"maxLength":1000}}},"ResearchEntry":{"type":"object","additionalProperties":false,"required":["route","result"],"properties":{"route":{"type":"string","description":"local (repo files/docs), history (session and git history), openwiki, ctx7 (Context7 via the ctx7 CLI), exa, firecrawl, last30days, github (issues/PRs/discussions/code), or an extra route you ran.","pattern":"^[a-z0-9][a-z0-9_-]{0,39}$"},"query":{"type":"string","description":"What was searched or read. Required (non-empty) when result is used, no-hit or failed.","maxLength":500},"result":{"type":"string","description":"used: the route informed the work. no-hit: ran, found nothing relevant. failed: the route errored (note names the error and remediation). not-applicable: the route cannot bear on this change (note says why).","enum":["used","no-hit","failed","not-applicable"]},"note":{"type":"string","description":"Required (non-empty) when result is failed or not-applicable.","maxLength":1000}}},"Severity":{"type":"string","description":"critical, high and medium block a receipt until closed; low and nit never do.","enum":["critical","high","medium","low","nit"]},"Round":{"type":"object","additionalProperties":false,"required":["round","findings"],"properties":{"round":{"type":"integer","minimum":1,"maximum":100000},"findings":{"type":"array","maxItems":1000,"items":{"$ref":"#/$defs/Finding"}}}},"Finding":{"description":"fixed needs file (or files) and sha; a null file (plus file_reason) is allowed only on low/nit; rejected and deferred need reason (deferred does not close critical/high/medium); open takes neither. file and lines are optional on rejected, deferred and open findings.","oneOf":[{"$ref":"#/$defs/FixedBlockingFinding"},{"$ref":"#/$defs/FixedMinorFinding"},{"$ref":"#/$defs/ReasonedFinding"},{"$ref":"#/$defs/OpenFinding"}]},"ReasonedFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","reason"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"enum":["rejected","deferred"]},"reason":{"type":"string","minLength":1,"maxLength":1000},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"}}},"OpenFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/Severity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"open"},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"}}},"File":{"description":"Where the finding is: a repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head, or null for a finding with no single file. A fixed critical/high/medium finding may not be null (use `files`); a fixed low/nit null needs `file_reason`.","oneOf":[{"type":"string","minLength":1,"maxLength":500},{"const":null}]},"Lines":{"type":"array","description":"Optional [start, end] line range (1-based, start <= end) in `file` as the reviewer saw it. When given on a fixed finding, the fix must change lines near it (pre-image, +/-20 lines of slack); omit it when only the file is known.","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1,"maximum":10000000}},"Sha":{"type":"string","pattern":"^[0-9a-f]{7,40}$"},"FixShas":{"description":"One fixing commit, or a list of commits when the fix is spread over several; each must be a non-merge ancestor of the reviewed head that touches `file`.","oneOf":[{"$ref":"#/$defs/Sha"},{"type":"array","minItems":1,"maxItems":10,"items":{"$ref":"#/$defs/Sha"}}]},"Files":{"type":"array","description":"Cross-cutting fix: every listed repo-relative path (same rules as `file`) must be changed by the cited sha(s), and every cited sha must change at least one of them. Use instead of `file`; not combinable with `file` or `lines`.","minItems":1,"maxItems":20,"items":{"type":"string","minLength":1,"maxLength":500}},"BlockingSeverity":{"type":"string","description":"critical, high and medium: a fixed finding of this severity must name its location.","enum":["critical","high","medium"]},"MinorSeverity":{"type":"string","description":"low and nit: a fixed finding of this severity may use a null file plus file_reason.","enum":["low","nit"]},"FilePath":{"type":"string","description":"A repo-relative path (forward slashes, no leading slash, no `..`) at the reviewed head.","minLength":1,"maxLength":500},"FixedBlockingFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","sha"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/BlockingSeverity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"fixed"},"sha":{"$ref":"#/$defs/FixShas"},"file":{"$ref":"#/$defs/FilePath"},"lines":{"$ref":"#/$defs/Lines"},"file_reason":{"type":"string","description":"Required when `file` is null (low/nit only): why no single file applies. critical/high/medium fixed findings may not use a null file; name `file`, or `files` for a cross-cutting fix.","minLength":1,"maxLength":1000},"files":{"$ref":"#/$defs/Files"}},"allOf":[{"oneOf":[{"required":["file"]},{"required":["files"]}]}],"description":"A fixed critical/high/medium finding: `file` must be a path (never null); use `files` for a cross-cutting fix."},"FixedMinorFinding":{"type":"object","additionalProperties":false,"required":["id","severity","title","disposition","sha"],"properties":{"id":{"type":"string","pattern":"^F[0-9]{1,5}$"},"severity":{"$ref":"#/$defs/MinorSeverity"},"title":{"type":"string","minLength":1,"maxLength":500},"disposition":{"const":"fixed"},"sha":{"$ref":"#/$defs/FixShas"},"file":{"$ref":"#/$defs/File"},"lines":{"$ref":"#/$defs/Lines"},"file_reason":{"type":"string","description":"Required when `file` is null (low/nit only): why no single file applies. critical/high/medium fixed findings may not use a null file; name `file`, or `files` for a cross-cutting fix.","minLength":1,"maxLength":1000},"files":{"$ref":"#/$defs/Files"}},"allOf":[{"oneOf":[{"required":["file"]},{"required":["files"]}]}],"description":"A fixed low/nit finding: `file` may be null when `file_reason` says why no single file applies."}}}"""
 )
 
 
@@ -1126,7 +1227,10 @@ def _schema_errors(
             errors += min(
                 per_branch,
                 key=lambda errs: (
-                    any(e.startswith(f"{path}.disposition:") for e in errs),
+                    any(
+                        e.startswith((f"{path}.disposition:", f"{path}.result:"))
+                        for e in errs
+                    ),
                     len(errs),
                 ),
             )
@@ -1338,11 +1442,18 @@ def _check_findings_block(
     if isinstance(data, dict) and "verification_altitude" not in data:
         msg = f"--review-report {rel}: $.verification_altitude: missing (required). {STAGE1_ALTITUDE_MIGRATION}"
         raise RuntimeError(msg)
+    if isinstance(data, dict) and "reuse" not in data:
+        msg = f"--review-report {rel}: $.reuse: missing (required). {STAGE1_REUSE_MIGRATION}"
+        if not _started_before_reuse(repo_root, commit_sha):
+            raise RuntimeError(msg)
+        sys.stderr.write(f"warning: {msg}. Accepted: this branch is older.\n")
     todo = _research_todo_problems(
         data.get("research") if isinstance(data, dict) else None
-    ) + _altitude_todo_problems(
-        data.get("verification_altitude") if isinstance(data, dict) else None
     )
+    for field in ("verification_altitude", "reuse"):
+        todo += _todo_problems(
+            field, data.get(field) if isinstance(data, dict) else None
+        )
     if todo:
         msg = f"--review-report {rel}: {'; '.join(todo[:8])}"
         raise RuntimeError(msg)
@@ -1459,6 +1570,7 @@ def _findings_template(head: str) -> str:
             for route in STAGE1_RESEARCH_ROUTES
         ],
         "verification_altitude": {"result": "TODO", "note": "TODO"},
+        "reuse": {"result": "TODO"},
         "rounds": [{"round": 1, "findings": []}],
     }
     return (
@@ -1480,6 +1592,10 @@ def _findings_template(head: str) -> str:
         f'"checks-only" (facts about repo files verified by a doctor check or hk step, no test added), '
         f'"project-code-tests" (tests exercise logic in our own code), "both", "reduction-step" (a step of the planned '
         f'test-reduction series, replacement proven first) or "no-verification-change"; `note` says what verified it.\n\n'
+        f'Reuse: "nothing-new" when the change adds or grows no script, wrapper, shim or hook and uses mise and the jdx '
+        f'tools as before. Else "new-code" plus `needed` (why it cannot go away, and why no doctor check, hk step, hk '
+        f"builtin or existing tool can do it), `shared` (the library functions that exist already, and where the shared "
+        f"part lives) and `tools` (`documented`, or the link to the documentation and the reason).\n\n"
         f"```{STAGE1_BLOCK_INFO}\n{json.dumps(block, indent=2)}\n```\n"
     )
 
@@ -1514,16 +1630,23 @@ def _validate_review_report(
     if not path.is_file():
         msg = f"--review-report {rel} does not exist"
         raise RuntimeError(msg)
-    if path.stat().st_size > STAGE1_MAX_REPORT_BYTES:
+    try:
+        with path.open("rb") as source:
+            raw = source.read(STAGE1_MAX_REPORT_BYTES + 1)
+    except OSError as exc:
+        raise RuntimeError(
+            f"Restore read access to --review-report {rel} and retry --record."
+        ) from exc
+    if len(raw) > STAGE1_MAX_REPORT_BYTES:
         msg = f"--review-report {rel} is larger than {STAGE1_MAX_REPORT_BYTES} bytes"
         raise RuntimeError(msg)
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text = raw.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")
     sibling = rel.with_name(f"{rel.stem}.json{rel.suffix or '.md'}")
     block = _extract_findings_block(str(rel), text, commit_sha, str(sibling))
     metadata = _check_findings_block(str(rel), block, commit_sha, repo_root.resolve())
     return {
         "path": str(rel),
-        "sha256": _sha256_file(path),
+        "sha256": hashlib.sha256(raw).hexdigest(),
         "plan_id": plan_id,
         **metadata,
     }
@@ -1721,9 +1844,13 @@ def _stage2_mask(command: str) -> str:
             else:
                 out.append("_" if ch != "\n" else ch)
         elif ch == "\\" and i + 1 < len(command):
-            out.append("__")
+            out.append("" if command[i + 1] == "\n" else "__")
             i += 1
         elif ch in "'\"":
+            if status := re.match(r"""("\$\?"|"[0-9]+"|'[0-9]+')""", command[i:]):
+                out.append(status[0][1:-1])
+                i += len(status[0])
+                continue
             quote = ch
             out.append(ch)
         elif ch == "#" and (i == 0 or command[i - 1] in " \t\n;"):
@@ -1751,10 +1878,14 @@ def _stage2_command_class(repo_root: Path, command: str) -> tuple[str, str]:
         )
     for m in re.finditer(r"\|\|", last_stmt):
         rhs = last_stmt[m.end() :]
-        if not re.search(
-            r"\bexit\s+(?:[1-9]\d*|\$|\"_)|\bexit\s*(?:$|;|\})|\breturn\s+[1-9]|\bfalse\b",
-            rhs,
-        ):
+        alt, more, _ = rhs.partition("||")
+        if more and _stage2_program(_stage2_words(alt))[0] in STAGE2_VERIFIERS:
+            continue
+        fallback = re.fullmatch(
+            r"false|(?:exit|return)(?:[ \t]+(?:\$\?|([1-9][0-9]{0,2})))?",
+            alt.partition("&&")[0].strip(" \t)").removeprefix("(").lstrip(),
+        )
+        if not fallback or (fallback[1] and int(fallback[1]) > 255):
             return "reject", (
                 "a `||` fallback that does not fail (`|| true`, `|| echo ...`) hides the check's status; "
                 "use `|| exit 1` or drop it"
@@ -1831,7 +1962,21 @@ def _verify_receipt(
         raise RuntimeError(msg)
     commit_sha, tree_sha = target
 
-    if not _has_valid_review_receipt(common_dir, commit_sha, tree_sha):
+    def require_head() -> None:
+        if _resolve_target_commit(repo_root, "HEAD") != target:
+            raise RuntimeError(
+                f"HEAD changed or differs from {commit_sha[:12]}. Run --verify in the worktree at that commit."
+            )
+
+    require_head()
+    # A proven merge inherits the review, never a run on a different tree.
+    reviewed = _review_source(repo_root, common_dir, commit_sha)
+    review = (
+        target
+        if reviewed == commit_sha
+        else _resolve_target_commit(repo_root, reviewed)
+    )
+    if not review or not _has_valid_review_receipt(common_dir, *review):
         msg = (
             f"Stage 1 /code-review receipt missing for {commit_sha[:7]} in {repo_root}; "
             "run /code-review:code-review and --record BEFORE --verify."
@@ -1892,11 +2037,12 @@ def _verify_receipt(
 
     initial_receipts = _load_receipts(common_dir)
     initial_recorded_at = str(
-        (initial_receipts.get(commit_sha) or {}).get("recorded_at", "")
+        (initial_receipts.get(reviewed) or {}).get("recorded_at", "")
     )
 
     red_result: dict[str, Any] | None = None
     if clean_red:
+        require_head()
         try:
             red = subprocess.run(
                 ["bash", "-c", clean_red],
@@ -1925,6 +2071,7 @@ def _verify_receipt(
 
     cmd_results: list[dict[str, Any]] = []
     for cmd in clean_runs:
+        require_head()
         try:
             proc = subprocess.run(
                 ["bash", "-c", cmd],
@@ -1966,11 +2113,12 @@ def _verify_receipt(
         raise RuntimeError(msg)
 
     with _receipt_lock(common_dir):
+        require_head()
         receipts = _load_receipts(common_dir, locked=False)
-        cur_entry = receipts.get(commit_sha)
+        cur_entry = receipts.get(reviewed)
         if (
             not cur_entry
-            or cur_entry.get("tree_sha") != tree_sha
+            or cur_entry.get("tree_sha") != review[1]
             or str(cur_entry.get("recorded_at", "")) != initial_recorded_at
         ):
             msg = (
@@ -1987,7 +2135,7 @@ def _verify_receipt(
         if isinstance(rec_ns, int) and ver_ns < rec_ns:
             ver_ns = rec_ns
             ver_ts = _format_ns_timestamp(ver_ns)
-        entry["verification"] = {
+        verification = {
             "verified_at": ver_ts,
             "verified_at_unix_ns": ver_ns,
             "proof": clean_proof,
@@ -1995,8 +2143,15 @@ def _verify_receipt(
             "evidence": clean_evidence,
             **({"red_run": red_result} if red_result else {}),
         }
-        receipts[commit_sha] = entry
-        path = _write_receipts(common_dir, commit_sha, receipts)
+        if reviewed == commit_sha:
+            entry["verification"] = verification
+        else:
+            # Keep the original run and one bounded proof for the merged tree.
+            entry["merged_verification"] = dict(
+                verification, commit_sha=commit_sha, tree_sha=tree_sha
+            )
+        receipts[reviewed] = entry
+        path = _write_receipts(common_dir, reviewed, receipts)
     return {
         "repo_root": str(repo_root),
         "receipt_file": str(path),
@@ -2028,55 +2183,361 @@ def _pushed_paths(repo_root: Path, local_sha: str) -> list[str] | None:
     return [line for line in out.splitlines() if line.strip()]
 
 
-def _prepush_review_problems(
-    common_dir: Path, remote_ref: str, tree_sha: str
-) -> list[str]:
-    """The pushed tree needs a pre-push review receipt (tasks/py/prepush_review.py): reviewed with no P0/P1, or not reviewed with a reason."""
-    branch = (
-        remote_ref[len("refs/heads/") :]
-        if remote_ref.startswith("refs/heads/")
-        else remote_ref
+@functools.lru_cache(maxsize=1)
+def _receipt_proof() -> dict:
+    """Only load the proof shipped beside this guard, never from the repo under review."""
+    path = Path(__file__).resolve()
+    if path.parts[-6:] != (
+        "unix",
+        "home",
+        ".gemini",
+        "config",
+        "hooks",
+        "agy-code-review-guard.py",
+    ):
+        return {}
+    helper = path.parents[5] / "tasks/py/pr_ship_receipts.py"
+    return runpy.run_path(str(helper)) if helper.is_file() else {}
+
+
+def _review_source(root: Path, common: Path, head: str) -> str:
+    proof = _receipt_proof()
+    if not proof:
+        return head
+    receipts = proof["load_receipts"](common)
+    return proof["stage_source"](
+        root, receipts, head, os.environ.get("DOTFILES_PR_BASE") or "main"
     )
+
+
+# Before a push the open PR still shows the previous commit. Resolve it by its
+# two branches and bind the owner's comment to the incoming SHA from Git.
+_DISPOSITIONS = """
+query($branch: String!, $base: String!, $endCursor: String) {
+  repository(owner: "ray-manaloto", name: "dotfiles-v2") {
+    ref(qualifiedName: "refs/heads/main") { target { oid } }
+    branch: ref(qualifiedName: $branch) {
+      associatedPullRequests(first: 2, states: OPEN, baseRefName: $base) {
+        nodes {
+          number state isCrossRepository headRefName baseRefName
+          comments(first: 100, after: $endCursor) {
+            nodes {
+              author { __typename login ... on User { databaseId } }
+              body lastEditedAt includesCreatedEdit isMinimized
+            }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+_DISPOSITION = re.compile(
+    r"lead-disposition: ([0-9a-f]{64}) head=([0-9a-f]{40}) pre-existing main-replay=([0-9a-f]{40})\r?\n(.+)",
+    re.DOTALL,
+)
+
+
+def _github_json(deadline: float, endpoint: str, *args: str) -> Any:
+    """Use the same time budget for comment lookup and all main replay proofs."""
+    timeout = deadline - time.monotonic()
+    if timeout <= 0:
+        raise TimeoutError
+    proc = subprocess.run(
+        ["gh", "api", endpoint, "--hostname", "github.com", *args],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=timeout,
+        check=True,
+    )
+    return json.loads(
+        proc.stdout,
+        object_pairs_hook=_strict_json_object,
+        parse_constant=_reject_json_constant,
+    )
+
+
+def _lead_dispositions(branch: str, head: str, blockers: dict[str, str]) -> set[str]:
+    """Read live owner comments only. Never reuse a disposition after edits or deletion."""
+    base = os.environ.get("DOTFILES_PR_BASE") or "main"
+    deadline = time.monotonic() + 15
+    pages = _github_json(
+        deadline,
+        "graphql",
+        "--paginate",
+        "--slurp",
+        "-f",
+        f"query={_DISPOSITIONS}",
+        "-f",
+        f"branch=refs/heads/{branch}",
+        "-f",
+        f"base={base}",
+    )
+    if not isinstance(pages, list) or not pages:
+        raise ValueError
+    proofs: dict[str, set[str]] = {}
+    identity = None
+    for index, page in enumerate(pages):
+        repo = page["data"]["repository"]
+        main = repo["ref"]["target"]["oid"]
+        (pr,) = repo["branch"]["associatedPullRequests"]["nodes"]
+        comments = pr["comments"]
+        if (
+            "errors" in page
+            or not re.fullmatch(r"[0-9a-f]{40}", main)
+            or type(pr["number"]) is not int
+            or (identity is not None and identity != (pr["number"], main))
+            or pr["state"] != "OPEN"
+            or pr["isCrossRepository"] is not False
+            or pr["headRefName"] != branch
+            or pr["baseRefName"] != base
+            or not isinstance(comments["nodes"], list)
+            or comments["pageInfo"]["hasNextPage"] is not (index + 1 < len(pages))
+        ):
+            raise ValueError
+        identity = (pr["number"], main)
+        for comment in comments["nodes"]:
+            # A shared agents App lease cannot attest which agent made the decision.
+            if (
+                comment["author"]
+                != {"__typename": "User", "login": "sortakool", "databaseId": 1428022}
+                or comment["lastEditedAt"] is not None
+                or comment["includesCreatedEdit"] is not False
+                or comment["isMinimized"] is not False
+            ):
+                continue
+            match = _DISPOSITION.fullmatch(comment["body"])
+            if match and match[1] in blockers and match[2] == head and match[4].strip():
+                proofs.setdefault(match[3], set()).add(match[1])
+    cleared = proofs.pop(main, set())
+    for replay, ids in proofs.items():
+        if ids <= cleared:
+            continue
+        # GitHub may have advanced since our last fetch. Ask about the two
+        # immutable commits instead of treating a missing local object as a veto.
+        comparison = _github_json(
+            deadline,
+            f"repos/ray-manaloto/dotfiles-v2/compare/{replay}...{main}?per_page=1",
+        )
+        if "errors" in comparison:
+            raise ValueError
+        if (
+            comparison["base_commit"]["sha"] == replay
+            and comparison["merge_base_commit"]["sha"] == replay
+            and comparison["status"] == "ahead"
+        ):
+            cleared.update(ids)
+    return cleared
+
+
+def _prepush_blockers(entry: dict[str, Any]) -> dict[str, str]:
+    """Neither writer assigns ids. Bind each decision to the complete recorded finding."""
+    findings = entry["findings"]
+    if not isinstance(findings, list):
+        raise ValueError
+    blockers: dict[str, str] = {}
+    for index, finding in enumerate(findings, 1):
+        if (
+            finding["priority"] not in ("P0", "P1", "P2", "P3")
+            or not isinstance(finding["file"], str)
+            or type(finding["line"]) is not int
+            or finding["line"] < 0
+            or not isinstance(finding["title"], str)
+            or not finding["title"].strip()
+        ):
+            raise ValueError
+        if finding["priority"] in ("P0", "P1"):
+            encoded = json.dumps(finding, sort_keys=True, separators=(",", ":"))
+            finding_id = hashlib.sha256(encoded.encode()).hexdigest()
+            if finding_id in blockers:
+                raise ValueError  # indistinguishable findings cannot be waived separately
+            blockers[finding_id] = f"{finding['priority']} finding {index}"
+    if type(entry.get("partial", False)) is not bool:
+        raise ValueError
+    if entry["status"] != "reviewed" and (
+        entry["status"] not in ("not_reviewed", "cap-reached", "blocked-at-cap")
+        or not isinstance(entry.get("reason"), str)
+        or not entry["reason"].strip()
+        or (entry["status"] == "blocked-at-cap" and not blockers)
+    ):
+        raise ValueError
+    return blockers
+
+
+def _restored_at_cap(common_dir: Path, base: str, head: str, tree: str) -> bool:
+    """A legacy cap may have overwritten T's findings with U's when T returned."""
+    if not _commit_exists(common_dir, base, head):
+        raise ValueError
+    rc, history = _git_output(
+        common_dir,
+        "log",
+        "--ancestry-path",
+        "--topo-order",
+        "--format=%H %T %P",
+        "--no-show-signature",
+        f"{base}..{head}",
+    )
+    if rc or not history:
+        raise ValueError
+    # Children precede parents, including on merge paths. A parent with this
+    # tree and a different child proves T -> U -> T. Adjacent T commits are safe.
+    changed_children: set[str] = set()
+    for index, row in enumerate(history.splitlines()):
+        commit, previous, *parents = row.split()
+        if index == 0 and previous != tree:
+            raise ValueError
+        if previous != tree:
+            changed_children.update(parents)
+        elif commit in changed_children:
+            return True
+    return False
+
+
+def read_prepush_rounds(path: Path, branch: str) -> list:
+    """The reviewer must not reuse a receipt that the push guard cannot read."""
+    data = json.loads(
+        path.read_text(encoding="utf-8"),
+        object_pairs_hook=_strict_json_object,
+        parse_constant=_reject_json_constant,
+    )
+    rounds = data["rounds"]
+    if (
+        data["branch"] != branch
+        or data["rounds_unknown"] is not False
+        or not isinstance(rounds, list)
+    ):
+        raise ValueError
+    for entry in rounds:
+        if (
+            not re.fullmatch(r"[0-9a-f]{40}:(?:[0-9a-f]{40}|none)", entry["key"])
+            or entry["tree"] != entry["key"][:40]
+        ):
+            raise ValueError
+    return rounds
+
+
+def _prepush_review_source(
+    root: Path,
+    head: str,
+    tree: str,
+    rounds: list,
+    target: tuple[str, str] | None = None,
+    selected: dict | None = None,
+) -> str:
+    """Require an exact tree/base pair or the writer's proven original review."""
+    if target is None:
+        base_ref = "refs/remotes/origin/main"
+        rc, base = _git_output(root, "merge-base", "--all", base_ref, head)
+        if rc:
+            raise ValueError
+    else:
+        # Use the same merge base the global hook checked for plain docs.
+        base_ref, base = target
+    if not re.fullmatch("[0-9a-f]{40}", base):
+        raise ValueError
+    current = [r for r in rounds if r["key"] == f"{tree}:{base}"]
+    prior = None
+    if not any(r["status"] == "reviewed" for r in current):
+        # A skipped review never clears a blocker on the original tree.
+        lookup = _receipt_proof().get("prior_review")
+        prior = lookup(root, head, rounds, base_ref) if lookup else None
+    if selected is not None:
+        # Use the newest exact attempt, including a retry after REVIEW.md changed.
+        selected.update(current[-1] if current else prior or {})
+    return prior["tree"] if prior else tree if current else ""
+
+
+def _prepush_review_problems(
+    common_dir: Path,
+    remote_ref: str,
+    tree_sha: str,
+    head: str = "",
+    *,
+    root: Path | None = None,
+    check_dispositions: bool = False,
+    target: tuple[str, str] | None = None,
+    selected: dict | None = None,
+) -> list[str]:
+    """No receipt state can clear a known P0/P1 on the pushed tree."""
+    branch = remote_ref.removeprefix("refs/heads/")
     path = (
         common_dir
         / "prepush-review"
         / f"{hashlib.sha256(branch.encode()).hexdigest()[:12]}.json"
     )
+    missing = f"no pre-push review receipt for tree {tree_sha[:7]} and its merge base"
+    if selected is None:
+        missing += " after the review step. Commit and run `pr:ship` again"
+    refused = f"the pre-push review of tree {tree_sha[:7]} is not clean"
     try:
-        rounds = json.loads(path.read_text(encoding="utf-8")).get("rounds", [])
-    except (OSError, ValueError, AttributeError):
-        rounds = []
-    if not isinstance(rounds, list):
-        rounds = []
-    mine = [
-        r
-        for r in rounds
-        if isinstance(r, dict) and str(r.get("key", "")).startswith(tree_sha + ":")
-    ]
-    if not mine:
-        return [
-            f"no pre-push review receipt for tree {tree_sha[:7]} although pr:ship ran the review step: the branch changed after it; commit, then run `pr:ship` again"
-        ]
-    last = mine[-1]
-    if (
-        last.get("status") in ("not_reviewed", "cap-reached")
-        and str(last.get("reason", "")).strip()
-    ):
+        rounds = read_prepush_rounds(path, branch)
+        source = tree_sha
+        if root is not None:
+            source = _prepush_review_source(
+                root, head, tree_sha, rounds, target, selected
+            )
+        blockers: dict[str, str] = {}
+        capped = set()
+        matched = False
+        for index, entry in enumerate(rounds, 1):
+            tree, base = entry["key"].split(":")
+            findings = _prepush_blockers(entry)
+            # Reuse qualifies a review, never an exemption. Inspect every
+            # record for both trees, even if a later base has a clean review.
+            if tree not in (tree_sha, source):
+                continue
+            if tree == source:
+                matched = True
+            if entry.get("partial"):
+                # The writer counted more finding headers than it could parse.
+                # No disposition can name the missing findings.
+                return [f"{refused} (partial review needs a complete retry)"]
+            for fid, label in findings.items():
+                blockers[fid] = f"record {index}, {label}"
+            if tree == tree_sha and entry["status"] == "cap-reached":
+                capped.add(base)
+        if any(
+            _restored_at_cap(common_dir, base, head or remote_ref, tree_sha)
+            for base in capped
+        ):
+            return [f"{refused} (unverified restored tree at the round cap)"]
+    except FileNotFoundError:
+        return [missing]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return [f"{refused} (unreadable or invalid receipt or cap history)"]
+    if not matched:
+        return [missing]
+    if not blockers:
         return []
-    blocking = [
-        f
-        for f in last.get("findings") or []
-        if isinstance(f, dict) and f.get("priority") in ("P0", "P1")
+    if not check_dispositions or not re.fullmatch(r"[0-9a-f]{40}", head):
+        return [f"{refused} (open P0/P1)"]
+    cleared: set[str] = set()
+    try:
+        cleared = _lead_dispositions(branch, head, blockers)
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+    ):
+        refused += " (cannot verify GitHub PR dispositions)"
+    return [
+        f"{refused} ({label}). For a pre-existing finding the owner must comment on the open PR with a reason after this first line:\n"
+        f"lead-disposition: {finding_id} head={head} pre-existing main-replay=<main sha>"
+        for finding_id, label in blockers.items()
+        if finding_id not in cleared
     ]
-    if last.get("status") != "reviewed" or blocking:
-        return [
-            f"the pre-push review of tree {tree_sha[:7]} is not clean (open P0/P1 or an unusable receipt)"
-        ]
-    return []
 
 
-def _push_ref_problems(repo_root: Path, common_dir: Path, local_sha: str) -> list[str]:
-    """Why a wt/* head may not be pushed: receipts, review report and Stage 2 for that sha."""
+def _push_ref_problems(
+    repo_root: Path, common_dir: Path, local_sha: str, outgoing: str = ""
+) -> list[str]:
+    """Check the original review and Stage 2 on the actual outgoing tree."""
     rc, tree_sha = _git_output(
         repo_root, "rev-parse", "--verify", f"{local_sha}^{{tree}}"
     )
@@ -2112,14 +2573,17 @@ def _push_ref_problems(repo_root: Path, common_dir: Path, local_sha: str) -> lis
                     f"review report {report['path']} does not name {local_sha}"
                 )
     ver = entry.get("verification")
-    ran_ok = isinstance(ver, dict) and any(
-        isinstance(item, dict) and item.get("exit_code") == 0
-        for item in (ver.get("commands") or [])
+    if outgoing and outgoing != local_sha:
+        target = _resolve_target_commit(repo_root, outgoing)
+        if not target:
+            return [f"cannot resolve the outgoing tree of {outgoing[:7]}"]
+        ver = _receipt_proof()["verification_for_tree"](repo_root, entry, target[1])
+        short = outgoing[:7]
+    commands = ver.get("commands") if isinstance(ver, dict) else None
+    ran_ok = isinstance(commands, list) and any(
+        isinstance(item, dict) and item.get("exit_code") == 0 for item in commands
     )
-    if (
-        not _has_valid_verification_receipt(common_dir, local_sha, tree_sha)
-        or not ran_ok
-    ):
+    if not _valid_verification(entry, ver) or not ran_ok:
         problems.append(
             f"no passing Stage 2 --verify receipt with a --run command for {short} "
             "(evidence alone is not enough to push; a failed --verify records nothing)"
@@ -2217,7 +2681,9 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
     """
     resolved = _resolve_repo_dirs(repo)
     if resolved is None:
-        return 0, []
+        return 1, [
+            "review-receipts: cannot resolve repository. Run git rev-parse --show-toplevel --git-common-dir in the checkout."
+        ]
     repo_root, common_dir = resolved
     owner = os.environ.get(OWNER_PUSH_ENV) == "1"
     via_ship = os.environ.get(SHIP_PUSH_ENV) == "1"
@@ -2229,10 +2695,18 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
     )
     rc = 0
     lines: list[str] = []
-    for raw in stdin_text.splitlines():
-        fields = raw.split()
-        if len(fields) != 4:
-            continue
+    # Git uses LF and SP. Unicode whitespace is part of the ref name.
+    records = stdin_text.removesuffix("\n").split("\n") if stdin_text else []
+    for raw in records:
+        fields = raw.split(" ")
+        if (
+            len(fields) != 4
+            or not all(fields)
+            or not all(OID_RE.fullmatch(oid) for oid in fields[1::2])
+        ):
+            return 1, [
+                "review-receipts: malformed pre-push input. Pass Git's four space-separated fields per line."
+            ]
         local_ref, local_sha, remote_ref, remote_sha = fields
         if via_stack and (
             local_ref != remote_ref
@@ -2289,15 +2763,35 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
             ]
         )
         report_root = _layer_worktree(repo_root, local_ref) if via_stack else repo_root
-        problems += _push_ref_problems(report_root, common_dir, local_sha)
+        allow_main_merge = (
+            via_ship
+            and not via_stack
+            and not upper
+            and (
+                _git_output(repo_root, "symbolic-ref", "-q", "HEAD") == (0, remote_ref)
+            )
+        )
+        source = (
+            _review_source(report_root, common_dir, local_sha)
+            if allow_main_merge
+            else local_sha
+        )
+        problems += _push_ref_problems(report_root, common_dir, source, local_sha)
         if via_ship and os.environ.get(PREPUSH_REVIEW_ENV) == "1":
             rc_t, tree = _git_output(
                 repo_root, "rev-parse", "--verify", f"{local_sha}^{{tree}}"
             )
             problems += (
-                _prepush_review_problems(common_dir, remote_ref, tree)
-                if rc_t == 0
-                else []
+                _prepush_review_problems(
+                    common_dir,
+                    remote_ref,
+                    tree,
+                    root=repo_root if allow_main_merge else None,
+                    head=local_sha,
+                    check_dispositions=True,
+                )
+                if rc_t == 0 and tree
+                else [f"cannot resolve the pre-push review tree of {local_sha[:7]}"]
             )
         if problems:
             rc = 1
@@ -2308,6 +2802,11 @@ def _check_push(repo: Path, stdin_text: str) -> tuple[int, list[str]]:
         else:
             lines.append(
                 f"review-receipts: {name}@{local_sha[:7]} reviewed and verified"
+                + (
+                    f" (review {source}, unchanged PR diff)"
+                    if source != local_sha
+                    else ""
+                )
             )
     return rc, lines
 
@@ -2443,6 +2942,26 @@ def _parse_git_segment(
     return None
 
 
+def _shipping_base(tokens: list[str]) -> str | None:
+    """Distinguish an upper layer from the normal main-targeting ship command."""
+    args = iter(tokens)
+    for value in args:
+        if value in {
+            "--title",
+            "--body-file",
+            "--required",
+            "--author-email",
+            "--wait-timeout",
+            "--max-waits",
+        }:
+            next(args, None)
+        elif value == "--base" or value.startswith("--base="):
+            base = next(args, "") if value == "--base" else value.partition("=")[2]
+            if base != "main":
+                return "refs/remotes/origin/" + base
+    return None
+
+
 def _parse_mise_or_pr_segment(
     tokens: list[str], cwd: Path
 ) -> tuple[str, Path, list[str], str | None, bool] | None:
@@ -2485,7 +3004,7 @@ def _parse_mise_or_pr_segment(
             pos.append(tok)
             j += 1
         if len(pos) >= 2 and pos[0] == "pr" and pos[1] == "ship":
-            return "shipkit pr ship", cwd, ["HEAD"], None, False
+            return "shipkit pr ship", cwd, ["HEAD"], _shipping_base(tokens), False
     if exe == "mise":
         repo_dir = cwd
         i = 1
@@ -2575,7 +3094,13 @@ def _parse_mise_or_pr_segment(
                         j += 1
                         continue
                     if tok in {"ship", "pr:ship", "pr-create", "//repo:pr-create"}:
-                        return f"mise run {tok}", repo_dir, ["HEAD"], None, False
+                        return (
+                            f"mise run {tok}",
+                            repo_dir,
+                            ["HEAD"],
+                            _shipping_base(tokens[j + 1 :]),
+                            False,
+                        )
                     expect_task = False
                 j += 1
     return None
@@ -2641,12 +3166,32 @@ def _check_command(command: str, initial_cwd: Path | None = None) -> dict[str, A
                     "shipkit pr ship",
                 },
             )
-            if changed is not None:
+            upper = bool(
+                base_override
+                and base_override.startswith("refs/remotes/origin/")
+                and base_override != "refs/remotes/origin/main"
+            )
+            if changed is not None and not upper:
                 if not changed:
                     continue
                 if all(_is_doc_path(path) for path in changed):
                     continue
 
+            if base_override in (
+                None,
+                "",
+                "main",
+                "origin/main",
+                "refs/remotes/origin/main",
+            ):
+                source = _review_source(repo_root, common_dir, target_sha)
+                if source != target_sha:
+                    problems = _push_ref_problems(
+                        repo_root, common_dir, source, target_sha
+                    )
+                    if problems:
+                        return _deny("code-review-guard: " + "; ".join(problems))
+                    continue
             if not _has_valid_review_receipt(common_dir, target_sha, target_tree_sha):
                 return _deny(
                     f"code-review-guard (code-review-protocol.md): '{op_label}' requires Stage 1 "
@@ -3138,7 +3683,13 @@ def _run_stop_hook(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         sha, tree_sha = target
         changed = _changed_files(r_root, sha)
-        if changed and not all(_is_doc_path(p) for p in changed):
+        if not changed or all(_is_doc_path(p) for p in changed):
+            continue
+        try:
+            source = _review_source(r_root, common_dir, sha)
+            if source != sha:
+                reasons.extend(_push_ref_problems(r_root, common_dir, source, sha))
+                continue
             if not _has_valid_review_receipt(common_dir, sha, tree_sha):
                 reasons.append(
                     f"Unpushed commit {sha[:7]} in {r_root} has non-doc changes without Stage 1 --record."
@@ -3147,6 +3698,8 @@ def _run_stop_hook(payload: dict[str, Any]) -> dict[str, Any]:
                 reasons.append(
                     f"Unpushed commit {sha[:7]} in {r_root} lacks Stage 2 post-review `--verify --run ... --proof ...` receipt."
                 )
+        except _ReceiptStoreError as exc:
+            reasons.append(str(exc))
 
     if not _has_observed_proof_cues(last_resp_text):
         reasons.append(
@@ -3448,12 +4001,13 @@ def _run_self_check(hooks_json_path: Path | None) -> list[str]:
     checks.append("command_parsers_ok")
 
     assert _is_doc_path("docs/skills/a.md") and _is_doc_path("skills.md")
-    assert _is_doc_path("README.md") and _is_doc_path("notes.txt")
+    assert _is_doc_path("README.md") and not _is_doc_path("data.txt")
     assert not _is_doc_path("unix/home/.agents/AGENTS.md")
     assert not _is_doc_path("unix/home/.agents/skills/x/references/y.md")
     assert not _is_doc_path("Docs/SKILL.MD") and not _is_doc_path("a/../.claude/x.md")
     assert not _is_doc_path(".github/copilot-instructions.md")
     assert not _is_doc_path("AGENTS.override.md")
+    assert not _is_doc_path("REVIEW.md")
     assert not _is_doc_path("x\\.agents\\a.md")
     assert _repo_relative(Path("/nonexistent-root/.claude/w/docs/a.md")) == Path("a.md")
     # A non-repo base keeps these independent of the cwd self-check runs from.

@@ -7,9 +7,13 @@ The lead host is the only owner (#940): inside a guest (`container=docker` or th
 checks use) `trigger` prints one line saying so and marks nothing, starts no runner and prints no sync warnings, `sync:all`
 and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not applicable.
 
+Both the strict Mac check and `pc` host verification require a successful `mise -C ~ dot status --json` with at least
+one managed entry across `files` and `edits`. Each collection present must be a list of entries with a state.
+If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is loaded on the target.
+
 - **What it runs:** per target, concurrently with a buffered log each: `mac` runs `host:trust`, `reviewer_plugins.py sync`, then
   `land-dotfiles --apply --strict` (applies declared dotfiles from the main checkout and fails while any is missing or drifted, or
-  when the check cannot run); `pc` is `pc:sync` (bootstrap, then `tasks/pc/host-verify`: fails while any declared dotfile is missing, differs or has no source, or a locked global tool is not installed; `env:doctor --target pc-host` runs the same check); `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
+  when the check cannot run), then `claude-mirrors` and `bootstrap:skills` (drops the skill links of a removed tool); `pc` is `pc:sync` (bootstrap, then `tasks/pc/host-verify`: fails while any declared dotfile is missing, differs or has no source, or a locked global tool is not installed; `env:doctor --target pc-host` runs the same check); `ctr-pc` and `ctr-mac` are `container:sync --target <t> --ref main`; `vm` is
   `vm:sync --ref main`; each runs `env:doctor --target <t>`. The VM and shared containers run
   `mise doctor project` inside that probe. Both hosts also run it as a separate required step in their managed checkout.
   The Mac first runs `host:prune --staging-only --apply` so newly unreferenced staging directories need not wait
@@ -32,14 +36,19 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   retry it: re-run `mise run container:up --project <owner>/<repo>`. When the first count is zero the guest is paused
   (`docker pause`, the cgroup freezer): the daemon rejects `docker exec` on a paused container and the frozen `tailscaled`
   cannot accept or spawn an SSH login. The sessions are counted again while paused; a session that appeared leads to
-  unpause and defer, and only a still-idle guest is removed (project guests: stopped). Every error path retries the
+  unpause and defer. An idle guest stops while its replacement uses the same ports and volumes. It stays available
+  for recovery until the candidate completes setup and passes the running check. Failed setup stops the candidate,
+  restores the checkout and restarts a previously running guest. Shared volume writes persist. The pending record
+  clears only on success. Every error path before the stop retries the
   unpause (including the EXIT trap) and warns with the manual command if it cannot, a guest an earlier run left paused is
   refused with that hint, and sessions that cannot be read, or a guest that cannot be paused, refuse (fail-closed). <!-- env-policy: ok a paused guest is a sync mechanism, not a rule -->
   Best-effort remainder: an SSH handshake that has not yet spawned a login shell is dropped when the guest goes away,
   `docker attach` and processes started outside Docker and Tailscale SSH are not counted, and a `SIGKILL` of
-  `container:up` between the pause and the removal leaves the guest paused (`docker unpause <id>`). While paused the
+  `container:up` between the pause and the stop leaves the guest paused (`docker unpause <id>`). While paused the
   guest is briefly off the tailnet; `docker stop` of a paused guest is not delayed (measured: about 1s).
   Pass `--allow-active-sessions` to kill live sessions on purpose (no pause, no count).
+  The kernel frees the lock when the pc SSH session or Mac lock descriptor closes. A live candidate still using
+  the build volume blocks another launch. Both `up` and `sync` check for unpublished commits before moving /workspace.
   Exit is fail-closed: a target that left no result counts as failed.
 - **Rollout and health verdicts (owner decision 2026-12-19, "option 1"):** each target's result in `<target>.json` and
   the receipt carries two verdicts (see GLOSSARY.md).
@@ -50,6 +59,12 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
     - `mise ls --missing` lists no locked tool.
 
     The target's `status` and `rc` are the rollout verdict. The receipt status, `last-success`, `sync:red` and the leaf's exit code read only rollout.
+
+    On the Mac, `claude-mirrors` runs the main checkout's `claude_mirrors.py apply` immediately after dotfiles.
+    The log and `targets.mac.rollout.claude_mirrors` record its `add` and `remove` lists, relative to `~/.claude`.
+    A shared skill that depends on a proposed removal stops this step before any links change. Personal directories
+    stay in place and appear in the log. On refusal, `sync:all --status` shows `rollout.reason` and the remaining
+    sync steps in `rollout.not_run`. The subsequent tool skill refresh still runs on success and only warns on failure.
 
   - **Health** (shown, never blocks): the Mac staging prune, the host `mise doctor project` steps, `env:doctor` or
     the guest `mise doctor project`, and Mac image housekeeping. It runs only after the rollout passes (`not-run`
@@ -64,7 +79,17 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
 
   - The doctors run with `--json`. After the slot is released, each failed check (up to 8, 180 s in all per target)
     is re-run once through `doctor:explain`, and its full output is appended to the leaf log as `rerun|` lines
-    (#946). A pass on the re-run is logged as flaky and does not turn health green.
+    (#946). A pass on the re-run is logged as flaky and does not turn health green. `ctr-pc`, `ctr-mac` and `vm` get the
+    same re-run for the checks that `env:doctor` names. The time limit runs in the target itself (`mise run --timeout`),
+    because killing the local docker, tart or ssh client leaves the command running there.
+    The result and the receipt keep one `reasons` entry per check
+    (#1654): fixed outcomes (an exit code, a time limit, passed on the re-run or never run), the time, and the
+    place of the output in the leaf log. No text that a check printed goes into them.
+    A health step that fails without naming a check gets an entry under its own name, and a row of `env:doctor` itself
+    one under its target. `sync:all --status` prints the entries below the target.
+    A printed word counts as a name only when it is a declared doctor check, a `pc:doctor` row or an `env:doctor`
+    target (#1764); anything else is recorded as `unnamed check` and is not re-run. The notice of a red sync names it
+    the same way (#1767).
 
   - Drift (origin moved mid-sync) is a health row. Its one retry never replaces a rollout that passed at the verified
     sha: a retry that fails rollout keeps the first attempt and names the failed retry in `retried`.
@@ -84,15 +109,27 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   scheduled `host:reclaim` size-cap prune skips instead of evicting layers in use; when that exclusive prune holds the
   lock past the bounded wait (300 s), the guard starts nothing and exits 75 (`EX_TEMPFAIL`, retryable), which the
   callers report as an ordinary failure.
-- **Coalescing:** `pr:land` marks a dirty file and starts at most one detached runner (a kernel `flock` on
-  `runner.lock`, no plist or crontab). The runner claims the marker by atomic rename, so three rapid lands give exactly two
-  syncs (the running one plus one against the latest `main`). When the checkout has `gate:slot`, only
+- **Coalescing:** Both `pr:land` and `sync:watch` write the same dirty marker. A kernel `flock` on `runner.lock` limits
+  them to one detached runner (no plist or crontab). Writers and the runner briefly take `dirty.lock` to update or
+  claim the marker. A later land or watch tick preserves a pending force request from `sync:hold --off` or `sync:now`.
+  The runner fetches before checking a repeat. It skips only when the marker's full SHA matches the refreshed
+  `origin/main` and `last.json` and `last-success.json` record the same successful run with no held or explicitly
+  selected targets. When CI is required, both the watcher and the runner also require `ci_gate` to record a
+  successful push or merge queue run for that commit. A manual, bypassed or missing verdict sends the request
+  through the CI gate. When rechecking such a success at the same tip, the runner checks CI once, even with
+  a hold, pending recreate or later skipped or targeted run. Pending, cancelled or unreadable CI releases the
+  merge gate until fallback. Red CI records a skip. Green CI runs the rollout, including any catch-up work.
+  The next verified full success covers repeats even with an export warning. New or forced work and failed
+  fetches keep the normal wait. Newer lands coalesce into one run against the latest `main`. When the checkout has `gate:slot`, only
   the triggered `ctr-mac` target takes a lane, and only for `container:up`. Other targets can finish even
   if admission fails. If a Mac image builds but setup fails, lockstep retains its verified build metadata
   and retries setup with the same immutable image while its inputs still match.
 - **Merge-queue CI (D155):** the merge queue tests the exact commit that becomes `main`, so a completed, successful
   `ci.yml` `merge_group` run whose `head_sha` equals the sha being synced starts the sync without waiting for main's
-  push run (about 13 minutes saved per merge). The push run is read once at that moment and again when the sync writes its
+  push run (about 13 minutes saved per merge). For main pushes that need lint and bootstrap, CI can reuse both
+  results when it classified the diff and verified that both jobs passed in that successful queue run. If the
+  lookup fails or either result is missing, CI runs both checks. Main still exports the image cache when needed.
+  The push run is read once at that moment and again when the sync writes its
   verdict (`push_run_report`). It blocks the sync when a job other than an export leg ended in anything but `success`,
   `skipped` or `neutral` (`failure`, `timed_out`, `cancelled`, `startup_failure` and any unknown conclusion), or when the
   run ended without success and no such job can be named (unreadable jobs included). The export legs are the jobs named
@@ -124,15 +161,28 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   The merge is never killed mid-write: a SIGTERM or Ctrl-C (a pitchfork restart, a lease kill) waits for it to finish,
   then stops the run, so no stale `index.lock` or half-written tree is left. A stale `index.lock` found later is named in
   the refusal.
+- **Lock reaper:** `unix/home/.config/mise/lib/lock_reaper.py` runs at the start of every foreground lock-step `run`
+  and of every background runner (started by `sync:all --trigger`, `pr:land` and the `sync-watch` cron), before the
+  sync starts git (never for `--status`, never in a guest), and at the start of `pr:land`, and `maintenance:daily` runs it as `host:lock-reap` (owner ruling
+  2026-12-20, #1117). It removes only what the kernel proves unheld: `lease sweep`; a git `index.lock`, `HEAD.lock`,
+  `ORIG_HEAD.lock`, `packed-refs.lock` or `refs/**/*.lock` older than an hour that no process has open while no git
+  process runs in that repo (kept whenever the process view is incomplete: `/proc` with `hidepid`, or a git pid that
+  `ps` lists and `lsof` cannot place); and `scratchdaemon-*` lock-probe directories whose `*.flock` files are all free. A RETAINED
+  project-lock marker of a real daemon is never removed (it means the guest state is unverified) and is printed with the
+  command that clears it. A reaper failure prints a WARNING and the sync or land continues.
 - **Main CI gate:** otherwise only a sha whose `ci.yml` push run on `main` (found by `head_sha`, read-only `gh api`) concluded
   `success` is synced. Running, queued or missing: wait, coalescing to the newest sha. Cancelled by a newer merge: wait for
   the newer sha. Red or timed out (`DOTFILES_LOCKSTEP_CI_TIMEOUT`): write a `skipped` receipt and a loud warning, no sync.
   `DOTFILES_LOCKSTEP_REQUIRE_CI=0` bypasses the gate and the receipt records `ci_gate: bypassed`. The runner passes the
   verified sha as `run --sha`; `run` exits 76 without syncing when `origin/main` has moved since.
-- **Receipt and state:** `~/.local/state/dotfiles-v2/lockstep/` (`$XDG_STATE_HOME`): `last.json`, `last-success.json`
-  (an `ok` run on `main` that covers all five fixed targets, each synced or deliberately held; the receipt's `held`
-  names the held ones and `sync:all --status` prints `held: ctr-mac`), `receipts/<run_id>.json` (schema `schemas/lockstep_receipt.schema.json`)
-  and per-run logs. `pc:sync`, `container:sync` and `vm:sync` take `--sha <40-hex>` and the runner passes the verified sha to
+- **Receipt and state:** `~/.local/state/dotfiles-v2/lockstep/` (`$XDG_STATE_HOME`; the runner, `--status`, the
+  `lockstep-sync` doctor check and `sync_red` all resolve it through one function, `state_dir()`). `runner.log` rotates to
+  `runner.log.1` past 8 MiB. A `runner.lock` that exists but cannot be probed reports "cannot tell whether a lock-step
+  runner is alive" and fails the doctor check, never "no runner is alive". The state directory holds `last.json`,
+  `receipts/<run_id>.json` (schema `schemas/lockstep_receipt.schema.json`) and per-run logs. Only an `ok` run on
+  `main` that covers all five fixed targets without `--targets` updates `last-success.json`. Deliberately held targets
+  count toward coverage. The receipt lists them under `held` and `sync:all --status` prints `held: ctr-mac`.
+  `pc:sync`, `container:sync` and `vm:sync` take `--sha <40-hex>` and the runner passes the verified sha to
   each: the leaf checks out exactly that commit (it must be an ancestor of `origin/<ref>`, else the leaf fails closed; a checkout already past it, e.g. after `*:up`, stays put), even
   when `origin` has moved on; without `--sha` they track the branch tip as before. Status `synced-unverified` is the
   defensive path: the main checkout the `mac` target syncs from is not at the verified sha (`synced_sha` names it; receipt
@@ -140,14 +190,24 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   synced) is re-resolved and retried once at the new tip (a sha-pinned run only follows a tip whose main CI is green;
   otherwise the dirty marker below covers it); any other failure is never retried. A moved `origin/<ref>` just re-dirties the marker so the runner CI-gates and syncs the newer tip. Read it with
   `mise run sync:all --status`.
-- **Pause switch:** `mise run sync:hold --on [--targets pc,ctr-pc] [--reason ...]` (default `pc` and `ctr-pc`, which drives
-  docker on the `pc` host) holds those targets while the rest proceeds; the run is still `ok` (so `last-success` advances and the age/behind
-  warnings stop), the receipt lists `held`, and `HELD` is reported. A run where every target is held is `partial`.
-  `--off` clears it. A bare `touch <state>/hold` or `DOTFILES_LOCKSTEP_HOLD=1` does the same.
+- **Pause switch:** To hold a target for a merge, run `mise run sync:hold --on`. Sanctioned commands honour only
+  the hold file (`<state>/hold`) that this command writes. Run `mise run sync:hold --off` from the main
+  checkout to clear it and start catch-up. Like `mise run sync:all --trigger`, it refuses a linked
+  worktree before changing the hold or any pending sync.
+  `DOTFILES_LOCKSTEP_HOLD=1` affects only a sync process that receives it directly. `dotfiles-sanctioned` drops the variable.
+  By default, `--on` holds `pc` and `ctr-pc` (which drives Docker on `pc`). An empty hold file also holds both targets.
+  Holding just `pc` with `--targets pc` also holds `ctr-pc` and every project guest on that host.
+  Use `--targets` to select other targets and `--reason` to record why. Other targets still sync. An otherwise successful
+  run is `ok`, so `last-success` advances and the age/behind warnings stop. The receipt lists `held` and the runner
+  reports `HELD`. A run where every target is held is `partial`.
 - **Merge proof (#939, #963).** `mise run sync:red` checks the latest full sync of `main` against the live remote head.
   Only `ok` with every fixed target and every discovered project guest `ok` or explicitly `held` passes; it reads each
   target's rollout verdict only, so a red health verdict never blocks a merge. The verdict lists holds.
-  A failure pages the lead once per run (marker `notified/<run_id>.json` in the state directory). Recovering from red
+  When the same commit has failed twice, `tasks/py/tell_owner.py` sends one message to the owner's phone through pc's
+  `hw-notify` (a macOS notification if that fails), and one more when `main` is good again. A red health verdict sends
+  nothing. The hourly `maintenance:daily` timers also report a pc checkout behind `main` or a pc out of reach for more
+  than 6 hours, and a failed last run of `mise-upgrade.yml` or `health.yml`. The `sync-notice-route`
+  doctor check proves the route and fails when the hourly run has not ended well for 12 hours. Recovering from red
   always costs a full sync. A successful `--targets` run skips project discovery and cannot clear a failure, even if it lists all five fixed targets.
   A newer `partial` or `synced-unverified` run blocks even with explicit targets. Run `mise run sync:all` from the up-to-date main checkout.
   The `sync-red` doctor check skips guests and hosts without local sync history. It warns while a runner is live.
@@ -158,14 +218,27 @@ and `runner` refuse with exit 2, and the `lockstep-sync` doctor check is not app
   a runner is live, because the doctors that run inside a sync would otherwise fail the sync that clears the lag). It warns when a target
   failed, when a target is held, or when a pending sync has no runner. `pr:land` prints the same lines before it triggers the next sync. It
   fails when the lock-step state directory exists but holds no successful all-target sync, and stays silent only where `sync:all` never ran (no state directory).
-- **System files:** the sync never applies them. `pc:sync` runs `--only dotfiles,tools,task`; system files, services and the
+- **Sudoers validation.** Inside the Tart guest, `vm:up` and `vm:sync` check sudoers before editing login profiles.
+  When a pinned revision predates the helper, `vm:sync` leaves system files alone. A missing tracked helper
+  stops the sync. Full `vm:up` requires a revision with the helper because it applies system files.
+  The helper requires noninteractive sudo and corrects
+  [the image's 0640 mode](https://github.com/cirruslabs/macos-image-templates/issues/402) on `admin-nopasswd` to 0440
+  without rewriting it. It checks the full policy with `visudo -c`, stages the declared HOME rule as root:wheel 0440
+  and checks that file with `visudo -c -f` before renaming it to `/etc/sudoers.d/dotfiles-v2-set-home`. If the final
+  policy check fails, the same privileged process restores the previous file or removes the new one, then checks again.
+  Inspect `sudo -n visudo -c` in the guest on failure. If `/etc/sudoers.d/dotfiles-v2-set-home.lock` remains,
+  check for an active writer and inspect the adjacent staging directory for a previous policy before recovery.
+  Routine sync leaves other system files, services and launchd alone. The Mac host still needs the one-time owner apply.
+- **System files.** `pc:sync` runs `--only dotfiles,tools,task`. System files, services and the
   firewall change only through `pc:apply-system` (`--apply`, plus `--allow-runner-change` when runner content changes and every slot is idle).
   A pending one fails the pc target's `bootstrap-status` and `bootstrap-plan` doctor rows in the sync, and `mise run pc:apply-system` previews it.
 - **Auto trigger (event source):** nothing has to land through `pr:land` any more. The `sync-watch` pitchfork cron (every
   5 minutes, `unix/home/.config/pitchfork/config.toml`, Mac host) runs `mise run sync:watch`: one `git ls-remote origin main`;
   when `main` moved it appends a `dev.dotfiles-v2.main.changed` event (CloudEvents JSON: `data.sha`, `data.previous_sha`) and,
-  unless that sha is already the last all-target success, calls `sync:all --trigger` (coalesced, CI-gated). The
-  `sync-watch-fallback` cron (every 2 hours) also retriggers when the last success still differs from `main`, which retries a failed
+  unless that sha is already covered, calls `sync:all --trigger` (coalesced, CI-gated). The watcher ignores older
+  `last-success.json` entries marked `explicit_targets` because those runs skipped project discovery. If the watcher
+  already saw a successful commit before receipts recorded `ci_gate`, the event tick stays idle. The
+  `sync-watch-fallback` cron (every 2 hours) checks CI coverage even for that commit and retries a failed
   run. Latency for any merge to `main`, landed or not: the sync starts within 5 minutes, then waits for that sha's main CI;
   a failed run is retried within 2 hours (event mode never retriggers a sha it already triggered). `mise run sync:now` is the on-demand one-liner (`sync:watch --force`). `gh event listen` only streams pull-request
   resources, so it cannot see a push to `main`; a GitHub webhook needs a public ingress and a secret (owner step, not done).

@@ -26,8 +26,9 @@ hosts, Linux containers, and macOS VMs.
   checks in `docs/project-containers.md` pass inside it (D45).
 - **Environment parity (D103):** The environment an agent runs in (Mac host, pc, a container, the VM) never changes
   which rules, privileges, workflows, tools or review policies apply; guests exist only for reproducible environments.
-  Every task agent takes its PR to READY with `pr:ship` and stops; the lead merges with `pr:finish` (or the repo's
-  equivalent) under the owner identity. A real technical difference (a GitHub App lease, userspace Tailscale, no Docker
+  Record `post-task-learn` before final review and tests. List the review ID and proposal outcomes in the PR.
+  Agents ship with `pr:ship` and stop at READY. Leads merge with `pr:finish` or its equivalent via a mounted GitHub App lease (D167).
+  A real technical difference (a GitHub App lease, userspace Tailscale, no Docker
   on the VM) is a mechanism with one owner and one check, not a policy. `mise run doctor project` check
   `env-policy-language` fails on policy keyed to an environment.
 - **Pre-ship review:** Before pushing, merging into `main`/`master`, opening a
@@ -35,13 +36,8 @@ hosts, Linux containers, and macOS VMs.
   `task-agent-brief` skill and follow it. The Stage 1/Stage 2 contract lives in
   dotfiles-v2 `docs/pr-shipping-protocol.md` (Stage 1; generate the report with
   `python3 -I -B ~/.gemini/config/hooks/agy-code-review-guard.py --print-template`). Apply
-  `~/.agents/review-standards.md`, and use `/code-review:pr-code-review` on open
-  GitHub pull requests. While `opencode/subq-savant-1.4-free` stays listed in
-  `opencode models` (temporary `D141`, advisory like free GHA bots per `D3`/`D24`),
-  also load `opencode-savant-review` to run ephemeral `savant` subagent passes
-  (`@egm-adversarial-review` on PR plans and plain-prompt code review pre-push;
-  bare `/review` reserved for human-supervised interactive sessions),
-  auto-skipping on retirement, HTTP 429, or 15m timeout per pass.
+  `~/.agents/review-standards.md`, and use your harness's PR review command (Claude Code: `/code-review:code-review`) on open
+  GitHub pull requests.
 - **Privacy and git hygiene:** Stage changed files explicitly by name (never
   `git add -A` or `git add .`). Never commit secrets, tokens, private
   hostnames (use `pc` or "remote Linux host"), or local `/Users/...` home
@@ -52,8 +48,8 @@ hosts, Linux containers, and macOS VMs.
 - **dcg blocks:** On a block, switch to the safer form (a literal absolute
   redirect path, or a multi-line probe script written to a file with the editor's
   write tool) or ask the owner to approve; never reword the same command.
-- **Tooling scope and ecosystem:** Keep developer tools user-global under
-  `~/.config/mise/config.toml` unless a tool is strictly project-specific.
+- **Tooling scope and ecosystem:** Declare every mise tool in dotfiles-v2 at user/global
+  scope (`~/.config/mise/config.toml`, D205). Other projects declare none; request a missing tool from dotfiles-v2.
   Keep claude.ai connectors off (`disableClaudeAiConnectors`) unless a
   concrete need is shown; prefer the CLI/SDK for research tools (`ctx7`, `exa`,
   `apify`, `firecrawl`, `webclaw`); never prune locally configured MCP servers
@@ -86,7 +82,9 @@ hosts, Linux containers, and macOS VMs.
   `tenacity`, `cyclopts`), keep `/usr/bin/python3` Antigravity hooks stdlib-only
   (`3.9.6` syntax), and escalate repeated `/learn` issues (`>= 2x`) up the
   5-tier ladder (`hk.pkl -> mise doctor project -> hook -> Skill -> Rule`).
-- **Research gate & error resolution:** Run multi-source research (local
+- **Research gate & error resolution:** Run route 0 first: grep the topic in dotfiles-v2 `docs/decisions/`
+  (`decisions-log.md` for `D<n>`, `cpp-standard-decisions.md` for `cs:D<n>`, `rulings/`) and cite the ids that apply.
+  Then run multi-source research (local
   offline repos/docs, session/git history, OpenWiki, Context7, Exa, Firecrawl,
   Last30Days, and GitHub issues/PRs/discussions/code) before proposing custom
   builds, and report every route run plus any failed route (`Research checked:`).
@@ -96,8 +94,7 @@ hosts, Linux containers, and macOS VMs.
   research route first, then ask the owner decisions interactively (the harness
   question tool, never the reverse): recommended option first, concise
   pros/cons, and only what research cannot settle. Before any owner question,
-  search the repo's `docs/decisions/decisions-log.md` and cite the D-id instead
-  of re-asking. The canonical eight routes
+  run route 0 and cite the id instead of re-asking. The canonical eight routes
   and their `Research checked:` form are in `docs/pr-shipping-protocol.md`
   (Stage 1); per route: `local` (`git grep` / `rg --hidden`), `history`
   (`agentsview-finding-history` skill), `openwiki` (`openwiki_search` MCP),
@@ -112,19 +109,23 @@ hosts, Linux containers, and macOS VMs.
   (login, browser consent or CAPTCHA) and continue the other sources. The
   `last30days-browser-fallback` skill lists the harness routes and Stage 1 receipt form.
 - **Non-interactive runs and watchdogs:** Pass explicit non-interactive flags
-  (`MISE_YES=1`, `--yes` / `-y`) to long-running commands, and pair any
-  backgrounded build, sync, or upgrade task with a bounded `schedule` watchdog.
-- **Background processes are leased:** Long-lived background commands (tunnels,
-  servers, watchers) run under `mise run lease -- start --name <name> --deadline
-  <duration> --cmd "<command>"`, never a bare `&`, `ssh -N` or `ssh -f` (dcg
-  denies the ssh forms). Stop a flow with `mise run lease -- kill --id <id>`; the
-  `lease-ownership` doctor check fails on an expired live lease.
+  (`MISE_YES=1`, `--yes` / `-y`) to long-running commands. Start a long build, sync or
+  upgrade once with your harness's background option, give it a deadline, and act on its completion notice.
+  Every machine has `timeout`, macOS too: call it directly, never `gtimeout` or a fallback (check `timeout-command`).
+- **Background processes are leased:** Long-lived background commands (tunnels, servers, watchers) run under `mise run
+  lease -- start --name <name> --deadline <duration> --cmd "<command>"`, never a bare `&`, `ssh -N` or `ssh -f` (dcg
+  denies the ssh forms). Stop a flow with `mise run lease -- kill --id <id>`; the `lease-ownership` doctor check fails
+  on an expired live lease.
 - **OpenWiki search routing:** Use the `openwiki_search` / `openwiki_read` MCP
   tools for workspace-scoped queries (`--workspace` is not an `openwiki` CLI
   flag).
+- **AI allowance:** Never write the date of an AI reset into docs, memories, code or briefs, because resets can't be
+  predicted; read `mise run env:quota` live.
 - **Reuse before you build; declare services in mise:** Before writing a
   script, service, or scheduled job, use an existing tool, library, SDK, or CLI
-  that already does it. Declare background services and timers in mise
+  that already does it, and put what several scripts need into the library (shipkit; until its move, the Python library).
+  Use mise and the jdx tools the documented way, or give the link and the reason (D420-D422; Stage 1 item `reuse`).
+  Declare background services and timers in mise
   (`[bootstrap.services]`, `[bootstrap.linux.systemd.units]`,
   `[bootstrap.macos.launchd.agents]`) or pitchfork (`boot_start`, `cron`), never
   as hand-written units, plists, or crontabs (see dotfiles-v2
@@ -185,15 +186,15 @@ findings.
 
 ## Code Review Rules
 
-- **Scope:** For every reviewer (pre-push Codex, bots, Stage 1): review the diff from the merge base; report only consequences the patch introduces, exposes or worsens.
+- **Scope:** For every reviewer (pre-push Codex and Claude `/code-review`, bots, Stage 1): review the diff from the merge base; report only consequences the patch introduces, exposes or worsens.
 - **Findings:** State a supported trigger and a concrete consequence. Omit speculative defects, style and cleanup; leave what lint or tests catch to CI.
 - **Recurring classes:** identity or ownership decided by heuristic; state changed before a step that can fail; a parse, lookup or check that fails open; a secret or private path printed or logged; behaviour that differs between environments.
-- **Blocks the push:** P0 or P1 only. Every P2 and P3 is listed in the receipt and READY report for the independent reader; settled items are not raised again.
+- **Before upload** run the independent review. Only a Claude `BLOCKER:` stops a push, once (D237, D295). Codex findings stay advisory (D259).
+- **Before READY** list every finding on the PR and in the READY report. Answer each P1 on the PR with `fixed` and the commit or a reason it does not apply. Say why if no AI reviewed the change. Leave settled items closed.
 
 ## Context7 docs lookup
 
-When looking up library, framework, SDK, API, or CLI syntax/configuration, use
-the `find-docs` skill: resolve the library with the `ctx7` CLI
-(`ctx7 library <name>`) first, then run focused `ctx7 docs <id> "<topic>"` calls
-per concept rather than relying on stale memory or generic web search. The
-Context7 MCP servers are denied by `unix/home/.config/mise/assets/mcp-policy.json`.
+When looking up library, framework, SDK, API, or CLI syntax/configuration, use the `find-docs` skill: resolve the
+library with the `ctx7` CLI (`ctx7 library <name>`) first, then run focused `ctx7 docs <id> "<topic>"` calls per concept
+rather than relying on stale memory or generic web search. The Context7 MCP servers are denied by
+`unix/home/.config/mise/assets/mcp-policy.json`.

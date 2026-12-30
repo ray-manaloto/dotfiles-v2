@@ -35,6 +35,36 @@
       "description": "ok, failed, not-run (an earlier rollout step failed, so health never ran), or held.",
       "enum": ["ok", "failed", "not-run", "held"]
     },
+    "ClaudeMirrorChanges": {
+      "type": "object",
+      "description": "Links changed by the Mac claude-mirrors step, relative to the Claude config directory.",
+      "additionalProperties": false,
+      "required": ["add", "remove"],
+      "properties": {
+        "add": { "type": "array", "items": { "type": "string" } },
+        "remove": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "LockstepCheckReason": {
+      "type": "object",
+      "description": "Why one doctor check or health step failed.",
+      "additionalProperties": false,
+      "required": ["check", "message", "at"],
+      "properties": {
+        "check": {
+          "type": "string",
+          "description": "The check, the target of a row of env:doctor itself, or the step that failed without naming a check."
+        },
+        "message": {
+          "type": "string",
+          "description": "Fixed outcomes (exit code, time limit, passed on a second run, no readable report) and the place in the leaf log as `log <file>:<line>`. Never text that a check printed."
+        },
+        "at": {
+          "type": "string",
+          "description": "When the doctor run that found it ended."
+        }
+      }
+    },
     "LockstepVerdict": {
       "type": "object",
       "description": "One of a target's two verdicts.",
@@ -51,10 +81,27 @@
           "description": "Names of this verdict's steps that failed.",
           "items": { "type": "string" }
         },
+        "claude_mirrors": { "$ref": "#/$defs/ClaudeMirrorChanges" },
+        "reason": {
+          "type": "string",
+          "description": "Rollout only. Why the Mac mirror step failed."
+        },
+        "not_run": {
+          "type": "array",
+          "description": "Rollout only, on a failed sync step: the sync steps after it, which never ran.",
+          "items": {
+            "type": "string"
+          }
+        },
         "failed_checks": {
           "type": "array",
-          "description": "Health only: the `mise doctor project` checks that failed (their output is re-run into the leaf log).",
+          "description": "Health only: the `mise doctor project` checks that failed (their output is re-run into the leaf log), or for an `env:doctor` step the doctor rows its output names as failed, else the targets of its own rows. Names only, never a row's message.",
           "items": { "type": "string" }
+        },
+        "reasons": {
+          "type": "array",
+          "description": "Health only: why each doctor check or health step failed. The full output of the second run is in the leaf log.",
+          "items": { "$ref": "#/$defs/LockstepCheckReason" }
         }
       }
     },

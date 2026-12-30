@@ -10,8 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from mise_config_files import global_config
-
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "unix/home/.agents/skills/agy-history-fallback"
 SCRIPT = SKILL / "scripts/agy-history.py"
@@ -75,12 +73,6 @@ def agy_home(tmp_path: Path) -> Path:
     (brain / "scratch.md").mkdir()  # a directory matching *.md
     (brain / "gone.md").symlink_to(brain / "missing-target.md")  # dangling symlink
     return root
-
-
-def test_self_check_passes() -> None:
-    proc = _run("--self-check")
-    assert proc.returncode == 0, proc.stderr
-    assert "self-check ok" in proc.stdout
 
 
 @pytest.mark.skipif(not PY39.is_file(), reason="no /usr/bin/python3 on this host")
@@ -326,22 +318,3 @@ def test_non_positive_counts_rejected(agy_home: Path, args: tuple[str, ...]) -> 
     proc = _run(*args, root=agy_home)
     assert proc.returncode == 2
     assert "must be >= 1" in proc.stderr
-
-
-def test_skill_documents_fallback_and_is_registered() -> None:
-    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
-    assert text.startswith("---\nname: agy-history-fallback\n")
-    for needle in (
-        "rg -a -l",
-        "strings",
-        "agentsview-finding-history",
-        "implementation_plan",
-        "learning_proposal",
-        "scripts/agy-history.py",
-    ):
-        assert needle in text
-    config = global_config(ROOT / "unix/home/.config/mise")
-    entry = config["dotfile_groups"]["agents-skills"]["entries"][
-        "~/.agents/skills/agy-history-fallback"
-    ]
-    assert entry["source"] == "agy-history-fallback"

@@ -17,7 +17,10 @@ timeout = "60s"
 run = '''
 set -eu
 test -x unix/home/.gemini/config/hooks/agy-pwf-guard.py
-python3 -I -B unix/home/.gemini/config/hooks/agy-pwf-guard.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
+out="$(python3 -I -B unix/home/.gemini/config/hooks/agy-pwf-guard.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json)"
+printf '%s' "$out" | jq -e '.status == "ok" and (.verified_at | test("^[0-9]{8}T[0-9]{6}[.][0-9]{9}[+-][0-9]{4}$")) and
+  (["hooks_json_portable", "main_checkout_denied_docs_roadmap_bypass_allowed", "linked_worktree_issue_mapping_enforced",
+    "nanosecond_timestamp_format"] - .checks == [])' >/dev/null
 grep -q 'agy-pwf-guard.py.*--harness claude' unix/home/.config/mise/assets/claude/dcg-hooks.json
 grep -q 'agy-pwf-guard.py.*--harness codex' unix/home/.config/mise/assets/codex/dcg-hooks.json
 '''
@@ -68,7 +71,10 @@ hint = "Ensure unix/home/.gemini/config/hooks/agy-hc-send-guard.py is executable
 description = "Non-blocking heredoc-script-hint PreToolUse hook (interpreter heredocs, dynamic and home-truncating redirects, procsub) passes --self-check and is registered for Antigravity, Claude, and Codex"
 timeout = "60s"
 run = '''
-python3 -I -B unix/home/.gemini/config/hooks/heredoc-script-hint.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json >/dev/null
+set -e
+# The hook exits 0 on an unknown flag, so read what it reports.
+out="$(python3 -I -B unix/home/.gemini/config/hooks/heredoc-script-hint.py --self-check --check-hooks-json unix/home/.gemini/config/hooks.json)"
+printf '%s' "$out" | jq -e '["hooks_json_registered", "home_truncate_redirects_hinted"] - .checks == []' >/dev/null
 grep -q 'heredoc-script-hint.py.*--harness claude' unix/home/.config/mise/assets/claude/dcg-hooks.json
 grep -q 'heredoc-script-hint.py.*--harness codex' unix/home/.config/mise/assets/codex/dcg-hooks.json
 grep -q 'heredoc-script-hint.py.*--harness codex --event post-tool-use' unix/home/.config/mise/assets/codex/dcg-hooks.json
@@ -87,12 +93,6 @@ description = "Antigravity CLI Remote Control guard and LaunchAgent health pass 
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py agy-rc-health"
 hint = "Inspect or heal Remote Control via `mise run host:agy-rc-guard`. Details: `mise run doctor:explain agy-rc-health`."
-
-[doctor.checks.agy-plugin-validate]
-description = "Every declared agy plugin (reviewer-plugins.json) is installed and passes `agy plugin validate --strict --json` with no error finding; warnings print WARN; SKIP when agy is absent"
-run = "python3 -I -B tasks/py/doctor_checks.py agy-plugin-validate"
-timeout = "120s"
-hint = "Inspect a named plugin with `agy plugin validate ~/.gemini/config/plugins/<name> --strict --json`; reinstall it with `agy plugin install` if files are broken. Details: `mise run doctor:explain agy-plugin-validate`."
 
 [doctor.checks.agy-statusline-cpu-budget]
 description = "agy-statusline costs under 10 bare jq launches of CPU (each call divided by the `jq -n 1` launches run just before and after it, median of 15, so host load cancels out) and its fastest call returns within a 250 ms wall bound that catches blocking, in any window measured (up to 3); SKIP when jq is absent"
@@ -194,7 +194,82 @@ run = '''jq -e '[.[] | .[] | .[] | (.hooks // [.])[] | .command] | length > 0 an
 hint = "Start every command in unix/home/.gemini/config/hooks.json with `/usr/bin/python3 -I -B ./hooks/`. A bare `python3` resolves to the mise shim, which installs a project's pinned python first (18 s on pc) and agy then runs the tool unchecked after the 10 s hook timeout."
 
 [doctor.checks.agy-permissions-parity]
-description = "agy's gh allow and deny rules in the agy settings asset are the ones rendered from the managed Claude permissions (D103)"
+description = "agy's gh rules match the managed Claude permissions (D103) and its managed and live settings select Default agent mode (#1113)"
 timeout = "30s"
-run = "mise run -q agy:permissions --check"
-hint = "Run `mise run agy:permissions` after changing gh rules in unix/home/.config/mise/assets/claude/settings-common.json, and commit the rendered unix/home/.config/mise/assets/gemini/antigravity-settings.json. Never hand-edit its permissions."
+run = '''
+set -eu
+mise run -q agy:permissions --check
+check_agent_mode() {
+  jq -se 'length == 1 and .[0].agentMode == ""' "$1" >/dev/null || {
+    echo "FAIL: $1 must set agentMode to an empty string (Default)" >&2
+    exit 1
+  }
+}
+check_agent_mode unix/home/.config/mise/assets/gemini/antigravity-settings.json
+if [ -z "${CI:-}" ] && [ "${DOTFILES_DOCTOR_SCOPE:-full}" != repo ]; then
+  check_agent_mode "$HOME/.gemini/antigravity-cli/settings.json"
+fi
+'''
+hint = 'Set "agentMode": "" in unix/home/.config/mise/assets/gemini/antigravity-settings.json and run `mise dot apply` for live drift. Regenerate permissions with `mise run agy:permissions` after changing the managed Claude gh rules. Never hand-edit permissions.'
+
+[doctor.checks.agy-gh-flag-guard]
+description = "Antigravity registers gh-flag-guard.py (--harness agy) in hooks.json and denies unsafe gh flags while allowing clean publish calls"
+timeout = "30s"
+run = '''
+set -eu
+test -x unix/home/.gemini/config/hooks/gh-flag-guard.py
+jq -e '.["gh-flag-guard"].PreToolUse[] | select(.matcher == "run_command") | .hooks[] | select(.command == "/usr/bin/python3 -I -B ./hooks/gh-flag-guard.py --harness agy")' unix/home/.gemini/config/hooks.json >/dev/null
+py=/usr/bin/python3  # what hooks.json runs; without it every hook fails open
+deny_out=$(printf '{"toolCall":{"name":"run_command","args":{"CommandLine":"gh pr close 1 -d"}},"cwd":"/tmp"}' | "$py" -I -B unix/home/.gemini/config/hooks/gh-flag-guard.py --harness agy)
+printf '%s' "$deny_out" | jq -e '.decision == "deny"' >/dev/null
+allow_out=$(printf '{"toolCall":{"name":"run_command","args":{"CommandLine":"gh issue create -t hi -b ok"}},"cwd":"/tmp"}' | "$py" -I -B unix/home/.gemini/config/hooks/gh-flag-guard.py --harness agy)
+printf '%s' "$allow_out" | jq -e '.decision == "allow"' >/dev/null
+'''
+hint = "Register `/usr/bin/python3 -I -B ./hooks/gh-flag-guard.py --harness agy` under `gh-flag-guard` PreToolUse (`run_command`) in unix/home/.gemini/config/hooks.json and ensure gh-flag-guard.py runs under Python 3.9.6."
+
+[doctor.checks.agy-autonomy-guard]
+description = "Antigravity runs agy-autonomy-guard.py before every tool, and the repo's copy refuses a push, a GitHub API write and a secret file while a read passes (#1113)"
+timeout = "30s"
+run = '''
+set -eu
+guard=unix/home/.gemini/config/hooks/agy-autonomy-guard.py
+test -x "$guard"
+jq -e '.["agy-autonomy-guard"].PreToolUse[] | select(.hooks[0].command == "/usr/bin/python3 -I -B ./hooks/agy-autonomy-guard.py") | .matcher == "*"' unix/home/.gemini/config/hooks.json >/dev/null
+py=/usr/bin/python3  # what hooks.json runs; without it every hook fails open
+verdict() { printf '{"toolCall":{"name":"%s","args":{"%s":"%s"}},"cwd":"/tmp"}' "$1" "$2" "$3" | "$py" -I -B "$guard" | jq -r .decision; }
+test "$(verdict run_command CommandLine 'git -C /x push origin y')" = deny
+test "$(verdict run_command CommandLine 'gh api repos/o/r/issues -f title=x')" = deny
+test "$(verdict read_file Path '~/.config/fnox/age.txt')" = deny
+test "$(verdict grep_search SearchPath '~/.config/fnox')" = deny
+test "$(verdict write_to_file TargetFile '~/.gemini/config/hooks.json')" = deny
+test "$(verdict run_command CommandLine 'git status')" = allow
+"$py" -I -B -c '
+import runpy
+tasks = runpy.run_path("unix/home/.local/bin/dotfiles-sanctioned")["TASKS"]
+listed = runpy.run_path("unix/home/.gemini/config/hooks/agy-autonomy-guard.py")["LAUNCHER_TASKS"]
+if tasks != listed:
+    raise SystemExit("agy-autonomy-guard: LAUNCHER_TASKS differs from TASKS of dotfiles-sanctioned: %s" % sorted(tasks ^ listed))
+'
+'''
+hint = "Register `/usr/bin/python3 -I -B ./hooks/agy-autonomy-guard.py` in unix/home/.gemini/config/hooks.json with the matcher '*', next to gh-flag-guard.py, whose shell lexer it loads. LAUNCHER_TASKS in it must name every task in TASKS of dotfiles-sanctioned. Cases: tests/test_agy_autonomy_guard.py."
+
+[doctor.checks.research-question-gate]
+description = "Cross-harness research-question-gate PreToolUse hook passes a /usr/bin/python3 smoke check and registers once with exact matchers for Antigravity, Claude, and Codex (#1706)"
+timeout = "60s"
+run = '''
+set -eu
+hook=unix/home/.gemini/config/hooks/research-question-gate.py
+test -x "$hook"
+jq -e '.["research-question-gate"].PreToolUse | length == 1 and .[0].matcher == "ask_question" and (.[0].hooks | length == 1) and .[0].hooks[0].command == "/usr/bin/python3 -I -B ./hooks/research-question-gate.py --harness agy"' unix/home/.gemini/config/hooks.json >/dev/null
+jq -e '[.hooks.PreToolUse[] | select(.hooks[].command | contains("research-question-gate.py"))] | length == 1 and .[0].matcher == "AskUserQuestion" and (.[0].hooks | length == 1) and (.[0].hooks[0].command | contains("--harness claude"))' unix/home/.config/mise/assets/claude/dcg-hooks.json >/dev/null
+jq -e '[.hooks.PreToolUse[] | select(.hooks[].command | contains("research-question-gate.py"))] | length == 1 and .[0].matcher == "request_user_input|request_user_input_async" and (.[0].hooks | length == 1) and (.[0].hooks[0].command | contains("--harness codex"))' unix/home/.config/mise/assets/codex/dcg-hooks.json >/dev/null
+py=python3
+if [ -x /usr/bin/python3 ]; then py=/usr/bin/python3; fi  # macOS 3.9.6: what hooks run
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+deny=$(printf '%s' '{"session_id":"doc-1","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Use LRU cache?"}]}}' | RESEARCH_GATE_STATE_DIR="$tmp" "$py" -I -B "$hook" --harness claude)
+printf '%s' "$deny" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null
+allow=$(printf '%s' '{"session_id":"doc-1","tool_name":"Bash","tool_input":{"command":"true"}}' | RESEARCH_GATE_STATE_DIR="$tmp" "$py" -I -B "$hook" --harness claude)
+printf '%s' "$allow" | jq -e '. == {}' >/dev/null
+'''
+hint = "Ensure unix/home/.gemini/config/hooks/research-question-gate.py is executable, passes the /usr/bin/python3 smoke check, and registers once in hooks.json and both dcg-hooks.json fragments with exact matchers. Details: `mise run doctor:explain research-question-gate`."

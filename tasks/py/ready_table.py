@@ -5,9 +5,9 @@ For mac, pc, vm, ctr-pc, ctr-mac and every running proj-<repo> guest on pc it re
 
 * (a) cpp     C++26 readiness (a runtime host such as pc reads `n/a: runtime host`), read from a stored receipt and its age: `cpp:guest-accept` for a project guest (a repo
               with no /project/CMakePresets.json is exempt), `cpp:smoke` for mac, vm and ctr-pc (pc is a runtime host: `runtime_hosts` in the policy),
-* (b) doctor  `mise doctor project` has no failure and `claude-permission-drift` passed,
-* (c) ship    an agent there can ship a PR through `dotfiles-sanctioned pr:ship` (launcher, mise, git, the
-              GitHub credential route, and for guests the G32-0 `guest-ship-route` check),
+* (b) doctor  `mise doctor project` has no failure, `claude-permission-drift` passed and each guest passed `gh-pr-finish-auth`,
+* (c) ship    an agent there can ship a PR through `dotfiles-sanctioned pr:ship` (launcher, mise, git,
+              `git-hooks-effective`, the GitHub credential route, and for guests the G32-0 `guest-ship-route` check),
 * (d) reach   a Claude remote-control session or a messaging route is registered for the target.
 
 Read-only by default: no sync, no recreate, no build. `--refresh <target>` is the one exception: it runs
@@ -271,8 +271,18 @@ def remote_control_sessions(lines: list[str]) -> list[str]:
     return found
 
 
+def doctor_statuses(doctor: dict[str, Any]) -> dict[str, str]:
+    return {
+        c.get("name"): c.get("status") for c in doctor["checks"] if isinstance(c, dict)
+    }
+
+
 def doctor_cell(
-    doctor: dict[str, Any] | None, probe_error: str, rc: str
+    doctor: dict[str, Any] | None,
+    probe_error: str,
+    rc: str,
+    *,
+    require_lease: bool = False,
 ) -> dict[str, Any]:
     if rc != "0" and doctor is not None:
         return cell("fail", f"mise doctor project exited {rc}, not 0")
@@ -282,9 +292,7 @@ def doctor_cell(
         )
     if doctor.get("errors"):
         return cell("fail", f"doctor reported errors: {str(doctor['errors'])[:160]}")
-    checks = {
-        c.get("name"): c.get("status") for c in doctor["checks"] if isinstance(c, dict)
-    }
+    checks = doctor_statuses(doctor)
     failed = sorted(n for n, s in checks.items() if s not in ("pass", "skipped"))
     if failed:
         return cell("fail", f"{len(failed)} failing: {', '.join(failed[:6])}")
@@ -292,13 +300,22 @@ def doctor_cell(
     if drift != "pass":
         return cell("fail", f"claude-permission-drift is {drift or 'absent'}, not pass")
     passed = sum(1 for s in checks.values() if s == "pass")
-    return cell("ok", f"0 failed, {passed} passed, claude-permission-drift pass")
+    detail = f"0 failed, {passed} passed, claude-permission-drift pass"
+    if require_lease:
+        auth = checks.get("gh-pr-finish-auth")
+        if auth != "pass":
+            return cell("fail", f"gh-pr-finish-auth is {auth or 'absent'}, not pass")
+        detail += ", gh-pr-finish-auth pass (GitHub App lease)"
+    return cell("ok", detail)
 
 
 def ship_cell(
-    kind: str, facts: dict[str, str], guest_route: tuple[str, str]
+    kind: str,
+    facts: dict[str, str],
+    guest_route: tuple[str, str],
+    doctor: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """(c) cheap probe of the launcher, mise, git and the credential route; guests also need G32-0."""
+    """(c) The launcher, mise, git, managed hooks and credential route. Guests also need G32-0."""
     for key, why in (
         ("launcher", "~/.local/bin/dotfiles-sanctioned is missing"),
         ("mise", "no standalone mise (/usr/local/bin/mise or ~/.local/bin/mise)"),
@@ -306,6 +323,11 @@ def ship_cell(
     ):
         if facts.get(key) != "ok":
             return cell("fail", why)
+    if doctor is None:
+        return cell("error", "no doctor JSON to verify git-hooks-effective")
+    hooks = doctor_statuses(doctor).get("git-hooks-effective")
+    if hooks != "pass":
+        return cell("fail", f"git-hooks-effective is {hooks or 'absent'}, not pass")
     guest = kind in ("container", "project")
     if guest:
         age = facts.get("lease_age", "none")
@@ -325,7 +347,7 @@ def ship_cell(
         return cell("fail", "gh is not authenticated on this host")
     return cell(
         "ok",
-        "launcher, mise, git and the credential route are present"
+        "launcher, mise, git and the credential route are present. Doctor reports git-hooks-effective as pass"
         + (", guest-ship-route passes" if guest else ""),
     )
 
@@ -1023,10 +1045,11 @@ def probe_target(
             doctor,
             f"mise doctor project gave no JSON (rc {facts.get('doctor_rc', '?')})",
             facts.get("doctor_rc", "?"),
+            require_lease=kind in ("container", "project", "vm"),
         ),
         "ship": cell("exempt", exempt_reason)
         if exempt_reason
-        else ship_cell(kind, facts, route),
+        else ship_cell(kind, facts, route, doctor),
         "reach": cell("exempt", exempt_reason) if exempt_reason else reach,
     }
     return Probed(name, kind, cells, log)
@@ -1180,7 +1203,7 @@ def smoke_script(root: Path) -> str:
         'd="$(mktemp -d)" && [ -n "${d}" ] && [ -d "${d}" ] || { echo "cpp:smoke: mktemp -d failed; nothing written" >&2; exit 1; }\n'
         + file_part("reflection", "CPP_SMOKE_REFLECTION_EOF")
         + file_part("smoke", "CPP_SMOKE_TASK_EOF")
-        + 'if command -v timeout >/dev/null 2>&1; then CPP_SMOKE_REFLECTION="${d}/reflection" timeout -k 5 840 bash "${d}/smoke" </dev/null; else CPP_SMOKE_REFLECTION="${d}/reflection" bash "${d}/smoke" </dev/null; fi\n'
+        + 'CPP_SMOKE_REFLECTION="${d}/reflection" timeout -k 5 840 bash "${d}/smoke" </dev/null\n'
         + 'rc=$?\nrm -rf "${d}"\nexit "${rc}"\n'
     )
 

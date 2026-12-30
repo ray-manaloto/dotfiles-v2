@@ -14,7 +14,15 @@ command = "{{env.HOME}}/.config/agent-secrets/bin/pinact"
 
 [settings]
 # The guest wrapper owns gh. Array settings replace the base list, so repeat its names.
-shims.exclude = ["agentsview", "board", "gh", "pinact", "vb"]
+shims.exclude = [
+  "agentsview",
+  "board",
+  "gh",
+  "pinact",
+  "repowise-augment",
+  "repowise-rewrite",
+  "vb",
+]
 
 [bootstrap]
 # Exclude macos-host group (`programs.json`) inside VM.
@@ -26,8 +34,13 @@ dotfile_groups = [
   "claude-mods",
 ]
 
+[bootstrap.compose.mac-agent]
+skip = true
+
 [bootstrap.packages]
 "brew:tailscale" = "latest"
+# config.macos.toml declares git for the Mac host. The VM loads that file too and keeps Apple's git for now (#1453).
+"brew:git" = { version = "latest", os = "linux" }
 
 [bootstrap.directories."~/Library/Logs"]
 mode = "0755"
