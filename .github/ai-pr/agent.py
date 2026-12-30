@@ -68,7 +68,7 @@ LOCK_FILES = frozenset(
 HELD = ("(looks like a secret)", "(may hold a key)")
 KEY_FILES = (".pem", ".key", ".p12", ".pfx", ".kdbx", ".tfstate", ".age")
 # The end of a private key's first line: OpenSSL, OpenSSH, PGP and SSH2 write it differently.
-KEY_MARK = r"PRIVATE KEY(?: BLOCK)? ?----"
+KEY_MARK = r"(?i)PRIVATE KEY(?: BLOCK)? ?----"
 LEAK_RULES = Path(__file__).with_name("betterleaks.toml")
 ACCOUNT_RE = re.compile(
     r"\b(?:sk|org|proj|user|key|req|fdrl|svac|wrkspc)[-_][\w*.-]+", re.IGNORECASE
@@ -227,10 +227,10 @@ def file_text(repo: str, path: str, ref: str) -> str:
         raise Skip(f"{path} is not a readable text file.") from exc
 
 
-def scrub(text: str) -> str:
-    """The text with `[secret]` from each secret to the end of its line, since what follows may belong to it.
+def scrub(text: str, cut: bool = True) -> str:
+    """The text with `[secret]` for each secret, and for the rest of its line, since what follows may belong to it.
 
-    Without an answer from betterleaks nothing may go on.
+    `cut=False` keeps the rest of the line. Without an answer from betterleaks nothing may go on.
     """
     cmd = ["betterleaks", "redact", "--whole", "--log-level", "error"]
     try:
@@ -249,8 +249,8 @@ def scrub(text: str) -> str:
     # It knows a private key only as a whole; a diff or a log may show a part.
     if re.search(KEY_MARK, clean):
         return "[secret]"
-    if clean == text:
-        return text
+    if clean == text or not cut:
+        return clean
     return re.sub(r"\[secret\][^\n]*", "[secret]", clean)
 
 
@@ -656,7 +656,8 @@ def comment(env: Any) -> None:
         raise Skip("the PR has a newer commit; its own review follows.")
     thread = f"repos/{repo}/issues/{pr['number']}/comments"
     old = next((c["id"] for c in gh_all(thread) if is_review(c)), None)
-    body = {"body": scrub(got["body"])}
+    # Each text in it is clean already. A file name can look like a key, and its row must stay readable.
+    body = {"body": scrub(got["body"], cut=False)}
     if old:
         gh("-X", "PATCH", f"repos/{repo}/issues/comments/{old}", data=body)
     else:

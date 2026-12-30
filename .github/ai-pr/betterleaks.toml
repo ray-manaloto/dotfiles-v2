@@ -1,7 +1,9 @@
 # What the PR reviewer (agent.py) may not send to a model or post: betterleaks' own rules and these.
-# Not in the repo's .betterleaks.toml: `own-named-secret` also hits ordinary code such as `token = read(env)`. That is
-# fine here, where the file is only held back and named, but in the pre-push check it would flag 95 tracked files.
+# Not in the repo's .betterleaks.toml: they also hit ordinary code such as `token = read(env)`. That is
+# fine here, where the file is only held back and named, but in the pre-push check they would flag 149 tracked files.
 # `betterleaks config check` runs the tests. The \u escapes keep the other scanners quiet about made-up keys.
+# A captured value starts at the sign before it: betterleaks has exceptions for every rule (`$lowercase`, a path, one
+# repeated letter), and they must not let a value pass that stands beside a name such as password.
 title = "PR reviewer"
 minVersion = "2.0.0"
 
@@ -11,27 +13,36 @@ useDefault = true
 [[rules]]
 id = "own-named-secret"
 description = "A value assigned to a name such as password, secret, token or api key"
-regex = '''(?i)(?:pass(?:word|wd|phrase)|pwd|[-_]pass|secret|(?:api|private)[-_]?key|secret[-_]?(?:access[-_]?)?key|token)\\?["']?\s*(?::\s*[A-Za-z_][\w.\[\] |]{0,40}=|[:=])\s*[bfru]{0,2}\\?(?:"((?:\\.|[^"\\\n]){5,})"|'((?:\\.|[^'\\\n]){5,})'|([^\s"'`]{5,}))'''
+regex = '''(?i)(?:pass(?:word|wd|phrase)|pwd|[-_]pass|secret|(?:api|private)[-_]?key|secret[-_]?(?:access[-_]?)?key|token)\\*["']?[\s\p{Z}\x0b\x1c-\x1f\x85]*((?::[\s\p{Z}\x0b\x1c-\x1f\x85]*[A-Za-z_][\w.\[\] |]{0,40})?(?::=|=>|[:=])[\s\p{Z}\x0b\x1c-\x1f\x85]*[bfru]{0,2}\\*(?:[^\s"'`]{4,}[:=][\s\p{Z}\x0b\x1c-\x1f\x85]+[^\s]+|["'][^\n]*[:=][ \t\r]*\n[\s\p{Z}\x0b\x1c-\x1f\x85]*[^\s]+|"(?:\\.|[^"\\\n]){5,}"?|'(?:\\.|[^'\\\n]){5,}'?|[^\s"'`]{5,})(?:["']?[\s\p{Z}\x0b\x1c-\x1f\x85]*[:=][\s\p{Z}\x0b\x1c-\x1f\x85]*[^\s]+)?)'''
 keywords = ["pass", "pwd", "secret", "key", "token"]
-# Placeholders, not values. Anything after one may be a value, so it must be the whole match.
+# Placeholders, not values: without quotes, then in quotes. One that holds a `:` or `=` may have a value inside.
 filter = '''
 matchesAny(finding["secret"], [
-  `^\$[({][^)}]{0,200}[)}]*[,;:)/.]*$`,
-  `^\$[A-Z_][A-Z0-9_]*[,;:)/.]*$`,
-  `^<[^>]{0,200}>[,;:)/.]*$`,
-  `^\{[^}]{0,200}\}[,;:)/.]*$`
+  `^(?:(?::=|=>)[\s\p{Z}\x0b\x1c-\x1f\x85]+|[:=][\s\p{Z}\x0b\x1c-\x1f\x85]*|[\s\p{Z}\x0b\x1c-\x1f\x85]+)(?:\$\{[A-Za-z_][\w.]*\}|\$\{\{(?:[^}:=]*\}\})?|\$\([^):=]*\)?|<[^>:=]*>|\{[^}:=]*\}|\$[A-Z_][A-Z0-9_]*)[,;)/.\]}]*$`,
+  `^(?:(?::=|=>)[\s\p{Z}\x0b\x1c-\x1f\x85]+|[:=][\s\p{Z}\x0b\x1c-\x1f\x85]*|[\s\p{Z}\x0b\x1c-\x1f\x85]+)[bfru]{0,2}\\*(?:"(?:\$\{[A-Za-z_][\w.]*\}|\$\{\{[^}:=]*\}\}|\$\([^):=]*\)?|<[^>:=]*>|\{[^}:=]*\})"|'(?:\$\{[A-Za-z_][\w.]*\}|\$\{\{[^}:=]*\}\}|\$\([^):=]*\)?|<[^>:=]*>|\{[^}:=]*\})')$`
 ])
 '''
 
 [[rules.tests]]
 name = "a value without quotes"
 input = "api-key: not-a-real-one"
-expect = [{ secret = "not-a-real-one" }]
+expect = [{ secret = ": not-a-real-one" }]
 
 [[rules.tests]]
 name = "a value with a bracket"
 input = "password=ab(cd"
-expect = [{ secret = "ab(cd" }]
+expect = [{ secret = "=ab(cd" }]
+
+[[rules.tests]]
+name = "a default value"
+input = "secret: ${SECRET:-changeme}"
+expect = [{ secret = ": ${SECRET:-changeme}" }]
+
+[[rules.tests]]
+name = "an open quote"
+input = '''password = "not a real one
+password: "${{ not-a-real-one'''
+expect = [{ secret = '= "not a real one' }, { secret = ': "${{ not-a-real-one' }]
 
 [[rules.tests]]
 name = "placeholders"
@@ -41,13 +52,13 @@ expect = []
 [[rules]]
 id = "own-bearer"
 description = "A bearer token"
-regex = '''(?i)\bBearer\s+([A-Za-z0-9._~+/=-]{20,})'''
+regex = '''(?i)\bBearer([\s\p{Z}\x0b\x1c-\x1f\x85]+[A-Za-z0-9._~+/=-]{20,})'''
 keywords = ["bearer"]
 
 [[rules.tests]]
 name = "a header"
 input = "Authorization: Bearer not.a.real.one.at.all"
-expect = [{ secret = "not.a.real.one.at.all" }]
+expect = [{ secret = " not.a.real.one.at.all" }]
 
 [[rules.tests]]
 name = "a word"
@@ -55,23 +66,24 @@ input = "a bearer token is sent"
 expect = []
 
 [[rules]]
+id = "own-url-password"
+description = "A password in an address, also one that a variable fills in"
+regex = '''(://[^/\s:@]{1,64}:[^/\s@]{8,}@)'''
+keywords = ["://"]
+
+[[rules.tests]]
+name = "an address"
+input = "ftp://me:aaaaaaaa@h/x and https://h:8080/x@y"
+expect = [{ secret = "://me:aaaaaaaa@" }]
+
+[[rules]]
 id = "own-token-formats"
 description = "Key formats that the default rules leave out, want a name beside, or miss before a comma, a dot or an &"
-regex = '''(?:\b|_)((?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|xapp-|npm_|AIza|AGE-SECRET-KEY-|gl(?:pat|dt|rt|cbt|ptt)-|pypi-AgE|GOCSPX-|[rs]k_(?:live|test)_|whsec_|hf_|gsk_|xai-|tvly-|dckr_[a-z]{3}_|NRAK-|SG\.|eyJ[\w-]{8,400}\.eyJ)[A-Za-z0-9_.+/=-]{12,}|A[KS]IA[A-Za-z0-9]{12,}|SK[0-9a-f]{32}|fc-[0-9a-f]{32}|discord(?:app)?\.com/api/webhooks/[0-9]+/[\w-]{12,}|tskey-[A-Za-z0-9_-]{4,}|dp\.(?:st|ct|pt|sa|scim|audit)\.[A-Za-z0-9_.-]{4,})'''
+regex = '''(?:\b|_|\\[nrt])((?i:sk-|gh[pousr]_|github_pat_|A[KS]IA|xox[baprs]-|npm_|AIza|AGE-SECRET-KEY-|glpat-|pypi-AgE|xapp-|GOCSPX-|[rs]k_live_|eyJ[\w-]{8,400}\.eyJ)[A-Za-z0-9_.+/=-]{12,}|(?i:hf_)[A-Za-z0-9]{30,}|(?i:tskey-)[A-Za-z0-9_-]{4,}|(?i:dp\.(?:st|ct|pt|sa|scim|audit)\.)[A-Za-z0-9_.-]{4,}|(?:gl(?:dt|rt|cbt|ptt)-|sk_test_|rk_test_|whsec_|tvly-|dckr_[a-z]{3}_|NRAK-|SG\.)[A-Za-z0-9_.+/=-]{12,}|(?:gsk_|xai-)[A-Za-z0-9]{24,}|SK[0-9a-f]{32}|fc-[0-9a-f]{32}|discord(?:app)?\.com/api/webhooks/[0-9]+/[\w-]{12,})'''
 keywords = ["sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xox", "xapp-", "npm_", "aiza", "age-secret-key-", "gl", "pypi-", "gocspx-", "k_live_", "k_test_", "whsec_", "hf_", "gsk_", "xai-", "tvly-", "dckr_", "nrak-", "sg.", "eyj", "akia", "asia", "sk", "fc-", "webhooks/", "tskey-", "dp."]
 
 [[rules.tests]]
-name = "Doppler and Tailscale"
-input = "d\u0070.ct.not_a_real_one_at_all ts\u006Bey-not-a-real-one"
-expect = [{ secret = "d\u0070.ct.not_a_real_one_at_all" }, { secret = "ts\u006Bey-not-a-real-one" }]
-
-[[rules.tests]]
-name = "New Relic and Twilio"
-input = "NR\u0041K-EXAMPLEEXAMPLEEXAMPLEEXAMPL S\u004B00000000000000000000000000000000"
-expect = [{ secret = "NR\u0041K-EXAMPLEEXAMPLEEXAMPLEEXAMPL" }, { secret = "S\u004B00000000000000000000000000000000" }]
-
-[[rules.tests]]
-name = "Stripe webhook and age"
+name = "made-up keys"
 input = "wh\u0073ec_aaaaaaaaaaaaaaaaaaaaaaaa AG\u0045-SECRET-KEY-PQ-1AAAAAAAAAAAAAAAAAAAA"
 expect = [{ secret = "wh\u0073ec_aaaaaaaaaaaaaaaaaaaaaaaa" }, { secret = "AG\u0045-SECRET-KEY-PQ-1AAAAAAAAAAAAAAAAAAAA" }]
 
@@ -82,16 +94,28 @@ expect = []
 
 [[rules]]
 id = "own-flag"
-description = "A secret after a command line option, or basic access data in a header"
-regex = '''(?i)(?:--?[a-z-]{0,30}(?:password|passwd|passphrase|secret|token|api-key)\s+["']?([^\s"'`<$\[{-][^\s"'`]{7,})|\bBasic\s+([A-Za-z0-9+/]{16,}={0,2}))'''
-keywords = ["pass", "secret", "token", "key", "basic"]
+description = "A secret after a command line option"
+regex = '''(?i)--?[a-z-]{0,30}(?:password|passwd|passphrase|secret|token|api-key)((?:\s+|=)\\*(?:"[^"\\\n]{5,}"?|'[^'\\\n]{5,}'?|[^\s"'`<$\[{-][^\s"'`]{4,}))'''
+keywords = ["pass", "secret", "token", "key"]
+filter = '''
+matchesAny(finding["secret"], [
+  `^(?:(?::=|=>)[\s\p{Z}\x0b\x1c-\x1f\x85]+|[:=][\s\p{Z}\x0b\x1c-\x1f\x85]*|[\s\p{Z}\x0b\x1c-\x1f\x85]+)(?:\$\{[A-Za-z_][\w.]*\}|\$\{\{(?:[^}:=]*\}\})?|\$\([^):=]*\)?|<[^>:=]*>|\{[^}:=]*\}|\$[A-Z_][A-Z0-9_]*)[,;)/.\]}]*$`,
+  `^(?:(?::=|=>)[\s\p{Z}\x0b\x1c-\x1f\x85]+|[:=][\s\p{Z}\x0b\x1c-\x1f\x85]*|[\s\p{Z}\x0b\x1c-\x1f\x85]+)[bfru]{0,2}\\*(?:"(?:\$\{[A-Za-z_][\w.]*\}|\$\{\{[^}:=]*\}\}|\$\([^):=]*\)?|<[^>:=]*>|\{[^}:=]*\})"|'(?:\$\{[A-Za-z_][\w.]*\}|\$\{\{[^}:=]*\}\}|\$\([^):=]*\)?|<[^>:=]*>|\{[^}:=]*\})')$`
+])
+'''
 
 [[rules.tests]]
 name = "an option"
 input = "tool --token not-a-real-one --x"
-expect = [{ secret = "not-a-real-one" }]
+expect = [{ secret = " not-a-real-one" }]
 
 [[rules.tests]]
 name = "no value"
-input = "tool --password $DB_PASSWORD --token <token> --token-file /run/x"
+input = 'tool --password $DB_PASSWORD --token "<token>" --token-file /run/x'
 expect = []
+
+[[rules]]
+id = "own-basic"
+description = "Basic access data in a header"
+regex = '''(?i)\bBasic\s+([A-Za-z0-9+/]{16,}={0,2})'''
+keywords = ["basic"]

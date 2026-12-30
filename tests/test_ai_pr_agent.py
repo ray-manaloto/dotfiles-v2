@@ -494,6 +494,24 @@ def test_our_app_may_start_a_review(run: Any, monkeypatch: pytest.MonkeyPatch) -
         "tool --password Winter-in-" + "Oslo --x",
         '"{\\"password\\": \\"Winter-in-' + 'Oslo\\"}"',
         "Authorization: Basic bm90YTpyZWFs" + "b25lYXRhbGw=",
+        # A default value beside a name, also inside a placeholder.
+        "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-Winter-in-" + "Oslo}",
+        'DB_PASSWORD="${DB_PASSWORD:-Winter-in-' + 'Oslo}"',
+        "token=$(mysql --opt password=Winter-in-" + "Oslo)",
+        "secret=$PASSWORD: Winter-in-" + "Oslo",
+        # A quote that stays open on this line.
+        'PASSWORD="Winter-in-' + "Oslo\n+second line",
+        "password = 'Winter-in-" + "Oslo\\\n+second line",
+        # Escaped once and twice, without an outer quote.
+        'body={\\"password\\":\\"Winter-in-' + 'Oslo\\"}',
+        '{\\\\\\"password\\\\\\": \\\\\\"Winter-in-' + 'Oslo\\\\\\"}',
+        'gpg --passphrase "a few words of ' + 'mine" -c f',
+        "tool --password hunt" + "er2",
+        # What betterleaks' own exceptions let through in every rule.
+        "password = '$summer" + "holiday'",
+        'password = "/home/summer/' + 'holiday"',
+        "password:\u00a0'Winter in " + "Oslo'",
+        "url = f'https://{parts[0]}:{parts[1]}" + "@acme.net'",
         # A call looks the same, so it is held too, and the comment names the file.
         "token = resolve_token(env)",
     ],
@@ -574,8 +592,10 @@ def test_a_key_is_found_beside_any_sign() -> None:
         "Firecrawl": "f" + "c-" + fake(32, "0123456789abcdef"),
         "Discord": "discord.com/api/" + f"webhooks/{fake(18, '123456789')}/" + fake(68),
         "JWT": jwt,
+        "in capitals": "SK" + "-" + fake(48).upper(),
     }
     around = (
+        '{"m":"key:\\n{}\\n"}',
         "login({}, 1)",
         "Authorization: token {}",
         "https://h.acme.net/x?k={}&y=1",
@@ -590,7 +610,9 @@ def test_a_key_is_found_beside_any_sign() -> None:
 
 def test_what_follows_a_secret_goes_too() -> None:
     text = "one\nsecret: postgres_password: hunter22" + "hunter and more\ntwo"
-    assert agent.scrub(text) == "one\nsecret: [secret]\ntwo"
+    assert agent.scrub(text) == "one\nsecret[secret]\ntwo"
+    # What stands before a later `=` belongs to the value too.
+    assert agent.scrub("token: hunter22" + "hunter user=robert") == "token[secret]"
     assert "hunter" not in agent.plain("It logs secret: password: hunter22" + "hunter")
     assert (
         agent.scrub("a [secret] b\n") == "a [secret] b\n"
@@ -610,6 +632,7 @@ def test_what_follows_a_secret_goes_too() -> None:
         "password=$(read_the_password)",
         "tool --password $DB_PASSWORD --token <token> --secret {name}",
         "tool --token-file /run/x",
+        'x = {"password": {pw}, "token": {tok}}',
     ],
 )
 def test_code_about_secrets_is_reviewed(code: str) -> None:
@@ -794,6 +817,17 @@ def test_a_cut_off_file_list_is_named_and_counts_as_risky(
     out, _, _ = run("review", pr_answers(changed_files=3001))
     assert "2998 file(s) that GitHub did not list" in out["review"]["body"]
     assert asked == ["Claude", "OpenAI"]
+
+
+def test_a_file_name_like_a_key_keeps_its_row(run: Any) -> None:
+    """The last look at the whole comment hides a secret, but not the finding beside it."""
+    row = "- **F1 high** `src/npm_" + "lifecycle_scripts.js:3` Null is used (Claude)"
+    names = "Not read (2): `sk-" + "learn_helpers_x.py` (a), `b.py` (c)."
+    review = json.dumps({"pr": 7, "head": HEAD, "body": f"{row}\n\n{names}"})
+    answers = {"pulls/7": make_pr(), "issues/7/comments": []}
+    _, _, hub = run("comment", answers, REVIEW=review)
+    text = json.dumps([d for _, d in hub.sent])
+    assert "Null is used (Claude)" in text and "`b.py` (c)" in text
 
 
 def test_comment_passes_pr_finish_and_is_updated_in_place(run: Any) -> None:
