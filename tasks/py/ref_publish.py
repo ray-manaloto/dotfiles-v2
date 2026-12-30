@@ -180,14 +180,16 @@ def _resolve_tool(name: str, *, guest_lease: bool = False, run=None) -> str:
     """
     home = _sanitized_env()["HOME"]
     # A guest with a lease mount: the sanctioned launcher names the lease shim; the real gh has no token there.
-    # Only that exact account path is accepted, so a forged variable cannot name another program.
-    guest_gh = os.environ.get("DOTFILES_GUEST_GH", "")
-    if (
-        name == "gh"
-        and guest_lease
-        and guest_gh == f"{home}/.config/agent-secrets/bin/gh"
-        and os.access(guest_gh, os.X_OK)
-    ):
+    # Only that exact account path is accepted, so a forged variable cannot name another program. An unusable
+    # one is refused, never swapped for the real gh and its stored login (#990).
+    guest_gh = os.environ.get("DOTFILES_GUEST_GH")
+    if name == "gh" and guest_lease and guest_gh is not None:
+        if (
+            guest_gh != f"{home}/.config/agent-secrets/bin/gh"
+            or not os.path.isfile(guest_gh)
+            or not os.access(guest_gh, os.X_OK)
+        ):
+            raise Refused("the guest gh lease wrapper is not usable")
         return guest_gh  # never cached: a later plain call must not inherit the shim
     if name in _resolved:
         return _resolved[name]
@@ -234,6 +236,9 @@ def _tool_env(env: dict[str, str], tool: str, *extra_tools: str) -> dict[str, st
     if guest_shim:
         dirs.append("/usr/local/bin")  # the lease shim finds the real gh through mise
     out = {**env, "PATH": ":".join([*dirs, "/usr/bin", "/bin"])}
+    if guest_shim:
+        # This env drops MISE_ENV, by which the shim knows a guest; without it a lost mount would mean the stored login.
+        out["DOTFILES_GH_REQUIRE_LEASE"] = "1"
     if guest_shim and os.environ.get("MISE_DATA_DIR") == "/opt/mise":
         out["MISE_DATA_DIR"] = (
             "/opt/mise"  # the guest's fixed tool root, set by the launcher, never the caller

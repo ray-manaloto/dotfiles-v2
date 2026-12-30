@@ -822,11 +822,15 @@ def test_resolve_tool_uses_only_the_exact_guest_lease_shim_for_lease_callers(
     # release:tag mints a more privileged token and never takes the agent-writable shim.
     with pytest.raises(rp.Refused):
         rp._resolve_tool("gh")
-    # A forged variable naming another program is ignored.
+    # An unusable shim is refused: the lookup never goes on to the real gh.
+    shim.chmod(0o600)
+    with pytest.raises(rp.Refused, match="lease wrapper"):
+        rp._resolve_tool("gh", guest_lease=True)
+    # So is a forged variable naming another program.
     other = _tool(tmp_path / "other/gh")
     monkeypatch.setenv("DOTFILES_GUEST_GH", str(other))
     monkeypatch.setattr(rp, "_resolved", {})
-    with pytest.raises(rp.Refused):
+    with pytest.raises(rp.Refused, match="lease wrapper"):
         rp._resolve_tool("gh", guest_lease=True)
 
 
@@ -841,6 +845,7 @@ def test_tool_env_gives_the_guest_shim_mise_and_the_guest_data_dir(
         "/usr/local/bin",
     ]
     assert env["MISE_DATA_DIR"] == "/opt/mise"
+    assert env["DOTFILES_GH_REQUIRE_LEASE"] == "1"
     assert "MISE_DATA_DIR" not in rp._tool_env({}, "/opt/mise/installs/gh/1/bin/gh")
 
 

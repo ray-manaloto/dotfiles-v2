@@ -382,6 +382,50 @@ def test_guest_layout_derives_agent_secrets_llvm_shims_and_env(
     assert "container" not in h_env
 
 
+def test_a_guest_without_a_usable_lease_is_refused_before_anything_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    home, mount = tmp_path / "home", tmp_path / "agent-secrets"
+    gh = home / ".config/agent-secrets/bin/gh"
+    gh.parent.mkdir(parents=True)
+    monkeypatch.setattr(ds, "GUEST_MISE_DATA", str(tmp_path / "opt-mise"))
+    monkeypatch.setattr(ds, "GUEST_LEASE_MOUNTS", ((str(mount), "container"),))
+    ds.require_guest_lease("pr:ship", home)  # a host has no lease and needs none
+
+    vm_env = home / ".config/dotfiles-v2/vm-env.sh"
+    vm_env.parent.mkdir(parents=True)
+    vm_env.touch()
+    with pytest.raises(ds.Refused, match="not mounted"):  # a VM that lost its share
+        ds.require_guest_lease("pr:ship", home)
+    vm_env.unlink()
+    (tmp_path / "opt-mise/installs").mkdir(parents=True)
+    with pytest.raises(
+        ds.Refused, match="not mounted"
+    ):  # a container without the mount
+        ds.require_guest_lease("gh:reply", home)
+
+    mount.mkdir()
+    needs_lease = ds.TASKS - ds.LEASE_FREE_TASKS
+    assert {"pr:ship", "pr:finish", "proof:publish", "gh:dispatch"} <= needs_lease
+    for task in needs_lease:
+        with pytest.raises(ds.Refused, match="wrapper"):
+            ds.require_guest_lease(task, home)
+    gh.touch(mode=0o600)
+    with pytest.raises(ds.Refused, match="not executable"):
+        ds.require_guest_lease("pr:ship", home)
+    for task in ds.LEASE_FREE_TASKS:
+        ds.require_guest_lease(task, home)
+
+    monkeypatch.setattr(ds, "home_dir", lambda: home)
+    monkeypatch.setattr(ds, "trusted_export", lambda **_: pytest.fail("fetched"))
+    assert ds.main(["pr:ship", "--preflight"]) == ds.EX_REFUSED
+    assert "lease wrapper" in capsys.readouterr().err
+
+    gh.chmod(0o700)
+    for task in needs_lease:
+        ds.require_guest_lease(task, home)
+
+
 def test_environment_keeps_the_herdr_terminal_ids_for_the_self_land_handoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

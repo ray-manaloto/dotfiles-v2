@@ -310,6 +310,20 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
         {**base_env, "PATH": f"{wrapper_bin}:{bindir}:{os.environ['PATH']}"}
     )[3] == str(guest_gh)
 
+    # A lease wrapper that cannot be used stops the ship; it never goes on with the real gh (#990).
+    rec_argv.unlink()
+    refused = subprocess.run(
+        ["/bin/bash", str(REPO_ROOT / "tasks/pr/ship")],
+        cwd=work,
+        env={**base_env, "DOTFILES_GUEST_GH": str(tmp_path / "absent/gh")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert refused.returncode == 3, refused.stdout + refused.stderr
+    assert "wrapper is not usable" in refused.stderr
+    assert not rec_argv.exists()
+
     # shipkit may default elsewhere: the reviewed base always reaches it, main included.
     argv = _run_ship(base_env)[0]
     assert argv[argv.index("--base") + 1] == "main"

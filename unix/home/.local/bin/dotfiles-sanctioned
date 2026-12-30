@@ -71,6 +71,8 @@ TAB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 SPACE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 PROJECT_TASKS = frozenset({"container:project-up", "container:project-lead-tab"})
 SLOT_TASKS = frozenset({"pr:ship", "pr:finish"})
+# Everything else talks to GitHub as the guest's App lease. release:tag mints its own token; the rest start agents.
+LEASE_FREE_TASKS = PROJECT_TASKS | {"release:tag", "agents:launch"}
 EX_REFUSED = 2
 KEEP_EXPORTS = 3
 PRUNE_MIN_AGE = 24 * 3600
@@ -432,6 +434,29 @@ def _guest_layout() -> tuple[str | None, bool, bool]:
     return None, False, False
 
 
+def require_guest_lease(task: str, home: Path) -> None:
+    """In a guest, refuse a GitHub task unless the App lease is mounted and its gh wrapper runs (#990).
+
+    Without this the task would go on with whatever login the real gh has stored. The guest is recognised by its
+    layout; a VM whose share is gone still has its managed vm-env.sh.
+    """
+    guest, has_lease_mount, _ = _guest_layout()
+    if task in LEASE_FREE_TASKS or not (
+        guest or Path(home, ".config/dotfiles-v2/vm-env.sh").is_file()
+    ):
+        return
+    if not has_lease_mount:
+        raise Refused(
+            f"{task} in a guest needs the GitHub App lease, and its folder is not mounted (docs/secrets.md)"
+        )
+    guest_gh = Path(home, ".config/agent-secrets/bin/gh")
+    if not guest_gh.is_file() or not os.access(guest_gh, os.X_OK):
+        raise Refused(
+            f"{task} in a guest needs the lease wrapper ~/.config/agent-secrets/bin/gh, which is missing or not "
+            "executable; run `mise dot apply`"
+        )
+
+
 def build_env(export: Path, real_mise: str, caller: Path, home: Path) -> dict[str, str]:
     """The environment the trusted task sees: an allowlist of the caller's values plus pinned launcher values."""
     env = {
@@ -551,6 +576,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         task, rest, slot = parse(sys.argv[1:] if argv is None else argv)
         home = home_dir()
+        require_guest_lease(task, home)
         real_mise = _first_executable(MISE_CANDIDATES, home, "standalone mise")
         git = _first_executable(GIT_CANDIDATES, home, "git")
         caller = caller_dir(git)
