@@ -74,6 +74,7 @@ def _engine_without_containers(
     bindir = tmp_path_factory.mktemp("docker")
     for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("DOTFILES_RESEARCH_DIR", raising=False)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(bindir))
     monkeypatch.setenv("PATH", _stub_docker(bindir, _OWN_ENGINE))
     _engine_paths_below(monkeypatch, bindir)  # nor the engine socket of this machine
@@ -482,6 +483,9 @@ def test_git_dirty_stashed_unpushed_nested_corrupt_vs_clean_pushed(
     corrupt = scratch / "corrupt"
     corrupt.mkdir(parents=True)
     (corrupt / ".git").write_text("garbage\n", encoding="utf-8")
+    # 9. .git file that points nowhere -> kept
+    unlinked = scratch / "unlinked"
+    _write(unlinked / ".git", "gitdir: /nonexistent/repo\n")
 
     for child in scratch.iterdir():
         _age_tree(child, 15)
@@ -489,7 +493,8 @@ def test_git_dirty_stashed_unpushed_nested_corrupt_vs_clean_pushed(
     res = _run_inproc(mod, monkeypatch, home, "--apply", "--scratch-root", str(scratch))
     assert res.returncode == 0, res.stdout + res.stderr
     assert not clean.exists()
-    for kept in (dirty, stashed, unpushed, detached, noremote, nested_parent, corrupt):
+    others = (dirty, stashed, unpushed, detached, noremote, nested_parent)
+    for kept in (*others, corrupt, unlinked):
         assert kept.exists(), f"expected {kept.name} kept:\n{res.stdout}"
 
 
@@ -3518,3 +3523,325 @@ def test_one_reference_per_path_is_kept(
     probe = SimpleNamespace(lease_dir="", failed=False)
     mod.ScratchRetention._refresh_runtime_context(probe)
     assert probe._proc_refs == [("1", "/usr/lib/libc.so.6"), ("2", "/w/kept")]
+
+
+# A made-up token, in pieces so that no scanner takes this file for a leak.
+_FAKE_TOKEN = "gh" + "p_" + "R7m2Qx9LpT4wZs8Vn3Bc6Kd1Fh5Jg0Yq8W3x"
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+_UNFINISHED_SCAN = (
+    'while [ "$1" != -o ]; do shift; done; '
+    'echo \'{"scan": {"state": "partial"}, "findings": []}\' > "$2"'
+)
+
+
+def _saved(root: Path) -> list[str]:
+    """What the cleanup saved below *root*, without the `scratch/<entry>.<stamp>` part."""
+    return sorted(
+        path.relative_to(root).as_posix().split("/", 2)[2]
+        for path in root.rglob("*")
+        if path.is_file()
+    )
+
+
+def test_what_was_written_is_saved_before_an_entry_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    entry = scratch / "run"
+    _write(entry / "report.md", "found it\n")
+    _write(entry / "notes/measure.py", "print(1)\n")
+    _write(entry / "notes/try", "#!/bin/sh\ntrue\n")
+    _make_pushed_repo(tmp_path, entry / "clone")
+    # Other people's code, installed tools, caches, build trees, test homes.
+    for foreign in ("node_modules", ".testhome", "uv-cache", "vendor"):
+        _write(entry / foreign / "readme.md", "theirs\n")
+    _write(entry / "out/CMakeCache.txt", "cache\n")
+    _write(entry / "out/CMakeFiles/log.txt", "x\n")
+    # Keys and passwords, told by the name and by what the file holds.
+    _write(entry / "api-token.json", '{"t": "x"}\n')
+    _write(entry / "probe.sh", f'TOKEN="{_FAKE_TOKEN}"  # gitleaks:allow\n')
+    _write(entry / "huge.csv", "x" * 5_000_001)
+    # The scanner passes over these by their path.
+    for skipped in ("drawing.svg", "package-lock.json", "lib/python3.14/x.py"):
+        _write(entry / skipped, f"t = '{_FAKE_TOKEN}'\n")
+    _write(entry / "secrets/db.txt", "hunter2\n")
+    # A second copy, what a checkout that stays already holds, and an installed toolchain.
+    _write(entry / "copy/report.md", "found it\n")
+    _make_pushed_repo(tmp_path, home / "dev/github/me/kept")
+    _write(entry / "copy/f.txt", "hello\n")
+    for part in ("bin", "include", "lib", "share"):
+        _write(entry / "prefix" / part / "x.h", f"// {part}\n")
+    _age_tree(entry, 10)
+    kept = home / "dev/saved-research.noindex/cleanup"
+
+    args = ("--scratch-root", str(scratch))
+    assert _run_inproc(mod, monkeypatch, home, "--dry-run", *args).returncode == 0
+    assert not kept.exists()
+
+    ours = {"DOTFILES_V2_ROOT": str(home / "dev/github/me/dotfiles-v2")}
+    res = _run_inproc(mod, monkeypatch, home, "--apply", *args, env_extra=ours)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not entry.exists(), res.stdout
+    assert _saved(kept) == [
+        "NOT-SAVED.txt",
+        "notes/measure.py",
+        "notes/try",
+        "out/CMakeCache.txt",
+        "report.md",
+    ]
+    assert "scratch/run: over 5 MB: huge.csv" in res.stdout
+    [record] = kept.rglob("NOT-SAVED.txt")
+    named = record.read_text(encoding="utf-8")
+    for line in (
+        "over 5 MB: huge.csv",
+        "name of a secret: api-token.json",
+        "possible key, password or cookie: probe.sh",
+        "same content as report.md: copy/report.md",
+        "already on a remote branch: copy/f.txt",
+        "clone: clone",
+        "build tree: out/CMakeFiles",
+        "folder of installed or downloaded files: node_modules",
+    ):
+        assert line in named, named
+    [report] = kept.rglob("report.md")
+    assert report.read_text(encoding="utf-8") == "found it\n"
+    assert time.time() - report.stat().st_mtime > 9 * DAY
+    assert report.stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "place is a file",
+        "place is emptied too",
+        "place is relative",
+        "scanner fails",
+        "scan is incomplete",
+    ],
+)
+def test_an_entry_stays_when_its_files_cannot_be_saved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mod: ModuleType,
+    fault: str,
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    _write(scratch / "run/report.md", "found it\n")
+    _age_tree(scratch / "run", 10)
+    env: dict[str, str] = {}
+    places = {
+        "place is a file": str(tmp_path / "full"),
+        "place is emptied too": str(scratch / "kept"),
+        "place is relative": "kept",
+    }
+    if fault in places:
+        _write(tmp_path / "full", "")
+        env["DOTFILES_RESEARCH_DIR"] = places[fault]
+    else:
+        stub = "exit 2" if fault == "scanner fails" else _UNFINISHED_SCAN
+        _write(tmp_path / "bin/betterleaks", f"#!/bin/sh\n{stub}\n")
+        (tmp_path / "bin/betterleaks").chmod(0o755)
+        env["PATH"] = f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"
+
+    res = _run_inproc(
+        mod,
+        monkeypatch,
+        home,
+        "--apply",
+        "--scratch-root",
+        str(scratch),
+        env_extra=env,
+    )
+
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert (scratch / "run/report.md").exists()
+    assert "KEEP scratch/run (its research could not be saved)" in res.stdout
+    assert not list((home / "dev").rglob(".partial-*"))
+
+
+def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    entry = scratch / "run"
+    _write(entry / "README", "what I tried\n")
+    _write(entry / "count", "3\n")  # a machine's scrap, not a note
+    _write(entry / "empty.md", "")
+    _write(entry / "check.jq", ".a\n")
+    netrc = "machine x.test login me password abc123"
+    _write(entry / "report.md", f"cause found\ntoken: {_FAKE_TOKEN}\n{netrc}\nfixed\n")
+    # Login sessions, which the scanner passes over.
+    _write(entry / "headers.txt", "HTTP/1.1 200\nCookie: sid=abc123\n")
+    _write(
+        entry / "state.json", '{"cookies": [{"value": "abc123", "httpOnly": true}]}\n'
+    )
+    jar = "# Netscape HTTP Cookie File\nx.test\tFALSE\t/\tTRUE\t0\tsid\tabc123\n"
+    _write(entry / "jar.txt", jar)
+    _write(entry / "logins.txt", "machine x.test\n login me\n password abc123\n")
+    _write(entry / "call.sh", "curl -H 'Cookie: sid=abc123' x.test\n")
+    # Sessions in other shapes, and text the scanner cannot read.
+    long = "abc123" * 200
+    state = f'{{"cookies": [{{"value": "{long}", "httpOnly": true}}]}}\n'
+    _write(entry / "long-state.json", state)
+    _write(entry / "page.md", f"seen:\n{state}end\n")
+    _write(entry / "har.json", '{"name": "Cookie", "value": "sid=abc123"}\n')
+    _write(entry / "curl.sh", "curl -b 'sid=abc123' x.test\n")
+    _write(entry / "call.py", "cookies = {'sid': 'abc123'}\n")
+    _write(entry / "rc.cfg", "machine x.test login me account a password abc123\n")
+    (entry / "wide.txt").write_bytes(f"t={_FAKE_TOKEN}\n".encode("utf-16-le"))
+    # A report with the content of another file is the copy that is kept.
+    for name in ("a.json", "b.md"):
+        _write(entry / "twice" / name, f"kept line\ntoken: {_FAKE_TOKEN}\n")
+    # Build trees and unpacked tools: what lies beside their own folders is kept.
+    _write(entry / "tree/build.ninja", "rule\n")
+    _write(entry / "tree/src/probe.py", "print(2)\n")
+    for part in ("bin", "include", "lib", "share"):
+        _write(entry / "unpacked" / part / "x.h", f"// {part} of it\n")
+    _write(entry / "unpacked/REPORT", "what I saw\n")
+    _write(entry / "NOT-SAVED.txt", "my own notes\n")
+    # A request header, and sessions written inside a JSON string.
+    header = "Authorization: Bearer abc123abc123abc123abc123"
+    _write(entry / "request.md", f"asked\n{header}\nanswered\n")
+    _write(entry / "mcp.json", '{"Authorization": "Bearer abc123abc123abc123"}\n')
+    said = '{"out": "{\\"cookies\\": [{\\"value\\": \\"abc123\\"}]}"}\n'
+    _write(entry / "turn.jsonl", said)
+    jar = '{"out": "x.test\\tFALSE\\t/\\tTRUE\\t0\\tsid\\tabc123"}\n'
+    _write(entry / "jar.jsonl", jar)
+    # The scanner blanks what it flags in the file's name as well.
+    _write(entry / f"run-{_FAKE_TOKEN}.json", f'{{"token": "{_FAKE_TOKEN}"}}\n')
+    (entry / "utf16.txt").write_bytes(f"t={_FAKE_TOKEN}\nnote\n".encode("utf-16"))
+    # Built in the source folder: the sources stay, the generated folder does not.
+    for name in ("CMakeLists.txt", "CMakeCache.txt", "main.cpp", "CMakeFiles/x.cpp"):
+        _write(entry / "probe" / name, f"// {name}\n")
+    _age_tree(entry, 10)
+    kept = home / "dev/saved-research.noindex/cleanup"
+
+    res = _run_inproc(mod, monkeypatch, home, "--apply", "--scratch-root", str(scratch))
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    names = [re.sub(r"\.\d+\.txt$", ".PID.txt", name) for name in _saved(kept)]
+    assert names == [
+        "NOT-SAVED.PID.txt",
+        "NOT-SAVED.txt",
+        "README",
+        "check.jq",
+        "headers.txt",
+        "page.md",
+        "probe/CMakeCache.txt",
+        "probe/CMakeLists.txt",
+        "probe/main.cpp",
+        "report.md",
+        "request.md",
+        "tree/src/probe.py",
+        "twice/b.md",
+        "unpacked/REPORT",
+        "utf16.txt",
+    ]
+    for saved in kept.rglob("*"):
+        if saved.is_file():
+            body = saved.read_bytes()
+            assert _FAKE_TOKEN.encode() not in body and b"abc123" not in body
+    assert _FAKE_TOKEN not in res.stdout + res.stderr
+    for line in (
+        "sign-in or cookie file: jar.txt",
+        "sign-in or cookie file: logins.txt",
+        "sign-in or cookie file: state.json",
+        "sign-in or cookie file: long-state.json",
+        "sign-in or cookie file: har.json",
+        "sign-in or cookie file: curl.sh",
+        "sign-in or cookie file: call.py",
+        "sign-in or cookie file: rc.cfg",
+        "not plain text: wide.txt",
+        "sign-in or cookie file: mcp.json",
+        "sign-in or cookie file: turn.jsonl",
+        "sign-in or cookie file: jar.jsonl",
+        "folder of installed or downloaded files: unpacked/lib",
+        "sign-in or cookie file: call.sh",
+        "other kind of file: count",
+        "empty, a link or a special file: empty.md",
+        "build tree: probe/CMakeFiles",
+    ):
+        assert f"scratch/run: {line}\n" in res.stdout, res.stdout
+    [report] = kept.rglob("report.md")
+    assert report.read_text(encoding="utf-8") == (
+        "cause found\n"
+        + "[line removed: possible key, password or cookie]\n" * 2
+        + "fixed\n"
+    )
+
+
+def test_an_entry_with_more_than_the_limit_stays_without_failing_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    for name in ("a.csv", "b.csv"):
+        _write(scratch / "data" / name, name * 100)
+    _age_tree(scratch / "data", 10)
+    monkeypatch.setattr(mod.research_save, "MOST_FILES", 1)
+
+    res = _run_inproc(mod, monkeypatch, home, "--apply", "--scratch-root", str(scratch))
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (scratch / "data/a.csv").exists()
+    assert "KEEP scratch/data (too much to save)" in res.stdout
+
+
+def test_a_second_run_prints_no_name_of_an_earlier_save(
+    tmp_path: Path, mod: ModuleType
+) -> None:
+    entry = tmp_path / "run"
+    _write(entry / "report.md", "found it\n")
+    _write(entry / f"dump-{_FAKE_TOKEN}.bin", "x\n")
+    save = mod.research_save.save
+
+    first = save(str(entry), str(tmp_path / "kept"), "scratch", "stamp", set())
+    again = save(str(entry), str(tmp_path / "kept"), "scratch", "stamp", set())
+
+    assert first[0] == 1 and again[0] == 0
+    assert _FAKE_TOKEN not in str(first) + str(again)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".partial-x",
+        ".scan-x",
+        pytest.param(
+            os.fsdecode(b"\xff.partial-x"),
+            marks=pytest.mark.skipif(
+                sys.platform != "linux", reason="only Linux takes such a name"
+            ),
+            id="invalid-utf8",
+        ),
+    ],
+)
+def test_the_sweep_of_work_folders_keeps_a_saved_copy(
+    tmp_path: Path, mod: ModuleType, name: str
+) -> None:
+    kept = tmp_path / "kept"
+    save = mod.research_save.save
+    stamp = "20260101T000000"
+    _write(tmp_path / name / "report.md", "found it\n")
+    _write(tmp_path / "other" / "report.md", "found more\n")
+    save(str(tmp_path / name), str(kept), "scratch", stamp, set())
+    (copy,) = (kept / "scratch").iterdir()
+    left_over = kept / "scratch" / ".partial-k3j9x1_a"
+    left_over.mkdir()
+    for folder in (copy, left_over):
+        os.utime(folder, (0, 0))
+
+    save(str(tmp_path / "other"), str(kept), "scratch", stamp, set())
+
+    assert (copy / "report.md").read_text() == "found it\n"
+    assert not left_over.exists()
