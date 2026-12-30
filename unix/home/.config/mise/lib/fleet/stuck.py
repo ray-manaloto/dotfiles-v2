@@ -7,6 +7,7 @@ import re
 import sys
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
@@ -32,7 +33,8 @@ _PRS = """pullRequests(states: OPEN, first: 100) { pageInfo { hasNextPage } node
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } } } }"""
 # Lists open and merged pull requests only, never closed ones.
 _IN_PR = """
-fragment F on Commit { associatedPullRequests(first: 100) { nodes { number state } } }"""
+fragment F on Commit { committedDate
+  associatedPullRequests(first: 100) { nodes { number state } } }"""
 
 type Place = tuple[str, core.Target, list[str]]
 
@@ -48,18 +50,26 @@ def candidates(entries: Iterable[dict]) -> list[dict]:
     ]
 
 
+def committed_at(commit: dict) -> datetime:
+    when = core.parse_rfc3339(commit["committedDate"])
+    if when is None:
+        raise ValueError("Invalid commit date")
+    return when
+
+
 def classify(
     project: str,
     copies: list[tuple[str, dict]],
     prs: list[dict],
-    on_github: dict[str, list[dict]],
+    on_github: dict[str, dict],
     records: dict[tuple[str, str], StuckRecord],
     now_ns: int,
 ) -> list[StuckCase]:
     """One case per project, branch and commit. *copies* are candidates with their place.
 
-    *on_github* has every commit that GitHub knows, and the open and merged pull requests
-    that contain it. GitHub also knows commits of closed ones and deleted branches.
+    *on_github* has every commit that GitHub knows, with its time and the open and merged
+    pull requests that contain it. GitHub also knows commits of closed ones and deleted
+    branches.
     """
     cases: dict[tuple[str | None, str], StuckCase] = {}
 
@@ -76,8 +86,16 @@ def classify(
     copies_of: dict[str, list[str]] = {}
     for place, entry in copies:
         branch, head = entry["branch"], entry["head"]
-        inside = on_github.get(head, [])
+        commit = on_github.get(head)
+        inside = commit["associatedPullRequests"]["nodes"] if commit else []
         pr = by_branch.get(branch)
+        # Ancestry cannot order the two: after a rebase or an amend neither contains the other.
+        if (
+            pr
+            and commit
+            and committed_at(commit) < committed_at(pr["commits"]["nodes"][0]["commit"])
+        ):
+            pr = None  # An old copy, which the pull request has replaced.
         # In a stack only the upper pull request may have the newer commit of the lower one.
         elsewhere = pr is not None and all(
             p["state"] == "OPEN" and p["number"] != pr["number"] for p in inside
@@ -91,13 +109,16 @@ def classify(
         if inside:
             kind = StuckKind.PR_BEHIND
             detail = f"newer commits are only in #{inside[0]['number']}"
-        elif head in on_github:
-            # It is older than the pull request: somebody replaced it.
-            pr = None
+        elif commit:
             kind, detail = StuckKind.NO_PR, "in no open pull request"
         else:
             kind = StuckKind.UNPUBLISHED
-            detail = f"{entry['local_only'] or 'some'} commit(s) that GitHub lacks"
+            # shipkit counts against what this checkout knows of GitHub.
+            detail = (
+                f"{entry['local_only']} commit(s) that GitHub lacked at the last fetch there"
+                if entry["local_only"]
+                else "some commit(s) that GitHub lacks"
+            )
         cases[branch, head] = StuckCase(
             kind=StuckKind.PR_BEHIND if pr else kind,
             project=project,
@@ -112,10 +133,7 @@ def classify(
     behind = {case.pr for case in cases.values() if case.waiting is None}
     for pr in own:
         commit = pr["commits"]["nodes"][0]["commit"]
-        committed = core.parse_rfc3339(commit["committedDate"])
-        if committed is None:
-            raise ValueError("Invalid commit date")
-        days = (now_ns / 10**9 - committed.timestamp()) / 86400
+        days = (now_ns / 10**9 - committed_at(commit).timestamp()) / 86400
         green = (commit["statusCheckRollup"] or {}).get("state") == "SUCCESS"
         if pr["number"] in behind or pr["isDraft"] or not green or days < 1:
             continue
@@ -133,10 +151,10 @@ def classify(
     return list(cases.values())
 
 
-def github(project: str, heads: list[str]) -> tuple[list[dict], dict[str, list[dict]]]:
+def github(project: str, heads: list[str]) -> tuple[list[dict], dict[str, dict]]:
     """Open pull requests, and *on_github* for classify(). Needs no fetch."""
     prs: list[dict] = []
-    present: dict[str, list[dict]] = {}
+    present: dict[str, dict] = {}
     for start in range(0, max(len(heads), 1), 100):
         part = heads[start : start + 100]
         fields = " ".join(
@@ -155,14 +173,15 @@ def github(project: str, heads: list[str]) -> tuple[list[dict], dict[str, list[d
         repo = json.loads(out)["data"]["repository"]
         if repo["isArchived"]:
             # Nobody can finish work there.
-            return [], {h: [{"number": 0, "state": "MERGED"}] for h in heads}
+            merged = {"nodes": [{"number": 0, "state": "MERGED"}]}
+            return [], {h: {"associatedPullRequests": merged} for h in heads}
         if not start:
             if repo["pullRequests"]["pageInfo"]["hasNextPage"]:
                 raise ValueError("More than 100 open pull requests")
             prs = repo["pullRequests"]["nodes"]
         for i, head in enumerate(part):
             if found := repo[f"c{i}"]:
-                present[head] = found["associatedPullRequests"]["nodes"]
+                present[head] = found
     return prs, present
 
 

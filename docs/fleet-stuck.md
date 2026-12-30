@@ -7,12 +7,13 @@ which reaches pc, all guests and the VM. It only reads, needs no AI, and prints 
 | --- | --- |
 | `PR-BEHIND` | A machine has commits that its open pull request lacks, so GitHub may show an old version as green. Another open pull request of a stack may have them. Compare both before you upload |
 | `UNPUBLISHED` | Commits that GitHub lacks, on a branch or detached head without an open pull request |
-| `NO-PR` | GitHub has the commits, but no open pull request contains them, for example after one was closed or its branch was force-pushed |
+| `NO-PR` | GitHub has the commits, but no open pull request contains them, for example after one was closed. This is also the kind of an old copy after a force-push: GitHub's commit times say which of two versions is newer |
 | `PR-IDLE` | An open pull request is green and nobody merges it |
 
 Work counts once its last commit is a day old. `shipkit worktree audit --json` finds the commits, and leaves out
 branches whose content main already has. GitHub is then asked for each remaining commit, so an old fetch that
-still says "pushed" cannot mislead.
+still says "pushed" cannot mislead. Only the number of missing commits comes from the last fetch of that
+checkout.
 The projects are those in `docker/ubuntu/guest-ports.json`, without archived ones.
 
 The exit code is 1 for flagged work, 2 when nothing is flagged but a source is unknown, and 0 otherwise.
@@ -35,7 +36,8 @@ because they can name private projects. An invalid file stops the check.
 
 Only checkouts below `ROOTS` in `unix/home/.config/mise/lib/fleet/stuck_read.py` are searched, with their linked
 worktrees wherever these are. Clones elsewhere, such as test clones in `~/dev/tmp`, appear neither as cases nor
-as unknown. Branches that exist only on GitHub, without a copy on a machine or a pull request, are missing too.
+as unknown. A checkout without an `origin` is skipped as well, because nothing ties it to a project. Branches
+that exist only on GitHub, without a copy on a machine or a pull request, are missing too.
 
 Stashes, changes that were never committed, and GitHub's "blocked by" follow in later steps of #1825, as do
 the board card and the alarm. Until then nothing runs this check by itself.
