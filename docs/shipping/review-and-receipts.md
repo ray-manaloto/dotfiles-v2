@@ -5,8 +5,8 @@ Applies to every agent-authored change in this public repository.
 
 ## Decision
 
-- **Option A**: an agent gates, pushes a `wt/*` branch, opens the PR and waits on GitHub events with `~/.local/bin/dotfiles-sanctioned pr:ship`,
-  then records its `post-task-learn` review at READY and stops. The lead merges with the owner-sanctioned merge form through `pr:finish` (or the repository's
+- **Option A**. An agent records `post-task-learn` before final review and tests, pushes a `wt/*` branch, opens the PR and waits
+  for READY with `~/.local/bin/dotfiles-sanctioned --slot pr:ship`. The lead merges through `pr:finish` (or the repository's
   equivalent). This holds for every task agent in every environment (D103). A mounted repository
   lease authenticates the merge request as the agents App (D167).
 - **Claude Code `/ship` and `/steward` are retired for this repository.** Their unattended watch fetches, merges and pushes
@@ -51,7 +51,7 @@ Applies to every agent-authored change in this public repository.
 
 | Role                                                   | Does                                                                                             | Never                                                                    |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| Task agent (any environment)                           | edits in its worktree, runs gates, ships with `pr:ship`, records the review at READY and stops | merge, force-push, delete branches                                       |
+| Task agent (any environment)                           | edits, records the review, runs gates, ships with `pr:ship` and stops at READY | merge, force-push, delete branches                                       |
 | Lead agent                                             | merges READY PRs with the sanctioned form through `pr:finish`                                    | force-push, delete branches, `--squash`, `--rebase`, `--admin`, an auto-merge request before receipts |
 | Independent reviewer (fresh subagent)                  | reviews the exact diff read-only, reports verified findings                                      | edits files                                                              |
 | Review bots (Greptile, Graphify, CodeRabbit, Repowise) | review once when the PR opens; Graphify also after a follow-up push                              | block a merge (advisory; quota-skipped is a pass)                        |
@@ -73,7 +73,32 @@ ambiguous and has produced live settings without owner approval.
 The remaining steps are in [PR finish](pr-finish.md#pr-finish).
 
 1. **Worktree**: `mise run worktree:new <slug>`; commit on `wt/<slug>`.
+   **Run `post-task-learn` after the first commit and before final review and tests** (D438). Check corrections, retries
+   and plan errors. Apply small fixes in this PR, queue larger work for the daily run and retain the D146 owner exceptions.
+   Record surviving proposals first. Record the review with the pinned plan ID, slug, plan digest, provenance and each
+   `--proposal-id`. Use `no_new_proposals` only when none survive.
+
+   Include exactly one checked line in the PR body. Replace the sample IDs with the recorded IDs.
+
+   ```markdown
+   - [x] post-task-learn rev-123 | prop-a applied here | prop-b queued | prop-c declined - already fixed in main
+   ```
+
+   With zero proposals use `- [x] post-task-learn rev-123 | no new proposals`. Keep private paths and proposal text out.
+   Use the latest finished review ID and list each proposal once across all finished reviews of this checkout's plan
+   since the PR's first commit. A later empty review leaves earlier proposals on the list.
+   If a review recorded a survivor count without IDs, append a correction for that plan listing all
+   the original IDs, including those missing from the count-only review. Keep the original record.
+   Before starting the project gates, the sanctioned launcher checks for the review using its verified copy of the
+   shipping helper. Local and remote gates also check the review when run separately.
+   `pr:ship` checks the live body for the pushed head before promoting a draft or accepting an existing PR.
+   Update the existing PR directly because `--body-file` only sets the body on creation.
+   If final review or tests reveal a new lesson, make one short addendum with the original and new IDs, update the line
+   and continue. No second learning pass. Give the lead each applied ID for `pr:finish --closes-proposal`.
+
 2. **Gates on the exact head**, in order:
+   On a `wt/*` branch in a repo with `.mode`, `pr:ship-gates` checks the plan, attestation and finished learning
+   review before either the local or remote run. For a stack set `DOTFILES_PR_BASE` to the parent branch.
    1. Run `MISE_YES=1 mise run pr:ship-gates </dev/null` on the clean commit (no lane: the default remote legs use no
       Mac CPU; the explicit all-Mac form is `MISE_YES=1 mise run gate:slot -- mise run pr:ship-gates --local </dev/null`). This runs
       `hk check --all` (including the pytest modules of [the focused run](#which-tests-run-before-the-push)) and repo-scoped `mise doctor project`. It checks hk's effective plan for exclusions, its JUnit result for pytest
@@ -302,6 +327,31 @@ two-round cap still holds: at the cap, stop and report to the lead.
 `tasks/pr/ship` runs `tasks/py/prepush_review.py` (mise task `pr:review-prepush`) once before the push. It reviews the committed tree
 against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, D237).
 
+The managed Git hook `review-pre-push` checks each outgoing branch at `github.com/ray-manaloto/*`,
+including new projects. It runs independently of hk, `HK=0`, shipkit and the choice of wrapper.
+It ignores other destinations, tag updates and deletions. It uses the plain-documentation exemption
+below only against `origin/main`, and only when both the outgoing diff
+and every commit since `origin/main` touch ordinary, non-executable documentation files.
+A stacked layer pushed without `pr:ship` is therefore checked with its parents against `main`. A layer that only reverses its parent leaves nothing
+to review there, so it ships with `pr:ship --base wt/<parent>`.
+The hook asks the destination for the base branch (`git ls-remote`, as the leak scan does) and refuses until `git fetch origin` when
+`origin/<base>` differs from it or the destination cannot be read: a stale or locally moved tracking ref must not shrink the reviewed diff.
+It also refuses when the destination has no such branch. If the repository is empty, create a first commit on its `main` on GitHub,
+run `git fetch origin`, and rebase the branch onto `origin/main`. If the base branch has another name, set `[ship] base_branch` in
+`.shipkit.toml` and commit it. If the base of a `pr:ship --base` no longer exists there, rebase the branch and ship it against the current base.
+Symlinks, gitlinks and `.txt` files need review. Programs can read text files as build inputs or dependencies.
+The hook recognizes the managed GitHub host names and requires origin to name the destination project.
+It uses the target selected by `pr:ship`. Without that selection it reads `.shipkit.toml` from
+each outgoing commit, so an edit in the current worktree cannot change the base for another branch.
+On refusal, commit any pending changes and run this in the outgoing branch's worktree, including in a project container.
+
+```sh
+mise -C "$(git -C "$HOME/.config/mise" rev-parse --show-toplevel)" run pr:review-prepush --repo "$PWD"
+```
+
+For a stack layer, specify the same `--base` as for `pr:ship`. Before reporting READY, answer each P1
+on the PR with `fixed` and the commit or a reason it does not apply. Include every finding and answer in READY.
+
 - **Who reviews:** the step reads `env:quota` once and picks one AI with allowance left. An AI that did not write the change goes first
   (from the `Co-Authored-By` lines of its commits); the author's own AI goes last, in a new session. An AI whose reading says `no` is
   skipped, and one whose reading is `unknown` comes after every `yes`. When no commit names an AI, nobody is put last and the PR says so.
@@ -313,24 +363,29 @@ against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, 
   profile does not apply, Codex does not review and the PR says why. The doctor check `codex-prepush-profile` runs the same test.
 - **Claude:** the built-in `/code-review` through its `/review` alias (a user skill can replace the name, not the alias), with
   `CLAUDE_LEVEL` and `CLAUDE_MODEL`, 15 minutes. It gets reading commands only: other commands are refused, and no MCP server
-  and no user settings are loaded, and Claude does not review a repository that has a `.claude/settings.json` (#1274). It follows the repo-root `REVIEW.md` of origin's default branch, never the branch's own copy. An Important finding that
+  and no user settings are loaded, and Claude does not review a repository that has a `.claude/settings.json` (#1274). When present, it follows the repo-root `REVIEW.md` of the base, never the branch's own copy. Without that file Claude uses its built-in review and Codex's prepush profile uses the ordinary P0 definition. An Important finding that
   starts with `BLOCKER:` is a blocker. Severities are shown as priorities: blocker P0, Important P1, Pre-existing P2, Nit P3.
 - **A review counts only when it is proven:** the program ended well, its result has the expected form, and its own log holds the patch
-  header of a changed file (for Claude, `REVIEW.md` too). A review that is cut off, runs out of time or shows no proof does not count, none of its findings
+  header of a changed file (for Claude, `REVIEW.md` too when present). A review that is cut off, runs out of time or shows no proof does not count, none of its findings
   are kept, and the next AI starts. Each AI is tried once per run.
-- **Nobody left:** the push goes on (D3). The receipt and the PR say "Not reviewed" with a reason per AI.
+- **Exhausted allowance (D3)** requires an exact `not_reviewed` receipt that records exhaustion for both reviewers.
+  The hook checks `env:quota` again. Both readings must be successful, fresh and say no. A timeout, failed reviewer,
+  unknown quota or unreadable receipt cannot establish exhaustion. The PR must say "Not reviewed" and why.
 - **Only a blocker stops the push, once** (exit 3); for now only one from Claude. Fix and commit, or run the same `pr:ship` with `--blocker-answer '<why it is wrong>'`.
   The review of a fix does not stop the push again. After an answer only a new blocker stops, once too: one with another file or title
   than the answered ones, so the same blocker in other words needs an answer again. A blank answer is none. Uncommitted changes to tracked files also exit 3.
-- **When the step breaks** (any other exit code), the push goes on as "not reviewed", unless the receipt holds a blocker that is still
-  open: found in this tree or by the last review, and not answered (`prepush_review.py --open-blocker`).
+  All detached worktrees share one receipt, so on a detached HEAD every unanswered blocker stops, also one in the review of a fix. An answer
+  there counts only for commits that contain the answered one.
+- **When the step breaks** the wrapper still checks for an unanswered blocker (`prepush_review.py --open-blocker`).
+  The managed hook still requires proof. It refuses on unreadable evidence and times out after 30 seconds.
 - **The PR says it:** one comment per commit, updated by later runs, with who reviewed, which AIs did not and why, the blocker with its
   answer, and every other finding. A finding that the leak scan flags is listed without its text. If it cannot be written, `pr:ship` fails after the push: run the same command again.
 - **Receipt:** `<git-common-dir>/prepush-review/<branch hash>.json`, keyed to tree and merge base, so a message-only commit or a clean merge of
-  main reuses the review, unless `REVIEW.md` on the base changed since and an AI can review again. `findings` holds only a blocker that still stops, and the hk `review-receipts` step refuses the push while one is
-  there; everything else is in `open_findings`. `tasks/pr/ship` exports `DOTFILES_PREPUSH_REVIEW=1` only when the step ended well, so the
-  push gate asks for the receipt only then. A damaged receipt, or one of the older two-reviewer version, costs one new review.
-- **An older `pr:ship`** (the launcher runs the copy on `main`) writes the older receipt, and the push gate reads both the same way.
+  main reuses the review unless `REVIEW.md` on the base changed. Then rerun the review. If both reviewers have exhausted
+  their allowance, the PR still lists earlier findings and explains the exception. `findings` holds only a blocker that still stops,
+  and the hk `review-receipts` step refuses the push while one is
+  there. Everything else is in `open_findings`. `DOTFILES_PREPUSH_REVIEW=1` requests the additional hk receipt check in
+  dotfiles-v2. The managed hook checks the current receipt format on every covered push. Rerun the review for an older or damaged receipt.
 - **REVIEW.md:** the repo-root `REVIEW.md` holds our recurring defect classes with concrete triggers, and it defines what
   Important means here. A rule earns its place by a `/eval-builder` run (`claude code-review eval`) on the committed set in
   `.claude/code-review/eval/`. Tune on the tuning cases, judge by the held-out test totals, and keep a rule only when
@@ -345,14 +400,28 @@ against `--base`, else `.shipkit.toml` `[ship] base_branch`, else `main` (D230, 
 the other pre-push steps and required CI still run. It records the reason, commit and time in `<git-common-dir>/prepush-review/no-ai-<sha>.json`
 and posts "Not reviewed" with the reason as a PR comment, so the reason is public. The record covers that one commit: a new commit needs the
 flag again, and a normal `pr:ship` of the same commit removes it. Then run `~/.local/bin/dotfiles-sanctioned pr:finish --pr N --sha <sha>`. The worktree still comes from `worktree:new`, which pins the PLAN_ID.
-Agents are refused by the dcg rule `ship-marker-forgery`. That stops accidents, not intent: a script file that calls the task, or a record
-written by hand, is not screened.
+The owner's direct push requires the explicit `DOTFILES_OWNER_PUSH=1` marker. The sanctioned command sets that marker
+and must also supply the record above. The dcg rule `ship-marker-forgery` rejects agent commands that set the marker.
+Git refuses the marker when a known agent is in the process ancestry or the ancestry is unreadable. This check cannot
+identify a renamed harness or an unrelated process running as the same user. It checks the six managed
+harnesses through PID 1, including Hermes and the OpenCode service. When a container hides the caller's
+parent, the marker alone is insufficient. The sanctioned command must also supply the commit waiver,
+and the hook checks the container's PID 1.
+
+The hook logs both exceptions locally with time, project, commit and reason. Count accepted branch updates with
+`cut -f4 ~/.local/state/dotfiles-v2/review-exceptions.tsv | sort | uniq -c`. Delivery can still fail later.
+`pr:ship` posts the reason. When using another tool, put the reason on the PR once it exists.
 
 ## Enforcement
 
 Until 2026-11-28 these steps were voluntary in Claude and Codex: the receipt guard ran only as an agy hook, and nothing
-stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent review. Three guards now hold the line:
+stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent review.
 
+- **Managed Git hook** `review-pre-push` checks the outgoing commit as described above. The doctor check
+  `git-hooks-effective` checks its registration and command. Remote APIs, website edits, GitHub bots, custom SSH host aliases and clients
+  that do not run managed Git hooks are outside its reach. For an emergency rollback the lead can replace only
+  the `command` line under `[hook "review-pre-push"]` in `unix/home/.config/mise/conf.d/dotfiles.toml` with
+  `command = true` and roll out that change through the usual sync. Restore the original line and sync after repair.
 - **hk pre-push `review-receipts`** (`agy-code-review-guard.py --check-push`) reads git's pushed refs. For each
   `refs/heads/wt/*` head it accepts `pr:ship` (`DOTFILES_PR_SHIP=1`, set on its own push) and the managed
   `gh stack push` / `gh stack submit` commands. Stack updates must create or fast-forward matching `wt/*` refs.
@@ -360,8 +429,8 @@ stopped a bare `git push`; PRs #180–#187 skipped `pr:ship` and the subagent re
   exact SHA carrying an unchanged `--review-report` that names it, and a passing Stage 2 receipt with at least one
   `--run` command. A layer can undo a parent's code change and appear empty against main.
   For ordinary main-targeting pushes, the guard exempts a branch whose
-  changed paths (against `merge-base origin/main`, renames listed on both sides) are all plain docs (`.md`, `.rst`, `.adoc`, `.txt`,
-  ...). Never agent instructions, which are reviewed: `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `CODEX.md`, `GEMINI.md`, `SOUL.md`, `SKILL.md`, `copilot-instructions.md`, `*.instructions.md`, `*.prompt.md`, anything under `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.github/`, `.hermes/`, `.opencode/` or `.zcode/` at any depth, and anything in a `skills/<name>/` folder; paths are matched relative to the repo root), and the owner's own push with `DOTFILES_OWNER_PUSH=1 git push ...`. With no merge base the push is reviewed.
+  changed paths (against `merge-base origin/main`, renames listed on both sides) are all plain docs (`.md`, `.mdx`, `.markdown`,
+  `.rst`, `.adoc`). Agent instructions always need review. This covers `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `CODEX.md`, `GEMINI.md`, `REVIEW.md`, `SOUL.md`, `SKILL.md`, `copilot-instructions.md`, `*.instructions.md`, `*.prompt.md`, anything under `.agents/`, `.claude/`, `.codex/`, `.cursor/`, `.gemini/`, `.github/`, `.hermes/`, `.opencode/` or `.zcode/` at any depth, and anything in a `skills/<name>/` folder. Paths are matched relative to the repo root. The owner's own push is exempt with `DOTFILES_OWNER_PUSH=1 git push ...`. With no merge base the push is reviewed.
 - **dcg `custom.ship_protocol`** (`unix/home/.config/dcg/packs/ship-protocol.yaml`) stops agents in every harness from
   skipping push hooks (`--no-verify` and its abbreviations, `HK=0`/`HK_SKIP_*`, `-c`/`--config-env` for
   `core.hooksPath` or `hook.*` on a push, `GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS`, any non-read

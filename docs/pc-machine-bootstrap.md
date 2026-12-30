@@ -508,17 +508,76 @@ copy started; anything added or replaced afterwards is left and reported as `not
 verified copy`. A concurrent writer can still race the single unlink of an entry between its
 check and its removal; the source tree is not isolated during the copy.
 
-On Linux, `maintenance:daily` runs `host:prune --apply`. Set `DOTFILES_TRASH_RETENTION_DAYS` in the global mise config
-to choose the retention period (default 30 days). Preview removals with `mise run host:prune`. Age starts at the later
-of the deletion date in the `.trashinfo` file and the timestamp in the entry name. Entries with no usable date or
-a different owner stay in place. Orphan records must also be older than the retention period by modification time.
+`maintenance:daily` runs `host:prune --apply` on the Mac, pc host and VM, and `host:prune` runs the same retention
+script sequentially inside running `dotfiles-v2` and `proj-*` containers (via `lib/maintenance-containers.sh`). Set
+`DOTFILES_TRASH_RETENTION_DAYS` in the global mise config (`unix/home/.config/mise/conf.d/dotfiles.toml`) to choose the
+single retention period (default `7` days, D191 / #1348) for both the Trash (Linux freedesktop Trash and macOS
+`~/.Trash`) and unused scratch (`DOTFILES_SCRATCH_ROOT`, `~/.cache/gate-remote.*`, and dev-owned container `/tmp`
+entries including `/tmp/gate-*`). Preview removals with `mise run host:prune`. Age starts at the later of the deletion
+date in the `.trashinfo` file (on macOS the date the file system gives an entry when it comes into a folder, because
+Spotlight has none for `~/.Trash`) and the timestamp in the entry name. Entries with no usable
+date or a different owner stay in place. Orphan records must also be older than the retention period by modification
+time. Unused scratch folders are moved to Trash only when their deepest entry mtime is older than the limit and no
+backup/protected name, `.planning`, `.keep`/`.retain` opt-out marker, key/bundle/`.env` marker, registered worktree,
+dirty/ignored/stashed/unpushed Git repo, active flock, Unix socket, process, lease or Docker container holds them.
+The later of mtime and ctime counts, but for a hard-linked file below `.venv` or `node_modules` only its mtime, because
+each new installation from the package cache renews the ctime in all old copies.
+A Git repo with files marked `assume-unchanged` or `skip-worktree` (also a sparse checkout) stays, because `git status`
+hides changes in them. In `~/.cache/gate-remote.*`, its own `head.bundle` and `*.pem` or `.keep` files inside
+`.venv` or `node_modules` do not count as markers. In its `repo`, ignored folders that can be rebuilt (such as `.venv` or
+`__pycache__`) may lie at any depth, but `target` and `.cache` only at the top. The commit named by `head=` in
+`results/result.txt` counts as pushed. If that line is missing or does not name `HEAD`, the copy stays.
 
-Before moving an expired entry into `Trash/.prune-staging/payload`, the task writes a recovery record in
+Where a `docker` command exists, each run reads the bind mount sources of all containers, running or stopped, and every
+local folder that the options of a volume name (a bind, or the layers of an overlay). One rule decides which engines are
+asked: every Docker connection this machine knows must answer. A connection is a context (also one in the folder
+`DOCKER_CONFIG` names), `DOCKER_HOST`, or a socket where engines put theirs. If one does not answer within 10 seconds
+per call, or its answer cannot be read, every scratch entry stays and the run names it, without the user part of an
+address; the run fails once no run could ask for three days. A context without an address, or a list of contexts without `default`, keeps everything too. The only
+connections left out are computers named in the code: on macOS the `ssh` context `pc`. A Mac with only the
+command also goes on: the built-in `default` context alone, no file or link at its socket path and nothing else that
+points at an engine. An entry that is a mounted
+folder, holds one or lies inside one stays. On macOS, names that differ only in case or in how accents are stored count
+as the same folder. To let the cleanup run again, start the engine or remove the context or the left-over socket.
+
+A machine without a `docker` command goes on as if there were no Docker only when nothing points at an engine:
+`DOCKER_HOST` and `DOCKER_CONTEXT` unset, no context, no engine socket and no engine data folder. Anything else keeps
+every scratch entry, and the run names it. If an engine was uninstalled, remove what it left there. A scratch root must be a
+folder named `tmp`, also behind a link, and may not be or contain `HOME`, `DOTFILES_REPOS_ROOT` or
+`DOTFILES_WORKTREE_ROOT`.
+
+### What is saved first
+
+Before the task moves a scratch or container `/tmp` entry, it copies what people or agents wrote there (reports,
+notes, tables, scripts, patches, small programs; a README or NOTES without a suffix too; at most 5 MB a file) to plain
+folders that can be searched: `~/dev/saved-research.noindex/cleanup/<scratch|tmp>/<entry>.<time>/`, in a container
+`/build/research/saved` on the `/build` volume, or where `DOTFILES_RESEARCH_DIR` points (never inside a Trash). Every file or folder that is
+not copied is named with the reason, in the run's output and in `NOT-SAVED.txt` beside the copy: cloned repositories
+(an entry only moves when they are clean and pushed), content that a remote branch of a checkout beside dotfiles-v2
+holds, second copies, installed packages and toolchains, caches, build trees, hidden files and folders, and other
+kinds of file (logs and program output among them). Cookie jars, saved browser state and netrc files are never
+copied, nor is a file that betterleaks or its name marks as holding a key or password; in reports and notes only the
+line with it is cut. If the copy or the scan fails, the entry stays and the run fails; free space or fix what the
+warning names. An entry with more than 500 MB or 100,000 files to save stays without failing the run. Entries that
+other tools put into the Trash are not saved.
+
+An old entry stays if anything in its folders was added or removed in the last 7 days, for example by
+`mv build ~/.Trash/build`. On the Mac this also holds after a removal that stopped half way: the rest goes 7 days later.
+
+Only one applying run works at a time. A second one touches nothing, the Trash included, and fails only when the
+first has been at it for more than a day.
+
+After each move the task looks once more for processes, leases, containers and new writes, by the same rules as before
+the move, and puts the entry back if a use began in between. If the old place is taken again by then, the entry stays in the Trash and the run fails.
+
+Before moving an expired Linux Trash entry into `Trash/.prune-staging/payload`, the task writes a recovery record in
 `Trash/.prune-staging/meta` with the selected object's identity, its record's identity and the deletion time.
 The original `.trashinfo` stays in place until removal. Neither staging nor rollback can overwrite another file.
 A later run retries an interrupted removal only with a matching recovery record. Inspect any unpaired objects manually.
-The `trash-retention` doctor check uses the same scanner without writing. It fails on unfinished staging, an unsafe
-layout or clock, inspection errors, or a live entry more than two days past retention.
+The `trash-retention` doctor check uses the same scanner without writing. It fails on unfinished staging (Linux), an
+unsafe layout or clock, inspection errors, or a live Trash entry more than two days past retention. On Linux an entry
+without a deletion date is named in a warning and does not fail the check. On macOS it fails, because the file system
+dates every entry, also one put into the Trash by hand.
 
 Quote the path. If your shell expands `~` to the local home, the
 task maps it back to the remote home. Add `--dry-run` to preview the move.
@@ -566,6 +625,28 @@ That leaves about 106 for all other senders at home. Retries and manual renewals
   On first installation, allow a minute for the timer to run. Check the journal and restore the private file if needed.
   Never print its contents.
 
+## Temporary CPU limit
+
+Until pc has its new case and cooler, keep the 1.5 GHz maximum across restarts (D442, #1668).
+The installed `cpupower` package supplies [the boot service](https://github.com/gregkh/linux/blob/v7.3.7/tools/power/cpupower/cpupower.service.in).
+Its [start script](https://github.com/gregkh/linux/blob/v7.3.7/tools/power/cpupower/cpupower.sh)
+uses only `frequency-set -u` when [the configuration](../unix/home/.config/mise/assets/pc/cpupower-service.conf)
+sets just `MAX_FREQ` in kHz. It leaves the minimum and governor alone.
+
+After sync, preview with `mise run pc:apply-system --allow-runner-change`, then add `--apply` when the slots are idle.
+This installs `/etc/default/cpupower-service.conf` and enables and starts `cpupower.service`.
+The `cpu-limit` row in `mise run pc:doctor` checks boot enablement and each thread's `scaling_max_freq`
+against the managed file. After the hardware change, disable the service and restore the package defaults
+when retiring the declarations and check.
+
+No extra boot ordering is needed on this Ryzen. [Omarchy](https://github.com/omacom/omarchy/blob/c93d4aebb176700bcd64f25fd561f776e0fd34b6/bin/omarchy-powerprofiles-set)
+calls `powerprofilesctl`. Its [frequency reset](https://github.com/omacom/omarchy/blob/c93d4aebb176700bcd64f25fd561f776e0fd34b6/install/hardware/n1x.sh#L6-L49)
+is specific to Arm N1x machines. [Power Profiles Daemon's AMD driver](https://gitlab.freedesktop.org/upower/power-profiles-daemon/-/blob/0.30/src/ppd-driver-amd-pstate.c#L188-260)
+sets the governor, energy preference, boost and minimum. [Linux CPUFreq](https://github.com/gregkh/linux/blob/v7.3.7/drivers/cpufreq/cpufreq.c#L582-L604)
+keeps boost separate from the [user maximum](https://github.com/gregkh/linux/blob/v7.3.7/drivers/cpufreq/cpufreq.c#L741-L759),
+and [amd-pstate](https://github.com/gregkh/linux/blob/v7.3.7/drivers/cpufreq/amd-pstate.c#L643-L672)
+[clamps the minimum to that maximum](https://github.com/gregkh/linux/blob/v7.3.7/include/linux/cpufreq.h#L504-L517).
+
 ## Applying system files
 
 `pc:sync` bootstraps only `dotfiles,tools,task`, and `pc:up` installs mise and then runs `pc:sync`.
@@ -600,7 +681,7 @@ development values and the job fence's bridge value) and loads it at once. The p
    `--only services,firewall`. When a user unit differs, the task then runs `--only linux-systemd-units`.
    This part acts on every declared user unit, so the runner guard checks all their names. Files do not notify services, so the task itself runs
    `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
-   (`smartd`, `scrutiny`, the `hw-watch`, `hw-heartbeat` and `pc-silent` timers, and `systemd-modules-load` for
+   (`cpupower`, `smartd`, `scrutiny`, the `hw-watch`, `hw-heartbeat` and `pc-silent` timers, and `systemd-modules-load` for
    `br_netfilter.conf`), even when a later stage failed (exit 9). Restarts are queued in
    `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
    queued, the next `--apply` retries them (even on a clean plan) and drops each entry only when its restart

@@ -2,40 +2,19 @@
 set -euo pipefail
 
 cmd="$(basename "$0")"
-data_dir="${MISE_DATA_DIR:-${HOME}/.local/share/mise}"
-bin=""
-if command -v mise >/dev/null 2>&1; then
-	bin="$(mise which --tool npm:@vercel/board "${cmd}" 2>/dev/null || true)"
-	if [[ -z ${bin} || ${bin} == */command-wrappers/* || ! -x ${bin} ]]; then
-		candidate="$(mise which "${cmd}" 2>/dev/null || true)"
-		if [[ -n ${candidate} && ${candidate} != */command-wrappers/* && -x ${candidate} ]]; then
-			bin="${candidate}"
-		else
-			bin=""
-		fi
+# mise's fixed path to the globally selected version, so resolving the tool starts no mise (docs/harness-config.md,
+# "Hooks skip the mise shims").
+installs="${MISE_DATA_DIR:-${HOME}/.local/share/mise}/installs/npm-vercel-board"
+bin="${installs}/global/node_modules/.bin/${cmd}"
+if [[ ! -x ${bin} ]]; then
+	# mise drops the link while the selected version is not installed, e.g. after its download failed in a sync.
+	found="${installs}/latest/node_modules/.bin/${cmd}"
+	if [[ ! -x ${found} ]]; then
+		echo "vb-proxy-wrapper: ${bin} is missing (run: mise -C ~ install npm:@vercel/board)" >&2
+		exit 127
 	fi
-fi
-if [[ -z ${bin} || ! -x ${bin} ]]; then
-	direct="${data_dir}/installs/npm-vercel-board/latest/node_modules/.bin/${cmd}"
-	if [[ -x ${direct} ]]; then
-		bin="${direct}"
-	else
-		latest_match="$(
-			for match in "${data_dir}/installs/npm-vercel-board"/*/node_modules/.bin/"${cmd}"; do
-				[[ -x ${match} ]] && printf '%s\n' "${match}"
-			done | sort -V | tail -n 1 || true
-		)"
-		if [[ -n ${latest_match} && -x ${latest_match} ]]; then
-			bin="${latest_match}"
-		else
-			# No shim fallback: config.toml shims.exclude keeps mise from shimming this name.
-			bin=""
-		fi
-	fi
-fi
-if [[ -z ${bin} || ! -x ${bin} ]]; then
-	echo "vb-proxy-wrapper: executable '${cmd}' not found (install npm:@vercel/board via mise)" >&2
-	exit 127
+	echo "vb-proxy-wrapper: the selected version is not installed, using the newest installed one (run: mise -C ~ install npm:@vercel/board)" >&2
+	bin="${found}"
 fi
 
 orig_board_url="${BOARD_URL-}"

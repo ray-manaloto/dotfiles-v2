@@ -33,6 +33,19 @@ mode = "symlink-each"
 exclude = ["*"]
 
 [dotfile_groups.macos-host.entries]
+# Docker's ssh://pc helper uses the user's ssh_config. The first value wins,
+# so put only an Include before the existing aliases, keys and Host * defaults.
+"~/.ssh" = { permissions = "0700" }
+"~/.ssh/config/dotfiles-v2" = { line = "Include ~/.ssh/dotfiles-pc.conf", position = "prepend" }
+"~/.ssh/dotfiles-pc.conf" = { permissions = "0600", content = '''
+# Share Docker's transport only. A leased forward can also run a command.
+Match originalhost pc command "docker system dial-stdio"
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%C
+    ControlPersist 90s
+    ServerAliveInterval 5
+    ServerAliveCountMax 3
+''' }
 "~/.config/herdr-app/programs.json" = { source = ".config/herdr-app/programs.json", mode = "symlink", main_checkout = true }
 # Mac-host-only Claude settings (PreSkillShellCommand pops a blocking startup dialog on <= 2.1.331;
 # keep gated to macos-host until containers/VM reach >= 2.1.332, then promote PreSkillShellCommand to config.toml).
@@ -88,7 +101,7 @@ stderr_path = "~/Library/Logs/dev.mise.beszel-agent.err.log"
 
 # Disk watch (docs/disk-watch.md), ported from the sunset dotfiles (owner, 2026-12-02: reuse monit, no new cron).
 # monit checks the data volume every minute. Its thresholds match the fleet registry (assets/fleet-registry.json:
-# warn 85%, fail 95%; tests/test_disk_watch.py keeps them equal) with the old absolute floors kept: under 150 and
+# warn 85%, fail 95%; the doctor check disk-watch-config keeps them equal) with the old absolute floors kept: under 150 and
 # 100 GiB free. Each rule runs the global task monit:alert (a macOS notification plus monit-alert.json for agents),
 # again every 240 cycles (4 hours) while it holds. Every minute disk:log records free space and the top writers;
 # at the fail line, under 100 GiB, or on a 20 GiB drop between two lines, disk:snapshot records what fills the disk.
@@ -246,8 +259,8 @@ stderr_path = "~/.local/state/dotfiles-v2/codex-catalog-warm/launchd.log"
 mode = "0700"
 
 # Codex hook monitor (Mac host and VM; the plist was hand-written 2026-09-28 and is not in the repo). The watchdog
-# runs on Apple's /usr/bin/python3 but its hook children spawn bare `node`/`python3`, so the wrapper gives them a
-# shims-first PATH. Keep /usr/bin/python3 until the third-party hook implementations are live-tested against mise
+# runs on Apple's /usr/bin/python3 but its hook children spawn bare `node`/`python3`, so `environment` gives
+# them a shims-first PATH; the wrapper sets none. Keep /usr/bin/python3 until the third-party hook implementations are live-tested against mise
 # python. The wrapper is [dotfiles]-managed (~/.local/bin/codex-hook-monitor) and exits 0 where the watchdog is not
 # installed. Retire the old plist after a live hook test: launchctl bootout gui/$(id -u)/com.rmanaloto.codex-hook-monitor;
 # rm ~/Library/LaunchAgents/com.rmanaloto.codex-hook-monitor.plist

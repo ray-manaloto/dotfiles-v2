@@ -145,6 +145,10 @@ case " $* " in
 *" run -q container:sccache-cache "*)
 	[ -e "$FAKE_DIR/sccache-fails" ] && { echo "container:sccache-cache: configured cache is not writable" >&2; exit 1; }
 	;;
+*" bootstrap "*" --dry-run "*)
+	[ -e "$FAKE_DIR/bootstrap-fails" ] && { echo "mise ERROR no preview" >&2; exit 7; }
+	echo "would create /etc/mise/miserc.toml"
+	;;
 *" bootstrap "*)
 	if [ -d "$HOME/.config" ]; then
 		ln -s "$FAKE_DIR" "$HOME/.config/mise" || exit 9
@@ -186,6 +190,7 @@ def _exe(path: Path, body: str) -> None:
     ("case", "rc", "expected"),
     [
         ("floor", 5, ""),
+        ("revoked", 1, ""),
         ("clean", 0, "probe"),
         ("pin", 0, "probe sources update publish"),
         ("uri", 0, "probe sources update publish"),
@@ -264,8 +269,25 @@ esac
     need = "2099.1.0" if case == "floor" else "2026.1.0"
     sha = "a" * 40
     (tmp_path / "calls").touch()
+    permit = tmp_path / "permit"
+    if case != "revoked":
+        permit.touch(mode=0o600)
     result = subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", script, "bash", "", sha, "", "", "true"],
+        [
+            "bash",
+            "-euo",
+            "pipefail",
+            "-c",
+            script,
+            "bash",
+            "",
+            sha,
+            "",
+            "",
+            "true",
+            "owner",
+            str(permit),
+        ],
         cwd=tmp_path,
         env={
             **os.environ,
@@ -279,8 +301,12 @@ esac
         text=True,
     )
     assert result.returncode == rc, result.stderr
+    assert not permit.exists()
     assert (tmp_path / "calls").read_text().splitlines() == expected.split()
-    if rc == 5:
+    if case == "revoked":
+        assert "unlink" in result.stderr and str(permit) in result.stderr
+        assert not (tmp_path / "pid").exists()
+    elif rc == 5:
         assert f"guest mise 2026.2.0 < {need}" in result.stderr
         assert "container:up" not in result.stderr
     elif rc:
@@ -374,10 +400,17 @@ def _run(
     _exe(bin_dir / "git", FAKE_GIT)
     _exe(bin_dir / "mise", FAKE_MISE)
     _exe(bin_dir / "sleep", FAKE_SLEEP)
+    _exe(
+        bin_dir / "timeout",
+        f'#!/bin/sh\necho "timeout $*" >> "$FAKE_DIR/timeouts"\nexec {shutil.which("timeout")} "$@"\n',
+    )
     if bootstrap_fails:
         (fake / "bootstrap-fails").write_text("")
     if sccache_fails:
         (fake / "sccache-fails").write_text("")
+    link = ws / "tasks/lib/link-mise-fallback.sh"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.write_text('echo link-mise-fallback >> "$FAKE_DIR/mise-calls"\n')
     if LINK_PATTERNS.exists():
         helper = ws / LINK_PATTERNS.relative_to(REPO)
         helper.parent.mkdir(parents=True, exist_ok=True)
@@ -452,6 +485,11 @@ def test_trust_still_runs_when_bootstrap_fails(tmp_path: Path) -> None:
     assert (config_dir / "mise/original").read_text() == "prior configuration"
     assert not list(config_dir.glob(".mise-rollback.*"))
     assert not any("prune-codex-otel" in c for c in calls)
+    # The dotfiles part may have named the fixed python path before a later part failed.
+    boot = max(i for i, c in enumerate(calls) if " bootstrap " in f" {c} ")
+    assert "link-mise-fallback" in calls[boot:]
+    assert "WARN could not list the system file changes" in proc.stderr
+    assert "mise ERROR no preview" in proc.stderr
     assert any("run -q host:trust" in c for c in calls)
 
 
@@ -473,6 +511,10 @@ def test_sccache_check_runs_on_a_good_sync(tmp_path: Path) -> None:
     proc, calls = _run(tmp_path, stale_calls=0, sha="HEAD")
     assert proc.returncode == 0, proc.stderr
     assert any("run -q container:sccache-cache" in c for c in calls)
+    assert calls.count("link-mise-fallback") == 1
+    assert "would create /etc/mise/miserc.toml" in proc.stdout
+    limits = (tmp_path / "fake/timeouts").read_text().splitlines()
+    assert any("60 mise" in c and "--dry-run" in c for c in limits), limits
 
 
 def test_older_ref_without_the_sccache_task_still_syncs(tmp_path: Path) -> None:

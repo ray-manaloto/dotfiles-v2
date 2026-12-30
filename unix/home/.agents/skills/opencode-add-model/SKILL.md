@@ -159,8 +159,7 @@ Run this when the config is mise-managed in a dotfiles-style repo (e.g. dotfiles
 - [ ] Edit the managed source in the current worktree; never the live symlink target in another
       checkout.
 - [ ] Mirror the precedent provider in the same PR: a docs paragraph (`docs/harness-config.md`),
-      a config test (`tests/test_opencode_config.py`, with the `altitude-ok:` comment the repo
-      requires for static artifact checks), and the fnox secret/proxy rule.
+      its facts and each new text in the hk step `opencode-config` (`hk.pkl`), and the fnox secret/proxy rule.
 - [ ] Add or extend the model-availability doctor check that asserts the config declares the
       model and probes `opencode --standalone models` (advisory outside CI/repo scope).
 - [ ] New skills: register the skill in the `agents-skills` dotfile group (explicit entry; the

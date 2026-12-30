@@ -160,6 +160,32 @@ BOX = "- [{}] <!-- mise rebase --> Tick to have mise redo this pull request\n"
 
 
 @pytest.mark.parametrize(
+    ("event", "every", "expected"),
+    [
+        ("repository_dispatch", "1", "true"),
+        ("repository_dispatch", "2", "false"),
+        ("schedule", "2", "false"),
+        ("workflow_dispatch", "2", "true"),
+    ],
+)
+# altitude-ok: execute the real cadence script with a fake clock and synthetic GitHub events.
+def test_hourly_cadence_at_03_utc(tmp_path, event, every, expected):
+    workflow = (
+        Path(__file__).resolve().parents[1] / ".github/workflows/mise-upgrade.yml"
+    )
+    script = yaml.safe_load(workflow.read_text())["jobs"]["gate"]["steps"][0]["run"]
+    output = tmp_path / "output"
+    subprocess.run(
+        ["bash", "-e", "-c", "date() { echo 03; }\n" + script],
+        env={"GITHUB_EVENT_NAME": event, "EVERY": every, "GITHUB_OUTPUT": str(output)},
+        capture_output=True,
+        check=True,
+    )
+    assert output.read_text() == f"due={expected}\n"
+
+
+@pytest.mark.parametrize("event", ["schedule", "repository_dispatch"])
+@pytest.mark.parametrize(
     ("body", "author", "comment", "redone", "code"),
     [
         (BOX.format("x"), "upgrade[bot]", "", True, 0),
@@ -178,8 +204,9 @@ BOX = "- [{}] <!-- mise rebase --> Tick to have mise redo this pull request\n"
         "description-unreadable-comments",
     ],
 )
+# altitude-ok: run the workflow's rebase and group selection logic against fake pull requests.
 def test_a_ticked_rebase_box_is_read_in_both_places(
-    tmp_path, body, author, comment, redone, code
+    tmp_path, event, body, author, comment, redone, code
 ):
     """mise 2026.12.16 moved the box from the description to a comment by the App; the groups run either way."""
     (tmp_path / "heads.tsv").write_text("")
@@ -192,9 +219,10 @@ def test_a_ticked_rebase_box_is_read_in_both_places(
     )
     fakes = r"""
     git() { :; }
+    date() { echo 02; }
     # The runner's bash has mapfile, macOS /bin/bash 3.2 does not.
     type mapfile >/dev/null 2>&1 || mapfile() { cat >/dev/null; groups=(--group=tools); }
-    mise() { echo "mise $*" | cut -d' ' -f1-5; }
+    mise() { echo "mise $*"; }
     gh() {
         case "$1 $2" in
             "pr list") printf '7\t%s\n' "$(printf '%s' "$BODY" | base64 | tr -d '\n')" ;;
@@ -213,7 +241,7 @@ def test_a_ticked_rebase_box_is_read_in_both_places(
             "HOME": str(tmp_path),
             "RUNNER_TEMP": str(tmp_path),
             "GITHUB_REPOSITORY": "example/project",
-            "GITHUB_EVENT_NAME": "schedule",
+            "GITHUB_EVENT_NAME": event,
             "APP_LOGIN": "app/upgrade",
             "BODY": body,
             "AUTHOR": author,
@@ -227,6 +255,7 @@ def test_a_ticked_rebase_box_is_read_in_both_places(
     lines = result.stdout.splitlines()
     assert ("mise upgrade --pr --pr-rebase 7" in lines) is redone
     assert lines[-1].startswith("mise upgrade --pr --group=")
+    assert "--group=codex-marketplaces" not in lines[-1]
 
 
 def test_schedules_split_the_groups_and_dispatch_reaches_held_ones():
@@ -313,6 +342,9 @@ RUNNER = "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile"
 USES = f"        uses: jdx/mise-action@{'a' * 40} # v5.7.0"
 USES_NEW = f"        uses: jdx/mise-action@{'b' * 40} # v5.7.1"
 FROM = f"FROM ghcr.io/jdx/mise:2026.12.18@sha256:{'a' * 64} AS mise"
+APM = "unix/home/.config/mise/assets/apm/apm.yml"
+CATALOG = "    - ray-manaloto/skills/catalog#v1.1.0"
+CATALOG_NEW = "    - ray-manaloto/skills/catalog#v1.2.0"
 
 
 @pytest.mark.parametrize(
@@ -413,6 +445,41 @@ def test_other_image_pins_wait_alone_and_next_to_a_ci_pin(group, path, old, new)
     assert policy.automerge(f"mise/upgrade-{group}", "", diff, [path]) == hold
     both = _ci_diff(CI, [USES], [USES_NEW]) + diff
     assert policy.automerge("mise/upgrade-mise", "", both, [CI, path]) == hold
+
+
+def test_the_next_release_of_the_skills_catalog_arms():
+    diff = _ci_diff(APM, [CATALOG], [CATALOG_NEW])
+    assert policy.automerge("mise/upgrade-apm-catalog", "", diff, [APM]) == "arm"
+    major = _ci_diff(APM, [CATALOG], [CATALOG_NEW.replace("v1.2", "v2.0")])
+    assert policy.automerge("mise/upgrade-apm-catalog", "", major, [APM]) == (
+        f"hold: major update {APM} v1.1.0 -> v2.0.0"
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "paths"),
+    [
+        ([CATALOG_NEW], [CATALOG], [APM]),
+        ([CATALOG], [CATALOG], [APM]),
+        ([CATALOG], [CATALOG_NEW, "    - other/plugin#v1.0.0"], [APM]),
+        ([CATALOG], [CATALOG_NEW.replace("ray-manaloto", "other")], [APM]),
+        ([CATALOG], [CATALOG_NEW.replace("/catalog", "/catalog-live")], [APM]),
+        ([CATALOG], ["    - ray-manaloto/skills/catalog#main"], [APM]),
+        ([CATALOG], [f"{CATALOG_NEW}-rc.1"], [APM]),
+        ([CATALOG], [CATALOG_NEW], [APM, "uv.lock"]),
+    ],
+)
+def test_any_other_change_of_the_apm_list_waits(old, new, paths):
+    diff = _ci_diff(APM, old, new)
+    verdict = policy.automerge("mise/upgrade-apm-catalog", "", diff, paths)
+    assert verdict.startswith(f"hold: needs a person's yes (D198): {APM}")
+
+
+def test_the_catalog_tag_does_not_carry_another_file():
+    diff = _ci_diff(APM, [CATALOG], [CATALOG_NEW])
+    assert policy.automerge("mise/upgrade-apm-catalog", "", diff, [APM, "hk.pkl"]) == (
+        "hold: needs a person's yes (D198): hk.pkl"
+    )
 
 
 def test_a_ci_pin_next_to_a_version_file_waits():

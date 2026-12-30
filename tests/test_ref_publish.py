@@ -59,7 +59,7 @@ def _publish_answers(**over):
             "local\tgit@github.com:ray-manaloto/dotfiles-v2.git\n",
             "",
         ),
-        "hook list": (0, "global\thk-pre-push\n", ""),
+        "hook list": (0, "global\thk-pre-push\nglobal\treview-pre-push\n", ""),
         "graphql": (
             0,
             '{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[{"pattern":"main"}]}}}}',
@@ -256,6 +256,23 @@ def test_publish_refuses_without_the_managed_pre_push_hook(listed) -> None:
     answers = _publish_answers(**{"hook list": listed})
     with pytest.raises(
         rp.Refused, match="managed pre-push hook 'hk-pre-push' is not enabled"
+    ):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        "global\thk-pre-push\n",
+        "global\thk-pre-push\nglobal\tdisabled\treview-pre-push\n",
+        "global\thk-pre-push\nlocal\treview-pre-push\n",
+    ],
+)
+def test_publish_refuses_without_the_review_pre_push_hook(listed) -> None:
+    # The upload review is its own hook; hk alone does not check it.
+    answers = _publish_answers(**{"hook list": (0, listed, "")})
+    with pytest.raises(
+        rp.Refused, match="managed pre-push hook 'review-pre-push' is not enabled"
     ):
         rp.publish("/w", "g17-proof", run=FakeRun(answers))
 
@@ -552,6 +569,14 @@ def test_resolve_tool_needs_a_trusted_mise(tmp_path, monkeypatch) -> None:
         rp._resolve_tool("gh")
 
 
+def test_the_tool_lookup_uses_the_callers_runner(tmp_path, monkeypatch) -> None:
+    good = _tool(tmp_path / ".local/share/mise/installs/gh/1/bin/gh")
+    _resolver_home(tmp_path, monkeypatch, lambda home: str(good))
+    run = FakeRun({"which gh": (0, f"{good}\n", "")})
+    rp.github_api("tok", run=run)
+    assert run.calls[0][-2:] == ["which", "gh"]
+
+
 def test_mint_token_runs_the_resolved_fnox_with_a_controlled_path() -> None:
     run = FakeRun({"lease create": (0, "export GH_TOKEN='tok'\n", "")})
     assert rp.mint_token("lease-x", run=run) == "tok"
@@ -565,7 +590,7 @@ def test_mint_token_runs_the_resolved_fnox_with_a_controlled_path() -> None:
 def _split_resolver(monkeypatch, missing: str | None = None) -> None:
     """Each tool in its own install dir, as in the real mise tree; `missing` fails like an untrusted answer."""
 
-    def resolve(name: str) -> str:
+    def resolve(name: str, **_) -> str:
         if name == missing:
             raise rp.Refused(
                 f"{name} resolves to '', outside the trusted install roots"
@@ -910,6 +935,7 @@ def real_clone(tmp_path: Path) -> RealClone:
     # hk installs its hooks as global `hook.<name>` config, so a clone has no hooks/pre-push file.
     gitconfig.write_text(
         '[hook "hk-pre-push"]\n\tevent = pre-push\n\tcommand = true\n'
+        '[hook "review-pre-push"]\n\tevent = pre-push\n\tcommand = true\n'
         "[user]\n\tname = T\n\temail = t@example.invalid\n"
     )
     env = {

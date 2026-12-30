@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -258,7 +259,7 @@ def test_ending_the_step_ends_the_reviewer_and_its_children(repo, tmp_path):
     # A copy of the step without an `env:quota` beside it: the real one would ask the real accounts.
     tasks = tmp_path / "tasks/py"
     tasks.mkdir(parents=True)
-    for name in ("prepush_review.py", "mise_upgrade_policy.py"):
+    for name in ("prepush_review.py", "mise_upgrade_policy.py", "pr_ship_receipts.py"):
         shutil.copy(pr.TASKS / "py" / name, tasks)
     lib = tmp_path / "unix/home/.config/mise/lib"
     lib.mkdir(parents=True)
@@ -439,7 +440,7 @@ def test_only_a_blocker_stops_and_the_rest_is_listed(
 
 @pytest.mark.parametrize("claude_stops", [False, True])
 def test_a_codex_p0_is_listed_but_stops_nothing(
-    repo, tmp_path, monkeypatch, gh, claude_stops
+    repo, tmp_path, monkeypatch, gh, claude_stops, upload
 ):
     monkeypatch.setattr(pr, "ADVICE_ONLY", ADVICE_ONLY)
     edit(repo, 3, name="hk.pkl")  # risky: both review
@@ -449,6 +450,7 @@ def test_a_codex_p0_is_listed_but_stops_nothing(
     assert asked(repo) == [(X, True), (A, True)]
     assert [f["ai"] for f in last(repo)["findings"]] == [A] * claude_stops
     assert len(refused(repo)) == claude_stops
+    assert bool(upload().returncode) == claude_stops
     (said,) = gh()
     marked = "- **[P0, serious, did not stop the push]** `a.py:1` Deletes the settings"
     assert marked in said.partition("**Findings:**")[2]
@@ -481,12 +483,15 @@ def test_an_answer_reaches_a_stopped_tree_that_comes_back(repo, tmp_path, capsys
     assert "no blocker to answer" in capsys.readouterr().err
 
 
-def test_the_review_after_a_stop_never_stops_but_a_later_one_can(repo, tmp_path):
+def test_the_review_after_a_stop_never_stops_but_a_later_one_can(
+    repo, tmp_path, upload
+):
     args = install(tmp_path, codex=[P0])
     assert run(repo, *args) == 3
     edit(repo, 3)
     assert run(repo, *args) == 0 and refused(repo) == []
     assert last(repo)["open_findings"] and len(calls(tmp_path, X)) == 2
+    assert upload().returncode == 0
     edit(repo, 4)
     assert run(repo, *args) == 3
 
@@ -590,8 +595,669 @@ def test_a_fix_that_no_ai_can_check_does_not_block(repo, tmp_path, monkeypatch):
 # --- the receipt and the push guard ---
 
 
+@pytest.fixture
+def upload(repo, tmp_path):
+    """Run the managed Git entries on disposable refs, without contacting a remote."""
+    home = tmp_path / "home"
+    (home / ".config").mkdir(parents=True)
+    config = pr.TASKS.parent / "unix/home/.config/mise"
+    (home / ".config/mise").symlink_to(config)
+    files = tomllib.loads((config / "conf.d/dotfiles.toml").read_text())["dotfiles"]
+    blocks = [v["block"] for k, v in files.items() if k.startswith("~/.gitconfig/")]
+    # The hook asks the destination for its base: serve the default URL from a local bare repository.
+    server = tmp_path / "server.git"
+    git(tmp_path, "init", "-q", "--bare", str(server))
+    blocks += [
+        f'[url "{server}"]\n\tinsteadOf = git@github.com:ray-manaloto/example.git',
+        '[protocol]\n\tallow = never\n[protocol "file"]\n\tallow = always',
+    ]
+    (home / ".gitconfig").write_text("\n".join(blocks))
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    refs = tmp_path / "refs"
+
+    def check(
+        url="git@github.com:ray-manaloto/example.git",
+        lines=None,
+        origin=None,
+        mirror=True,
+        **env,
+    ):
+        if mirror:  # the destination holds what the tracking refs say
+            git(
+                server,
+                "fetch",
+                "-q",
+                "--prune",
+                str(repo),
+                "+refs/remotes/origin/*:refs/heads/*",
+            )
+        head = git(repo, "rev-parse", "HEAD")
+        # Another spelling of the same project, so `remote get-url` is not rewritten to the server.
+        origin = origin or url.replace("git@github.com:", "https://github.com/")
+        git(repo, "config", "remote.origin.url", origin)
+        if lines is None:
+            lines = f"{REF} {head} {REF} {'0' * 40}\n"
+        refs.write_text(lines)
+        return subprocess.run(
+            [
+                "git",
+                "hook",
+                "run",
+                f"--to-stdin={refs}",
+                "pre-push",
+                "--",
+                "origin",
+                url,
+            ],
+            cwd=repo,
+            env={
+                "HOME": str(home),
+                "PATH": os.environ["PATH"],
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "HK": "0",
+                **env,
+            },
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    return check
+
+
+@pytest.fixture
+def devices(upload, tmp_path):
+    """Keep the Git entry. Substitute ps and env:quota inside the disposable HOME only."""
+    config = tmp_path / "home/.config/mise"
+    hook = config.resolve() / "assets/hooks/review-receipt.py"
+    config.unlink()
+    wrapper = config / "assets/hooks/review-receipt.py"
+    wrapper.parent.mkdir(parents=True)
+
+    def check(*, parent="1 /bin/zsh", rows=(), code=0, **env):
+        reading = json.dumps({"readings": rows})
+        replies = [parent, "0 /sbin/init"] if isinstance(parent, str) else parent
+        wrapper.write_text(
+            "import runpy, sys\n"
+            "from unittest.mock import patch\n"
+            f"sys.path.insert(0, {str(pr.TASKS.parent)!r})\n"
+            f"with patch('subprocess.check_output', side_effect={replies!r}), "
+            f"patch('tasks.py.prepush_review.launch', return_value=({code}, {reading!r}, '')):\n"
+            f"    runpy.run_path({str(hook)!r}, run_name='__main__')\n"
+        )
+        return upload(**env)
+
+    return check
+
+
+def audit(tmp_path):
+    return tmp_path / "home/.local/state/dotfiles-v2/review-exceptions.tsv"
+
+
+@pytest.mark.parametrize(
+    "harness",
+    [
+        "claude",
+        ".local/share/claude/versions/2.1.100",
+        "codex app-server",
+        "agy",
+        "opencode",
+        "opencode serve --service",
+        "node /bin/zcode.js",
+        "python /bin/hermes",
+    ],
+)
+def test_upload_owner_marker_from_agent_is_refused(devices, tmp_path, harness):
+    result = devices(parent=f"1 /bin/{harness}", **{_guard().OWNER_PUSH_ENV: "1"})
+    assert result.returncode and "agent harness" in result.stderr
+    assert not audit(tmp_path).exists()
+
+
+def test_upload_marker_is_refused_with_a_harness_at_pid_one(devices):
+    result = devices(
+        parent=["1 /bin/sh", "0 /bin/claude"], **{_guard().OWNER_PUSH_ENV: "1"}
+    )
+    assert result.returncode and "agent harness" in result.stderr
+
+
+def test_upload_owner_in_pid_namespace_requires_the_sanctioned_waiver(repo, devices):
+    marker = {_guard().OWNER_PUSH_ENV: "1"}
+    shipping = {_guard().SHIP_PUSH_ENV: "1"}
+    shell = "0 /bin/bash pr:ship --no-ai fix /bin/claude"
+    assert devices(parent=shell, **marker).returncode
+    assert devices(parent=shell, **marker, **shipping).returncode
+    head = git(repo, "rev-parse", "HEAD")
+    waiver = repo / f".git/prepush-review/no-ai-{head}.json"
+    waiver.parent.mkdir()
+    waiver.write_text(json.dumps({"commit": head, "reason": "fix /bin/claude"}))
+    assert devices(parent=shell, **marker, **shipping).returncode == 0
+    assert devices(parent=[shell, "0 /bin/codex"], **marker, **shipping).returncode
+
+
+def test_upload_owner_needs_positive_marker_and_shipping_needs_waiver(
+    repo, tmp_path, devices
+):
+    head = git(repo, "rev-parse", "HEAD")
+    marker = {_guard().OWNER_PUSH_ENV: "1"}
+    shipping = {_guard().SHIP_PUSH_ENV: "1"}
+    assert devices(parent="", **marker).returncode
+    assert devices(**{_guard().OWNER_PUSH_ENV: "true"}).returncode
+    assert devices(**marker, **shipping).returncode
+    waiver = repo / f".git/prepush-review/no-ai-{head}.json"
+    waiver.parent.mkdir()
+    for commit, reason in (("b" * 40, "urgent"), (head, " ")):
+        waiver.write_text(json.dumps({"commit": commit, "reason": reason}))
+        assert devices(**marker, **shipping).returncode
+    waiver.write_text(json.dumps({"commit": head, "reason": "urgent"}))
+    assert devices(**shipping).returncode
+    assert not audit(tmp_path).exists()
+    assert devices(**marker, **shipping).returncode == 0
+    waiver.unlink()
+    assert devices(**marker).returncode == 0
+    lines = audit(tmp_path).read_text().splitlines()
+    assert len(lines) == 2
+    for line in lines:
+        at, repo_name, sha, kind = line.split("\t")
+        assert at and (repo_name, sha, kind) == ("ray-manaloto/example", head, "owner")
+    audit(tmp_path).unlink()
+    audit(tmp_path).mkdir()
+    assert devices(**marker).returncode  # cannot record the exception
+
+
+def test_upload_depletion_requires_the_exact_receipt_and_live_proof(
+    repo, tmp_path, monkeypatch, devices
+):
+    empty = {
+        "can_review": "no",
+        "fresh": True,
+        "probe_ok": True,
+        "reason": "nothing left",
+    }
+    both = [{"harness": ai, "quota": empty} for ai in (A, X)]
+    assert devices(rows=both).returncode
+    readings(monkeypatch, "no", "no")
+    assert run(repo) == 0
+    assert devices(rows=both, code=1).returncode
+    for rows in ([], both[:1], [*both, both[0]], [{}]):
+        assert devices(rows=rows).returncode
+    for change in (
+        {"fresh": False},
+        {"probe_ok": False},
+        {"can_review": "yes"},
+        {"can_review": "unknown"},
+        {"reason": ""},
+    ):
+        assert devices(
+            rows=[both[0], {"harness": X, "quota": empty | change}]
+        ).returncode
+    assert not audit(tmp_path).exists()
+    result = devices(rows=both)
+    assert result.returncode == 0 and "NOT REVIEWED" in result.stderr
+    log = audit(tmp_path).read_text()
+    assert log.endswith(
+        f"\tray-manaloto/example\t{git(repo, 'rev-parse', 'HEAD')}\tno allowance\n"
+    )
+    edit(repo, 4)
+    assert devices(rows=both).returncode
+    assert audit(tmp_path).read_text() == log
+
+
+def test_upload_failed_review_is_not_a_quota_waiver(repo, tmp_path, devices):
+    broken = [{"damage": "cut off"}]
+    assert run(repo, *install(tmp_path, codex=broken, claude=broken)) == 0
+    assert last(repo)["status"] == "not_reviewed"
+    empty = {
+        "can_review": "no",
+        "fresh": True,
+        "probe_ok": True,
+        "reason": "nothing left",
+    }
+    assert devices(rows=[{"harness": ai, "quota": empty} for ai in (A, X)]).returncode
+
+
+def test_upload_scope_uses_destination_and_updates(repo, upload):
+    for url in (
+        "https::https://github.com/ray-manaloto/new-project.git",
+        "https://%67ithub.com/ray-manaloto/new-project.git",
+        "https:///github.com/ray-manaloto/new-project.git",
+        "https://github.com/other/../ray-manaloto/./new-project",
+        "https://github.com/ray-manaloto/ambiguous/path",
+        "https://github.com/RAY-MANALOTO/new-project",
+        "https://www.github.com/ray-manaloto/new-project",
+        "ssh://git@ssh.github.com:443/ray-manaloto/new-project.git",
+        "github.com:ray-manaloto/new-project/",
+        "https://x%2Fy@github.com/ray-manaloto/%6Eew-project.git",
+        "https://" + "user:private" + "@github.com/ray-manaloto/new-project.git",
+    ):
+        result = upload(url)
+        assert result.returncode and "pr:review-prepush --repo" in result.stderr
+        assert "private@" not in result.stderr
+    for url in (
+        "https://github.com/ray-manaloto-2/project",
+        "https::https://github.com/other/new-project.git",
+        "https://github.com/ray-manaloto/../other/project",
+        "ssh://git@example.invalid/ray-manaloto/project",
+        "git@github.com.example:ray-manaloto/project",
+        "file:///ray-manaloto/project",
+        "../local.git",
+    ):
+        assert upload(url).returncode == 0
+    head = git(repo, "rev-parse", "HEAD")
+    zero = "0" * 40
+    tag = "refs/tags/v1"
+    assert (
+        upload(
+            lines=f"(delete) {zero} {REF} {head}\n{tag} {head} {tag} {zero}\n"
+        ).returncode
+        == 0
+    )
+    assert upload(lines=f"{tag} {head} refs/heads/release {zero}\n").returncode
+    assert upload(lines="broken\n").returncode
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    assert "git fetch origin" in upload(mirror=False).stderr
+
+
+def test_upload_base_comes_from_the_destination_not_the_tracking_ref(repo, upload):
+    # A tracking ref moved past the branch makes its diff empty; the destination's main has not moved.
+    assert upload().returncode
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    stale = upload(mirror=False)
+    assert stale.returncode and "git fetch origin" in stale.stderr
+    assert upload().returncode == 0  # once the destination holds it, the push is plain
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_upload_to_a_destination_without_the_base_says_how_to_get_one(
+    repo, upload, tracked
+):
+    if not tracked:
+        git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    empty = upload(mirror=False)  # nothing was ever pushed to this destination
+    assert empty.returncode and "the destination has no main branch" in empty.stderr
+    assert "create a first commit on its main on GitHub" in empty.stderr
+    assert "`git fetch origin`" in empty.stderr and "onto origin/main" in empty.stderr
+    assert "[ship] base_branch in .shipkit.toml and commit it" in empty.stderr
+    assert "pr:review-prepush" not in empty.stderr  # a review cannot help here
+    ship = {_guard().SHIP_PUSH_ENV: "1", "DOTFILES_PR_BASE": "main"}
+    shipped = upload(mirror=False, **ship).stderr
+    assert shipped.splitlines()[-1] == empty.stderr.splitlines()[-1]
+
+
+def test_upload_for_a_shipped_base_that_is_gone_says_to_rebase(repo, upload):
+    git(repo, "update-ref", "refs/remotes/origin/wt/parent", "HEAD")
+    edit(repo, 3)
+    ship = {_guard().SHIP_PUSH_ENV: "1", "DOTFILES_PR_BASE": "wt/parent"}
+    gone = upload(mirror=False, **ship)
+    assert gone.returncode
+    assert "wt/parent no longer exists on the destination" in gone.stderr
+    assert "Rebase the branch" in gone.stderr and "current base" in gone.stderr
+    for other in ("pr:review-prepush", ".shipkit.toml", "first commit"):
+        assert other not in gone.stderr
+
+
+def test_upload_finds_the_review_under_the_local_branch_name(repo, tmp_path, upload):
+    git(repo, "checkout", "-q", "-b", "fix")
+    fix, zero = git(repo, "rev-parse", "HEAD"), "0" * 40
+    line = f"refs/heads/fix {fix} refs/heads/feature/fix {zero}\n"
+    assert "no pre-push review receipt" in upload(lines=line).stderr
+    assert run(repo, *install(tmp_path)) == 0
+    result = upload(lines=line)  # git push origin fix:feature/fix
+    assert result.returncode == 0, result.stderr
+    git(repo, "checkout", "-q", "wt/demo")  # another branch can be checked out
+    assert upload(lines=line).returncode == 0
+    # The receipt under that name belongs to another commit.
+    git(repo, "checkout", "-q", "fix")
+    edit(repo, 3)
+    newer = git(repo, "rev-parse", "HEAD")
+    for local in ("refs/heads/fix", "HEAD", newer):
+        stale = upload(lines=f"{local} {newer} refs/heads/feature/fix {zero}\n")
+        assert stale.returncode and "no pre-push review receipt" in stale.stderr
+    # A commit id that is not HEAD does not borrow the review of the checked-out branch.
+    other = upload(lines=f"{fix} {fix} refs/heads/feature/fix {zero}\n")
+    assert other.returncode
+
+
+@pytest.mark.parametrize("detached", [True, False])
+def test_upload_of_head_finds_the_review_of_the_checkout(
+    repo, tmp_path, upload, detached
+):
+    if detached:
+        git(repo, "checkout", "-q", "--detach")
+    head, zero = git(repo, "rev-parse", "HEAD"), "0" * 40
+    # Git passes the source as typed: HEAD:refs/heads/x, <commit>:refs/heads/x.
+    lines = [f"{at} {head} refs/heads/x {zero}\n" for at in ("HEAD", head, head[:12])]
+    for line in lines:
+        assert "no pre-push review receipt" in upload(lines=line).stderr
+    assert run(repo, *install(tmp_path)) == 0
+    for line in lines:
+        result = upload(lines=line)
+        assert result.returncode == 0, result.stderr
+    edit(repo, 3)
+    newer = git(repo, "rev-parse", "HEAD")
+    stale = upload(lines=f"HEAD {newer} refs/heads/x {zero}\n")
+    assert stale.returncode and "no pre-push review receipt" in stale.stderr
+
+
+LEAK = {"findings": [[0, "Leaks a key", 1]]}
+
+
+def head_line(repo: Path) -> str:
+    """What `git push origin HEAD:refs/heads/x` gives the hook."""
+    return f"HEAD {git(repo, 'rev-parse', 'HEAD')} refs/heads/x {'0' * 40}\n"
+
+
+@pytest.fixture
+def detached(repo, tmp_path):
+    """Two unrelated detached commits: in another worktree of the repository, or one after the other in the same one."""
+
+    def make(worktrees: int) -> Path:
+        if worktrees == 1:
+            git(repo, "checkout", "-q", "--detach")
+            return repo
+        other = tmp_path / "other"
+        git(repo, "worktree", "add", "-q", "--detach", str(other), "main")
+        edit(other, 7, name="b.py")
+        git(repo, "checkout", "-q", "--detach")
+        return other
+
+    return make
+
+
+def unrelated(repo: Path) -> None:
+    git(repo, "checkout", "-q", "--detach", "main")
+    edit(repo, 9, name="c.py")
+
+
+@pytest.mark.parametrize("worktrees", [2, 1])
+def test_upload_a_blocker_on_an_unrelated_detached_commit_stops_too(
+    repo, tmp_path, upload, detached, worktrees
+):
+    args = install(tmp_path, codex=[P0, LEAK])
+    first = detached(worktrees)
+    assert run(first, *args) == 3
+    if worktrees == 1:
+        unrelated(repo)
+    assert run(repo, *args) == 3
+    assert [f["title"] for f in last(repo)["findings"]] == ["Leaks a key"]
+    result = upload(lines=head_line(repo))
+    assert result.returncode and "open P0/P1" in result.stderr
+    assert run(repo, *args, "--answer=A test key") == 0
+    result = upload(lines=head_line(repo))
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("on_branch", [False, True])
+def test_upload_the_review_of_a_fix_stops_again_only_on_a_detached_head(
+    repo, tmp_path, upload, on_branch
+):
+    if not on_branch:
+        git(repo, "checkout", "-q", "--detach")
+    args = install(tmp_path, codex=[P0, LEAK])
+    assert run(repo, *args) == 3
+    edit(repo, 3)
+    assert run(repo, *args) == (0 if on_branch else 3)
+    assert bool(upload(lines=head_line(repo)).returncode) != on_branch
+    if on_branch:
+        return
+    assert run(repo, *args, "--answer=A test key") == 0
+    edit(repo, 4)  # the same blocker, in a commit made from the answered one
+    assert run(repo, *args) == 0
+    assert last(repo)["open_findings"][0]["answered"] == "A test key"
+    assert upload(lines=head_line(repo)).returncode == 0
+
+
+@pytest.mark.parametrize("worktrees", [2, 1])
+def test_an_answer_on_a_detached_head_is_not_for_an_unrelated_commit(
+    repo, tmp_path, upload, capsys, detached, worktrees
+):
+    args = install(tmp_path, codex=[P0, {}, P0])
+    first = detached(worktrees)
+    assert run(first, *args) == 3
+    stopped, line = git(first, "rev-parse", "HEAD"), head_line(first)
+    if worktrees == 1:
+        unrelated(repo)
+    # The commit that was not stopped has nothing to answer.
+    assert run(repo, *args, "--answer=Not for the other one") == 0
+    assert "no blocker to answer" in capsys.readouterr().err
+    git(repo, "checkout", "-q", "--detach", stopped)
+    assert "open P0/P1" in upload(lines=line).stderr
+    # Its own answer does not reach the same words about an unrelated commit.
+    assert run(repo, *args, "--answer=It is meant") == 0
+    assert upload(lines=line).returncode == 0
+    git(repo, "checkout", "-q", "--detach", "main")
+    edit(repo, 11, name="d.py")
+    assert run(repo, *args) == 3
+    assert "open P0/P1" in upload(lines=head_line(repo)).stderr
+
+
+def test_an_open_blocker_on_a_detached_head_survives_an_unrelated_review(
+    repo, tmp_path, detached
+):
+    args = install(tmp_path, codex=[P0, {}])
+    first = detached(2)
+    assert run(first, *args) == 3
+    edit(first, 8, name="b.py")  # the fix is not reviewed yet
+    assert run(repo, *args) == 0
+    assert run(repo, "--open-blocker") == 0
+    assert run(first, "--open-blocker") == 3
+
+
+def test_upload_docs_only_uses_the_pushed_tree_and_both_sides_of_renames(repo, upload):
+    git(repo, "checkout", "-q", "-B", "wt/demo", "main")
+    edit(repo, 3, name="docs/plain.md")
+    assert upload().returncode == 0
+    assert upload(origin="https://github.com/ray-manaloto/example.git").returncode == 0
+    assert "origin" in upload(origin="https://github.com/other/project.git").stderr
+    edit(repo, 3, name="skills/a/SKILL.md")
+    assert upload().returncode
+    git(repo, "checkout", "-q", "-B", "wt/demo", "main")
+    git(repo, "mv", "a.py", "a.txt")
+    git(repo, "commit", "-qm", "rename")
+    assert upload().returncode
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "CMakeLists.txt",
+        "tests/cmakelists.txt",
+        "constraints.txt",
+        "requirements-dev.txt",
+        "requirements/prod.txt",
+        "package-data.txt",
+    ],
+)
+def test_upload_build_inputs_are_not_plain_docs(repo, upload, name):
+    git(repo, "checkout", "-q", "-B", "wt/demo", "main")
+    edit(repo, 4, name="notes.rst")
+    assert upload().returncode == 0
+    edit(repo, 5, name=name)
+    assert upload().returncode
+
+
+@pytest.mark.parametrize("mode", ["120000", "160000", "100755"])
+def test_upload_doc_name_cannot_exempt_other_modes(repo, upload, mode):
+    git(repo, "checkout", "-q", "-B", "wt/demo", "main")
+    name = "reference.md"
+    oid = git(repo, "rev-parse", "HEAD" if mode == "160000" else "HEAD:a.py")
+    git(repo, "update-index", "--add", "--cacheinfo", f"{mode},{oid},{name}")
+    git(repo, "commit", "-qm", "non-document")
+    assert upload().returncode
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(repo, "update-index", "--force-remove", name)
+    git(repo, "commit", "-qm", "drop non-document")
+    assert upload().returncode
+
+
+def test_upload_same_tree_different_base_needs_new_proof(repo, tmp_path, upload):
+    assert run(repo, *install(tmp_path)) == 0
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    git(repo, "checkout", "-q", "main")
+    edit(repo, 3)
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "checkout", "-q", "-B", "wt/demo")
+    edit(repo, 2)
+    assert git(repo, "rev-parse", "HEAD^{tree}") == tree
+    assert upload().returncode
+    assert run(repo, *install(tmp_path)) == 0
+    assert upload().returncode == 0
+
+
+@pytest.mark.parametrize("ai", [X, A])
+def test_upload_without_project_review_rules(repo, tmp_path, monkeypatch, ai, upload):
+    git(repo, "checkout", "-q", "main")
+    git(repo, "rm", "-q", "REVIEW.md")
+    git(repo, "commit", "-qm", "no project rules")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "checkout", "-q", "-B", "wt/demo")
+    edit(repo, 3)
+    readings(monkeypatch, codex="yes" if ai == X else "no")
+    assert upload().returncode
+    finding = {"findings": [[1, "A P1 needs a reply before READY", 1]]}
+    assert run(repo, *install(tmp_path, codex=[finding], claude=[finding])) == 0
+    review = last(repo)
+    assert review["open_findings"][0]["ai"] == ai
+    assert not review["findings"] and upload().returncode == 0
+
+
+def test_upload_corrupt_proof_requires_fresh_review(repo, tmp_path, upload):
+    args = install(tmp_path)
+    assert run(repo, *args) == 0
+    path = next((repo / ".git/prepush-review").glob("*.json"))
+    for bad in (
+        {"passes": []},
+        {"stopped": True, "answer": " "},
+        {"passes": [{"ok": True, "ai": X}]},
+    ):
+        data = json.loads(path.read_text())
+        data["rounds"][-1].update(bad)
+        path.write_text(json.dumps(data))
+        assert upload().returncode
+        assert run(repo, *args) == 0 and upload().returncode == 0
+    assert len(calls(tmp_path, X)) == 4
+
+
+@pytest.mark.parametrize("damage", ["branch", "unknown", "duplicate", "tree"])
+def test_upload_recovery_command_replaces_invalid_receipt(
+    repo, tmp_path, upload, damage
+):
+    args = install(tmp_path)
+    assert run(repo, *args) == 0
+    path = next((repo / ".git/prepush-review").glob("*.json"))
+    data = json.loads(path.read_text())
+    if damage == "branch":
+        data["branch"] = "wt/other"
+    elif damage == "unknown":
+        data["rounds_unknown"] = True
+    elif damage == "tree":
+        data["rounds"][0]["tree"] = "b" * 40
+    text = json.dumps(data)
+    if damage == "duplicate":
+        text = '{"branch": "wt/other", ' + text[1:]
+    path.write_text(text)
+    assert upload().returncode
+    assert run(repo, *args) == 0
+    assert upload().returncode == 0
+    assert len(calls(tmp_path, X)) == 2
+
+
+def test_upload_upper_layer_uses_the_parent_base(repo, tmp_path, upload):
+    git(repo, "update-ref", "refs/remotes/origin/wt/parent", "HEAD")
+    edit(repo, 3)
+    args = install(tmp_path)
+    assert run(repo, *args, "--base", "wt/parent") == 0
+    assert upload().returncode
+    assert (
+        upload(
+            **{_guard().SHIP_PUSH_ENV: "1", "DOTFILES_PR_BASE": "wt/parent"}
+        ).returncode
+        == 0
+    )
+
+
+def test_upload_stacked_reversal_needs_review_against_its_parent(
+    repo, tmp_path, upload
+):
+    # A layer that undoes its parent's code has an empty diff against main; its commits do not.
+    git(repo, "branch", "wt/parent")
+    git(repo, "update-ref", "refs/remotes/origin/wt/parent", "wt/parent")
+    edit(repo, 1)
+    assert git(repo, "diff", "main", "HEAD") == ""
+    refused = upload()
+    assert refused.returncode and "malformed" not in refused.stderr
+    assert "pr:review-prepush" in refused.stderr
+    args = install(tmp_path)
+    assert run(repo, *args) == 0  # nothing to review against main, so no proof
+    assert last(repo)["status"] == "not_reviewed"
+    assert upload().returncode
+    assert run(repo, *args, "--base", "wt/parent") == 0
+    ship = {_guard().SHIP_PUSH_ENV: "1", "DOTFILES_PR_BASE": "wt/parent"}
+    assert upload(**ship).returncode == 0
+
+
+def test_upload_configured_base_matches_the_review_and_its_docs_scope(
+    repo, tmp_path, upload
+):
+    (repo / ".shipkit.toml").write_text('[ship]\nbase_branch = "stable" # not main\n')
+    git(repo, "add", ".shipkit.toml")
+    git(repo, "commit", "-qm", "set release base")
+    git(repo, "update-ref", "refs/remotes/origin/stable", "HEAD^")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    edit(repo, 4, name="README.md")
+    assert upload().returncode  # not docs against stable
+    config = repo / ".shipkit.toml"
+    config.unlink()
+    assert upload().returncode  # a local deletion cannot change the outgoing base
+    git(repo, "restore", ".shipkit.toml")
+    assert run(repo, *install(tmp_path)) == 0
+    assert upload().returncode == 0
+    config.write_text("[ship]\nbase_branch = 5\n")
+    git(repo, "commit", "-qm", "invalid base", "--", ".shipkit.toml")
+    assert ".shipkit.toml" in upload().stderr
+
+
+def test_upload_proof_publish_uses_the_checked_out_review_for_its_exact_head(
+    repo, tmp_path, upload
+):
+    head = git(repo, "rev-parse", "HEAD")
+    lines = f"{head} {head} refs/heads/change-proof {'0' * 40}\n"
+    assert upload(lines=lines).returncode
+    assert run(repo, *install(tmp_path)) == 0
+    assert upload(lines=lines).returncode == 0
+    edit(repo, 3)
+    assert upload(lines=lines).returncode
+
+
+def test_upload_checks_every_outgoing_tree_even_without_hk(repo, tmp_path, upload):
+    missing = upload()
+    assert missing.returncode and "pr:review-prepush --repo" in missing.stderr
+    assert run(repo, *install(tmp_path)) == 0
+    assert upload().returncode == 0
+    reviewed = git(repo, "rev-parse", "HEAD")
+    edit(repo, 3)
+    changed = git(repo, "rev-parse", "HEAD")
+    assert upload().returncode
+    git(repo, "checkout", "-q", "--detach", reviewed)
+    zero = "0" * 40
+    assert upload(
+        lines=f"{REF} {reviewed} {REF} {zero}\n{REF} {changed} refs/heads/other {zero}\n"
+    ).returncode
+
+
+def test_upload_checks_existing_blocker_decision(repo, tmp_path, monkeypatch, upload):
+    readings(monkeypatch, codex="no")
+    assert run(repo, *install(tmp_path, claude=[BLOCKER])) == 3
+    assert upload().returncode
+    assert run(repo, "--answer", "Not reachable with the supported configuration") == 0
+    assert upload().returncode == 0
+    receipt = next((repo / ".git/prepush-review").glob("*.json"))
+    receipt.write_text("{")
+    assert upload().returncode
+
+
 @pytest.mark.parametrize("stops", [False, True])
-def test_a_clean_merge_of_main_keeps_the_review(repo, tmp_path, stops):
+def test_a_clean_merge_of_main_keeps_the_review(repo, tmp_path, stops, upload):
     args = install(tmp_path, codex=[P0 if stops else {}])
     assert run(repo, *args) == (3 if stops else 0)
     git(repo, "checkout", "-q", "main")
@@ -599,6 +1265,7 @@ def test_a_clean_merge_of_main_keeps_the_review(repo, tmp_path, stops):
     git(repo, "update-ref", "refs/remotes/origin/main", "main")
     git(repo, "checkout", "-q", "wt/demo")
     git(repo, "merge", "-q", "-m", "needed merge", "origin/main")
+    assert bool(upload().returncode) == stops
     assert run(repo, *args) == (3 if stops else 0)
     assert len(calls(tmp_path, X)) == 1
 
@@ -620,6 +1287,45 @@ def new_rules(repo: Path, text: str) -> None:
     git(repo, "commit", "-q", "-a", "-m", "rules")
     git(repo, "update-ref", "refs/remotes/origin/main", "main")
     git(repo, "checkout", "-q", "wt/demo")
+
+
+@pytest.mark.parametrize("merge", [False, True])
+def test_upload_requires_current_review_rules(repo, tmp_path, upload, merge):
+    args = install(tmp_path)
+    assert run(repo, *args) == 0 and upload().returncode == 0
+    new_rules(repo, "# Updated rules\n")
+    if merge:
+        git(repo, "merge", "-qm", "merge main", "origin/main")
+    refusal = upload()
+    assert refusal.returncode and "REVIEW.md" in refusal.stderr
+    assert run(repo, *args) == 0 and upload().returncode == 0
+    assert len(calls(tmp_path, X)) == 2
+
+
+@pytest.mark.parametrize("merge", [False, True])
+def test_upload_new_rules_at_depletion(repo, tmp_path, monkeypatch, devices, gh, merge):
+    args = install(tmp_path, codex=[{"findings": [[1, "Prior finding", 1]]}, {}])
+    assert run(repo, *args) == 0
+    new_rules(repo, "# Updated rules\n")
+    if merge:
+        git(repo, "merge", "-qm", "merge main", "origin/main")
+    with monkeypatch.context() as empty:
+        readings(empty, "no", "no")
+        assert run(repo, *args) == 0
+    assert last(repo)["status"] == "not_reviewed"
+    assert devices().returncode
+    quota = {
+        "can_review": "no",
+        "fresh": True,
+        "probe_ok": True,
+        "reason": "nothing left",
+    }
+    assert (
+        devices(rows=[{"harness": ai, "quota": quota} for ai in (A, X)]).returncode == 0
+    )
+    note = gh()[-1]
+    assert "Not reviewed" in note and "no allowance" in note and "Prior finding" in note
+    assert run(repo, *args) == 0 and devices().returncode == 0
 
 
 def test_a_blocker_stays_open_under_new_rules(repo, tmp_path):
@@ -729,6 +1435,33 @@ def test_base_is_resolved_in_one_place(tmp_path):
     config.write_text('[ship]\nbase_branch = "master"\n')
     assert pr.resolve_base(tmp_path, "") == "master"
     assert pr.resolve_base(tmp_path, "wt/parent") == "wt/parent"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'ship.base_branch = "stable"',
+        'ship = {base_branch = "stable"}',
+        '["ship"]\nbase_branch = "stable"',
+        "not toml",
+        "[ship]\nbase_branch = 5",
+    ],
+)
+def test_legacy_interpreter_refuses_an_ambiguous_base(monkeypatch, text):
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    with pytest.raises(ValueError, match="base_branch"):
+        pr.configured_base(text)
+
+
+def test_legacy_interpreter_ignores_base_key_in_values_and_comments(monkeypatch):
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    text = (
+        '[ship]\nrequired_checks = [\n  "base_branch = production",\n]\n'
+        'base_branch = "stable" # base_branch\n'
+        '[hooks]\nship_gates = "check-base_branch"\n'
+    )
+    assert pr.configured_base(text) == "stable"
+    assert pr.configured_base("[ship]\nrequired_checks = [] # base_branch") == "main"
 
 
 # --- the PR comment ---

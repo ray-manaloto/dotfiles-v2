@@ -1,9 +1,9 @@
 ---
 name: post-task-learn
 description: >-
-  Run a bounded post-ticket or post-task learning pass mirroring Antigravity's
-  built-in /learn command after completing a ticket, PR packet, or mutating
-  task. Record validated reviews and proposals in the schema-first agy-learn
+  Run a bounded learning pass after the first commit and before final review
+  and tests for a PR, or on completion of a non-PR task. Record validated
+  reviews and proposals in the schema-first agy-learn
   ledger using the 5-tier enforcement ladder, or record a 0-survivor
   no_new_proposals review when nothing reusable emerged.
 metadata:
@@ -12,10 +12,11 @@ metadata:
 
 # Post-Task Learning Pass (`/learn`)
 
-Executes the Antigravity built-in `/learn` workflow
-(`https://antigravity.google/docs/commands/learn/`) automatically after a
-completed ticket or task. Never edit rules, skills, hooks, or configuration
-files before explicit user approval.
+For a PR, run this once after the first commit and before final review and
+tests (D438). Apply small fixes in the same PR. Queue larger work for the
+daily run. Under D146 get owner approval before weakening a guardrail,
+changing permissions or secrets, deleting a skill in use or contradicting
+an active decision. For other tasks use the same bounded pass at completion.
 
 ## 1. Identify What to Learn
 
@@ -23,7 +24,7 @@ files before explicit user approval.
   corrections (`"no"`, `"instead"`, `"that failed"`, review findings).
 - Compare failed attempts against the eventual verified fix to isolate the
   pivotal change, root cause, and scope (workspace vs. global).
-- When triggered by a completed `planning-with-files` plan, inspect its
+- For a `planning-with-files` plan, inspect its
   `task_plan.md` (`Errors Encountered`, `Decisions Made`), `findings.md`, and
   `progress.md` alongside recent user messages.
 - **Ask-question boundary (Antigravity only)**: `ask_question` does not trigger the `Stop` hook,
@@ -36,10 +37,9 @@ files before explicit user approval.
 - **Host sync check**: Whenever `dotfiles-v2` modifies global `.gemini/config/**` <!-- env-policy: ok a sync check name, not an environment branch -->
   files, verify host symlinks and `~/.gemini/config/hooks.json` match before
   closing the task.
-- **Valid `0`-survivor review**: If the completed task had zero reusable
-  survivors after checking errors and retries, record
-  `mise run learn:record-review --plan-key <plan_path> --plan-sha256 <sha256> --outcome no_new_proposals --survivor-count 0`
-  with provenance (`--transcript-step` / `--plan-error-ref`) and stop cleanly.
+- Use `--outcome no_new_proposals --survivor-count 0` only if nothing reusable
+  survives. When the plan logged errors, include the count, a specific
+  `--plan-error-ref` and substantive `--notes` explaining why.
 
 ## 2. 5-Tier Enforcement Ladder & Retention Classes
 
@@ -77,11 +77,17 @@ Prefer the highest deterministic tier that enforces an invariant cleanly:
 
 ## 3. Ledger & Thin Proposal Workflow
 
-1. Record every review in `$XDG_STATE_HOME/agy-learn/reviews.jsonl` via
-   `mise run learn:record-review` (with mandatory `--transcript-step` or
-   `--plan-error-ref` provenance).
-2. Add surviving proposals to `$XDG_STATE_HOME/agy-learn/proposals.jsonl` via
-   `mise run learn:propose` (with `--tier`, `--retention-class`, and provenance).
+1. Record each survivor with `mise run learn:propose` using `--tier`,
+   `--retention-class` and provenance. Save the returned ID, including for repeats.
+2. Record the review with `mise run learn:record-review`. Pass `--plan-key`
+   and `--plan-path` for the real task plan, `--plan-sha256`, the pinned `--plan-id`,
+   `--worktree-slug`, `--transcript-step` or `--plan-error-ref`, the outcome,
+   survivor count and one `--proposal-id` per survivor. Verify the review ID
+   in `$XDG_STATE_HOME/agy-learn/reviews.jsonl` and list it in the PR
+   with each proposal applied here, queued or declined with a reason.
+   If later checks teach something new, append one brief update with the
+   original and new IDs, reference the previous review in `--notes` and
+   update the PR line to the latest review. Do not restart the pass.
 3. Render a thin `<= 8 KB` active-only `learning_proposal.md` via
    `mise run learn:render-proposal --out <artifact_dir>/learning_proposal.md`
    (which auto-prunes applied, shipped, declined, and `one-time-note` items).

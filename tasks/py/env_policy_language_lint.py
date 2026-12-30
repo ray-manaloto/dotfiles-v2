@@ -42,7 +42,7 @@ GLOBS = (
     "docs/*.md",
     "docs/shipping/*.md",
 )
-SKIP = frozenset({"docs/decisions/decisions-log.md", "docs/test-inventory.md"})
+SKIP = frozenset({"docs/decisions/decisions-log.md"})
 ALLOW = re.compile(r"env-policy:\s*ok\s+\S.{7,}")
 ALLOW_ABOVE = re.compile(r"^<!--\s*env-policy:\s*ok\s+\S.{7,}-->$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")

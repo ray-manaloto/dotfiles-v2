@@ -44,6 +44,22 @@ def _lease(perms: dict, **over: str) -> dict:
     return {**base, **over}
 
 
+def test_project_coverage_requires_matching_single_repo_leases(tmp_path: Path) -> None:
+    registry = tmp_path / "guest-ports.json"
+    registry.write_text('[{"guest":"dotfiles-v2"},{"guest":"proj-new-project"}]')
+    leases = {"gh-dotfiles-v2": {"repositories": ["dotfiles-v2"]}}
+    for repos in (None, ["other"], ["new-project", "other"]):
+        if repos:
+            leases["gh-new-project"] = {"repositories": repos}
+        errors = glp.check_projects(leases, registry)
+        assert len(errors) == 1 and "[leases.gh-new-project]" in errors[0]
+    leases["gh-new-project"] = {"repositories": ["new-project"]}
+    assert glp.check_projects(leases, registry) == []
+    for invalid in ("invalid", "[]", "[{}]"):
+        registry.write_text(invalid)
+        assert glp.check_projects(leases, registry)
+
+
 def test_static_accepts_identical_tables_and_names_drift() -> None:
     leases = {"gh-dotfiles-v2": _lease(DECLARED), "gh-kb": _lease(DECLARED)}
     assert glp.check_static(leases) == []

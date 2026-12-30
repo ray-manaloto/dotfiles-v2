@@ -85,12 +85,14 @@ enforced by an `hk` step or a `mise` doctor check.
   interactive/agent CLIs inside `bash -s` / `docker exec -i` / `tart exec -i`
   heredocs, and avoid creating the container user home directory or `/opt/mise`
   subtrees as `root` before `dev (1000:1000)` exists.
+- **Tests:** Run `mise run py:test -- <paths>` for focused tests. Run the shipping gates through `gate:slot`.
 - **Shipping:** Ship through `~/.local/bin/dotfiles-sanctioned pr:ship` per `docs/pr-shipping-protocol.md`
   and load the `task-agent-brief` skill for the review and receipt steps. The
   `review-receipts`, `betterleaks-commits` and `private-paths-outgoing` pre-push
   steps gate the push.
 - **Land merged work without asking:** The task agent records the
-  `post-task-learn` review for the worktree's `PLAN_ID` at READY before stopping.
+  `post-task-learn` review for the worktree's `PLAN_ID` before final review and tests.
+  Include its ID and each proposal's disposition in the PR checklist. Stop at READY.
   The lead finishes the PR with `~/.local/bin/dotfiles-sanctioned --slot pr:finish`
   (D205): it merges, checks that review, fast-forwards the main checkout, and
   removes the worktree and its `wt/*` branch (see `docs/shipping/pr-finish.md`).
