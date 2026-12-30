@@ -11,7 +11,6 @@ import errno
 import fcntl
 import fnmatch
 import glob
-import ipaddress
 import json
 import os
 import pwd
@@ -19,12 +18,10 @@ import re
 import shlex
 import shutil
 import signal
-import socket
 import stat
 import struct
 import subprocess
 import sys
-import threading
 import time
 import unicodedata
 from collections.abc import Callable, Sequence
@@ -32,7 +29,7 @@ from contextlib import ExitStack, suppress
 from datetime import datetime
 from functools import lru_cache
 from io import TextIOWrapper
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 STAGE = ".prune-staging"
@@ -373,7 +370,7 @@ def _trashed_later(
             if cutoff <= changed <= latest:
                 return int(changed)
     if errors:
-        raise Unusable(f"unreadable subfolder ({errors[0].strerror})")
+        raise ValueError(f"unreadable subfolder ({errors[0].strerror})")
     return epoch
 
 
@@ -887,48 +884,10 @@ def _is_missing(path: str) -> bool:
     return False
 
 
-# The engines whose program can be told by where their socket lies. Any other counts as installed.
-ENGINE_PROGRAMS = (
-    (
-        "OrbStack",
-        "/.orbstack/",
-        ("/Applications/OrbStack.app", "~/Applications/OrbStack.app"),
-        ("orbctl",),
-    ),
-    (
-        "Docker Desktop",
-        "/.docker/run/",
-        ("/Applications/Docker.app", "~/Applications/Docker.app"),
-        (),
-    ),
-    ("Docker Desktop", "/.docker/desktop/", ("/opt/docker-desktop",), ()),
-    ("Colima", "/.colima/", (), ("colima",)),
-    ("Colima", "/.config/colima/", (), ("colima",)),
-)
-PLAIN_SOCKETS = (
-    "/var/run/docker.sock",
-    "/private/var/run/docker.sock",
-    "/run/docker.sock",
-)
+# Contexts that name an engine on another computer. From a Mac they are not asked: its folders are not ours.
+OTHER_COMPUTERS = ("pc",)
 # Where a Linux daemon keeps its data, from a package or from the snap.
 DAEMON_DATA = ("/var/lib/docker", "/var/snap/docker")
-# A service may run with a short PATH: also look where installers put programs.
-PROGRAM_DIRS = (
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-    "/usr/local/sbin",
-    "/usr/bin",
-    "/usr/sbin",
-    "~/bin",
-    "~/.local/bin",
-    "~/.local/share/mise/shims",
-)
-
-
-def _installed(command: str) -> bool:
-    places = os.environ.get("PATH", os.defpath).split(os.pathsep)
-    places += [os.path.expanduser(folder) for folder in PROGRAM_DIRS]
-    return shutil.which(command, path=os.pathsep.join(places)) is not None
 
 
 def _known_sockets() -> list[str]:
@@ -977,108 +936,13 @@ def _context_configs() -> list[list[str]]:
     return [[]]
 
 
-def _listens(sock: str) -> bool:
-    """True when something accepts a connection at the unix socket *sock*."""
-    if len(os.fsencode(sock)) > (103 if sys.platform == "darwin" else 107):
-        return False  # too long for a socket: nothing can listen there
-    with socket.socket(socket.AF_UNIX) as probe:
-        probe.settimeout(10.0)
-        try:
-            probe.connect(sock)
-        except (FileNotFoundError, NotADirectoryError, ConnectionRefusedError):
-            return False
-        except OSError as exc:
-            if exc.errno == errno.ENOTSOCK:
-                return False
-            raise ValueError(f"unix://{sock}: {exc.strerror or exc}") from exc
-    return True
-
-
-def _engine_off(sock: str) -> str | None:
-    """Why the silent engine at *sock* must be reckoned with, None when its program is gone."""
-    real = os.path.realpath(sock)  # a left-over link names the program it led to
-    # On Linux ~/.docker/run holds the socket of a rootless dockerd, not of Docker Desktop.
-    rootless = sys.platform == "linux" and "/.docker/run/" in real
-    if not rootless:
-        for name, marker, apps, commands in ENGINE_PROGRAMS:
-            if marker in real:
-                there = any(os.path.exists(os.path.expanduser(a)) for a in apps)
-                return (
-                    f"{name} is installed but off"
-                    if there or any(map(_installed, commands))
-                    else None
-                )
-    if rootless or real in PLAIN_SOCKETS:
-        if _installed("dockerd"):
-            return "Docker is installed but off"
-        if sys.platform == "linux" and not all(map(_is_missing, DAEMON_DATA)):
-            return "Docker's data folder is there, its program was not found"
-        return None
-    return "an engine is off and its program cannot be named"
-
-
-def _this_machine(host: str) -> bool:
-    """True when *host* leads to this machine. Raises when nobody can tell."""
-    name = host.rstrip(".").lower()
-    own = socket.gethostname().lower().split(".")[0]
-    if name in ("", "localhost", socket.gethostname().lower(), own, f"{own}.local"):
-        return True
-    answers: list = []
-
-    def look() -> None:
-        with suppress(OSError, UnicodeError):
-            answers.extend(socket.getaddrinfo(name, None, type=socket.SOCK_STREAM))
-
-    worker = threading.Thread(
-        target=look, daemon=True
-    )  # the lookup has no time limit of its own
-    worker.start()
-    worker.join(5.0)
-    if worker.is_alive() or not answers:
-        raise ValueError(f"cannot tell whose address {host!r} is")
-    for family, _type, _proto, _name, address in list(answers):
-        numeric = ipaddress.ip_address(address[0].split("%")[0])
-        if numeric.is_loopback or numeric.is_unspecified:
-            return True
-        try:  # only an address of this machine can be bound: LAN and tailnet ones too
-            with socket.socket(family, socket.SOCK_STREAM) as probe:
-                probe.bind((address[0], 0, *address[2:]))
-        except OSError as exc:
-            if exc.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
-                continue
-            raise ValueError(
-                f"cannot tell whose address {host!r} is: {exc.strerror}"
-            ) from exc
-        return True
-    return False
-
-
-def _must_ask(end: str, env: dict[str, str]) -> bool:
-    """True: ask this engine, and it must answer. False: nothing of this machine to ask.
-
-    Raises when it may hold folders of this machine and cannot be asked.
-    """
-    if end.startswith("unix:///"):
-        sock = end.removeprefix("unix://")
-        if _listens(sock):
-            return True
-        if reason := _engine_off(sock):
-            raise ValueError(f"{reason} ({end})")
-        return False
-    url = urlsplit(end)
-    if url.scheme not in ("tcp", "ssh"):
-        raise ValueError(f"cannot tell which engine {end!r} is")
-    host = url.hostname or ""
-    if url.scheme == "ssh":  # ssh's own settings can give the name another address
-        address = (
-            f"ssh://{url.netloc}"  # `hostname` above is lower-cased and has no user
-        )
-        shown = _run_bounded(["ssh", "-G", "--", address], timeout=10.0, env=env)
-        names = re.findall(r"(?m)^hostname (\S+)$", shown.stdout)
-        if shown.returncode != 0 or len(names) != 1:
-            raise ValueError(f"cannot tell whose address {host!r} is")
-        host = names[0]
-    return _this_machine(host)
+def _shown(end: str) -> str:
+    """An engine's address as it may be printed: never with a user or a password."""
+    scheme, _, rest = end.partition("://")
+    if scheme == "unix":
+        return end
+    host = re.split(r"[/?#]", rest.rpartition("@")[2])[0]
+    return f"{scheme}://{host}"
 
 
 def _endpoint_key(end: str) -> str:
@@ -1089,13 +953,13 @@ def _endpoint_key(end: str) -> str:
 
 
 def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str]]]:
-    """Every engine this machine names that has to answer: endpoint and how docker asks it.
+    """Every engine this machine names, each of which must answer: what to call it and how docker asks it.
 
     A context is asked by its name, so that its TLS settings are used.
     """
     show = "{{.Name}} {{.DockerEndpoint}}"
-    named: list[tuple[str, list[str]]] = []
-    names = set()
+    named: list[tuple[str, str, list[str]]] = []
+    listed_contexts = set()
     for config in _context_configs():
         argv = ["docker", *config, "context", "ls", "--format", show]
         listed = _run_bounded(argv, timeout=10.0, env=env)
@@ -1107,24 +971,30 @@ def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str]]]:
         for name, _, end in rows:
             if not end:
                 raise ValueError(f"context {name!r} has no address")
-            names.add(name)
-            named.append((end, [*config, "--context", name]))
+            listed_contexts.add((name, end))
+            other = name in OTHER_COMPUTERS and end.startswith("ssh://")
+            if not (other and sys.platform == "darwin"):
+                named.append((end, f"context {name!r}", [*config, "--context", name]))
+    # The macOS VM has only the command: docker lists its built-in `default` whether or not an engine exists. That alone,
+    # with no trace of an engine (no socket file or link either, no DOCKER_HOST or DOCKER_CONTEXT), is no connection.
+    if (
+        listed_contexts == {("default", "unix:///var/run/docker.sock")}
+        and not _engine_traces()
+    ):
+        return []
     context = os.environ.get("DOCKER_CONTEXT")
-    if context and context not in names:
+    if context and context not in (name for name, _ in listed_contexts):
         raise ValueError(f"DOCKER_CONTEXT names {context!r}, which is not listed")
     if host := os.environ.get("DOCKER_HOST", ""):
         end = host if "://" in host else f"tcp://{host}"
-        named.append((end, ["--host", end]))
-    named += [(f"unix://{s}", ["--host", f"unix://{s}"]) for s in _known_sockets()]
-    seen: set[str] = set()
-    found = []
-    for end, args in named:
-        key = _endpoint_key(end)
-        if key not in seen:
-            seen.add(key)
-            if _must_ask(end, env):
-                found.append((end, args))
-    return found
+        named.append((end, f"DOCKER_HOST {_shown(end)}", ["--host", end]))
+    for sock in _known_sockets():
+        end = f"unix://{sock}"
+        named.append((end, f"socket {sock}", ["--host", end]))
+    engines: dict[str, tuple[str, list[str]]] = {}
+    for end, label, args in named:
+        engines.setdefault(_endpoint_key(end), (label, args))
+    return list(engines.values())
 
 
 def _docker_inspect(
@@ -1200,13 +1070,13 @@ def _collect_docker_binds() -> tuple[set[str], str | None]:
     binds: set[str] = set()
     try:
         sources: list = []
-        for end, args in _docker_engines(env):
+        for label, args in _docker_engines(env):
             try:
                 more = _docker_sources(["docker", *args], env)
             except (OSError, ValueError) as exc:
-                raise ValueError(f"{end}: {exc}") from exc
+                raise ValueError(f"{label}: {exc}") from exc
             if more is None:
-                raise ValueError(f"docker ps failed for {end}")
+                raise ValueError(f"docker ps failed for {label}")
             sources += more
         for source in sources:
             if not isinstance(source, str) or not source.startswith("/"):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import errno
 import fcntl
 import importlib.util
 import io
@@ -1749,7 +1748,7 @@ case " $* " in
 esac
 """,
     )
-    env = {"PATH": path, "DOCKER_HOST": "tcp://192.0.2.1:2375"}  # another host
+    env = {"PATH": path}
 
     def mounts(*sources: str) -> None:
         answer.write_text(
@@ -1787,7 +1786,6 @@ esac
     # Without a docker command nothing changes, unless the machine has an engine.
     empty = tmp_path / "empty"
     empty.mkdir()
-    monkeypatch.delenv("DOCKER_HOST", raising=False)
     _engine_paths_below(monkeypatch, empty)
     res = _dry_run(mod, monkeypatch, home, env_extra={"PATH": str(empty)})
     assert res.returncode == 0, res.stdout + res.stderr
@@ -1805,8 +1803,6 @@ def test_folders_of_a_second_engine_keep_scratch_entries(
     scratch = home / "dev/tmp"
     for name in ("by-context", "by-host", "free"):
         (scratch / name).mkdir(parents=True)
-    _no_programs(monkeypatch, mod, tmp_path)
-    _addresses(monkeypatch, mod)
     # A socket path may have about 100 bytes: tmp_path is too long on macOS.
     with tempfile.TemporaryDirectory(dir="/tmp") as short, contextlib.ExitStack() as st:
         Path(short, ".colima").mkdir()  # silent sockets of a program that is gone
@@ -1841,11 +1837,11 @@ esac
         Path(short, "no-volumes").touch()
         res = _dry_run(mod, monkeypatch, home, env_extra=env)
         assert res.returncode == 1 and "WOULD TRASH" not in res.stdout
-        assert f"unix://{short}/context: docker volume ls failed" in res.stderr
+        assert "context 'other': docker volume ls failed" in res.stderr
         Path(short, "broken").touch()
         res = _dry_run(mod, monkeypatch, home, env_extra=env)
         assert res.returncode == 1 and "WOULD TRASH" not in res.stdout
-        assert f"docker ps failed for unix://{short}/context" in res.stderr
+        assert "docker ps failed for context 'other'" in res.stderr
 
 
 def test_engines_on_a_loopback_port_or_in_a_second_config_keep_scratch_entries(
@@ -1855,7 +1851,6 @@ def test_engines_on_a_loopback_port_or_in_a_second_config_keep_scratch_entries(
     scratch = home / "dev/tmp"
     for name in ("by-port", "by-host", "by-config", "free"):
         (scratch / name).mkdir(parents=True)
-    _addresses(monkeypatch, mod)
     config = tmp_path / "config"
     with tempfile.TemporaryDirectory(dir="/tmp") as short, contextlib.ExitStack() as st:
         ports = []
@@ -2490,25 +2485,6 @@ def test_a_use_that_ends_before_docker_answers_keeps_the_entry(
     assert f"KEEP scratch/old (in use by {user})" in res.stdout
 
 
-def test_scratch_is_cleaned_with_only_the_docker_command(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
-) -> None:
-    home = tmp_path / "home"
-    (home / "dev/tmp/old").mkdir(parents=True)
-    _no_programs(monkeypatch, mod, tmp_path)
-    monkeypatch.setattr(mod, "_listens", lambda _sock: False)
-    path = _stub_docker(
-        tmp_path / "bin",
-        """case "$*" in "context ls "*) echo 'default unix:///var/run/docker.sock' ;; *) exit 1 ;; esac
-""",
-    )
-    monkeypatch.setattr(sys, "platform", "darwin")
-    res = _dry_run(mod, monkeypatch, home, env_extra={"PATH": path})
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert "WOULD TRASH scratch/old " in res.stdout
-    assert "Docker" not in res.stdout + res.stderr
-
-
 def test_macos_command_line_finds_paths_with_spaces(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
 ) -> None:
@@ -2867,180 +2843,6 @@ def test_new_links_to_installed_packages_do_not_make_an_entry_recent(
     assert would_go(1)
 
 
-def _no_programs(monkeypatch: pytest.MonkeyPatch, mod: ModuleType, root: Path) -> Path:
-    """Look for engine programs below *root* only; return the folder a test installs them in."""
-    programs = root / "programs"
-    programs.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(
-        mod,
-        "ENGINE_PROGRAMS",
-        tuple(
-            (
-                name,
-                marker,
-                (f"{programs}/{name}.app",),
-                commands and (f"test-{commands[0]}",),
-            )
-            for name, marker, _apps, commands in mod.ENGINE_PROGRAMS
-        ),
-    )
-    monkeypatch.setattr(
-        mod, "_installed", lambda command: (programs / command).exists()
-    )
-    return programs
-
-
-@pytest.mark.parametrize(
-    ("socket_below", "installs", "reason"),
-    [
-        (".orbstack/run/docker.sock", "OrbStack.app", "OrbStack is installed but off"),
-        (".orbstack/run/docker.sock", "test-orbctl", "OrbStack is installed but off"),
-        (".orbstack/run/docker.sock", "", None),
-        (
-            ".docker/run/docker.sock",
-            "Docker Desktop.app",
-            "Docker Desktop is installed but off",
-        ),
-        (
-            ".config/colima/default/docker.sock",
-            "test-colima",
-            "Colima is installed but off",
-        ),
-        # As measured: a context and a folder left over, no program.
-        (".config/colima/default/docker.sock", "", None),
-        ("elsewhere/engine.sock", "", "its program cannot be named"),
-        ("notcolima/engine.sock", "", "its program cannot be named"),
-    ],
-)
-def test_a_second_engine_that_is_off_keeps_everything_while_its_program_is_there(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    mod: ModuleType,
-    socket_below: str,
-    installs: str,
-    reason: str | None,
-) -> None:
-    monkeypatch.setattr(
-        sys, "platform", "darwin"
-    )  # ~/.docker/run is Docker Desktop there
-    programs = _no_programs(monkeypatch, mod, tmp_path)
-    if installs:
-        (programs / installs).touch()
-    end = f"unix://{tmp_path}/{socket_below}"
-    path = _stub_docker(
-        tmp_path / "bin",
-        f"""case "$*" in "context ls "*) printf '%s\\n' 'default tcp://localhost:1' 'second {end}' ;; esac
-""",
-    )
-    monkeypatch.setenv("PATH", path)
-    _engine_paths_below(monkeypatch, tmp_path)
-    binds, problem = mod._collect_docker_binds()
-    assert binds == set()
-    if reason is None:
-        assert problem is None
-    else:
-        assert problem and reason in problem and end in problem, problem
-
-
-@pytest.mark.parametrize(
-    ("dockerd", "problem_has"), [(False, None), (True, "Docker is installed but off")]
-)
-def test_a_dead_plain_socket_counts_while_the_docker_daemon_is_installed(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    mod: ModuleType,
-    dockerd: bool,
-    problem_has: str | None,
-) -> None:
-    # The VM has only the command: its default context names a socket that is not there.
-    programs = _no_programs(monkeypatch, mod, tmp_path)
-    if dockerd:
-        (programs / "dockerd").touch()
-    monkeypatch.setattr(sys, "platform", "darwin")
-    path = _stub_docker(
-        tmp_path / "bin",
-        """case "$*" in "context ls "*) echo 'default unix:///var/run/docker.sock' ;; esac
-""",
-    )
-    monkeypatch.setenv("PATH", path)
-    monkeypatch.setattr(mod, "_listens", lambda _sock: False)
-    real_realpath = os.path.realpath
-    monkeypatch.setattr(
-        os.path,
-        "realpath",
-        lambda p, **kw: p if p == "/var/run/docker.sock" else real_realpath(p, **kw),
-    )
-    problem = mod._collect_docker_binds()[1]
-    assert problem is None if problem_has is None else problem_has in (problem or "")
-
-
-def _addresses(monkeypatch: pytest.MonkeyPatch, mod: ModuleType) -> None:
-    """Names to addresses without a network: `here` is this machine, `far` is not."""
-    table = {"here.test": "127.0.0.1", "far.test": "192.0.2.7", "any.test": "0.0.0.0"}
-
-    def lookup(host, port, **kw):
-        address = table.get(host, host)
-        if not re.fullmatch(r"[0-9.]+|[0-9a-f:]+", address):
-            raise mod.socket.gaierror("unknown name")
-        family = mod.socket.AF_INET6 if ":" in address else mod.socket.AF_INET
-        return [(family, mod.socket.SOCK_STREAM, 6, "", (address, 0))]
-
-    monkeypatch.setattr(mod.socket, "getaddrinfo", lookup)
-
-
-@pytest.mark.parametrize(
-    ("end", "asked"),
-    [
-        ("ssh://here.test", True),
-        ("ssh://user@localhost:22", True),
-        ("tcp://any.test:2375", True),
-        ("tcp://[::1]:2375", True),
-        ("ssh://deploy@Alias-Of-Here", True),
-        ("ssh://far.test", False),
-        ("tcp://far.test:2376", False),
-        ("tcp://no-such.test:2375", None),
-        ("npipe:////./pipe/docker", None),
-    ],
-)
-def test_ssh_and_tcp_engines_of_this_machine_must_answer(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    mod: ModuleType,
-    end: str,
-    asked: bool | None,
-) -> None:
-    _addresses(monkeypatch, mod)
-    calls = tmp_path / "docker.calls"
-    path = _stub_docker(
-        tmp_path / "bin",
-        f"""printf '%s\\n' "$*" >> '{calls}'
-case "$*" in "context ls "*) printf '%s\\n' 'default tcp://localhost:1' 'second {end}' ;; esac
-""",
-    )
-    # ssh's own settings give the host its address.
-    (tmp_path / "bin/ssh").write_text(
-        '#!/bin/sh\nh=${3#ssh://}\ncase "$h" in deploy@Alias-Of-Here) echo "hostname here.test" ;; '
-        '*) h=${h#*@}; echo "hostname ${h%:[0-9]*}" ;; esac\n'
-    )
-    (tmp_path / "bin/ssh").chmod(0o755)
-    monkeypatch.setenv("PATH", path)
-    problem = mod._collect_docker_binds()[1]
-    assert bool(problem) is (asked is None), problem
-    assert ("--context second ps" in calls.read_text()) is bool(asked)
-
-
-def test_the_own_name_of_this_machine_needs_no_lookup(
-    monkeypatch: pytest.MonkeyPatch, mod: ModuleType
-) -> None:
-    def no_lookup(*_a, **_kw):
-        raise AssertionError("looked up")
-
-    monkeypatch.setattr(mod.socket, "getaddrinfo", no_lookup)
-    monkeypatch.setattr(mod.socket, "gethostname", lambda: "box.example.test")
-    for name in ("localhost", "box", "box.local", "box.example.test.", ""):
-        assert mod._this_machine(name) is True, name
-
-
 @pytest.mark.parametrize(
     "trace",
     [
@@ -3076,45 +2878,6 @@ def test_any_trace_of_an_engine_counts_without_the_docker_command(
     assert problem and "but no docker command" in problem, problem
 
 
-def test_what_an_uninstalled_orbstack_leaves_behind_does_not_block(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
-) -> None:
-    # A folder with its socket and a context stay after `brew uninstall`.
-    home = tmp_path / "home"
-    sock = home / ".orbstack/run/docker.sock"
-    sock.parent.mkdir(parents=True)
-    sock.touch()
-    monkeypatch.setenv("HOME", str(home))
-    programs = _no_programs(monkeypatch, mod, tmp_path)
-    path = _stub_docker(
-        tmp_path / "bin",
-        f"""case "$*" in "context ls "*) printf '%s\\n' 'default unix://{home}/.orbstack/run/docker.sock' 'orbstack unix://{sock}' ;; *) exit 1 ;; esac
-""",
-    )
-    monkeypatch.setenv("PATH", path)
-    assert mod._collect_docker_binds() == (set(), None)
-    (programs / "test-orbctl").touch()
-    assert "OrbStack is installed but off" in (mod._collect_docker_binds()[1] or "")
-
-
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
-def test_an_old_trash_folder_that_cannot_be_read_is_not_called_old(
-    tmp_path: Path, mod: ModuleType
-) -> None:
-    locked = tmp_path / "entry/locked"
-    locked.mkdir(parents=True)
-    item = (tmp_path / "entry").lstat()
-    locked.chmod(0)
-    fd = os.open(tmp_path, os.O_RDONLY)
-    try:
-        with pytest.raises(mod.Unusable, match="unreadable subfolder"):
-            # The cut-off lies ahead, so no date inside counts as new.
-            mod._trashed_later("entry", item, fd, 0, time.time() + 10 * mod.DAY)
-    finally:
-        os.close(fd)
-        locked.chmod(0o700)
-
-
 @pytest.mark.parametrize(
     ("listing", "problem_has"),
     [
@@ -3140,53 +2903,6 @@ def test_a_listing_that_cannot_be_right_keeps_everything(
     assert problem_has in (mod._collect_docker_binds()[1] or "")
 
 
-@pytest.mark.parametrize(
-    ("socket_below", "present", "problem_has"),
-    [
-        (".docker/run/docker.sock", "dockerd", "Docker is installed but off"),
-        (".docker/run/docker.sock", "", None),
-        ("var/run", "var/lib/docker", "data folder is there"),
-        ("var/run", "var/snap/docker", "data folder is there"),
-        ("var/run", "", None),
-    ],
-)
-def test_on_linux_a_dead_daemon_socket_is_judged_by_the_daemon(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    mod: ModuleType,
-    socket_below: str,
-    present: str,
-    problem_has: str | None,
-) -> None:
-    programs = _no_programs(monkeypatch, mod, tmp_path)
-    if present == "dockerd":
-        (programs / present).touch()
-    elif present:
-        (tmp_path / present).mkdir(parents=True)
-    end = (
-        "unix:///var/run/docker.sock"
-        if socket_below == "var/run"
-        else f"unix://{tmp_path}/{socket_below}"
-    )
-    monkeypatch.setattr(sys, "platform", "linux")
-    path = _stub_docker(
-        tmp_path / "bin",
-        f"""case "$*" in "context ls "*) echo 'default {end}' ;; esac
-""",
-    )
-    monkeypatch.setenv("PATH", path)
-    _engine_paths_below(monkeypatch, tmp_path)
-    monkeypatch.setattr(mod, "_listens", lambda _sock: False)
-    real_realpath = os.path.realpath
-    monkeypatch.setattr(
-        os.path,
-        "realpath",
-        lambda p, **kw: p if p == "/var/run/docker.sock" else real_realpath(p, **kw),
-    )
-    problem = mod._collect_docker_binds()[1]
-    assert problem is None if problem_has is None else problem_has in (problem or "")
-
-
 def test_the_snap_data_folder_is_a_trace_without_the_docker_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
 ) -> None:
@@ -3203,13 +2919,192 @@ def test_the_snap_data_folder_is_a_trace_without_the_docker_command(
     )
 
 
-def test_another_host_with_ipv6_on_a_kernel_without_it(
-    monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+@pytest.mark.parametrize(
+    ("row", "env", "silent", "named"),
+    [
+        ("gone unix:///nowhere/engine.sock", {}, "--context gone ps", "context 'gone'"),
+        ("off tcp://192.0.2.1:2375", {}, "--context off ps", "context 'off'"),
+        ("box ssh://far.test", {}, "--context box ps", "context 'box'"),
+        ("pc tcp://192.0.2.1:2375", {}, "--context pc ps", "context 'pc'"),
+        (
+            "",
+            {"DOCKER_HOST": "192.0.2.1:2375"},
+            "--host tcp://192.0.2.1:2375 ps",
+            "DOCKER_HOST tcp://192.0.2.1:2375",
+        ),
+    ],
+)
+def test_every_known_connection_must_answer_and_is_named(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mod: ModuleType,
+    row: str,
+    env: dict[str, str],
+    silent: str,
+    named: str,
 ) -> None:
-    _addresses(monkeypatch, mod)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    path = _stub_docker(
+        tmp_path / "bin",
+        f"""case "$*" in
+  "context ls "*) printf '%s\\n' 'default tcp://localhost:1' '{row}' ;;
+  "{silent} "*) exit 1 ;;
+esac
+""",
+    )
+    monkeypatch.setenv("PATH", path)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert mod._collect_docker_binds() == (set(), f"docker ps failed for {named}")
 
-    def no_ipv6(*_a, **_kw):
-        raise OSError(errno.EAFNOSUPPORT, "Address family not supported")
 
-    monkeypatch.setattr(mod.socket, "socket", no_ipv6)
-    assert mod._this_machine("2001:db8::7") is False
+@pytest.mark.parametrize(("platform", "asked"), [("darwin", False), ("linux", True)])
+def test_only_a_named_computer_is_left_out(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mod: ModuleType,
+    platform: str,
+    asked: bool,
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    path = _stub_docker(
+        tmp_path / "bin",
+        """case "$*" in
+  "context ls "*) printf '%s\\n' 'default tcp://localhost:1' 'pc ssh://far.test' ;;
+  "--context pc ps "*) exit 1 ;;
+esac
+""",
+    )
+    monkeypatch.setenv("PATH", path)
+    assert (mod._collect_docker_binds()[1] is not None) is asked
+
+
+def test_a_left_over_engine_socket_must_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    sock = home / ".orbstack/run/docker.sock"
+    sock.parent.mkdir(parents=True)
+    sock.touch()
+    monkeypatch.setenv("HOME", str(home))
+    path = _stub_docker(
+        tmp_path / "bin",
+        f"""case "$*" in
+  "context ls "*) echo 'default tcp://localhost:1' ;;
+  "--host unix://{sock} ps "*) exit 1 ;;
+esac
+""",
+    )
+    monkeypatch.setenv("PATH", path)
+    assert mod._collect_docker_binds() == (set(), f"docker ps failed for socket {sock}")
+
+
+def test_no_user_or_password_of_an_address_is_printed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    (home / "dev/tmp/old").mkdir(parents=True)
+    user, word = "some" + "one", "not" + "-a-real-one"
+    address = f"ssh://{user}:{word}@box.test:22/var/run/docker.sock"
+    path = _stub_docker(
+        tmp_path / "bin",
+        f"""case "$*" in
+  "context ls "*) echo 'default tcp://localhost:1' ;;
+  "--host "*) echo {word} >&2; exit 1 ;;
+esac
+""",
+    )
+    res = _dry_run(
+        mod, monkeypatch, home, env_extra={"PATH": path, "DOCKER_HOST": address}
+    )
+    said = res.stdout + res.stderr
+    assert res.returncode == 1 and "DOCKER_HOST ssh://box.test:22" in said, said
+    assert user not in said and word not in said
+    # A `/` in a password makes the address unreadable for urlsplit, not for this.
+    assert mod._shown(f"tcp://{user}:{word}/x@box.test?t={word}") == "tcp://box.test"
+
+
+def test_check_fails_on_an_expired_trash_folder_it_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    trash = home / ".local/share/Trash"
+    locked = trash / "files/entry/locked"
+    locked.mkdir(parents=True)
+    (trash / "info").mkdir()
+    (trash / "info/entry.trashinfo").write_text(
+        "[Trash Info]\nPath=/x/entry\nDeletionDate=2026-01-01T00:00:00\n", "utf-8"
+    )
+    monkeypatch.setattr(sys, "platform", "linux")
+    if os.geteuid() == 0:
+        pytest.skip("root reads every folder")
+    locked.chmod(0)
+    try:
+        res = _run_inproc(mod, monkeypatch, home, "--check", "--trash-only")
+    finally:
+        locked.chmod(0o700)
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "unreadable subfolder" in res.stderr
+    assert locked.is_dir()
+
+
+# As measured on the macOS VM: the command, its built-in context, no socket and no engine.
+_ONLY_COMMAND = """case "$*" in
+  "context ls "*) echo 'default unix:///var/run/docker.sock' ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+def test_a_machine_with_only_the_docker_command_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    (home / "dev/tmp/old").mkdir(parents=True)
+    path = _stub_docker(tmp_path / "bin", _ONLY_COMMAND)
+    res = _dry_run(mod, monkeypatch, home, env_extra={"PATH": path})
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "WOULD TRASH scratch/old " in res.stdout
+    assert "Docker" not in res.stdout + res.stderr
+
+
+@pytest.mark.parametrize(
+    "trace",
+    [
+        "dangling link",
+        "second context",
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        ".docker/contexts/meta/x",
+        ".orbstack",
+        ".rd/docker.sock",
+    ],
+)
+def test_any_trace_beside_the_docker_command_keeps_everything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType, trace: str
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    body = _ONLY_COMMAND
+    if trace == "second context":
+        body = body.replace(
+            "echo 'default unix:///var/run/docker.sock'",
+            "printf '%s\\n' 'default unix:///var/run/docker.sock' 'two tcp://192.0.2.1:1'",
+        )
+    monkeypatch.setenv("PATH", _stub_docker(tmp_path / "bin", body))
+    _engine_paths_below(monkeypatch, tmp_path)
+    assert mod._collect_docker_binds() == (set(), None) or trace == "second context"
+    if trace == "dangling link":
+        (tmp_path / "var/run").mkdir(parents=True)
+        (tmp_path / "var/run/docker.sock").symlink_to(tmp_path / "nowhere")
+    elif trace == "DOCKER_HOST":
+        monkeypatch.setenv(trace, "192.0.2.1:2375")
+    elif trace == "DOCKER_CONTEXT":
+        monkeypatch.setenv(trace, "default")
+    elif trace != "second context":
+        (home / trace).mkdir(parents=True)
+    assert mod._collect_docker_binds() == (
+        set(),
+        "docker ps failed for context 'default'",
+    )
