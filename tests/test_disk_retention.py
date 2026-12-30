@@ -4104,3 +4104,38 @@ def test_an_item_that_is_not_what_was_moved_stays_in_the_trash(
     res = _run_inproc(mod, monkeypatch, home, "--apply")
     assert moved.is_dir() and not (scratch / "used").exists(), res.stdout
     assert res.returncode == 1 and "not what was moved" in res.stderr, res.stderr
+
+
+def test_a_moved_item_is_put_back_after_its_volume_got_another_device_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = _old_folders(home, "used")
+    inode = (scratch / "used").stat().st_ino
+    _kill_right_after_the_move(mod, monkeypatch, home)
+    (note,) = (home / ".local/state/dotfiles-v2/trash-unchecked").iterdir()
+    moved = json.loads(note.read_text())
+    res = _run_inproc(mod, monkeypatch, home, "--apply")
+    assert "PUT BACK" in res.stdout, res.stdout + res.stderr
+    # A device number changes when a volume is mounted again, so only the inode is noted.
+    assert moved["item"] == inode
+
+
+@pytest.mark.parametrize(
+    "name", ["DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"]
+)
+def test_a_context_keeps_its_own_tls_when_docker_host_turns_none_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType, name: str
+) -> None:
+    path = _stub_docker(
+        tmp_path / "bin",
+        """case "$*" in
+  *"context ls "*) echo 'default tcp://192.0.2.1:2376' ;;
+  *"--host "*) exit 1 ;;
+esac
+""",
+    )
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.setenv("DOCKER_HOST", "tcp://192.0.2.1:2376")
+    monkeypatch.setenv(name, "" if name == "DOCKER_TLS_VERIFY" else str(tmp_path))
+    assert mod._collect_docker_binds()[1] is None

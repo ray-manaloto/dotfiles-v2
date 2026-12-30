@@ -1036,9 +1036,9 @@ def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str], dict[str,
     engines: dict[str, tuple[str, list[str], dict[str, str]]] = {}
     for end, label, args, settings in named:
         key = _endpoint_key(end)
-        if (
-            settings or key not in engines
-        ):  # DOCKER_HOST's TLS settings win over a context
+        # DOCKER_HOST replaces a context on its address only when its settings turn TLS on.
+        tls_on = settings.get("DOCKER_TLS") or settings.get("DOCKER_TLS_VERIFY")
+        if tls_on or key not in engines:
             engines[key] = (label, args, settings)
     return list(engines.values())
 
@@ -2590,8 +2590,9 @@ class ScratchRetention:
         os.makedirs(self._unchecked(), mode=0o700, exist_ok=True)
         note = os.path.join(self._unchecked(), f"{dest_name}.json")
         with open(f"{note}.new", "w", encoding="utf-8") as fh:
+            # The inode only: a device number is handed out when a volume is mounted.
             note_of = {"path": raw_path, "dest": dest_name, "info": info_name}
-            json.dump(note_of | {"item": [item.st_dev, item.st_ino]}, fh)
+            json.dump(note_of | {"item": item.st_ino}, fh)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(f"{note}.new", note)
@@ -2625,7 +2626,7 @@ class ScratchRetention:
                     self.stack, folder
                 )
                 if (found := lookup(files_fd, dest)) is not None:
-                    if [found.st_dev, found.st_ino] != moved["item"]:
+                    if found.st_ino != moved["item"]:
                         raise ValueError(f"Trash/{dest} is not what was moved")
                     if parent_fd is None:
                         raise ValueError(f"{folder} is gone, {name} stays in the Trash")
