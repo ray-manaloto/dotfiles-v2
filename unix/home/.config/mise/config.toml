@@ -98,6 +98,7 @@ osv-scanner = "2.8.1"
 oxfmt = "0.84.0"
 packslip = { version = "1.13.0", minimum_release_age = "0s", identity_prefix = "https://github.com/jdx/packslip/.github/workflows/release.yml@", issuer = "https://token.actions.githubusercontent.com", list_identity_prefix = "https://github.com/jdx/packslip/.github/workflows/packslip-releases.yml@" }
 pinact = "5.0.2"
+"pypi:check-jsonschema" = "0.40.0"
 "pypi:gcovr" = { version = "8.9", python = "3.14" }
 "pypi:google-colab-cli" = { version = "0.8.1", python = "3.13" }
 "pypi:graphifyy" = { version = "0.9.135", python = "3.14" }

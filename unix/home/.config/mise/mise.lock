@@ -1319,6 +1319,12 @@ aube = { path = "locks/prettier/3.10.3", digest = "sha256:60536422fe59a2a25a90be
 backend = "npm:prettier"
 specifiers = ["3.10.3"]
 
+[[tools."pypi:check-jsonschema"]]
+version = "0.40.0"
+backend = "pypi:check-jsonschema"
+specifiers = ["0.40.0"]
+uv = { path = "locks/pypi-check-jsonschema/0.40.0", digest = "sha256:a95548a4a7c2882c28eca4e6c079f935a2185203c41d59e6978850078146d2d8" }
+
 [[tools."pypi:gcovr"]]
 version = "8.9"
 backend = "pypi:gcovr"
