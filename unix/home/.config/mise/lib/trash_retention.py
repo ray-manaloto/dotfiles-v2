@@ -812,6 +812,17 @@ def _lease_group_live(pgid: int, started: str | None) -> bool:
     return True if not saw_observer else live
 
 
+def _read_lease(path: str) -> object:
+    """One lease record; one without a process group yet is starting and gets a second read."""
+    for attempt in range(2):
+        with open(path, encoding="utf-8") as fh:
+            rec = json.load(fh)
+        if attempt or not isinstance(rec, dict) or rec.get("pgid") != 0:
+            break
+        time.sleep(0.5)
+    return rec
+
+
 def _collect_lease_paths(
     lease_dir: str,
 ) -> tuple[list[tuple[str, str]], dict[str, str], list[str]]:
@@ -829,9 +840,10 @@ def _collect_lease_paths(
         if not entry.name.endswith(".json"):
             continue
         try:
-            with open(entry.path, encoding="utf-8") as fh:
-                rec = json.load(fh)
+            rec = _read_lease(entry.path)
         except (OSError, ValueError) as exc:
+            if isinstance(exc, FileNotFoundError) and not os.path.lexists(entry.path):
+                continue  # it ended after the folder was listed
             errors.append(f"unreadable lease record {entry.name}: {exc}")
             continue
         if not isinstance(rec, dict):
@@ -888,12 +900,21 @@ def _is_missing(path: str) -> bool:
     return False
 
 
+# An engine that does not answer keeps every entry at once, but fails the run only after this long (owner, #1773).
+ENGINE_GRACE_DAYS = 3
 # Contexts that name an engine on another computer. From a Mac they are not asked: its folders are not ours.
 OTHER_COMPUTERS = ("pc",)
 # Only an address that starts with one of these is printed, and then without its user part.
 ADDRESS_SCHEMES = ("tcp", "ssh", "unix", "npipe", "fd", "http", "https")
 # Where a Linux daemon keeps its data, from a package or from the snap.
 DAEMON_DATA = ("/var/lib/docker", "/var/snap/docker")
+# A daemon whose data folder was moved leaves only these.
+DAEMON_SIGNS = (
+    "/usr/bin/dockerd",
+    "/usr/sbin/dockerd",
+    "/usr/local/bin/dockerd",
+    "/etc/docker/daemon.json",
+)
 
 
 def _known_sockets() -> list[str]:
@@ -928,7 +949,7 @@ def _engine_traces() -> list[str]:
             traces.append(meta)
     data = ["~/.orbstack", "~/.colima", "~/.config/colima", "~/.rd"]
     if sys.platform == "linux":
-        data += [*DAEMON_DATA, "~/.local/share/docker"]
+        data += [*DAEMON_DATA, *DAEMON_SIGNS, "~/.local/share/docker"]
     spots = map(os.path.expanduser, data)
     return traces + _known_sockets() + [s for s in spots if not _is_missing(s)]
 
@@ -958,13 +979,16 @@ def _endpoint_key(end: str) -> str:
     return end
 
 
-def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str]]]:
-    """Every engine this machine names, each of which must answer: what to call it and how docker asks it.
+TLS_SETTINGS = ("DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CONFIG")
+
+
+def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str], dict[str, str]]]:
+    """Every engine this machine names, each of which must answer: what to call it, how docker asks it, its settings.
 
     A context is asked by its name, so that its TLS settings are used.
     """
     show = "{{.Name}} {{.DockerEndpoint}}"
-    named: list[tuple[str, str, list[str]]] = []
+    named: list[tuple[str, str, list[str], dict[str, str]]] = []
     listed_contexts = set()
     for config in _context_configs():
         argv = ["docker", *config, "context", "ls", "--format", show]
@@ -980,7 +1004,8 @@ def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str]]]:
             listed_contexts.add((name, end))
             other = name in OTHER_COMPUTERS and end.startswith("ssh://")
             if not (other and sys.platform == "darwin"):
-                named.append((end, f"context {name!r}", [*config, "--context", name]))
+                args = [*config, "--context", name]
+                named.append((end, f"context {name!r}", args, {}))
     # The macOS VM has only the command: docker lists its built-in `default` whether or not an engine exists. That alone,
     # with no trace of an engine (no socket file or link either, no DOCKER_HOST or DOCKER_CONTEXT), is no connection.
     # macOS only: on Linux a stopped daemon with a moved data folder leaves no trace either.
@@ -1001,15 +1026,20 @@ def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str]]]:
         label = (
             f"DOCKER_HOST {_shown(end)}"
             if readable
-            else "DOCKER_HOST (set, its address cannot be read)"
+            else "DOCKER_HOST (set, its address is not shown)"
         )
-        named.append((end, label, ["--host", end]))
+        tls = {k: os.environ[k] for k in TLS_SETTINGS if k in os.environ}
+        named.append((end, label, ["--host", end], tls if "tcp://" in end else {}))
     for sock in _known_sockets():
         end = f"unix://{sock}"
-        named.append((end, f"socket {sock}", ["--host", end]))
-    engines: dict[str, tuple[str, list[str]]] = {}
-    for end, label, args in named:
-        engines.setdefault(_endpoint_key(end), (label, args))
+        named.append((end, f"socket {sock}", ["--host", end], {}))
+    engines: dict[str, tuple[str, list[str], dict[str, str]]] = {}
+    for end, label, args, settings in named:
+        key = _endpoint_key(end)
+        # DOCKER_HOST replaces a context on its address only when its settings turn TLS on.
+        tls_on = settings.get("DOCKER_TLS") or settings.get("DOCKER_TLS_VERIFY")
+        if tls_on or key not in engines:
+            engines[key] = (label, args, settings)
     return list(engines.values())
 
 
@@ -1086,9 +1116,9 @@ def _collect_docker_binds() -> tuple[set[str], str | None]:
     binds: set[str] = set()
     try:
         sources: list = []
-        for label, args in _docker_engines(env):
+        for label, args, settings in _docker_engines(env):
             try:
-                more = _docker_sources(["docker", *args], env)
+                more = _docker_sources(["docker", *args], {**env, **settings})
                 if not all(
                     isinstance(s, str) and s.startswith("/") for s in more or []
                 ):
@@ -1154,7 +1184,12 @@ def _gate_head(repo_path: str, git_prefix: list[str], env: dict[str, str]) -> st
     """Commit that the gate checked in *repo_path*, "" unless its result names exactly HEAD."""
     result = os.path.join(os.path.dirname(repo_path), "results", "result.txt")
     try:
-        with open(result, encoding="utf-8", errors="replace") as fh:
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        with os.fdopen(
+            os.open(result, flags), encoding="utf-8", errors="replace"
+        ) as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                return ""
             heads = re.findall(r"^head=(.*)$", fh.read(131072), re.MULTILINE)
         head = _run_bounded([*git_prefix, "rev-parse", "HEAD"], timeout=15.0, env=env)
     except OSError:
@@ -1356,6 +1391,30 @@ def _research_root(home: str) -> str:
     if not os.path.isabs(raw):
         raise research_save.SaveError("DOTFILES_RESEARCH_DIR is not absolute")
     return raw
+
+
+def _in_a_trash(path: str) -> bool:
+    flags = re.IGNORECASE if sys.platform == "darwin" else 0
+    trash = re.compile(r"\.Trash(es|-[0-9]+)?|Trash", flags)
+    return any(trash.fullmatch(part) for part in os.path.realpath(path).split(os.sep))
+
+
+def _state_dir(home: str) -> str:
+    state = os.environ.get("XDG_STATE_HOME", "").strip()
+    if not os.path.isabs(state):  # the XDG rule: a relative value is ignored
+        state = os.path.join(home, ".local", "state")
+    return os.path.join(state, "dotfiles-v2")
+
+
+def _has_unchecked(home: str) -> bool:
+    """True when a move may still wait for its second look."""
+    try:
+        notes = os.listdir(os.path.join(_state_dir(home), "trash-unchecked"))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return any(note.endswith(".json") for note in notes)
 
 
 def _own_repositories(home: str) -> list[str]:
@@ -2065,6 +2124,8 @@ class ScratchRetention:
         self._lease_err: str | None = None
         self._docker_binds: set[str] = set()
         self._docker_err: str | None = None
+        self._engine_failed = False
+        self.busy = False
         self._held: set[str] | None = None
 
     def _keep(self, label: str, name: str, reason: str) -> None:
@@ -2073,17 +2134,55 @@ class ScratchRetention:
     def _refresh_docker(self) -> None:
         self._docker_binds, self._docker_err = _collect_docker_binds()
         if self._docker_err:
-            self.failed = True
+            self._engine_failed = True
             sys.stderr.write(
                 f"WARN trash-retention: Docker probe failed: {self._docker_err}\n"
             )
+
+    def _judge_engines(self) -> None:
+        """Fail once no applying run could ask the engines for ENGINE_GRACE_DAYS; an answer starts over."""
+        mark = os.path.join(self._state_dir(), "trash-engines-silent-since")
+        try:
+            self._count_silence(mark)
+        except OSError as exc:
+            fail(f"engine silence record {mark}: {exc}")
+            self.failed = True
+
+    def _count_silence(self, mark: str) -> None:
+        if not self._engine_failed:
+            if self.mode == "apply":
+                with suppress(FileNotFoundError):
+                    os.unlink(mark)
+            return
+        try:
+            with open(mark, encoding="utf-8") as fh:
+                since = float(fh.read(64))
+            # nan, -inf, or written while the clock was ahead
+            if not MIN_CLOCK <= since <= self.now:
+                raise ValueError(since)
+        except (OSError, ValueError):
+            since = self.now
+            if self.mode == "apply":
+                os.makedirs(os.path.dirname(mark), mode=0o700, exist_ok=True)
+                with open(mark, "w", encoding="utf-8") as fh:
+                    fh.write(f"{since}\n")
+        silent = (self.now - since) / DAY
+        if silent >= ENGINE_GRACE_DAYS:
+            self.failed = True
+        sys.stderr.write(
+            f"WARN trash-retention: engines did not answer, those entries stay; silent for {int(silent)} of {ENGINE_GRACE_DAYS} days\n"
+        )
 
     def _refresh_runtime_context(self) -> None:
         if sys.platform == "darwin":
             prefs, perrs = _collect_mac_proc_paths()
         else:
             prefs, perrs = _collect_linux_proc_paths()
-        self._proc_refs = prefs
+        # A process maps and opens the same files many times: one reference is enough.
+        first: dict[str, str] = {}
+        for pid, ref in prefs:
+            first.setdefault(ref, pid)
+        self._proc_refs = [(pid, ref) for ref, pid in first.items()]
         self._proc_err = "; ".join(perrs) if perrs else None
         if perrs:
             self.failed = True
@@ -2171,7 +2270,12 @@ class ScratchRetention:
         if self._proc_err:
             return f"process check failed ({self._proc_err})"
         targets = (raw_path, real_path) if real_path != raw_path else (raw_path,)
+        fold = _same_case if sys.platform == "darwin" else str
+        named = [fold(tgt.rstrip("/") or "/") for tgt in targets]
         for pid, ref in self._proc_refs:
+            # Both tests below need the path in the text; only an escaped `\ ` can hide it.
+            if "\\" not in ref and not any(part in fold(ref) for part in named):
+                continue
             for tgt in targets:
                 if ref.startswith("/") and _path_matches_boundary(ref, tgt):
                     return f"in use by PID {pid}"
@@ -2409,10 +2513,12 @@ class ScratchRetention:
                     os.fsync(info_fd)
                     if identity(lookup(parent_fd, name)) != identity(item):
                         raise Unusable("changed before moving to Trash")
+                    self._note_move(raw_path, dest_name, info_name, item)
                     _move_noreplace_any(parent_fd, name, files_fd, dest_name)
                 except FileExistsError:
                     with suppress(OSError):
                         os.unlink(info_name, dir_fd=info_fd)
+                    self._moved_and_checked(dest_name)  # nothing was moved
                     continue
                 except Exception:
                     with suppress(OSError):
@@ -2455,10 +2561,12 @@ class ScratchRetention:
                 os.fsync(info_fd)
                 if identity(lookup(parent_fd, name)) != identity(item):
                     raise Unusable("changed before moving to Trash")
+                self._note_move(raw_path, dest_name, info_name, item)
                 _move_noreplace_any(parent_fd, name, files_fd, dest_name)
             except FileExistsError:
                 with suppress(OSError):
                     os.unlink(info_name, dir_fd=info_fd)
+                self._moved_and_checked(dest_name)  # nothing was moved
                 continue
             except Exception:
                 with suppress(OSError):
@@ -2469,6 +2577,76 @@ class ScratchRetention:
             sys.stdout.write(f"TRASHED {label}/{name} -> Trash/files/{dest_name}\n")
             return dest_name, info_name
         raise ValueError(f"no free Trash name for {name}")
+
+    def _state_dir(self) -> str:
+        return _state_dir(self.home)
+
+    def _unchecked(self) -> str:
+        return os.path.join(self._state_dir(), "trash-unchecked")
+
+    def _note_move(
+        self, raw_path: str, dest_name: str, info_name: str, item: os.stat_result
+    ) -> None:
+        os.makedirs(self._unchecked(), mode=0o700, exist_ok=True)
+        note = os.path.join(self._unchecked(), f"{dest_name}.json")
+        with open(f"{note}.new", "w", encoding="utf-8") as fh:
+            # The inode only: a device number is handed out when a volume is mounted.
+            note_of = {"path": raw_path, "dest": dest_name, "info": info_name}
+            json.dump(note_of | {"item": item.st_ino}, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(f"{note}.new", note)
+
+    def _moved_and_checked(self, dest_name: str) -> None:
+        with suppress(FileNotFoundError):
+            os.unlink(os.path.join(self._unchecked(), f"{dest_name}.json"))
+
+    def _undo_unchecked_moves(self) -> None:
+        """A run that was killed right after a move never looked again: put it back, then this run judges it."""
+        try:
+            notes = sorted(
+                n for n in os.listdir(self._unchecked()) if n.endswith(".json")
+            )
+        except FileNotFoundError:
+            return
+        for note in notes:
+            try:
+                with open(
+                    os.path.join(self._unchecked(), note), encoding="utf-8"
+                ) as fh:
+                    moved = json.load(fh)
+                raw_path, dest, info = (str(moved[k]) for k in ("path", "dest", "info"))
+                files_fd, info_fd = self._open_trash_for_move()
+                assert info_fd is not None
+                folder, name = os.path.split(raw_path)
+                shared = self.tmp_dir and os.path.realpath(folder) == os.path.realpath(
+                    self.tmp_dir
+                )
+                parent_fd = (_open_shared_dir if shared else directory)(
+                    self.stack, folder
+                )
+                if (found := lookup(files_fd, dest)) is not None:
+                    if found.st_ino != moved["item"]:
+                        raise ValueError(f"Trash/{dest} is not what was moved")
+                    if parent_fd is None:
+                        raise ValueError(f"{folder} is gone, {name} stays in the Trash")
+                    try:
+                        _move_noreplace_any(files_fd, dest, parent_fd, name)
+                    except OSError as exc:
+                        raise ValueError(f"{name} stays in the Trash: {exc}") from exc
+                    os.unlink(info, dir_fd=info_fd)
+                    sys.stdout.write(
+                        f"PUT BACK {raw_path}: its move was never checked\n"
+                    )
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                fail(f"earlier move {note}: {exc}")
+                self.failed = True
+            # Once: a note that stayed would fail every run until the Trash entry expires.
+            try:
+                self._moved_and_checked(note.removesuffix(".json"))
+            except OSError as exc:
+                fail(f"earlier move {note}: {exc}")
+                self.failed = True
 
     def _written(self, name: str, dir_fd: int, old_name: str) -> bool:
         """True when something in *name* changed since the walk that found it unused.
@@ -2559,6 +2737,8 @@ class ScratchRetention:
         """Save what was written in *path*; return why it must stay."""
         try:
             root = _research_root(self.home)
+            if _in_a_trash(root):
+                raise research_save.SaveError(f"{root} is inside a Trash")
             for emptied in (self.scratch_root, self.cache_dir, self.tmp_dir):
                 if emptied and _path_matches_boundary(
                     os.path.realpath(root), os.path.realpath(emptied)
@@ -2703,6 +2883,7 @@ class ScratchRetention:
                 # Look again right before moving: processes and leases, tree, flock, Git, Docker, and
                 # processes and leases once more. The first read sees a user that writes behind the walk
                 # and ends before the last read; the last read sees one that started since the first.
+                walked_inodes = self._lease_inodes
                 use_reason = fresh_use(raw_path, real_path)
                 if use_reason:
                     self._keep(label, name, use_reason)
@@ -2735,7 +2916,6 @@ class ScratchRetention:
                 if docker_reason:
                     self._keep(label, name, docker_reason)
                     continue
-                walked_inodes = self._lease_inodes
                 use_reason = fresh_use(raw_path, real_path)
                 if use_reason:
                     self._keep(label, name, use_reason)
@@ -2748,6 +2928,7 @@ class ScratchRetention:
                 use_reason = self._put_back_if_used(
                     parent_fd, name, raw_path, real_path, moved, fresh_use
                 )
+                self._moved_and_checked(moved[0])
                 if use_reason:
                     self._keep(label, name, f"put back: {use_reason}")
             except Unusable as exc:
@@ -2755,6 +2936,26 @@ class ScratchRetention:
             except (OSError, ValueError) as exc:
                 fail(f"{label}/{name}: {exc}")
                 self.failed = True
+
+    def _lock(self) -> bool:
+        """Two runs at once would undo each other's moves; False when another one holds the lock."""
+        state = self._state_dir()
+        os.makedirs(state, mode=0o700, exist_ok=True)
+        lock = open(os.path.join(state, "trash-apply.lock"), "a")  # noqa: SIM115
+        self.stack.callback(lock.close)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.busy = True
+            sys.stdout.write(
+                "SKIP trash-retention: another run is cleaning these folders\n"
+            )
+            if self.now - os.fstat(lock.fileno()).st_mtime > DAY:
+                fail("trash-apply.lock: another run has held it for more than a day")
+                self.failed = True
+            return False
+        os.utime(lock.fileno(), (self.now, self.now))  # when this run took it
+        return True
 
     def run(self) -> int:
         targets: list[tuple[str, str]] = []
@@ -2764,8 +2965,17 @@ class ScratchRetention:
             targets.append(("cache", self.cache_dir))
         if self.tmp_dir:
             targets.append(("tmp", self.tmp_dir))
+        if self.mode == "apply":
+            try:
+                if not self._lock():
+                    return int(self.failed)
+                self._undo_unchecked_moves()
+            except OSError as exc:  # no move can be noted or put back, so none is made
+                fail(f"cleanup state in {self._state_dir()}: {exc}")
+                self.failed = True
+                return 1
         if not targets:
-            return 0
+            return int(self.failed)
         self._load_context()
         for label, path in targets:
             try:
@@ -2773,6 +2983,7 @@ class ScratchRetention:
             except (OSError, ValueError) as exc:
                 fail(f"{label} ({path}): {exc}")
                 self.failed = True
+        self._judge_engines()
         return int(self.failed)
 
 
@@ -2847,10 +3058,12 @@ def main() -> int:
             and not args.trash_only
             and bool(scratch_root or _has_cache_gate_remote(cache_dir) or tmp_dir)
         )
-        if not has_trash and not has_scratch_targets:
+        # A killed run's move is put back before the Trash is purged, whatever is left to scan.
+        unchecked = mode == "apply" and not args.trash_only and _has_unchecked(home)
+        if not has_trash and not has_scratch_targets and not unchecked:
             return rc
-        if has_scratch_targets:
-            rc |= ScratchRetention(
+        if has_scratch_targets or unchecked:
+            retention = ScratchRetention(
                 stack,
                 home=home,
                 mode=mode,
@@ -2859,7 +3072,10 @@ def main() -> int:
                 tmp_dir=tmp_dir,
                 lease_dir=args.lease_dir or _default_lease_dir(home),
                 repos_root=args.repos_root,
-            ).run()
+            )
+            rc |= retention.run()
+            if retention.busy:  # the run that holds the lock purges the Trash
+                return rc
         if sys.platform == "darwin":
             home_fd = directory(stack, home)
             trash_fd = (

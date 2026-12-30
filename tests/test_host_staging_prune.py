@@ -57,6 +57,12 @@ def _write_exec(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
+def _no_engines(bin_dir: Path) -> None:
+    """host:prune runs the scratch cleanup, which must not ask the Docker of this machine."""
+    body = 'case "$*" in "context ls "*) echo "default tcp://localhost:1" ;; esac'
+    _write_exec(bin_dir / "docker", f"#!/bin/sh\n{body}\n")
+
+
 def test_resolver_without_allow_missing(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(_repo_root() / "unix/home/.config/mise/lib"))
     import mise_staging_prune as staging
@@ -334,6 +340,7 @@ def test_host_prune_dry_run_apply_and_fail_closed(tmp_path: Path) -> None:
     fx = _setup_mise_fixture(tmp_path)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    _no_engines(bin_dir)
     worktree = tmp_path / "linked checkout"
     interpreter = worktree / ".venv" / "bin" / "python"
     interpreter.parent.mkdir(parents=True)
@@ -665,6 +672,7 @@ def test_host_prune_disabled_backend_cache_and_conda_dotnet_dirs(
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
+    _no_engines(bin_dir)
     version = data / "installs" / "python" / "3.15.2"
     real_python = version / "bin/python3"
     real_python.parent.mkdir(parents=True)

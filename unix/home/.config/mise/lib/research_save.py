@@ -24,6 +24,7 @@ MOST_BYTES = 500_000_000
 MOST_FILES = 100_000
 SECRET = "possible key, password or cookie"
 RECORD = "NOT-SAVED.txt"
+TWIN = "same content as "
 SUFFIXES = frozenset(
     [
         ".md",
@@ -321,8 +322,12 @@ def held_by_git(repos: list[str]) -> set[str]:
 def new_content(
     files: list[tuple[str, str]], held: set[str]
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """*files* without what git already holds and with one copy of each content, and why the rest is out."""
-    by_id: dict[str, tuple[str, str]] = {}
+    """*files* without what git already holds and with one copy of each content, and why the rest is out.
+
+    A PDF and a text file of equal bytes both stay: only one of them survives the scan, and which depends
+    on the bytes.
+    """
+    by_id: dict[tuple[str, bool], tuple[str, str]] = {}
     left: list[tuple[str, str]] = []
 
     def strictness(item: tuple[str, str]) -> int:
@@ -334,10 +339,10 @@ def new_content(
         blob = _blob_id(source)
         if blob in held:
             left.append(("already on a remote branch", below))
-        elif blob in by_id:
-            left.append((f"same content as {by_id[blob][1]}", below))
+        elif (key := (blob, below.lower().endswith(".pdf"))) in by_id:
+            left.append((TWIN + by_id[key][1], below))
         else:
-            by_id[blob] = (source, below)
+            by_id[key] = (source, below)
     return list(by_id.values()), left
 
 
@@ -490,8 +495,10 @@ def _record(
     The list is scanned as well: a name that holds a key is not written down or printed.
     """
     path = os.path.join(folder, RECORD)
-    if os.path.lexists(path):  # the entry has a file of that name
-        path = os.path.join(folder, f"NOT-SAVED.{os.getpid()}.txt")
+    number = 0
+    while os.path.lexists(path):  # the entry has a file of that name
+        number += 1
+        path = os.path.join(folder, f"NOT-SAVED.{number}.txt")
     left = sorted(left)
     for _ in range(2):
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
@@ -503,10 +510,25 @@ def _record(
         if not lines:
             return left
         left = [
-            (reason, "(a name that holds a key or password)" if n in lines else below)
+            (
+                "same content as another file" if reason.startswith(TWIN) else reason,
+                "(a name that holds a key or password)",
+            )
+            if n in lines
+            else (reason, below)
             for n, (reason, below) in enumerate(left, 1)
         ]
     raise SaveError("the list of what was left out still holds a key or password")
+
+
+def _folder_name(entry: str) -> str:
+    """The entry's name, short enough to take the stamp; a changed one gets a hash of the whole."""
+    whole = os.path.basename(entry).encode("utf-8", "surrogateescape")
+    name = whole[:180].decode("utf-8", "ignore")
+    if name.encode("utf-8") == whole:
+        return name
+    short = whole[:167].decode("utf-8", "ignore")
+    return f"{short}-{hashlib.sha256(whole).hexdigest()[:12]}"
 
 
 def save(
@@ -524,8 +546,7 @@ def save(
         if not files and not left:
             return 0, left
         parent = os.path.join(root, label)
-        name = os.path.basename(entry).encode("utf-8", "surrogateescape")[:180]
-        final = os.path.join(parent, f"{name.decode('utf-8', 'ignore')}.{stamp}")
+        final = os.path.join(parent, f"{_folder_name(entry)}.{stamp}")
         if os.path.isdir(final):  # saved by an earlier run; nothing changed since
             return 0, [("saved by an earlier run", "see NOT-SAVED.txt beside the copy")]
         os.makedirs(root, mode=0o700, exist_ok=True)
