@@ -110,21 +110,23 @@ LINEWISE = frozenset(
     {".md", ".rst", ".org", ".adoc", ".txt", ".html", ".patch", ".diff", ""}
 )
 # The scanner passes over sessions. These are the shapes they are stored in.
+# A quote or a tab may stand as it is or escaped, inside a JSON string.
 # A cookie jar, a netrc or a recorded request:
 JAR = re.compile(
-    rb"(?im)^#( Netscape)? HTTP Cookie File"
-    rb"|^\S+\t(TRUE|FALSE)\t\S*\t(TRUE|FALSE)\t\d+\t\S*"
-    rb"|\bmachine\s+\S+\s+login\s+\S+(\s+account\s+\S+)?\s+password\s+\S+"
-    rb"|\x22name\x22\s*:\s*\x22(set-)?cookie\x22"
+    rb"(?i)#( Netscape)? HTTP Cookie File"
+    rb"|(\t|\\t)(TRUE|FALSE)(\t|\\t)[^\t\\\n]*(\t|\\t)(TRUE|FALSE)(\t|\\t)\d+"
+    rb"|\bmachine\s+\S+(\s|\\n)+login\s+\S+((\s|\\n)+account\s+\S+)?(\s|\\n)+password\s+\S+"
+    rb"|\x22name\\*\x22\s*:\s*\\*\x22(set-)?cookie\\*\x22"
 )
 # A browser's saved state or an exported cookie list:
 STATE = re.compile(
-    rb"\x22(httpOnly|hostOnly)\x22\s*:|\x22cookies\x22\s*:\s*[\[{]\s*[^\]}\s]"
+    rb"\x22(httpOnly|hostOnly)\\*\x22\s*:|\x22cookies\\*\x22\s*:\s*[\[{]\s*[^\]}\s]"
 )
-STATE_VALUE = re.compile(rb"\x22value\x22\s*:")
-# A cookie in a header, on a command line or in code:
+STATE_VALUE = re.compile(rb"\x22value\\*\x22\s*:")
+# A cookie or an access token in a header, on a command line or in code:
 COOKIE = re.compile(
-    rb"(?i)cookie[\x22\x27]?\s*:\s*[\x22\x27]?[\w.-]+=[^\s;\x22\x27]+"
+    rb"(?i)cookie[\\\x22\x27]*\s*:\s*[\\\x22\x27]*[\w.-]+=[^\s;\\\x22\x27]+"
+    rb"|authorization[\\\x22\x27]*\s*[:=]\s*[\\\x22\x27]*(bearer|basic|token)\s+[\w.~+/=-]{16,}"
     rb"|(\s-b|--cookie)[ =]+[\x22\x27]?[\w.-]+=[^\s;\x22\x27]+"
     rb"|\bcookies?[\x22\x27]?\]?\s*[:=]\s*\{\s*[\x22\x27][^}\n]*[:=]"
 )

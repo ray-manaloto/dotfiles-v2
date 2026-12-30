@@ -3359,6 +3359,14 @@ def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
         _write(entry / "unpacked" / part / "x.h", f"// {part} of it\n")
     _write(entry / "unpacked/REPORT", "what I saw\n")
     _write(entry / "NOT-SAVED.txt", "my own notes\n")
+    # A request header, and sessions written inside a JSON string.
+    header = "Authorization: Bearer abc123abc123abc123abc123"
+    _write(entry / "request.md", f"asked\n{header}\nanswered\n")
+    _write(entry / "mcp.json", '{"Authorization": "Bearer abc123abc123abc123"}\n')
+    said = '{"out": "{\\"cookies\\": [{\\"value\\": \\"abc123\\"}]}"}\n'
+    _write(entry / "turn.jsonl", said)
+    jar = '{"out": "x.test\\tFALSE\\t/\\tTRUE\\t0\\tsid\\tabc123"}\n'
+    _write(entry / "jar.jsonl", jar)
     # The scanner blanks what it flags in the file's name as well.
     _write(entry / f"run-{_FAKE_TOKEN}.json", f'{{"token": "{_FAKE_TOKEN}"}}\n')
     (entry / "utf16.txt").write_bytes(f"t={_FAKE_TOKEN}\nnote\n".encode("utf-16"))
@@ -3383,6 +3391,7 @@ def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
         "probe/CMakeLists.txt",
         "probe/main.cpp",
         "report.md",
+        "request.md",
         "tree/src/probe.py",
         "twice/b.md",
         "unpacked/REPORT",
@@ -3403,6 +3412,9 @@ def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
         "sign-in or cookie file: call.py",
         "sign-in or cookie file: rc.cfg",
         "not plain text: wide.txt",
+        "sign-in or cookie file: mcp.json",
+        "sign-in or cookie file: turn.jsonl",
+        "sign-in or cookie file: jar.jsonl",
         "folder of installed or downloaded files: unpacked/lib",
         "sign-in or cookie file: call.sh",
         "other kind of file: count",
