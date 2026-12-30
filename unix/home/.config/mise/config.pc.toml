@@ -663,7 +663,7 @@ unit = "pc-update-window"
 description = "Apply merged system files and the runner image while the runners are idle (pc:apply-merged)"
 type = "oneshot"
 exec_start = "/usr/local/bin/mise run pc:apply-merged"
-working_directory = "~/dev/dotfiles-v2"
+working_directory = "{{ vars.dev_root }}/dotfiles-v2"
 environment = { PATH = "/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
 start = false
 wanted_by = []
