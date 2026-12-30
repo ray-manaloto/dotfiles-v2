@@ -218,6 +218,19 @@ def test_missed_delivery_survives_restart_and_recovery(
     assert "private" not in scan.state.read_text()
 
 
+def test_notice_about_an_excused_stop_does_not_delay_the_real_alarm(scan, monkeypatch):
+    with monkeypatch.context() as mp:
+        mp.setattr(watch_alarm, "send", lambda *_: False)
+        assert scan.run(check=False) == 0
+    policy = scan.state.parent / "parked.json"
+    wait = {"tab": "pc/t1", "reason": {"until": scan.time.now + 301, "why": "wait"}}
+    policy.write_text(json.dumps({"parked": [wait]}))
+    for _ in range(2):
+        scan.time.now += 300
+        assert scan.run(check=False) == 0
+    assert [line.split()[0] for line in scan.lines] == ["DELIVERY-MISS", "STANDS-STILL"]
+
+
 def test_scheduled_queue(scan, capsys):
     put(scan.queue, "service-10101010", 1)
     put(scan.queue, "service-abcdef00.claimed-t4", 3)

@@ -126,8 +126,9 @@ end within the next six hours. "Finished" never counts as a reason.
 An allowance wait requires every group to have a fresh reading below 5%
 remaining from `env:quota`. Antigravity tabs get this check automatically.
 Claude uses an unexpired limiting window from the fresh statusline cache
-to respect the [Claude probe interval](allowance-watch.md). An unreadable
-reason cannot silence an alarm. Question text and reasons stay out of the log.
+to respect the [Claude probe interval](allowance-watch.md). A missing, stale
+or invalid cache counts as a failed probe. An unreadable reason cannot silence
+an alarm. Question text and reasons stay out of the log.
 
 ## What the watcher reports
 

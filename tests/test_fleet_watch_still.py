@@ -179,13 +179,20 @@ def test_only_all_fresh_groups_below_five_excuse_implicit_and_explicit_waits(
 def test_claude_wait_uses_statusline_only_before_expiry(inspect_stops):
     path = tab_health.claude_usage_path()
     path.parent.mkdir(exist_ok=True)
-    for age, remaining, expected in [(1, 1, []), (901, 1, ["t1"]), (1, 0, ["t1"])]:
-        path.write_text(
-            json.dumps(
-                {
-                    "written_at_unix_ns": (NOW - age) * 10**9,
-                    "five_hour": {"used_percentage": 96, "resets_at": NOW + remaining},
-                }
-            )
-        )
-        assert inspect_stops([tab()], parked=[{"quota": "claude"}]) == expected
+    full = {"used_percentage": 96, "resets_at": NOW + 1}
+    for age, window, expected, unread in [
+        (1, full, [], False),
+        (1, {**full, "resets_at": NOW}, ["t1"], False),
+        (1, {"used_percentage": 95, "resets_at": None}, ["t1"], False),
+        (901, full, ["t1"], True),
+        (-1, full, ["t1"], True),
+        (1, None, ["t1"], True),
+        (1, "damaged", ["t1"], True),
+        (1, {**full, "used_percentage": None}, ["t1"], True),
+        (1, {**full, "resets_at": None}, ["t1"], True),
+    ]:
+        usage = {"written_at_unix_ns": (NOW - age) * 10**9, "five_hour": window}
+        path.write_text(json.dumps(usage))
+        errors = []
+        found = inspect_stops([tab()], parked=[{"quota": "claude"}], errors=errors)
+        assert (found, bool(errors)) == (expected, unread)

@@ -265,19 +265,17 @@ def claude_exhausted(now: float) -> bool:
     """Use the live statusline instead of polling Claude on a five-minute loop."""
     data, written = _claude_usage()
     if not 0 <= now - written / 1e9 <= CLAUDE_USAGE_STALE_SECONDS:
-        return False
-    for key, _ in CLAUDE_WINDOWS:
-        window = data.get(key)
-        if isinstance(window, dict):
-            used = _percent(window.get("used_percentage"))
-            reset = window.get("resets_at")
-            if (
-                used is not None
-                and used > 95
-                and type(reset) in (int, float)
-                and reset > now
-            ):
-                return True
+        raise ValueError("stale Claude usage snapshot")
+    windows = [data[key] for key, _ in CLAUDE_WINDOWS if data.get(key) is not None]
+    if not windows or not all(isinstance(window, dict) for window in windows):
+        raise ValueError("no usable Claude usage window")
+    for window in windows:
+        used = _percent(window.get("used_percentage"))
+        reset = window.get("resets_at")
+        if used is None or (used > 95 and type(reset) not in (int, float)):
+            raise ValueError("invalid Claude usage window")
+        if used > 95 and reset > now:
+            return True
     return False
 
 

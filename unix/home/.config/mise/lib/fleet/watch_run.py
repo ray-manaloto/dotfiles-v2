@@ -93,8 +93,10 @@ def relay(host, path, state, old, sources, snapshot) -> None:
             or (tab in sources.live.terminals and not info)
             or (current and (not current.status or current.wait_seconds is None))
         )
+        # The notice about an excused stop is not its alarm: start no clock.
         if unknown or (
-            current
+            row.sent_at is not None
+            and current
             and current.status in watch_still.STOPPED
             and info
             and info.get("status_ms") == row.status_ms
