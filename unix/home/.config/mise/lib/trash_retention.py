@@ -1035,7 +1035,11 @@ def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str], dict[str,
         named.append((end, f"socket {sock}", ["--host", end], {}))
     engines: dict[str, tuple[str, list[str], dict[str, str]]] = {}
     for end, label, args, settings in named:
-        engines.setdefault(_endpoint_key(end), (label, args, settings))
+        key = _endpoint_key(end)
+        if (
+            settings or key not in engines
+        ):  # DOCKER_HOST's TLS settings win over a context
+            engines[key] = (label, args, settings)
     return list(engines.values())
 
 
@@ -2509,11 +2513,12 @@ class ScratchRetention:
                     os.fsync(info_fd)
                     if identity(lookup(parent_fd, name)) != identity(item):
                         raise Unusable("changed before moving to Trash")
-                    self._note_move(raw_path, dest_name, info_name)
+                    self._note_move(raw_path, dest_name, info_name, item)
                     _move_noreplace_any(parent_fd, name, files_fd, dest_name)
                 except FileExistsError:
                     with suppress(OSError):
                         os.unlink(info_name, dir_fd=info_fd)
+                    self._moved_and_checked(dest_name)  # nothing was moved
                     continue
                 except Exception:
                     with suppress(OSError):
@@ -2556,11 +2561,12 @@ class ScratchRetention:
                 os.fsync(info_fd)
                 if identity(lookup(parent_fd, name)) != identity(item):
                     raise Unusable("changed before moving to Trash")
-                self._note_move(raw_path, dest_name, info_name)
+                self._note_move(raw_path, dest_name, info_name, item)
                 _move_noreplace_any(parent_fd, name, files_fd, dest_name)
             except FileExistsError:
                 with suppress(OSError):
                     os.unlink(info_name, dir_fd=info_fd)
+                self._moved_and_checked(dest_name)  # nothing was moved
                 continue
             except Exception:
                 with suppress(OSError):
@@ -2578,11 +2584,14 @@ class ScratchRetention:
     def _unchecked(self) -> str:
         return os.path.join(self._state_dir(), "trash-unchecked")
 
-    def _note_move(self, raw_path: str, dest_name: str, info_name: str) -> None:
+    def _note_move(
+        self, raw_path: str, dest_name: str, info_name: str, item: os.stat_result
+    ) -> None:
         os.makedirs(self._unchecked(), mode=0o700, exist_ok=True)
         note = os.path.join(self._unchecked(), f"{dest_name}.json")
         with open(f"{note}.new", "w", encoding="utf-8") as fh:
-            json.dump({"path": raw_path, "dest": dest_name, "info": info_name}, fh)
+            note_of = {"path": raw_path, "dest": dest_name, "info": info_name}
+            json.dump(note_of | {"item": [item.st_dev, item.st_ino]}, fh)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(f"{note}.new", note)
@@ -2615,7 +2624,9 @@ class ScratchRetention:
                 parent_fd = (_open_shared_dir if shared else directory)(
                     self.stack, folder
                 )
-                if lookup(files_fd, dest) is not None:
+                if (found := lookup(files_fd, dest)) is not None:
+                    if [found.st_dev, found.st_ino] != moved["item"]:
+                        raise ValueError(f"Trash/{dest} is not what was moved")
                     if parent_fd is None:
                         raise ValueError(f"{folder} is gone, {name} stays in the Trash")
                     try:

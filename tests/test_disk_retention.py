@@ -4070,3 +4070,37 @@ def test_a_relative_state_home_is_ignored(
     for value in ("st", "~/st"):
         monkeypatch.setenv("XDG_STATE_HOME", value)
         assert mod._state_dir("/home/x") == "/home/x/.local/state/dotfiles-v2"
+
+
+def test_a_context_on_the_address_of_a_tls_docker_host_does_not_drop_its_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    path = _stub_docker(
+        tmp_path / "bin",
+        """case "$*" in
+  "context ls "*) echo 'default tcp://192.0.2.1:2376' ;;
+  *) [ "$DOCKER_TLS_VERIFY" = 1 ] || exit 1 ;;
+esac
+""",
+    )
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.setenv("DOCKER_HOST", "tcp://192.0.2.1:2376")
+    monkeypatch.setenv("DOCKER_TLS_VERIFY", "1")
+    assert mod._collect_docker_binds()[1] is None
+
+
+def test_an_item_that_is_not_what_was_moved_stays_in_the_trash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = _old_folders(home, "used")
+    _kill_right_after_the_move(mod, monkeypatch, home)
+    trash = home / (
+        ".Trash" if sys.platform == "darwin" else ".local/share/Trash/files"
+    )
+    (moved,) = trash.glob("used.*")
+    moved.rename(tmp_path / "taken")
+    moved.mkdir()  # something else under that name
+    res = _run_inproc(mod, monkeypatch, home, "--apply")
+    assert moved.is_dir() and not (scratch / "used").exists(), res.stdout
+    assert res.returncode == 1 and "not what was moved" in res.stderr, res.stderr
