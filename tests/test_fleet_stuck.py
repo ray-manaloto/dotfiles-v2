@@ -74,6 +74,9 @@ def test_a_pushed_commit_without_a_pull_request_is_flagged():
         for e in stuck.candidates([entry(status="pushed", local_only=0)])
     ]
     assert classify(copies, present={MAC_HEAD: False})[0].kind == "NO-PR"
+    # After a force-push the machine has the old version, not a newer one.
+    cases = classify(copies, [pull()], present={MAC_HEAD: False})
+    assert [(c.kind, c.pr) for c in cases] == [("NO-PR", None), ("PR-IDLE", 1031)]
     (case,) = classify(copies)
     assert (case.kind, case.detail[:4]) == ("UNPUBLISHED", "some")
 

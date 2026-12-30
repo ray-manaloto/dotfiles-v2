@@ -7,7 +7,7 @@ which reaches pc, all guests and the VM. It only reads, needs no AI, and prints 
 | --- | --- |
 | `PR-BEHIND` | A machine has commits that its open pull request lacks, so GitHub shows an old version as green |
 | `UNPUBLISHED` | Commits that GitHub lacks, on a branch or detached head without an open pull request |
-| `NO-PR` | GitHub has the commits, but no open pull request contains them, for example after one was closed |
+| `NO-PR` | GitHub has the commits, but no open pull request contains them, for example after one was closed or its branch was force-pushed |
 | `PR-IDLE` | An open pull request is green and nobody merges it |
 
 Work counts once its last commit is a day old. `shipkit worktree audit --json` finds the commits, and leaves out

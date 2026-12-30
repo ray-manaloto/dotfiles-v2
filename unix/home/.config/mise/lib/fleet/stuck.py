@@ -79,7 +79,8 @@ def classify(
         if known := cases.get((branch, head)):
             known.places.append(place)
             continue
-        pr = by_branch.get(branch)
+        # A copy that GitHub knows is older than the pull request: somebody replaced it.
+        pr = None if head in on_github else by_branch.get(branch)
         if head in on_github:
             kind, detail = StuckKind.NO_PR, "in no open pull request"
         else:
