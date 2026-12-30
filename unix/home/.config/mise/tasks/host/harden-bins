@@ -45,6 +45,7 @@ fi
 # shellcheck source=unix/home/.config/mise/lib/maintenance-containers.sh
 source "${lib_dir}/maintenance-containers.sh"
 role="$(host_role host:harden-bins)"
+# shellcheck disable=SC2329 # run_container_checks calls it by name, through past_a_freeze
 run_guest_check() {
 	# An interrupted sync may leave tools missing. Only sync should install them.
 	run_local_docker "$2" exec -u dev -e MISE_AUTO_INSTALL=0 -e MISE_NOT_FOUND_AUTO_INSTALL=0 \
