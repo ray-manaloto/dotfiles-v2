@@ -2930,7 +2930,7 @@ def test_the_snap_data_folder_is_a_trace_without_the_docker_command(
             "",
             {"DOCKER_HOST": "192.0.2.1:2375"},
             "--host tcp://192.0.2.1:2375 ps",
-            "DOCKER_HOST tcp://192.0.2.1:2375",
+            "DOCKER_HOST (set, its address cannot be read)",
         ),
     ],
 )
@@ -3059,6 +3059,7 @@ esac
 def test_a_machine_with_only_the_docker_command_goes_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
 ) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
     home = tmp_path / "home"
     (home / "dev/tmp/old").mkdir(parents=True)
     path = _stub_docker(tmp_path / "bin", _ONLY_COMMAND)
@@ -3083,6 +3084,7 @@ def test_a_machine_with_only_the_docker_command_goes_on(
 def test_any_trace_beside_the_docker_command_keeps_everything(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType, trace: str
 ) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -3108,3 +3110,61 @@ def test_any_trace_beside_the_docker_command_keeps_everything(
         set(),
         "docker ps failed for context 'default'",
     )
+
+
+def test_on_linux_the_built_in_context_alone_must_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    # A stopped daemon whose data folder was moved leaves no trace.
+    monkeypatch.setattr(sys, "platform", "linux")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", _stub_docker(tmp_path / "bin", _ONLY_COMMAND))
+    _engine_paths_below(monkeypatch, tmp_path)
+    assert mod._collect_docker_binds() == (
+        set(),
+        "docker ps failed for context 'default'",
+    )
+
+
+def test_a_mount_source_that_cannot_be_read_names_its_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    path = _stub_docker(
+        tmp_path / "bin",
+        f"""case "$*" in
+  "context ls "*) printf '%s\\n' 'default tcp://localhost:1' 'box tcp://192.0.2.1:2375' ;;
+  "--context box ps "*) echo {"ab" * 32} ;;
+  "--context box container inspect "*) echo '"C:data"' ;;
+esac
+""",
+    )
+    monkeypatch.setenv("PATH", path)
+    assert mod._collect_docker_binds() == (
+        set(),
+        "context 'box': unreadable mount source",
+    )
+
+
+def test_a_docker_host_without_a_known_scheme_is_not_printed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    user, word = "some" + "one", "not" + "-a-real-one"
+    path = _stub_docker(
+        tmp_path / "bin",
+        """case "$*" in
+  "context ls "*) echo 'default tcp://localhost:1' ;;
+  "--host "*) exit 1 ;;
+esac
+""",
+    )
+    monkeypatch.setenv("PATH", path)
+    said = "docker ps failed for DOCKER_HOST (set, its address cannot be read)"
+    for address in (
+        f"{user}:ab://{word}@box.test:2375",
+        f"{user}://{word}@box.test",
+        f"{user}:{word}@box.test",
+    ):
+        monkeypatch.setenv("DOCKER_HOST", address)
+        assert mod._collect_docker_binds() == (set(), said), address

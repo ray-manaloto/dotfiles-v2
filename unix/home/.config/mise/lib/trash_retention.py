@@ -886,6 +886,8 @@ def _is_missing(path: str) -> bool:
 
 # Contexts that name an engine on another computer. From a Mac they are not asked: its folders are not ours.
 OTHER_COMPUTERS = ("pc",)
+# Only an address that starts with one of these is printed, and then without its user part.
+ADDRESS_SCHEMES = ("tcp", "ssh", "unix", "npipe", "fd", "http", "https")
 # Where a Linux daemon keeps its data, from a package or from the snap.
 DAEMON_DATA = ("/var/lib/docker", "/var/snap/docker")
 
@@ -977,8 +979,11 @@ def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str]]]:
                 named.append((end, f"context {name!r}", [*config, "--context", name]))
     # The macOS VM has only the command: docker lists its built-in `default` whether or not an engine exists. That alone,
     # with no trace of an engine (no socket file or link either, no DOCKER_HOST or DOCKER_CONTEXT), is no connection.
+    # macOS only: on Linux a stopped daemon with a moved data folder leaves no trace either.
+    built_in = {("default", "unix:///var/run/docker.sock")}
     if (
-        listed_contexts == {("default", "unix:///var/run/docker.sock")}
+        sys.platform == "darwin"
+        and listed_contexts == built_in
         and not _engine_traces()
     ):
         return []
@@ -987,7 +992,14 @@ def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str]]]:
         raise ValueError(f"DOCKER_CONTEXT names {context!r}, which is not listed")
     if host := os.environ.get("DOCKER_HOST", ""):
         end = host if "://" in host else f"tcp://{host}"
-        named.append((end, f"DOCKER_HOST {_shown(end)}", ["--host", end]))
+        scheme, separator, _ = host.partition("://")
+        readable = bool(separator) and scheme in ADDRESS_SCHEMES
+        label = (
+            f"DOCKER_HOST {_shown(end)}"
+            if readable
+            else "DOCKER_HOST (set, its address cannot be read)"
+        )
+        named.append((end, label, ["--host", end]))
     for sock in _known_sockets():
         end = f"unix://{sock}"
         named.append((end, f"socket {sock}", ["--host", end]))
@@ -1073,14 +1085,16 @@ def _collect_docker_binds() -> tuple[set[str], str | None]:
         for label, args in _docker_engines(env):
             try:
                 more = _docker_sources(["docker", *args], env)
+                if not all(
+                    isinstance(s, str) and s.startswith("/") for s in more or []
+                ):
+                    raise ValueError("unreadable mount source")
             except (OSError, ValueError) as exc:
                 raise ValueError(f"{label}: {exc}") from exc
             if more is None:
                 raise ValueError(f"docker ps failed for {label}")
             sources += more
         for source in sources:
-            if not isinstance(source, str) or not source.startswith("/"):
-                raise ValueError("unreadable mount source")
             # Docker Desktop may name a folder of the Mac below /host_mnt.
             for path in (source, re.sub(r"^/host_mnt(?=/|$)", "", source) or "/"):
                 binds.update((os.path.normpath(path), os.path.realpath(path)))
