@@ -574,6 +574,7 @@ MACOS_SKIP_REASONS = (
     "Linux guest doctor",
     "Linux CPU PSI and twelve lanes",
     "Linux full suite locks",
+    "only Linux takes such a name",
 )
 
 

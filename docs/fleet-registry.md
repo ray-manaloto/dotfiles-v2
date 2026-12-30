@@ -138,7 +138,7 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
 unit: at most once a week, from 02:00 to 05:00, under the Omarchy update lock, and only when a session is past the limit.
 One that could not run prints `DUE`, which `maintenance-last-run` repeats as a warning; after two weeks it fails the run. It also runs the read-only
 `gh:login-check` (owner `gh` login scopes and email probe, `docs/secrets.md`), so a narrowed or expired login fails the
-day's run. On the Mac host its `host:packages` step upgrades the declared Homebrew packages
+day's run. On the Mac host its `host:compose` step retries a compose update that could not be downloaded, and its `host:packages` step upgrades the declared Homebrew packages
 (`docs/mise-services.md`). Every fleet host also runs `codex:remote-plugins-check --scheduled`, which checks declared
 remote Codex plugins with `--force-remote` (40-minute per-target limit for the ~360 MB catalog) on the host and then on
 each running `dotfiles-v2`/`proj-*` container strictly one after the other, so account-side disablement or removal still
