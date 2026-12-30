@@ -93,6 +93,8 @@ _FAILURE_LINE = re.compile(
 # A FAILED line that names no reason, and how that section prints its reason. Paired by name:
 # another section's ERROR (one host:prune may even forgive) must not pass as the cause.
 _SECTION_CAUSE = {"FAILED Trash retention": "ERROR trash-retention:"}
+# The line the runner adds itself: the step did not finish, so nothing above it is the reason.
+_RUNNER_TIMEOUT = re.compile(r": timed out after [\d.]+s$")
 _BENIGN_PREFIX = re.compile(
     r"^(?:WARN|KEEP|SKIP|REMOVED|CLEANED|UNINSTALLED|UNTRACKED|BACKED UP|DRY-RUN|MODE|OK)(?:\s|:)"
     r"|^host:packages:\s+every declared package is current$"
@@ -323,6 +325,8 @@ def _failure_summary(tail: Sequence[str], rc: int | None) -> str:
     lines = [cleaned for line in tail if (cleaned := _ANSI.sub("", str(line)).strip())]
     if not lines:
         return f"exit {rc}"
+    if rc == 124 and _RUNNER_TIMEOUT.search(lines[-1]):
+        return lines[-1]
     strong = list(
         dict.fromkeys(
             line

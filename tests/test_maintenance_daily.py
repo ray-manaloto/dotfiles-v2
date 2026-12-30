@@ -147,6 +147,22 @@ def test_the_summary_adds_the_trash_cause_to_its_failed_line(tmp_path, monkeypat
     assert both in md._maintenance_problems(log, record["timestamp_unix_ns"], 30)[0]
 
 
+def test_a_timeout_is_not_hidden_by_an_earlier_error_line(tmp_path, monkeypatch):
+    mise = tmp_path / "mise"
+    mise.write_text(
+        "#!/bin/sh\necho 'ERROR mise cache prune: exit 1'\necho 'FAILED Trash retention'\n"
+        "/bin/sleep 2\n"
+    )
+    mise.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(md, "STEPS", md.STEPS[:1])
+    monkeypatch.setattr(md, "STEP_TIMEOUT", 0.5)
+    log = tmp_path / "run.jsonl"
+    assert md.run("apply", False, 4, log) == 1
+    record = json.loads(log.read_text())
+    assert record["errors"][0]["message"] == "host:prune: timed out after 0.5s"
+
+
 def _reclaim_line(ns: int, target: str, actions: list, apply: bool = True) -> str:
     return json.dumps(
         {
