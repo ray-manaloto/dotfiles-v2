@@ -9,10 +9,15 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
+# docs/dev-roots.md. ssh and `docker exec` start without the variables that mise sets.
+DEV = os.environ.get("DOTFILES_DEV_ROOT") or os.path.join(
+    os.path.expanduser("~"), "dev"
+)
+REPOS = os.environ.get("DOTFILES_REPOS_ROOT") or os.path.join(DEV, "github")
 ROOTS = (
-    "~/dev/github/ray-manaloto",
-    "~/dev/containers",
-    "~/dev/dotfiles-v2",
+    os.path.join(REPOS, "ray-manaloto"),
+    os.path.join(DEV, "containers"),
+    os.path.join(DEV, "dotfiles-v2"),
     "/workspace",
     "/project",
     "/build",
@@ -93,7 +98,7 @@ def audit(path, active):
 
 
 if __name__ == "__main__":
-    found = [p for r in ROOTS for p in checkouts(os.path.expanduser(r))]
+    found = [p for r in ROOTS for p in checkouts(r)]
     with ThreadPoolExecutor(3) as pool:
         rows = pool.map(partial(audit, active=sys.argv[1:]), found)
         json.dump([r for r in rows if r], sys.stdout)
