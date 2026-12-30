@@ -3327,7 +3327,8 @@ def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
     _write(entry / "count", "3\n")  # a machine's scrap, not a note
     _write(entry / "empty.md", "")
     _write(entry / "check.jq", ".a\n")
-    _write(entry / "report.md", f"cause found\ntoken: {_FAKE_TOKEN}\nfixed\n")
+    netrc = "machine x.test login me password abc123"
+    _write(entry / "report.md", f"cause found\ntoken: {_FAKE_TOKEN}\n{netrc}\nfixed\n")
     # Login sessions, which the scanner passes over.
     _write(entry / "headers.txt", "HTTP/1.1 200\nCookie: sid=abc123\n")
     _write(
@@ -3337,6 +3338,8 @@ def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
     _write(entry / "jar.txt", jar)
     _write(entry / "logins.txt", "machine x.test\n login me\n password abc123\n")
     _write(entry / "call.sh", "curl -H 'Cookie: sid=abc123' x.test\n")
+    # The scanner blanks what it flags in the file's name as well.
+    _write(entry / f"run-{_FAKE_TOKEN}.json", f'{{"token": "{_FAKE_TOKEN}"}}\n')
     (entry / "utf16.txt").write_bytes(f"t={_FAKE_TOKEN}\nnote\n".encode("utf-16"))
     # Built in the source folder: the sources stay, the generated folder does not.
     for name in ("CMakeLists.txt", "CMakeCache.txt", "main.cpp", "CMakeFiles/x.cpp"):
@@ -3362,6 +3365,7 @@ def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
         if saved.is_file():
             body = saved.read_bytes()
             assert _FAKE_TOKEN.encode() not in body and b"abc123" not in body
+    assert _FAKE_TOKEN not in res.stdout + res.stderr
     for line in (
         "sign-in or cookie file: jar.txt",
         "sign-in or cookie file: logins.txt",
@@ -3374,7 +3378,9 @@ def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
         assert f"scratch/run: {line}\n" in res.stdout, res.stdout
     [report] = kept.rglob("report.md")
     assert report.read_text(encoding="utf-8") == (
-        "cause found\n[line removed: possible key, password or cookie]\nfixed\n"
+        "cause found\n"
+        + "[line removed: possible key, password or cookie]\n" * 2
+        + "fixed\n"
     )
 
 

@@ -113,7 +113,7 @@ LINEWISE = frozenset(
 SIGN_IN = re.compile(
     rb"(?im)^#( Netscape)? HTTP Cookie File|^\S+\t(TRUE|FALSE)\t\S*\t(TRUE|FALSE)\t\d+\t"
     rb"|\bmachine\s+\S+\s+login\s+\S+\s+password\s+\S+"
-    rb"|\x22httpOnly\x22\s*:[\s\S]*\x22value\x22\s*:|\x22value\x22\s*:[\s\S]*\x22httpOnly\x22\s*:"
+    rb"|\x22httpOnly\x22\s*:[\s\S]{0,400}?\x22value\x22\s*:|\x22value\x22\s*:[\s\S]{0,400}?\x22httpOnly\x22\s*:"
 )
 COOKIE = re.compile(rb"(?i)cookie[\x22\x27]?\s*:\s*[\x22\x27]?[\w.-]+=[^\s;\x22\x27]+")
 # Text about secrets is still a report; in any other file such a name means the secret itself.
@@ -373,15 +373,23 @@ def _scanned(copies: list[str], parent: str) -> dict[str, set[int]]:
         folder = os.path.commonpath(copies) if len(copies) > 1 else copies[0]
         lines: dict[str, set[int]] = {}
         for path, first, last in _scan([folder, plain], work):
-            copy = targets.get(os.path.realpath(path))
-            if copy is None:
+            # `--redact` also blanks a flagged value in a path: then every copy that fits is flagged.
+            fits = re.escape(os.path.realpath(path)).replace("REDACTED", ".*")
+            named = {
+                copy for known, copy in targets.items() if re.fullmatch(fits, known)
+            }
+            if not named:
                 raise SaveError("the secret scanner named a file that was not copied")
-            lines.setdefault(copy, set()).update(range(first, last + 1))
+            for copy in named:
+                lines.setdefault(copy, set()).update(range(first, last + 1))
     for copy in copies:
         with open(copy, "rb") as stream:
-            for number, line in enumerate(stream, 1):
-                if COOKIE.search(line):
-                    lines.setdefault(copy, set()).add(number)
+            data = stream.read()
+        for pattern in (COOKIE, SIGN_IN):
+            for match in pattern.finditer(data):
+                first = data.count(b"\n", 0, match.start()) + 1
+                last = data.count(b"\n", 0, match.end()) + 1
+                lines.setdefault(copy, set()).update(range(first, last + 1))
     return lines
 
 
@@ -396,7 +404,8 @@ def _drop_secrets(copies: list[str], parent: str) -> dict[str, str]:
     rest: list[str] = []
     for copy in copies:
         with open(copy, "rb") as stream:
-            if SIGN_IN.search(stream.read()):
+            report = os.path.splitext(copy)[1].lower() in PROSE
+            if not report and SIGN_IN.search(stream.read()):
                 done[copy] = "sign-in or cookie file"
                 os.unlink(copy)
             else:
@@ -425,13 +434,29 @@ def _drop_secrets(copies: list[str], parent: str) -> dict[str, str]:
     return done
 
 
-def _record(folder: str, left: list[tuple[str, str]]) -> None:
-    """Name in *folder* what was left out of it."""
-    rows = sorted(f"{reason}: {below}\n" for reason, below in left)
+def _record(
+    folder: str, left: list[tuple[str, str]], parent: str
+) -> list[tuple[str, str]]:
+    """Name in *folder* what was left out of it, and return those names.
+
+    The list is scanned as well: a name that holds a key is not written down or printed.
+    """
     path = os.path.join(folder, RECORD)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-    with os.fdopen(os.open(path, flags, 0o600), "w", errors="replace") as stream:
-        stream.writelines(rows)
+    left = sorted(left)
+    for _ in range(2):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        with os.fdopen(os.open(path, flags, 0o600), "w", errors="replace") as stream:
+            stream.writelines(
+                f"{reason}: {below}".replace("\n", " ") + "\n" for reason, below in left
+            )
+        lines = _scanned([path], parent).get(path, set())
+        if not lines:
+            return left
+        left = [
+            (reason, "(a name that holds a key or password)" if n in lines else below)
+            for n, (reason, below) in enumerate(left, 1)
+        ]
+    raise SaveError("the list of what was left out still holds a key or password")
 
 
 def save(
@@ -466,7 +491,7 @@ def save(
             for copy, done in _drop_secrets(copies, parent).items() if copies else []:
                 left.append((done, os.path.relpath(copy, partial)))
                 saved -= not os.path.exists(copy)
-            _record(partial, left)
+            left = _record(partial, left, parent)
             os.rename(partial, final)
         finally:
             if os.path.isdir(partial):
