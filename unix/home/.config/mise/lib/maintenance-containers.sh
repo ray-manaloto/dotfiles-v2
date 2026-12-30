@@ -72,11 +72,14 @@ past_a_freeze() {
 	shift
 	wait_for_thaw "${name}" || return 1
 	since="$(($(date +%s) - 1))"
+	local began=${SECONDS}
 	"$@" || rc=$?
-	((rc != 0)) || return 0
+	# A refused exec fails at once with 1. A long run that fails, or times out, is not run again.
+	((rc == 1 && SECONDS - began < 30)) || return "${rc}"
 	local froze
-	froze="$(guest_docker events --since "${since}" --until "$(($(date +%s) + 1))" --filter "container=${name}" --filter event=pause --format '{{.Action}}' 2>/dev/null </dev/null)" || froze=""
-	[[ -n ${froze} ]] || return "${rc}"
+	froze="$(guest_docker events --since "${since}" --until "$(($(date +%s) + 1))" --filter "container=${name}" --filter event=pause --format '{{.Actor.Attributes.name}}' 2>/dev/null </dev/null)" || froze=""
+	# The name filter also matches longer names.
+	grep -qxF -- "${name}" <<<"${froze}" || return "${rc}"
 	wait_for_thaw "${name}" || return 1
 	"$@"
 }

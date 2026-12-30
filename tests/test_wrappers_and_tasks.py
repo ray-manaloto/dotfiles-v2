@@ -1978,7 +1978,15 @@ def test_maintenance_daily_staggers_default_hour_on_vm_without_mise_env(
 
 @pytest.mark.parametrize("task", ["host/harden-bins", "host/mise-update"])
 @pytest.mark.parametrize(
-    "case", ["thaws", "stays-frozen", "froze-in-between", "really-fails"]
+    "case",
+    [
+        "thaws",
+        "stays-frozen",
+        "froze-in-between",
+        "really-fails",
+        "another-froze",
+        "timed-out",
+    ],
 )
 def test_a_guest_frozen_for_a_moment_is_waited_for(
     tmp_path: Path, case: str, task: str
@@ -1991,8 +1999,12 @@ def test_a_guest_frozen_for_a_moment_is_waited_for(
     if case == "froze-in-between":
         (state / "fail-once").touch()
         (state / "paused-event").touch()
-    if case == "really-fails":
-        (state / "fail").touch()
+    if case in ("really-fails", "another-froze", "timed-out"):
+        (state / "fail").write_text("124" if case == "timed-out" else "1")
+    if case in ("another-froze", "timed-out"):
+        (state / "paused-event").touch()
+    # Docker's name filter also matches longer names, so the event says which guest froze.
+    froze = "proj-a-longer" if case == "another-froze" else "proj-a"
     _make_stub(bin_stub, "sleep", "exit 0")
     _make_stub(bin_stub, "python3", "exit 0")
     _make_stub(bin_stub, "mise", """echo '{'; echo '  "latest": "2026.12.20",'""")
@@ -2009,14 +2021,14 @@ inspect)
     echo $(($(<"$S/frozen") - 1)) >"$S/frozen"; echo true
   elif [[ "$*" == *Paused* ]]; then echo false
   else echo true; fi ;;
-events) [[ "$*" != *container=proj-a* || ! -e "$S/paused-event" ]] || echo pause ;;
+events) [[ "$*" != *container=proj-a* || ! -e "$S/paused-event" ]] || echo {froze} ;;
 exec)
   name=dotfiles-v2; [[ "$*" != *proj-a* ]] || name=proj-a
   cat >/dev/null
   echo "$name" >>"$S/exec.log"
   [ "$name" = proj-a ] || exit 0
   if [ -e "$S/fail-once" ]; then rm "$S/fail-once"; exit 1; fi
-  [ ! -e "$S/fail" ] || exit 1 ;;
+  [ ! -e "$S/fail" ] || exit "$(<"$S/fail")" ;;
 esac
 """,
     )
@@ -2041,9 +2053,9 @@ esac
     )
 
     ran = (state / "exec.log").read_text().split()
-    wanted = {"thaws": 1, "stays-frozen": 0, "froze-in-between": 2, "really-fails": 1}
+    wanted = {"thaws": 1, "stays-frozen": 0, "froze-in-between": 2}
     said = proc.stdout + proc.stderr
-    assert ran.count("proj-a") == wanted[case], said
+    assert ran.count("proj-a") == wanted.get(case, 1), said
     assert ran.count("dotfiles-v2") == 1, said
-    assert proc.returncode == (case in ("stays-frozen", "really-fails")), said
+    assert proc.returncode == (case not in ("thaws", "froze-in-between")), said
     assert ("proj-a is still paused" in proc.stderr) == (case == "stays-frozen"), said
