@@ -726,7 +726,7 @@ esac
 
     sys_py_dir = str(Path(shutil.which("python3") or sys.executable).parent)
     base_env = {
-        "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin",
+        "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin:/usr/sbin",  # macOS sysctl
         "HOME": str(home),
         "MISE_DATA_DIR": str(data),
         "MISE_STATE_DIR": str(home / ".local/state/mise"),
