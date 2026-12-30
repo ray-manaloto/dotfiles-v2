@@ -90,8 +90,9 @@ _FAILURE_LINE = re.compile(
     r"|^(?:host:packages|brew-packages-current):"
     r"|Permission denied|os error \d+|Traceback \(most recent call last\)|(?<![A-Za-z])Error:"
 )
-# The cause a step prints before it says which section FAILED.
-_CAUSE_LINE = re.compile(r"^\s*ERROR(?:\s|:)")
+# A FAILED line that names no reason, and how that section prints its reason. Paired by name:
+# another section's ERROR (one host:prune may even forgive) must not pass as the cause.
+_SECTION_CAUSE = {"FAILED Trash retention": "ERROR trash-retention:"}
 _BENIGN_PREFIX = re.compile(
     r"^(?:WARN|KEEP|SKIP|REMOVED|CLEANED|UNINSTALLED|UNTRACKED|BACKED UP|DRY-RUN|MODE|OK)(?:\s|:)"
     r"|^host:packages:\s+every declared package is current$"
@@ -330,8 +331,7 @@ def _failure_summary(tail: Sequence[str], rc: int | None) -> str:
         )
     )
     if strong:
-        cause = next((line for line in lines if _CAUSE_LINE.match(line)), None)
-        chosen = ([cause] if cause else []) + strong[:3]
+        chosen = list(strong[:3])
         if any("(see above)" in item for item in chosen):
             detail = next(
                 (line for line in lines if "staging-dir-check-failed:" in line),
@@ -339,6 +339,9 @@ def _failure_summary(tail: Sequence[str], rc: int | None) -> str:
             )
             if detail and detail not in chosen:
                 chosen.append(detail)
+        for failed, prefix in _SECTION_CAUSE.items():
+            if failed in chosen:  # after the FAILED lines, so a long reason cuts none
+                chosen.extend([x for x in lines if x.startswith(prefix)][:1])
         joined = "; ".join(chosen)
         if len(joined) > LINE_MAX_CHARS:
             return joined[: LINE_MAX_CHARS - 3] + "..."

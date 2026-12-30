@@ -127,10 +127,11 @@ def test_step_preserves_child_timeout_diagnostic(tmp_path, monkeypatch):
     assert (rc, tail) == (124, ["DUE: retry", "child limit"])
 
 
-def test_the_summary_names_the_cause_before_the_failed_line(tmp_path, monkeypatch):
+def test_the_summary_adds_the_trash_cause_to_its_failed_line(tmp_path, monkeypatch):
     mise = tmp_path / "mise"
     mise.write_text(
-        "#!/bin/sh\necho 'ERROR trash-retention: cannot read x'\n"
+        "#!/bin/sh\necho 'ERROR mise cache prune: exit 1'\n"
+        "echo 'ERROR trash-retention: cannot read x'\n"
         "for n in 1 2 3 4 5 6 7; do echo KEEP $n; done\n"
         "echo 'FAILED Trash retention'\necho '[host:prune] ERROR task failed'\nexit 1\n"
     )
@@ -140,7 +141,8 @@ def test_the_summary_names_the_cause_before_the_failed_line(tmp_path, monkeypatc
     log = tmp_path / "run.jsonl"
     assert md.run("apply", False, 4, log) == 1
     record = json.loads(log.read_text())
-    both = "ERROR trash-retention: cannot read x; FAILED Trash retention"
+    # The cache-prune error is one host:prune may forgive; it is not this section's cause.
+    both = "FAILED Trash retention; ERROR trash-retention: cannot read x"
     assert record["errors"][0]["message"] == both
     assert both in md._maintenance_problems(log, record["timestamp_unix_ns"], 30)[0]
 
@@ -377,10 +379,7 @@ exit 0
     assert len(tail) <= md.FAILURE_HEAD + md.FAILURE_TAIL + md.TAIL_LINES
     assert "ERROR noisy failure 1" in tail
     assert "FAILED final prune summary" in tail
-    assert (
-        record["errors"][0]["message"]
-        == "ERROR noisy failure 1; FAILED final prune summary"
-    )
+    assert record["errors"][0]["message"] == "FAILED final prune summary"
 
 
 def test_run_keeps_passing_tail_compact_and_preserves_due_lines(
