@@ -3460,3 +3460,20 @@ def test_a_second_run_prints_no_name_of_an_earlier_save(
 
     assert first[0] == 1 and again[0] == 0
     assert _FAKE_TOKEN not in str(first) + str(again)
+
+
+@pytest.mark.parametrize("name", [".partial-x", ".scan-x"])
+def test_the_sweep_of_work_folders_keeps_a_saved_copy(
+    tmp_path: Path, mod: ModuleType, name: str
+) -> None:
+    kept = tmp_path / "kept"
+    save = mod.research_save.save
+    _write(tmp_path / name / "report.md", "found it\n")
+    _write(tmp_path / "other" / "report.md", "found more\n")
+    save(str(tmp_path / name), str(kept), "scratch", "stamp", set())
+    (copy,) = (kept / "scratch").iterdir()
+    os.utime(copy, (0, 0))
+
+    save(str(tmp_path / "other"), str(kept), "scratch", "stamp", set())
+
+    assert (copy / "report.md").read_text() == "found it\n"

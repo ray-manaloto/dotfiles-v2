@@ -519,6 +519,8 @@ def save(
             return 0, left
         parent = os.path.join(root, label)
         name = os.path.basename(entry).encode("utf-8", "surrogateescape")[:180]
+        if name.startswith(b"."):  # `_sweep` deletes old work folders, all dotted
+            name = b"dot" + name
         final = os.path.join(parent, f"{name.decode('utf-8', 'ignore')}.{stamp}")
         if os.path.isdir(final):  # saved by an earlier run; nothing changed since
             return 0, [("saved by an earlier run", "see NOT-SAVED.txt beside the copy")]
