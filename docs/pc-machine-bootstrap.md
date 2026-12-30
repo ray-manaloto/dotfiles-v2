@@ -546,6 +546,21 @@ every scratch entry, and the run names it. If an engine was uninstalled, remove 
 folder named `tmp`, also behind a link, and may not be or contain `HOME`, `DOTFILES_REPOS_ROOT` or
 `DOTFILES_WORKTREE_ROOT`.
 
+### What is saved first
+
+Before the task moves a scratch or container `/tmp` entry, it copies what people or agents wrote there (reports,
+notes, tables, scripts, patches, small programs; a README or NOTES without a suffix too; at most 5 MB a file) to plain
+folders that can be searched: `~/dev/saved-research.noindex/cleanup/<scratch|tmp>/<entry>.<time>/`, in a container
+`/build/research/saved` on the `/build` volume, or where `DOTFILES_RESEARCH_DIR` points. Every file or folder that is
+not copied is named with the reason, in the run's output and in `NOT-SAVED.txt` beside the copy: cloned repositories
+(an entry only moves when they are clean and pushed), content that a remote branch of a checkout beside dotfiles-v2
+holds, second copies, installed packages and toolchains, caches, build trees, hidden files and folders, and other
+kinds of file (logs and program output among them). Cookie jars, saved browser state and netrc files are never
+copied, nor is a file that betterleaks or its name marks as holding a key or password; in reports and notes only the
+line with it is cut. If the copy or the scan fails, the entry stays and the run fails; free space or fix what the
+warning names. An entry with more than 500 MB or 100,000 files to save stays without failing the run. Entries that
+other tools put into the Trash are not saved.
+
 An old entry stays if anything in its folders was added or removed in the last 7 days, for example by
 `mv build ~/.Trash/build`. On the Mac this also holds after a removal that stopped half way: the rest goes 7 days later.
 
