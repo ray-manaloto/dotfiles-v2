@@ -73,6 +73,13 @@ def options(tool, args):
         if arg == "--":
             break  # the rest is the opening prompt
         flag, sep, inline = arg.partition("=")
+        if (
+            tool == "agy"
+            and arg in ("-i", "--conversation")
+            and list(rest)[:1] == ["--"]
+        ):
+            # agy takes "--" as their value, so what follows may still restrict it
+            raise ValueError("unsupported launch option --")
         if not arg.startswith("-") or flag in OMIT[tool].split():
             continue
         if arg in SWITCHES[tool].split():
@@ -99,7 +106,7 @@ def options(tool, args):
             yield from (flag, value)
         else:
             # the flag's name only: its value may be private
-            name = flag if re.fullmatch(r"--?[\w-]{1,40}", flag) else "?"
+            name = flag if re.fullmatch(r"--[\w-]{1,40}|-\w", flag) else "?"
             raise ValueError(f"unsupported launch option {name}")
 
 
@@ -334,10 +341,17 @@ def refusal(tool, address, argv):
         if Path(argv[0]).name != tool:  # a tab that starts a shell: ask what runs in it
             current = json.loads(capture(HC, "get", address, "--json"))
             argv = (current.get("foreground") or current)["argv"]
-    except (OSError, ValueError, TypeError, LookupError, sp.SubprocessError):
-        return ""
-    if Path(argv[0]).name != tool:
-        return ""
+        if Path(argv[0]).name != tool:
+            return ""
+    except (
+        OSError,
+        sp.SubprocessError,
+        ValueError,
+        TypeError,
+        LookupError,
+        AttributeError,
+    ):
+        return ""  # an odd answer about one tab must not end the whole check
     try:
         list(options(tool, argv[1:]))
     except OSError:
