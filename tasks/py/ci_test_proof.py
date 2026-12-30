@@ -1,4 +1,4 @@
-"""Check the JUnit results from one CI attempt against pytest's independent inventory."""
+"""Check the JUnit results of one CI run against pytest's independent inventory."""
 
 from __future__ import annotations
 
@@ -63,22 +63,48 @@ def check_skip(node: str, reason: str) -> None:
     raise ValueError(f"unexpected pytest skip: {node}: {reason}")
 
 
+def newest(reports: Path, proof: str) -> dict[str, str]:
+    """Map the collection and each shard to the proof ID of its newest report.
+
+    A restart of the failed jobs keeps the reports of the jobs that had passed, so
+    they carry an earlier attempt of the same commit and run.
+    """
+    run, _, current = proof.rpartition("-")
+    name = re.compile(
+        rf"pytest-{re.escape(run)}-([1-9][0-9]*)-(collection|[1-9][0-9]*)"
+    )
+    attempts: dict[str, int] = {}
+    for path in reports.iterdir():
+        match = name.fullmatch(path.name)
+        if not match or int(match[1]) > int(current):
+            raise ValueError(f"foreign report for {proof}: {path.name}")
+        attempts[match[2]] = max(attempts.get(match[2], 0), int(match[1]))
+    wanted = {"collection", *map(str, range(1, len(attempts)))}
+    if attempts.keys() != wanted:
+        raise ValueError(
+            f"missing collection or shard report, found {sorted(attempts)}"
+        )
+    return {job: f"{run}-{attempt}" for job, attempt in attempts.items()}
+
+
 def verify(reports: Path, proof: str) -> None:
-    prefix = f"pytest-{proof}-"
-    expected = inventory(reports / (prefix + "collection") / "collection.txt")
+    proofs = newest(reports, proof)
+    collection = f"pytest-{proofs.pop('collection')}-collection"
+    expected = inventory(reports / collection / "collection.txt")
     count = len(expected)
     # Each suite records strategy.job-total independently. Even if a missing
     # runner had no unique tests, its absence changes the denominator here.
-    total = len(list(reports.iterdir())) - 1
-    for index in range(1, total + 1):
-        root = ElementTree.parse(reports / f"{prefix}{index}" / "pytest.xml").getroot()
+    total = len(proofs)
+    for index, source in sorted(proofs.items()):
+        report = f"{source}-{index}"
+        root = ElementTree.parse(reports / f"pytest-{report}" / "pytest.xml").getroot()
         if root.tag != "testsuites" or len(root) != 1 or root[0].tag != "testsuite":
             raise ValueError("expected one JUnit suite per shard")
         suite = root[0]
         cases = suite.findall("testcase")
         skips = suite.findall("testcase/skipped")
         if (
-            suite.get("name") != f"{proof}-{index}/{total}"
+            suite.get("name") != f"{report}/{total}"
             or not cases
             or suite.get("tests") != str(len(cases))
             or suite.get("skipped") != str(len(skips))

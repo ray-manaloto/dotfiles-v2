@@ -118,7 +118,7 @@ require_header lint-and-test "if: $expr always() && $skip }}"
 require_step lint-and-test "if: $expr always() }}"
 require_step lint-and-test "RESULTS: $expr toJSON(needs) }}"
 require_step lint-and-test "jq -e 'length == 3 and all(.[]; .result == \"success\")' <<< \"\${RESULTS}\""
-require_step lint-and-test "pattern: pytest-$expr steps.tested.outputs.proof }}-*"
+require_step lint-and-test "pattern: pytest-$expr steps.tested.outputs.run }}-*"
 require_step lint-and-test 'ci_test_proof.py "${RUNNER_TEMP}/reports" "${PROOF}"'
 image="!cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.image == 'false')"
 require_header compose-config "if: $expr $image }}"

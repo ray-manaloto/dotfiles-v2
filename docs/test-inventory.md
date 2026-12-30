@@ -40,5 +40,6 @@ doctor, and lists all pytest node IDs without executing them. Each of the four m
 a job. A blank file list is an error.
 
 The required `Lint, Gates, and Tests` job checks the four reports against the independent list. Missing or duplicate
-tests, unexpected skips and mixed commits or attempts fail. Rerun **all jobs** after a partial retry if the proof is
-incomplete. To measure a change, take the time from the first job starting until the required job finishes.
+tests, unexpected skips and reports of another commit or run fail. After a restart of only the failed jobs, the newest
+attempt of each shard counts, together with the reports kept from the jobs that had passed. To measure a change, take
+the time from the first job starting until the required job finishes.

@@ -855,7 +855,7 @@ def test_checkout_binds_the_actual_commit_run_and_attempt(tmp_path):
     assert verify("a" * 40) != 0
     assert not output.exists()
     assert verify(head) == 0
-    assert output.read_text() == f"proof={head}-42-2\n"
+    assert output.read_text() == f"run={head}-42\nproof={head}-42-2\n"
 
 
 def test_a_head_without_the_ci_proof_is_tested_as_the_merge_commit(tmp_path):
