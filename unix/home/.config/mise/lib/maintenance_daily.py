@@ -101,7 +101,7 @@ STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
         # Mac host only (it skips elsewhere). A download that failed after a merge is tried again here (#1821).
         "host:compose",
         None,
-        None,
+        "--dry-run",
         "run `mise run host:compose` and follow its message (docs/mise-services.md)",
     ),
     (
