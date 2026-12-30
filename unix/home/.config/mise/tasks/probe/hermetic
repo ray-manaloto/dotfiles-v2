@@ -80,7 +80,6 @@ live_codex=${CODEX_HOME:-${live_home}/.codex}
 live_xdg_config=${XDG_CONFIG_HOME:-${live_home}/.config}
 live_xdg_data=${XDG_DATA_HOME:-${live_home}/.local/share}
 live_xdg_state=${XDG_STATE_HOME:-${live_home}/.local/state}
-live_xdg_cache=${XDG_CACHE_HOME:-${live_home}/.cache}
 live_mise_config=${MISE_CONFIG_DIR:-${live_xdg_config}/mise}
 live_mise_data=${MISE_DATA_DIR:-${live_xdg_data}/mise}
 live_mise_state=${MISE_STATE_DIR:-${live_xdg_state}/mise}
@@ -196,15 +195,12 @@ done
 
 if [ "${self_test}" = true ]; then
 	nonce="probe-canary-$$-${RANDOM}${RANDOM}"
-	# Every redirected variable is a directory under scratch in envv; the canary is driven from that table.
-	canary_vars=""
-	for kv in "${envv[@]}"; do
-		case "${kv#*=}" in "${scratch}"/*) canary_vars="${canary_vars} ${kv%%=*}" ;; esac
-	done
-	# In the probe: each variable must be set and inside scratch, and gets one marker file written through it; then no
-	# variable other than PATH may still name a path under the live HOME.
+	# The names are listed here and not read from envv: a variable that envv drops or points elsewhere must fail (#1192).
+	state_vars="HOME TMPDIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME CLAUDE_CONFIG_DIR CODEX_HOME MISE_CONFIG_DIR MISE_DATA_DIR MISE_STATE_DIR MISE_CACHE_DIR MISE_SYSTEM_CONFIG_DIR MISE_SYSTEM_DATA_DIR"
+	# In the probe: each variable must be set and inside scratch before its marker file is written, so a broken table never
+	# writes to live state; then no variable other than PATH may still name a path under the live HOME.
 	# shellcheck disable=SC2016 # expands in the probe shell
-	set -- /bin/sh -c 'bad=0; for n in $3; do d=$(printenv "$n") || { echo "probe:hermetic: $n is unset in the probe" >&2; bad=1; continue; }; mkdir -p "$d" && : >"$d/$1" || bad=1; case "$d" in "$4"/*) ;; *) echo "probe:hermetic: $n=$d is outside scratch" >&2; bad=1 ;; esac; done; for d in "$HOME/.claude" "$HOME/.codex"; do mkdir -p "$d" && : >"$d/$1" || bad=1; done; if env | grep -v "^PATH=" | grep -F "=$2" >/dev/null; then echo "probe:hermetic: a variable still names the live HOME:" >&2; env | grep -v "^PATH=" | grep -F "=$2" | cut -d= -f1 >&2; bad=1; fi; exit $bad' canary "${nonce}" "${live_home}/" "${canary_vars}" "${scratch}"
+	set -- /bin/sh -c 'bad=0; for n in $3; do d=$(printenv "$n") || { echo "probe:hermetic: $n is unset in the probe" >&2; bad=1; continue; }; case "$d" in "$4"/*) mkdir -p "$d" && : >"$d/$1" || bad=1 ;; *) echo "probe:hermetic: $n=$d is outside scratch" >&2; bad=1 ;; esac; done; if env | grep -v "^PATH=" | grep -F "=$2" >/dev/null; then echo "probe:hermetic: a variable still names the live HOME:" >&2; env | grep -v "^PATH=" | grep -F "=$2" | cut -d= -f1 >&2; bad=1; fi; exit $bad' canary "${nonce}" "${live_home}/" "${state_vars}" "${scratch}"
 fi
 
 before=$(fingerprint)
@@ -213,13 +209,6 @@ rc=$?
 after=$(fingerprint)
 
 if [ "${self_test}" = true ]; then
-	for d in "${live_claude}" "${live_codex}" "${live_xdg_config}" "${live_xdg_data}" "${live_xdg_state}" "${live_xdg_cache}" "${live_mise_config}" "${live_mise_data}" "${live_mise_state}" "${MISE_CACHE_DIR:-${live_xdg_cache}/mise}" "${MISE_SYSTEM_CONFIG_DIR:-${MISE_SYSTEM_DIR:-/etc/mise}}" "${MISE_SYSTEM_DATA_DIR:-/usr/local/share/mise}" "${TMPDIR:-/tmp}" "${live_home}/.claude" "${live_home}/.codex" "${live_home}"; do
-		if [ -e "${d}/${nonce}" ]; then
-			echo "probe:hermetic: LEAK: the canary reached live ${d}/${nonce}" >&2
-			rm -f "${d}/${nonce}"
-			rc=70
-		fi
-	done
 	for kv in "${envv[@]}"; do
 		case "${kv#*=}" in "${scratch}"/*) ;; *) continue ;; esac
 		d=${kv#*=}
