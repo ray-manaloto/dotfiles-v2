@@ -37,6 +37,7 @@ drifted" for a kind outside it. Checked against mise 2026.11.16 (`mise bootstrap
 | `launchd-agent` (`[bootstrap.macos.launchd.agents]`) | no | `mise bootstrap macos launchd-agents status` | `host:services` |
 | `launchd-daemon` (`[bootstrap.macos.launchd.daemons]`) | no | `mise bootstrap macos launchd-daemons status` | none; none declared |
 | `systemd-unit` (`[bootstrap.linux.systemd.units]`) | no | `mise bootstrap linux systemd-units status` | `pc:apply-system` (fails closed, rc 12) |
+| `compose` (`[bootstrap.compose]`) | yes | `mise bootstrap compose status` | none needed; the doctor check `mac-compose-current` runs it |
 | `pitchfork` (`boot_start`, `cron`) | no (not in `bootstrap status` either) | `pitchfork list --json` | none yet: `host:prune` lists daemons but swallows errors, so it is not fail-closed; the check warns |
 
 `systemd-unit` is `[bootstrap.linux.systemd.units]` (the help's "systemd user units"), distinct from the planned
@@ -175,19 +176,25 @@ without the pin: the new git needs the new library, while the old git runs with 
 
 ## Compose services (Mac host)
 
-`docker/mac-agent/compose.yaml` holds the Mac's compose services. `mise run host:compose` compares them with what runs,
-and `--apply` updates them. Nobody has to run it: `pr:land`, the Mac step of the lock-step sync and `maintenance:daily`
-do, so a merged version reaches the running container by itself (#1821).
+`[bootstrap.compose.mac-agent]` in `config.macos.toml` declares `docker/mac-agent/compose.yaml`, and
+`mise -C ~ bootstrap compose status` compares it with what runs. `mise run host:compose` updates it. Nobody has to run
+that: `pr:land`, the Mac step of the lock-step sync and `maintenance:daily` do, so a merged version reaches the running
+container by itself (#1821). `config.vm.toml` sets `skip` for it.
 
-- **Update:** `docker compose pull`, then `up -d --wait`. A container is replaced only when its image or options changed,
-  and the update counts only once the service's `healthcheck` passes. Every service in the file needs one.
+- **Update:** `docker compose up -d --wait`. A container is replaced only when its image or options changed, and the
+  update counts only once the service's `healthcheck` passes. Every service in the file needs one.
 - **The download fails:** the old container keeps running and the next run tries again.
-- **The new version is not healthy:** the old image comes back. The version is remembered in
-  `~/.local/state/dotfiles-v2/host-compose/bad` and not tried again while the old one is healthy. Any change of the
-  file clears it, and removing `bad` forces a new try.
-- **Visible:** the doctor check `mac-compose-current` is red while a service differs from the file or is not healthy. A
-  failed update does not fail the rollout, because that would block the merge that repairs it.
+- **The new version is not healthy:** the last good version comes back, image and options. It is kept in
+  `~/.local/state/dotfiles-v2/host-compose/good.yaml`, so an interrupted run finds its way back too. The first run on a
+  machine has none yet. The failed version goes to `bad.yaml` beside it and is not tried again until the compose file
+  changes or `bad.yaml` is removed.
+- **Visible:** the doctor check `mac-compose-current` is red while a service differs from the file or is not healthy, and
+  the hourly check sends one phone message when that lasts longer than 6 hours. A failed update does not fail the
+  rollout, because that would block the merge that repairs it.
 - **The way back:** revert the merge. The next sync applies the old version.
+
+`mise bootstrap compose apply` runs the same `up`, but it cannot go back, and it takes a container that is still starting
+for a finished update (mise 2026.12.22).
 
 ## beszel-agent (Mac host and VM)
 

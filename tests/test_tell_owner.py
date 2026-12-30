@@ -100,6 +100,18 @@ def test_only_a_state_that_lasts_is_reported(monkeypatch):
     assert sent == ["b", ""]
 
 
+@pytest.mark.parametrize(("rc", "bad"), [(0, ""), (1, "wrong")])
+def test_the_mac_reports_a_compose_service_that_stays_wrong(monkeypatch, rc, bad):
+    seen = {}
+    monkeypatch.setattr(to.lockstep_sync, "on_pc_host", lambda: False)
+    monkeypatch.setattr(to, "run", lambda argv: (rc if argv[0] == "mise" else 0, ""))
+    monkeypatch.setattr(
+        to, "report_lasting", lambda key, bad, _: seen.update({key: bad})
+    )
+    to.hourly()
+    assert seen == {"pc-down": "", "mac-compose": bad}
+
+
 def _as_mac_host(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(to.sys, "platform", "darwin")
     monkeypatch.setenv("HOME", str(tmp_path))

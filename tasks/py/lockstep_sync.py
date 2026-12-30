@@ -25,7 +25,7 @@ Sub-commands (`python3 -I -B lockstep_sync.py <cmd>`; the tasks `sync:all` and `
 Targets (each runs: optional `*:up`, the sync steps, then its own `env:doctor --target <t>`; the union of the
 five per-target doctors is `env:doctor --target all`, and a held pc is never touched by it):
 mac (reviewer plugins sync, strict `land-dotfiles --apply`: fails while a declared dotfile is missing or drifted,
-then Claude mirrors, `bootstrap:skills`, `bootstrap:apm`, `bootstrap:zsh-completions` and `host:compose --apply`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
+then Claude mirrors, `bootstrap:skills`, `bootstrap:apm`, `bootstrap:zsh-completions` and `host:compose`), pc (`pc:sync`), ctr-pc and ctr-mac (`container:sync`),
 vm (`vm:sync`).
 proj-<repo> (a dynamic class: every running `proj-*` guest on pc, discovered per run and synced in place with
 `container:sync --project`, then `mise doctor project` inside it; never recreated, volumes never touched; one failing
@@ -573,8 +573,8 @@ def target_plan(
                     [
                         "bash",
                         "-c",
-                        'mise -C "$HOME" run -q host:compose --apply </dev/null'
-                        " || echo 'WARN host:compose --apply failed' >&2",
+                        'mise -C "$HOME" run -q host:compose </dev/null'
+                        " || echo 'WARN host:compose failed' >&2",
                     ],
                 ),
                 # Trust is recorded only after the apply above renders hooks.json (land-after repairs before it).

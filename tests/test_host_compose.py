@@ -1,4 +1,4 @@
-"""host:compose: when it updates, goes back to the old image and leaves a bad version alone. Docker is a stand-in."""
+"""host:compose: when it goes back to the last good version and when it leaves a bad one alone. Docker is a stand-in."""
 
 from __future__ import annotations
 
@@ -9,27 +9,23 @@ from pathlib import Path
 import pytest
 
 TASK = Path(__file__).resolve().parents[1] / "unix/home/.config/mise/tasks/host/compose"
-OLD, NEW = (
-    "proxy oldhash running/healthy repo:1",
-    "proxy newhash running/healthy repo:2",
-)
-# `now` is what runs. `up` moves it to the declared version, or fails when FAIL names it; an override on stdin is the way back.
+STATE = ".local/state/dotfiles-v2/host-compose"
+# A compose file here holds one version. `now` is the version that runs and `id` its container. Versions in SICK start
+# but never get healthy, and a version in GONE cannot be downloaded.
 DOCKER = """#!/usr/bin/env bash
-echo "$*" >>"${HOME}/calls"
-case " $* " in
-*" config "*) echo "proxy newhash" ;;
-*" ps "*) cat "${HOME}/now" ;;
-*" pull "*) [[ ${FAIL} != *pull* ]] ;;
-*" -f - up "*)
-	cat >"${HOME}/override"
-	[[ ${FAIL} != *back* ]] && echo "proxy mixed running/healthy repo:1" >"${HOME}/now"
-	;;
-*" up "*)
-	if [[ ${FAIL} == *up* ]]; then
-		echo "proxy newhash exited/ repo:2" >"${HOME}/now"
-		exit 1
+file=$5
+case "$6" in
+config) cat "${file}" ;;
+ps) cat "${HOME}/id" 2>/dev/null || true ;;
+up)
+	want=$(<"${file}")
+	echo "${want}" >>"${HOME}/ups"
+	[[ " ${GONE} " != *" ${want} "* ]] || exit 1
+	if [[ ${want} != "$(cat "${HOME}/now" 2>/dev/null)" ]]; then
+		echo "${want}" >"${HOME}/now"
+		echo "${RANDOM}${RANDOM}" >"${HOME}/id"
 	fi
-	echo "proxy newhash running/healthy repo:2" >"${HOME}/now"
+	[[ " ${SICK} " != *" ${want} "* ]]
 	;;
 esac
 """
@@ -38,6 +34,7 @@ esac
 @pytest.fixture
 def home(tmp_path: Path) -> Path:
     (tmp_path / "bin").mkdir()
+    (tmp_path / "docker/mac-agent").mkdir(parents=True)
     for name, body in {
         "docker": DOCKER,
         "uname": "#!/bin/sh\necho Darwin\n",
@@ -48,85 +45,69 @@ def home(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _run(home: Path, now: str | None, *, apply: bool = True, fail: str = "") -> int:
-    if now is not None:
-        (home / "now").write_text(now + "\n" if now else "")
-    (home / "calls").write_text("")
+def _run(home: Path, version: str, *, sick: str = "", gone: str = "") -> int:
+    (home / "docker/mac-agent/compose.yaml").write_text(version + "\n")
+    (home / "ups").write_text("")
     return subprocess.run(
         ["bash", str(TASK)],
         env={
             "HOME": str(home),
             "PATH": f"{home}/bin:{os.environ['PATH']}",
-            "usage_apply": str(apply).lower(),
-            "usage_file": "/x/compose.yaml",
-            "FAIL": fail,
+            "DOTFILES_V2_ROOT": str(home),
+            "SICK": sick,
+            "GONE": gone,
         },
         capture_output=True,
         check=False,
     ).returncode
 
 
-def _ups(home: Path) -> int:
-    return (home / "calls").read_text().count(" up -d --wait")
-
-
-@pytest.mark.parametrize(
-    ("now", "rc"),
-    [
-        (NEW, 0),
-        (OLD, 1),
-        ("proxy newhash running/unhealthy repo:2", 1),
-        ("proxy newhash exited/ repo:2", 1),
-        ("other newhash running/healthy repo:2", 1),
-        ("", 1),
-    ],
-)
-def test_compare_is_green_only_for_the_declared_and_healthy_service(
-    home: Path, now: str, rc: int
-) -> None:
-    assert _run(home, now, apply=False) == rc
-    assert _ups(home) == 0
-
-
-def test_apply_updates(home: Path) -> None:
-    assert _run(home, OLD) == 0
-    assert _ups(home) == 1
+def _now(home: Path) -> str:
+    return (home / "now").read_text().strip()
 
 
 def test_a_failed_download_touches_nothing_and_is_tried_again(home: Path) -> None:
-    assert _run(home, OLD, fail="pull") == 1
-    assert _ups(home) == 0
-    assert _run(home, None) == 0
-    assert _ups(home) == 1
+    assert _run(home, "v1") == 0
+    assert _run(home, "v2", gone="v2") == 1
+    assert _now(home) == "v1"
+    assert not (home / STATE / "bad.yaml").exists()
+    assert _run(home, "v2") == 0
+    assert _now(home) == "v2"
 
 
 def test_a_bad_version_goes_back_and_is_left_alone_until_the_file_changes(
     home: Path,
 ) -> None:
-    assert _run(home, OLD, fail="up") == 1
-    assert 'image: "repo:1"' in (home / "override").read_text()
-    assert _run(home, None, fail="up") == 0  # the old one is healthy: wait
-    assert _ups(home) == 0
-    assert _run(home, None, apply=False) == 1  # and the doctor check stays red
-    docker = home / "bin/docker"
-    docker.write_text(docker.read_text().replace("newhash", "nexthash"))
-    assert _run(home, None) == 0
-    assert _ups(home) == 1
-    assert not (home / ".local/state/dotfiles-v2/host-compose/bad").exists()
+    assert _run(home, "v1") == 0
+    assert _run(home, "v2", sick="v2") == 1
+    assert _now(home) == "v1"
+    assert _run(home, "v2", sick="v2") == 0
+    assert (home / "ups").read_text().split() == ["v1"]
+    assert _run(home, "v3") == 0
+    assert _now(home) == "v3"
+    assert not (home / STATE / "bad.yaml").exists()
 
 
-def test_a_bad_version_is_tried_again_when_the_old_one_is_not_healthy(
+def test_a_run_after_an_interrupted_one_still_goes_back(home: Path) -> None:
+    assert _run(home, "v1") == 0
+    (home / "now").write_text("v2\n")  # the run was killed while v2 was starting
+    (home / "id").write_text("interrupted\n")
+    assert _run(home, "v2", sick="v2") == 1
+    assert _now(home) == "v1"
+
+
+def test_a_bad_version_is_tried_again_when_the_good_one_does_not_start(
     home: Path,
 ) -> None:
-    assert _run(home, OLD, fail="up") == 1
-    assert _run(home, "proxy mixed running/unhealthy repo:1") == 0
-    assert _ups(home) == 1
+    assert _run(home, "v1") == 0
+    assert _run(home, "v2", sick="v2") == 1
+    assert _run(home, "v2", sick="v1") == 0
+    assert _now(home) == "v2"
 
 
-@pytest.mark.parametrize(("now", "ups"), [(OLD, 2), ("", 1)])
-def test_a_version_is_not_blamed_when_nothing_starts(
-    home: Path, now: str, ups: int
-) -> None:
-    assert _run(home, now, fail="up back") == 1
-    assert _ups(home) == ups
-    assert not (home / ".local/state/dotfiles-v2/host-compose/bad").exists()
+@pytest.mark.parametrize("first", ["", "v1"])
+def test_a_version_is_not_blamed_when_nothing_starts(home: Path, first: str) -> None:
+    if first:
+        assert _run(home, first) == 0
+    assert _run(home, "v2", sick="v1 v2") == 1
+    assert not (home / STATE / "bad.yaml").exists()

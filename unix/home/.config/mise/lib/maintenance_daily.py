@@ -100,9 +100,9 @@ STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
     (
         # Mac host only (it skips elsewhere). A download that failed after a merge is tried again here (#1821).
         "host:compose",
-        "--apply",
         None,
-        "run `mise run host:compose --apply` and follow its message (docs/mise-services.md)",
+        None,
+        "run `mise run host:compose` and follow its message (docs/mise-services.md)",
     ),
     (
         # Full remote Codex plugin check (local records cannot detect account-side disablement or removal, #1302).
