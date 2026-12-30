@@ -802,6 +802,7 @@ def test_only_a_404_means_there_is_no_such_file(
     def fail(text: str) -> type[Exception]:
         done = subprocess.CompletedProcess([], 1, "", text)
         monkeypatch.setattr(agent.subprocess, "run", lambda *_a, **_k: done)
+        monkeypatch.setattr(agent, "scrub", str)
         with pytest.raises(agent.Skip) as got:
             agent.gh_text("x")
         return got.type
@@ -1079,6 +1080,84 @@ def test_no_secret_that_only_the_whole_file_shows() -> None:
 )
 def test_no_secret_in_the_commit_title(summary: str) -> None:
     assert agent.commit_title(summary) == "fix(ai): automated fix"
+
+
+def test_no_secret_in_the_output_of_the_proposal(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub prints this output in the public log of the next jobs."""
+    value = fake(16)
+    answer = {
+        "summary": f"use password: {value}",
+        "edits": [{**EDIT, "why": f"password: {value}"}],
+    }
+    provide(monkeypatch, Claude=answer)
+    out, _, _ = run("propose", fix_answers(), RUN_ID="9", RUN_SHA=HEAD)
+    assert out["fix"]["edits"] == [EDIT] and value not in json.dumps(out)
+
+
+def test_half_an_emoji_in_the_summary_is_a_quiet_skip(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provide(monkeypatch, Claude={"summary": "fix \ud83d", "edits": [EDIT]})
+    out, summary, _ = run("propose", fix_answers(), RUN_ID="9", RUN_SHA=HEAD)
+    assert out == {} and "skipped" in summary
+
+
+def test_no_path_of_the_model_in_the_log(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    value = fake(16)
+    edit = {**EDIT, "path": f"{LIB}password: {value}.py"}
+    provide(monkeypatch, Claude={"summary": "s", "edits": [edit]})
+    out, summary, _ = run("propose", fix_answers(), RUN_ID="9", RUN_SHA=HEAD)
+    assert out == {} and "exactly once" in summary and value not in summary
+
+
+def test_no_secret_in_a_message_from_github(monkeypatch: pytest.MonkeyPatch) -> None:
+    value, real = fake(16), subprocess.run
+
+    def refuse(cmd: list[str], **kw: Any) -> Any:
+        if cmd[0] != "gh":
+            return real(cmd, **kw)
+        return subprocess.CompletedProcess(cmd, 1, "", f"gh: password: {value} is bad")
+
+    monkeypatch.setattr(agent.subprocess, "run", refuse)
+    with pytest.raises(agent.Skip) as got:
+        agent.gh_text("x")
+    assert "refused" in str(got.value) and value not in str(got.value)
+
+
+def test_no_secret_of_a_file_name_in_a_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    value = fake(16)
+    path = f"{LIB}password: {value}.py"
+    monkeypatch.setattr(agent, "gh", lambda _: {})
+    with pytest.raises(agent.Skip, match="not a readable") as read:
+        agent.file_text(REPO, path, HEAD)
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    fix = json.dumps({"edits": [{**EDIT, "path": path}]})
+    env = {"PR_DIR": str(tmp_path), "FIX": fix, "FIX_FILES": f"{LIB}*.py"}
+    with pytest.raises(agent.Skip, match="not a plain file") as applied:
+        agent.apply(env)
+    assert value not in f"{read.value} {applied.value}"
+
+
+def test_no_secret_in_the_output_of_the_review(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub prints this output in the public log of the job that writes the comment."""
+    value = fake(16)
+    provide(monkeypatch, Claude={"findings": []})
+    answers = pr_answers()
+    files = next(k for k in answers if k.endswith("/files"))
+    odd = {"filename": f"password: {value}/uv.lock", "patch": PATCH}
+    held = {"filename": "z.py", "patch": f"@@ -1 +1 @@\n+k = '{FAKE_KEY}'"}
+    for listed in ([*answers[files], odd], [held, odd]):
+        out, _, _ = run("review", {**answers, files: listed})
+        assert "Not read" in out["review"]["body"]
+        assert value not in json.dumps(out)
 
 
 def test_apply_writes_plain_files_only(

@@ -150,8 +150,9 @@ def gh_text(*args: str, data: Any = None) -> str:
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Skip(f"GitHub did not answer ({type(exc).__name__}).") from exc
     if done.returncode:
-        why = Missing if "(HTTP 404)" in done.stderr else Skip
-        raise why(f"GitHub refused a request: {done.stderr.strip()[:200]}")
+        if "(HTTP 404)" in done.stderr:
+            raise Missing("GitHub refused a request: not found (HTTP 404)")
+        raise Skip(f"GitHub refused a request: {scrub(done.stderr.strip())[:200]}")
     return done.stdout
 
 
@@ -224,7 +225,7 @@ def file_text(repo: str, path: str, ref: str) -> str:
     try:
         return base64.b64decode(got["content"]).decode()
     except (KeyError, TypeError, ValueError) as exc:
-        raise Skip(f"{path} is not a readable text file.") from exc
+        raise Skip(f"{scrub(path)} is not a readable text file.") from exc
 
 
 def scrub(text: str, cut: bool = True) -> str:
@@ -627,7 +628,7 @@ def review(env: Any) -> None:
     if not patches:
         if not any(x.endswith(HELD) for x in left_out):
             raise Skip(f"nothing to read ({len(left_out)} file(s) left out).")
-        body = render_review(head, [], [], lines, left_out, allowed)
+        body = scrub(render_review(head, [], [], lines, left_out, allowed), cut=False)
         output("review", {"pr": pr["number"], "head": head, "body": body})
         return
     try:
@@ -639,7 +640,9 @@ def review(env: Any) -> None:
     answers, missing = ask(env, want, REVIEW_PROMPT + rules, data, REVIEW_SCHEMA)
     if not answers:
         raise Skip("no provider was available.")
+    # GitHub prints this output in the public log of the next job.
     body = render_review(head, answers, missing, lines, left_out, allowed)
+    body = scrub(body, cut=False)
     output("review", {"pr": pr["number"], "head": head, "body": body})
 
 
@@ -694,7 +697,7 @@ def apply_edits(
             raise Skip("the proposed fix touches a file that the fixer may not change.")
         cur = new[path] if path in new else read(path)
         if not old or cur.count(old) != 1:
-            raise Skip(f"the proposed fix does not match {path} exactly once.")
+            raise Skip("the proposed fix does not match its file exactly once.")
         if scrub(text) != text:
             raise Skip("the proposed fix contains something that looks like a secret.")
         new[path] = cur.replace(old, text)
@@ -795,8 +798,9 @@ def propose(env: Any) -> None:
         {
             "pr": number,
             "head": head,
-            "summary": got.get("summary"),
-            "edits": got["edits"],
+            # GitHub prints this output in the public log of the next jobs.
+            "summary": commit_title(got.get("summary")).removeprefix(FIX_TITLE),
+            "edits": [{k: e[k] for k in ("path", "old", "new")} for e in got["edits"]],
         },
     )
 
@@ -816,7 +820,7 @@ def apply(env: Any) -> None:
         if not entry.startswith(
             "100644 "
         ):  # GitHub's commit API cannot be told to keep an executable bit
-            raise Skip(f"{path} is not a plain file.")
+            raise Skip(f"{scrub(path)} is not a plain file.")
         return (root / path).read_bytes().decode()
 
     for path, text in apply_edits(
