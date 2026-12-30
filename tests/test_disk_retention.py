@@ -3474,6 +3474,10 @@ def test_a_second_run_leaves_the_cleanup_to_the_first(
     state.mkdir(parents=True)
     with (state / "trash-apply.lock").open("w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
+        os.utime(
+            state / "trash-apply.lock",
+            (_REAL_TIME() + 15 * DAY, _REAL_TIME() + 15 * DAY),
+        )  # as a holder does
         res = _run_inproc(mod, monkeypatch, home, "--apply")
     assert res.returncode == 0 and "another run" in res.stdout, res.stdout + res.stderr
     assert (scratch / "old").is_dir()
@@ -3845,3 +3849,179 @@ def test_the_sweep_of_work_folders_keeps_a_saved_copy(
 
     assert (copy / "report.md").read_text() == "found it\n"
     assert not left_over.exists()
+
+
+def _expired_trash(home: Path, name: str) -> Path:
+    """One Trash entry old enough to be purged."""
+    old = time.strftime("%Y%m%dT%H%M%S", time.localtime(time.time() - 30 * DAY))
+    stamped = f"{name}.{old}.000000000+0000"
+    if sys.platform == "darwin":
+        entry = home / ".Trash" / stamped
+    else:
+        entry = home / ".local/share/Trash/files" / stamped
+        (home / ".local/share/Trash/info").mkdir(parents=True, exist_ok=True)
+    entry.mkdir(parents=True)
+    return entry
+
+
+@pytest.mark.parametrize(
+    "place",
+    [".Trash/kept", ".local/share/Trash/files/kept", "link to the Trash"],
+)
+def test_nothing_is_saved_into_the_trash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType, place: str
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    _write(scratch / "run/report.md", "found it\n")
+    _age_tree(scratch / "run", 10)
+    if place == "link to the Trash":
+        (home / ".Trash").mkdir()
+        (home / "keep-here").symlink_to(home / ".Trash")
+        target = home / "keep-here/saved"
+    else:
+        target = home / place
+    res = _run_inproc(
+        mod,
+        monkeypatch,
+        home,
+        "--apply",
+        env_extra={"DOTFILES_RESEARCH_DIR": str(target)},
+    )
+    assert (scratch / "run/report.md").is_file(), res.stdout + res.stderr
+    assert "inside a Trash" in res.stdout + res.stderr, res.stdout + res.stderr
+
+
+def test_a_killed_move_is_undone_before_the_purge_when_nothing_is_scanned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = _old_folders(home, "used")
+    _kill_right_after_the_move(mod, monkeypatch, home)
+    res = _run_inproc(
+        mod,
+        monkeypatch,
+        home,
+        "--apply",
+        now_offset_days=40.0,
+        env_extra={"DOTFILES_SCRATCH_ROOT": str(home / "nowhere")},
+    )
+    assert "PUT BACK" in res.stdout, res.stdout + res.stderr
+    assert (scratch / "used").is_dir()
+
+
+def test_a_run_that_finds_another_cleaning_leaves_the_trash_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    _old_folders(home, "old")
+    entry = _expired_trash(home, "gone")
+    state = home / ".local/state/dotfiles-v2"
+    state.mkdir(parents=True)
+    with (state / "trash-apply.lock").open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        os.utime(
+            state / "trash-apply.lock",
+            (_REAL_TIME() + 15 * DAY, _REAL_TIME() + 15 * DAY),
+        )
+        res = _run_inproc(mod, monkeypatch, home, "--apply")
+        assert res.returncode == 0 and entry.is_dir(), res.stdout + res.stderr
+        # A holder that never ends would keep every run green.
+        os.utime(
+            state / "trash-apply.lock",
+            (_REAL_TIME() + 13 * DAY, _REAL_TIME() + 13 * DAY),
+        )
+        stuck = _run_inproc(mod, monkeypatch, home, "--apply")
+    assert stuck.returncode == 1 and "for more than a day" in stuck.stderr, stuck.stderr
+
+
+def test_a_silence_record_of_minus_infinity_does_not_stop_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    _old_folders(home, "old")
+    monkeypatch.setattr(mod, "ENGINE_GRACE_DAYS", 3)
+    mark = home / ".local/state/dotfiles-v2/trash-engines-silent-since"
+    mark.parent.mkdir(parents=True)
+    mark.write_text("-inf", encoding="utf-8")
+    down = _stub_docker(tmp_path / "down", _OWN_ENGINE + "exit 1\n")
+    res = _run_inproc(mod, monkeypatch, home, "--apply", env_extra={"PATH": down})
+    assert res.returncode == 0 and "silent for 0 of" in res.stderr, res.stderr
+
+
+def test_the_trash_is_still_purged_when_the_cleanup_lock_cannot_be_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = _old_folders(home, "old")
+    entry = _expired_trash(home, "gone")
+    (home / ".local/state/dotfiles-v2/trash-apply.lock").mkdir(parents=True)
+    res = _run_inproc(mod, monkeypatch, home, "--apply")
+    assert res.returncode == 1 and (scratch / "old").is_dir(), res.stderr
+    assert not entry.exists(), res.stdout + res.stderr
+
+
+def test_two_long_names_that_share_a_start_both_keep_a_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    stamp = _REAL_TIME() - 10 * DAY
+    for end in ("one", "two"):
+        entry = scratch / ("x" * 200 + end)
+        _write(entry / "report.md", f"{end}\n")
+        _age_tree(entry, 10)
+        for item in (entry / "report.md", entry):
+            os.utime(item, (stamp, stamp))
+    res = _run_inproc(mod, monkeypatch, home, "--apply")
+    kept = home / "dev/saved-research.noindex/cleanup"
+    texts = sorted(p.read_text() for p in kept.rglob("report.md"))
+    assert texts == ["one\n", "two\n"], res.stdout + res.stderr
+
+
+def test_a_key_in_the_name_of_a_kept_twin_does_not_fail_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    _write(scratch / "run" / f"{_FAKE_TOKEN}.md", "found it\n")
+    _write(scratch / "run/zz.md", "found it\n")
+    _age_tree(scratch / "run", 10)
+    res = _run_inproc(mod, monkeypatch, home, "--apply")
+    assert res.returncode == 0 and not (scratch / "run").exists(), (
+        res.stdout + res.stderr
+    )
+    kept = home / "dev/saved-research.noindex/cleanup"
+    for record in kept.rglob("*.txt"):
+        assert _FAKE_TOKEN not in record.read_text(), record
+
+
+def test_a_not_saved_list_the_entry_already_holds_is_not_overwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    _write(scratch / "run/NOT-SAVED.txt", "mine\n")
+    _write(scratch / f"run/NOT-SAVED.{os.getpid()}.txt", "mine too\n")
+    _write(scratch / "run/huge.csv", "x" * 5_000_001)
+    _age_tree(scratch / "run", 10)
+    res = _run_inproc(mod, monkeypatch, home, "--apply")
+    kept = home / "dev/saved-research.noindex/cleanup"
+    lists = [p.read_text() for p in kept.rglob("NOT-SAVED*")]
+    assert "mine\n" in lists and "mine too\n" in lists, res.stdout + res.stderr
+    assert any("huge.csv" in text for text in lists), lists
+
+
+def test_of_a_pdf_and_its_text_twin_the_text_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    body = f"found it\nTOKEN={_FAKE_TOKEN}\n"
+    _write(scratch / "run/a.pdf", body)
+    _write(scratch / "run/b.txt", body)
+    _age_tree(scratch / "run", 10)
+    res = _run_inproc(mod, monkeypatch, home, "--apply")
+    kept = home / "dev/saved-research.noindex/cleanup"
+    copies = list(kept.rglob("b.txt"))
+    assert copies and "found it" in copies[0].read_text(), res.stdout + res.stderr

@@ -1389,6 +1389,28 @@ def _research_root(home: str) -> str:
     return raw
 
 
+def _in_a_trash(path: str) -> bool:
+    flags = re.IGNORECASE if sys.platform == "darwin" else 0
+    trash = re.compile(r"\.Trash(es|-[0-9]+)?|Trash", flags)
+    return any(trash.fullmatch(part) for part in os.path.realpath(path).split(os.sep))
+
+
+def _state_dir(home: str) -> str:
+    state = os.environ.get("XDG_STATE_HOME", "").strip()
+    return os.path.join(state or os.path.join(home, ".local", "state"), "dotfiles-v2")
+
+
+def _has_unchecked(home: str) -> bool:
+    """True when a move may still wait for its second look."""
+    try:
+        notes = os.listdir(os.path.join(_state_dir(home), "trash-unchecked"))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return any(note.endswith(".json") for note in notes)
+
+
 def _own_repositories(home: str) -> list[str]:
     """Our checkouts, beside dotfiles-v2: what their remote branches hold need not be saved again."""
     found = []
@@ -2097,6 +2119,7 @@ class ScratchRetention:
         self._docker_binds: set[str] = set()
         self._docker_err: str | None = None
         self._engine_failed = False
+        self.busy = False
         self._held: set[str] | None = None
 
     def _keep(self, label: str, name: str, reason: str) -> None:
@@ -2128,7 +2151,8 @@ class ScratchRetention:
         try:
             with open(mark, encoding="utf-8") as fh:
                 since = float(fh.read(64))
-            if not since <= self.now:  # nan, or written while the clock was ahead
+            # nan, -inf, or written while the clock was ahead
+            if not MIN_CLOCK <= since <= self.now:
                 raise ValueError(since)
         except (OSError, ValueError):
             since = self.now
@@ -2547,9 +2571,7 @@ class ScratchRetention:
         raise ValueError(f"no free Trash name for {name}")
 
     def _state_dir(self) -> str:
-        state = os.environ.get("XDG_STATE_HOME", "").strip()
-        state = state or os.path.join(self.home, ".local", "state")
-        return os.path.join(state, "dotfiles-v2")
+        return _state_dir(self.home)
 
     def _unchecked(self) -> str:
         return os.path.join(self._state_dir(), "trash-unchecked")
@@ -2606,7 +2628,11 @@ class ScratchRetention:
                 fail(f"earlier move {note}: {exc}")
                 self.failed = True
             # Once: a note that stayed would fail every run until the Trash entry expires.
-            self._moved_and_checked(note.removesuffix(".json"))
+            try:
+                self._moved_and_checked(note.removesuffix(".json"))
+            except OSError as exc:
+                fail(f"earlier move {note}: {exc}")
+                self.failed = True
 
     def _written(self, name: str, dir_fd: int, old_name: str) -> bool:
         """True when something in *name* changed since the walk that found it unused.
@@ -2697,6 +2723,8 @@ class ScratchRetention:
         """Save what was written in *path*; return why it must stay."""
         try:
             root = _research_root(self.home)
+            if _in_a_trash(root):
+                raise research_save.SaveError(f"{root} is inside a Trash")
             for emptied in (self.scratch_root, self.cache_dir, self.tmp_dir):
                 if emptied and _path_matches_boundary(
                     os.path.realpath(root), os.path.realpath(emptied)
@@ -2895,6 +2923,26 @@ class ScratchRetention:
                 fail(f"{label}/{name}: {exc}")
                 self.failed = True
 
+    def _lock(self) -> bool:
+        """Two runs at once would undo each other's moves; False when another one holds the lock."""
+        state = self._state_dir()
+        os.makedirs(state, mode=0o700, exist_ok=True)
+        lock = open(os.path.join(state, "trash-apply.lock"), "a")  # noqa: SIM115
+        self.stack.callback(lock.close)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.busy = True
+            sys.stdout.write(
+                "SKIP trash-retention: another run is cleaning these folders\n"
+            )
+            if self.now - os.fstat(lock.fileno()).st_mtime > DAY:
+                fail("trash-apply.lock: another run has held it for more than a day")
+                self.failed = True
+            return False
+        os.utime(lock.fileno(), (self.now, self.now))  # when this run took it
+        return True
+
     def run(self) -> int:
         targets: list[tuple[str, str]] = []
         if self.scratch_root:
@@ -2903,22 +2951,17 @@ class ScratchRetention:
             targets.append(("cache", self.cache_dir))
         if self.tmp_dir:
             targets.append(("tmp", self.tmp_dir))
-        if not targets:
-            return 0
         if self.mode == "apply":
-            # Two runs at once would undo each other's moves.
-            state = self._state_dir()
-            os.makedirs(state, mode=0o700, exist_ok=True)
-            lock = open(os.path.join(state, "trash-apply.lock"), "a")  # noqa: SIM115
-            self.stack.callback(lock.close)
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                sys.stdout.write(
-                    "SKIP trash-retention: another run is cleaning these folders\n"
-                )
-                return 0
+                if not self._lock():
+                    return int(self.failed)
+            except OSError as exc:  # nothing can be noted, so nothing is moved
+                fail(f"cleanup lock in {self._state_dir()}: {exc}")
+                self.failed = True
+                return 1
             self._undo_unchecked_moves()
+        if not targets:
+            return int(self.failed)
         self._load_context()
         for label, path in targets:
             try:
@@ -3001,10 +3044,12 @@ def main() -> int:
             and not args.trash_only
             and bool(scratch_root or _has_cache_gate_remote(cache_dir) or tmp_dir)
         )
-        if not has_trash and not has_scratch_targets:
+        # A killed run's move is put back before the Trash is purged, whatever is left to scan.
+        unchecked = mode == "apply" and not args.trash_only and _has_unchecked(home)
+        if not has_trash and not has_scratch_targets and not unchecked:
             return rc
-        if has_scratch_targets:
-            rc |= ScratchRetention(
+        if has_scratch_targets or unchecked:
+            retention = ScratchRetention(
                 stack,
                 home=home,
                 mode=mode,
@@ -3013,7 +3058,10 @@ def main() -> int:
                 tmp_dir=tmp_dir,
                 lease_dir=args.lease_dir or _default_lease_dir(home),
                 repos_root=args.repos_root,
-            ).run()
+            )
+            rc |= retention.run()
+            if retention.busy:  # the run that holds the lock purges the Trash
+                return rc
         if sys.platform == "darwin":
             home_fd = directory(stack, home)
             trash_fd = (

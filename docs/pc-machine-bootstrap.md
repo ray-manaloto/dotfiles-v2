@@ -551,7 +551,7 @@ folder named `tmp`, also behind a link, and may not be or contain `HOME`, `DOTFI
 Before the task moves a scratch or container `/tmp` entry, it copies what people or agents wrote there (reports,
 notes, tables, scripts, patches, small programs; a README or NOTES without a suffix too; at most 5 MB a file) to plain
 folders that can be searched: `~/dev/saved-research.noindex/cleanup/<scratch|tmp>/<entry>.<time>/`, in a container
-`/build/research/saved` on the `/build` volume, or where `DOTFILES_RESEARCH_DIR` points. Every file or folder that is
+`/build/research/saved` on the `/build` volume, or where `DOTFILES_RESEARCH_DIR` points (never inside a Trash). Every file or folder that is
 not copied is named with the reason, in the run's output and in `NOT-SAVED.txt` beside the copy: cloned repositories
 (an entry only moves when they are clean and pushed), content that a remote branch of a checkout beside dotfiles-v2
 holds, second copies, installed packages and toolchains, caches, build trees, hidden files and folders, and other
@@ -563,6 +563,9 @@ other tools put into the Trash are not saved.
 
 An old entry stays if anything in its folders was added or removed in the last 7 days, for example by
 `mv build ~/.Trash/build`. On the Mac this also holds after a removal that stopped half way: the rest goes 7 days later.
+
+Only one applying run works at a time. A second one touches nothing, the Trash included, and fails only when the
+first has been at it for more than a day.
 
 After each move the task looks once more for processes, leases, containers and new writes, by the same rules as before
 the move, and puts the entry back if a use began in between. If the old place is taken again by then, the entry stays in the Trash and the run fails.
