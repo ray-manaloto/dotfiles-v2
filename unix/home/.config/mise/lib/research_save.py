@@ -7,6 +7,7 @@ beside the copy. Anything that fails raises `SaveError`, and the caller then lea
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import os
@@ -108,14 +109,25 @@ CAPITALS = re.compile(r"[A-Z][A-Z0-9_-]+")
 LINEWISE = frozenset(
     {".md", ".rst", ".org", ".adoc", ".txt", ".html", ".patch", ".diff", ""}
 )
-# The scanner passes over sessions. A cookie jar, a browser's saved state or a netrc is left out whole;
-# a cookie header is cut like a key.
-SIGN_IN = re.compile(
-    rb"(?im)^#( Netscape)? HTTP Cookie File|^\S+\t(TRUE|FALSE)\t\S*\t(TRUE|FALSE)\t\d+\t"
-    rb"|\bmachine\s+\S+\s+login\s+\S+\s+password\s+\S+"
-    rb"|\x22httpOnly\x22\s*:[\s\S]{0,400}?\x22value\x22\s*:|\x22value\x22\s*:[\s\S]{0,400}?\x22httpOnly\x22\s*:"
+# The scanner passes over sessions. These are the shapes they are stored in.
+# A cookie jar, a netrc or a recorded request:
+JAR = re.compile(
+    rb"(?im)^#( Netscape)? HTTP Cookie File"
+    rb"|^\S+\t(TRUE|FALSE)\t\S*\t(TRUE|FALSE)\t\d+\t\S*"
+    rb"|\bmachine\s+\S+\s+login\s+\S+(\s+account\s+\S+)?\s+password\s+\S+"
+    rb"|\x22name\x22\s*:\s*\x22(set-)?cookie\x22"
 )
-COOKIE = re.compile(rb"(?i)cookie[\x22\x27]?\s*:\s*[\x22\x27]?[\w.-]+=[^\s;\x22\x27]+")
+# A browser's saved state or an exported cookie list:
+STATE = re.compile(
+    rb"\x22(httpOnly|hostOnly)\x22\s*:|\x22cookies\x22\s*:\s*[\[{]\s*[^\]}\s]"
+)
+STATE_VALUE = re.compile(rb"\x22value\x22\s*:")
+# A cookie in a header, on a command line or in code:
+COOKIE = re.compile(
+    rb"(?i)cookie[\x22\x27]?\s*:\s*[\x22\x27]?[\w.-]+=[^\s;\x22\x27]+"
+    rb"|(\s-b|--cookie)[ =]+[\x22\x27]?[\w.-]+=[^\s;\x22\x27]+"
+    rb"|\bcookies?[\x22\x27]?\]?\s*[:=]\s*\{\s*[\x22\x27][^}\n]*[:=]"
+)
 # Text about secrets is still a report; in any other file such a name means the secret itself.
 PROSE = frozenset({".md", ".rst", ".org", ".adoc", ".html", ".pdf", ".patch", ".diff"})
 SECRET_NAME = re.compile(
@@ -142,12 +154,10 @@ FOREIGN = frozenset(
     ]
 )
 # A folder with one of these is a clone (git holds it), a cache, a build tree or a virtual environment.
-MARKERS = frozenset(
-    {".git", "CACHEDIR.TAG", "CMakeCache.txt", "build.ninja", "pyvenv.cfg"}
-)
-
-# A folder with all of these is an installed toolchain or package.
+# The folders of an installed toolchain, package or virtual environment.
 PREFIX = frozenset({"bin", "include", "lib", "share"})
+# What a CMake build makes for itself.
+GENERATED = frozenset({"CMakeFiles", "_deps"})
 
 
 class SaveError(Exception):
@@ -160,6 +170,28 @@ class TooMuch(Exception):
 
 def _raise(error: OSError) -> None:
     raise error
+
+
+def sign_in(data: bytes, suffix: str) -> bool:
+    """Whether a file that is not a report is to be left out for the login session in it.
+
+    A text file with a cookie header only loses that line; a jar, netrc or saved state goes whole.
+    """
+    whole = (JAR, STATE) if suffix in LINEWISE else (JAR, STATE, COOKIE)
+    return any(pattern.search(data) for pattern in whole)
+
+
+def session_lines(data: bytes) -> set[int]:
+    """The lines of a report that hold a login session."""
+    ends = [match.start() for match in re.finditer(rb"\n", data)]
+    patterns = [JAR, COOKIE] + ([STATE, STATE_VALUE] if STATE.search(data) else [])
+    lines: set[int] = set()
+    for pattern in patterns:
+        for match in pattern.finditer(data):
+            first = bisect.bisect_left(ends, match.start()) + 1
+            last = bisect.bisect_left(ends, match.end()) + 1
+            lines.update(range(first, last + 1))
+    return lines
 
 
 def _left_out(path: str, name: str, below: str) -> str | None:
@@ -220,23 +252,20 @@ def collect(entry: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
                 left.append(("clone", here))
                 dirs.clear()
                 continue
-            if "CACHEDIR.TAG" in files or "pyvenv.cfg" in files or set(dirs) >= PREFIX:
+            if "CACHEDIR.TAG" in files:
                 left.append(("folder of installed or downloaded files", here))
                 dirs.clear()
                 continue
+            skipped = []
+            if "pyvenv.cfg" in files or set(dirs) >= PREFIX:
+                installed = PREFIX | {"lib64"}
+                skipped = [("folder of installed or downloaded files", installed)]
             if "CMakeCache.txt" in files or "build.ninja" in files:
-                if "CMakeLists.txt" in files:  # built in the source folder
-                    for name in [d for d in dirs if d in ("CMakeFiles", "_deps")]:
-                        left.append(
-                            ("build tree", os.path.normpath(os.path.join(here, name)))
-                        )
-                        dirs.remove(name)
-                else:  # a build tree: only notes written into it
-                    left.append(("build tree", here))
-                    dirs.clear()
-                    files = [
-                        f for f in files if os.path.splitext(f)[1].lower() in PROSE
-                    ]
+                skipped.append(("build tree", GENERATED))
+            for reason, names in skipped:
+                for name in [d for d in dirs if d in names]:
+                    left.append((reason, os.path.normpath(os.path.join(here, name))))
+                    dirs.remove(name)
             for name in sorted(dirs):
                 reason = _folder_left_out(name)
                 if not reason and os.path.islink(os.path.join(root, name)):
@@ -293,7 +322,13 @@ def new_content(
     """*files* without what git already holds and with one copy of each content, and why the rest is out."""
     by_id: dict[str, tuple[str, str]] = {}
     left: list[tuple[str, str]] = []
-    for source, below in files:
+
+    def strictness(item: tuple[str, str]) -> int:
+        suffix = os.path.splitext(item[1])[1].lower()
+        return 0 if suffix in PROSE else 1 if suffix in LINEWISE else 2
+
+    # A report first: of two equal files the one that keeps its other lines must be the one kept.
+    for source, below in sorted(files, key=strictness):
         blob = _blob_id(source)
         if blob in held:
             left.append(("already on a remote branch", below))
@@ -374,22 +409,21 @@ def _scanned(copies: list[str], parent: str) -> dict[str, set[int]]:
         lines: dict[str, set[int]] = {}
         for path, first, last in _scan([folder, plain], work):
             # `--redact` also blanks a flagged value in a path: then every copy that fits is flagged.
-            fits = re.escape(os.path.realpath(path)).replace("REDACTED", ".*")
-            named = {
-                copy for known, copy in targets.items() if re.fullmatch(fits, known)
-            }
+            found = os.path.realpath(path)
+            if found in targets:
+                named = {targets[found]}
+            else:
+                fits = re.escape(found).replace("REDACTED", ".*")
+                named = {c for known, c in targets.items() if re.fullmatch(fits, known)}
             if not named:
                 raise SaveError("the secret scanner named a file that was not copied")
             for copy in named:
                 lines.setdefault(copy, set()).update(range(first, last + 1))
     for copy in copies:
         with open(copy, "rb") as stream:
-            data = stream.read()
-        for pattern in (COOKIE, SIGN_IN):
-            for match in pattern.finditer(data):
-                first = data.count(b"\n", 0, match.start()) + 1
-                last = data.count(b"\n", 0, match.end()) + 1
-                lines.setdefault(copy, set()).update(range(first, last + 1))
+            found = session_lines(stream.read())
+        if found:
+            lines.setdefault(copy, set()).update(found)
     return lines
 
 
@@ -403,13 +437,19 @@ def _drop_secrets(copies: list[str], parent: str) -> dict[str, str]:
     cut: list[str] = []
     rest: list[str] = []
     for copy in copies:
+        suffix = os.path.splitext(copy)[1].lower()
         with open(copy, "rb") as stream:
-            report = os.path.splitext(copy)[1].lower() in PROSE
-            if not report and SIGN_IN.search(stream.read()):
-                done[copy] = "sign-in or cookie file"
-                os.unlink(copy)
-            else:
-                rest.append(copy)
+            data = stream.read()
+        if (
+            suffix != ".pdf" and b"\0" in data
+        ):  # UTF-16 without a mark hides from the scanner
+            done[copy] = "not plain text"
+        elif suffix not in PROSE and sign_in(data, suffix):
+            done[copy] = "sign-in or cookie file"
+        else:
+            rest.append(copy)
+            continue
+        os.unlink(copy)
     for copy, lines in _scanned(rest, parent).items() if rest else []:
         if os.path.splitext(copy)[1].lower() not in LINEWISE:
             done[copy] = SECRET
@@ -442,6 +482,8 @@ def _record(
     The list is scanned as well: a name that holds a key is not written down or printed.
     """
     path = os.path.join(folder, RECORD)
+    if os.path.lexists(path):  # the entry has a file of that name
+        path = os.path.join(folder, f"NOT-SAVED.{os.getpid()}.txt")
     left = sorted(left)
     for _ in range(2):
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
@@ -477,7 +519,7 @@ def save(
         name = os.path.basename(entry).encode("utf-8", "surrogateescape")[:180]
         final = os.path.join(parent, f"{name.decode('utf-8', 'ignore')}.{stamp}")
         if os.path.isdir(final):  # saved by an earlier run; nothing changed since
-            return 0, left
+            return 0, [("saved by an earlier run", "see NOT-SAVED.txt beside the copy")]
         os.makedirs(root, mode=0o700, exist_ok=True)
         os.makedirs(parent, mode=0o700, exist_ok=True)
         _sweep(parent)
@@ -497,5 +539,9 @@ def save(
             if os.path.isdir(partial):
                 shutil.rmtree(partial, ignore_errors=True)
     except OSError as exc:
-        raise SaveError(exc.strerror or type(exc).__name__) from exc
+        where = os.path.relpath(exc.filename, entry) if exc.filename else ""
+        reason = exc.strerror or type(exc).__name__
+        raise SaveError(
+            f"{reason}: {where}" if where and ".." not in where else reason
+        ) from exc
     return saved, left

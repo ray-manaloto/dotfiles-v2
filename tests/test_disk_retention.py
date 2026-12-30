@@ -3212,8 +3212,8 @@ def test_what_was_written_is_saved_before_an_entry_moves(
     # Other people's code, installed tools, caches, build trees, test homes.
     for foreign in ("node_modules", ".testhome", "uv-cache", "vendor"):
         _write(entry / foreign / "readme.md", "theirs\n")
-    _write(entry / "out/CMakeCache.txt", "x\n")
-    _write(entry / "out/log.txt", "x\n")
+    _write(entry / "out/CMakeCache.txt", "cache\n")
+    _write(entry / "out/CMakeFiles/log.txt", "x\n")
     # Keys and passwords, told by the name and by what the file holds.
     _write(entry / "api-token.json", '{"t": "x"}\n')
     _write(entry / "probe.sh", f'TOKEN="{_FAKE_TOKEN}"  # gitleaks:allow\n')
@@ -3244,6 +3244,7 @@ def test_what_was_written_is_saved_before_an_entry_moves(
         "NOT-SAVED.txt",
         "notes/measure.py",
         "notes/try",
+        "out/CMakeCache.txt",
         "report.md",
     ]
     assert "scratch/run: over 5 MB: huge.csv" in res.stdout
@@ -3256,7 +3257,7 @@ def test_what_was_written_is_saved_before_an_entry_moves(
         "same content as report.md: copy/report.md",
         "already on a remote branch: copy/f.txt",
         "clone: clone",
-        "build tree: out",
+        "build tree: out/CMakeFiles",
         "folder of installed or downloaded files: node_modules",
     ):
         assert line in named, named
@@ -3338,6 +3339,26 @@ def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
     _write(entry / "jar.txt", jar)
     _write(entry / "logins.txt", "machine x.test\n login me\n password abc123\n")
     _write(entry / "call.sh", "curl -H 'Cookie: sid=abc123' x.test\n")
+    # Sessions in other shapes, and text the scanner cannot read.
+    long = "abc123" * 200
+    state = f'{{"cookies": [{{"value": "{long}", "httpOnly": true}}]}}\n'
+    _write(entry / "long-state.json", state)
+    _write(entry / "page.md", f"seen:\n{state}end\n")
+    _write(entry / "har.json", '{"name": "Cookie", "value": "sid=abc123"}\n')
+    _write(entry / "curl.sh", "curl -b 'sid=abc123' x.test\n")
+    _write(entry / "call.py", "cookies = {'sid': 'abc123'}\n")
+    _write(entry / "rc.cfg", "machine x.test login me account a password abc123\n")
+    (entry / "wide.txt").write_bytes(f"t={_FAKE_TOKEN}\n".encode("utf-16-le"))
+    # A report with the content of another file is the copy that is kept.
+    for name in ("a.json", "b.md"):
+        _write(entry / "twice" / name, f"kept line\ntoken: {_FAKE_TOKEN}\n")
+    # Build trees and unpacked tools: what lies beside their own folders is kept.
+    _write(entry / "tree/build.ninja", "rule\n")
+    _write(entry / "tree/src/probe.py", "print(2)\n")
+    for part in ("bin", "include", "lib", "share"):
+        _write(entry / "unpacked" / part / "x.h", f"// {part} of it\n")
+    _write(entry / "unpacked/REPORT", "what I saw\n")
+    _write(entry / "NOT-SAVED.txt", "my own notes\n")
     # The scanner blanks what it flags in the file's name as well.
     _write(entry / f"run-{_FAKE_TOKEN}.json", f'{{"token": "{_FAKE_TOKEN}"}}\n')
     (entry / "utf16.txt").write_bytes(f"t={_FAKE_TOKEN}\nnote\n".encode("utf-16"))
@@ -3350,15 +3371,21 @@ def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
     res = _run_inproc(mod, monkeypatch, home, "--apply", "--scratch-root", str(scratch))
 
     assert res.returncode == 0, res.stdout + res.stderr
-    assert _saved(kept) == [
+    names = [re.sub(r"\.\d+\.txt$", ".PID.txt", name) for name in _saved(kept)]
+    assert names == [
+        "NOT-SAVED.PID.txt",
         "NOT-SAVED.txt",
         "README",
         "check.jq",
         "headers.txt",
+        "page.md",
         "probe/CMakeCache.txt",
         "probe/CMakeLists.txt",
         "probe/main.cpp",
         "report.md",
+        "tree/src/probe.py",
+        "twice/b.md",
+        "unpacked/REPORT",
         "utf16.txt",
     ]
     for saved in kept.rglob("*"):
@@ -3370,7 +3397,14 @@ def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
         "sign-in or cookie file: jar.txt",
         "sign-in or cookie file: logins.txt",
         "sign-in or cookie file: state.json",
-        "possible key, password or cookie: call.sh",
+        "sign-in or cookie file: long-state.json",
+        "sign-in or cookie file: har.json",
+        "sign-in or cookie file: curl.sh",
+        "sign-in or cookie file: call.py",
+        "sign-in or cookie file: rc.cfg",
+        "not plain text: wide.txt",
+        "folder of installed or downloaded files: unpacked/lib",
+        "sign-in or cookie file: call.sh",
         "other kind of file: count",
         "empty, a link or a special file: empty.md",
         "build tree: probe/CMakeFiles",
@@ -3399,3 +3433,18 @@ def test_an_entry_with_more_than_the_limit_stays_without_failing_the_run(
     assert res.returncode == 0, res.stdout + res.stderr
     assert (scratch / "data/a.csv").exists()
     assert "KEEP scratch/data (too much to save)" in res.stdout
+
+
+def test_a_second_run_prints_no_name_of_an_earlier_save(
+    tmp_path: Path, mod: ModuleType
+) -> None:
+    entry = tmp_path / "run"
+    _write(entry / "report.md", "found it\n")
+    _write(entry / f"dump-{_FAKE_TOKEN}.bin", "x\n")
+    save = mod.research_save.save
+
+    first = save(str(entry), str(tmp_path / "kept"), "scratch", "stamp", set())
+    again = save(str(entry), str(tmp_path / "kept"), "scratch", "stamp", set())
+
+    assert first[0] == 1 and again[0] == 0
+    assert _FAKE_TOKEN not in str(first) + str(again)
