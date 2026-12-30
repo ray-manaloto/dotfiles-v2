@@ -1058,6 +1058,29 @@ def test_refused_edits(edit: dict[str, str], why: str) -> None:
         agent.apply_edits([edit], lambda _: "x = 1\ny = 2\n", [f"{LIB}*.py"])
 
 
+def test_no_secret_that_only_the_whole_file_shows() -> None:
+    """The name stands in the file, the value in the edit: neither is a hit alone."""
+    before, value = "password = X1\n", fake(16)
+    assert agent.scrub(before) == before and agent.scrub(value) == value
+    edit = {"path": TARGET, "old": "X1", "new": value}
+    with pytest.raises(agent.Skip, match="secret"):
+        agent.apply_edits([edit], lambda _: before, [f"{LIB}*.py"])
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        f"use password: {fake(16)}",
+        f"replace {FAKE_KEY}",
+        f"{'long ' * 17}password: {fake(16)}",  # the cut at 100 characters leaves a part of the value
+        f"use password: {fake(2)}${fake(14)}",  # the title loses the `$`, which splits the value
+        f"use **password**: {fake(16)}",  # and the asterisks, which joins the name to the value
+    ],
+)
+def test_no_secret_in_the_commit_title(summary: str) -> None:
+    assert agent.commit_title(summary) == "fix(ai): automated fix"
+
+
 def test_apply_writes_plain_files_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

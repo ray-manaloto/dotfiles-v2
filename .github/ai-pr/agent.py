@@ -700,6 +700,9 @@ def apply_edits(
         new[path] = cur.replace(old, text)
     if not new:
         raise Skip("the model proposed no fix.")
+    # A name in the file and a value in the edit are a secret only together.
+    if any(scrub(text) != text for text in new.values()):
+        raise Skip("the fixed file contains something that looks like a secret.")
     return new
 
 
@@ -827,6 +830,9 @@ def commit_title(summary: Any) -> str:
     text = " ".join(
         re.sub(r"[^\w .,:;'()/-]+", " ", str(summary or ""), flags=re.ASCII).split()
     )
+    # Both, since dropping characters can split a value or join it to a name.
+    if any(scrub(s) != s for s in (str(summary or ""), text)):
+        text = ""
     return f"{FIX_TITLE}{text[:100].strip() or 'automated fix'}"
 
 
