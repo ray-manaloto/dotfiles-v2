@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 # Reusable PR reviewer and fixer on plan credit (D343): Claude first, OpenAI for risky files or as stand-in.
-# Public repositories only: no private code goes to the OpenAI API (D347).
+# D568 permits Claude alone in approved private repositories. OpenAI and the fixer stay public-only (D347).
 # Claude needs no stored key: the job trades its GitHub identity for a 10-minute token. Each provider's own monthly
 # spend limit bounds the cost. A job with a model credential never checks out PR code; `verify` runs PR code and has
 # no credential; only `publish` can write to the branch, and it has no model credential.
@@ -31,6 +31,7 @@ defaults:
   run: {shell: bash}
 
 jobs:
+  # The event selects a runner and its permissions. Both jobs check the live PR through GitHub's API.
   review:
     name: Advisory AI review
     if: ${{ inputs.mode == 'review' && github.event.repository.visibility == 'public' }}
@@ -91,6 +92,30 @@ jobs:
           OPENAI_MODEL: ${{ inputs.openai_model }}
           PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
           FIX_FILES: ${{ inputs.fix_files }} # the comment offers a fix only for these
+        run: python3 -I -B engine/.github/ai-pr/agent.py review
+
+  private-review:
+    name: Advisory Claude review
+    if: ${{ inputs.mode == 'review' && github.event.repository.visibility == 'private' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    # No environment, OpenAI key or job outputs. Post directly so the comment never enters a runner log.
+    permissions:
+      contents: read
+      pull-requests: write # the PR, its diff and the one review comment
+      id-token: write # sign in to Anthropic without a stored key
+    steps:
+      - *engine
+      - *mise
+      - *betterleaks
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.AI_PR_ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.AI_PR_ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.AI_PR_ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.AI_PR_ANTHROPIC_WORKSPACE_ID }}
+          CLAUDE_MODEL: ${{ inputs.claude_model }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
         run: python3 -I -B engine/.github/ai-pr/agent.py review
 
   comment:

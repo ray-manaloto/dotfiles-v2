@@ -1185,3 +1185,351 @@ def test_apply_writes_plain_files_only(
         assert agent.main(["apply"]) == 3
     subprocess.run([*git, "update-index", "--chmod=+x", "--", TARGET], check=True)
     assert agent.main(["apply"]) == 3
+
+
+# ---------------------------------------------------------------- private review (D568)
+
+PRIVATE = {"base__repo__visibility": "private", "head__repo__visibility": "private"}
+APPROVAL = {"property_name": "ai-pr-review", "value": "claude"}
+SIGN_IN = {
+    "ANTHROPIC_FEDERATION_RULE_ID": "r",
+    "ANTHROPIC_ORGANIZATION_ID": "o",
+    "ANTHROPIC_SERVICE_ACCOUNT_ID": "s",
+    "ANTHROPIC_WORKSPACE_ID": "w",
+    "ACTIONS_ID_TOKEN_REQUEST_URL": "https://identity.example/t?v=1",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "not" + "-real",
+    "CLAUDE_MODEL": "m",
+}
+
+
+def private_answers(path: str = "a.py") -> dict[str, Any]:
+    return {
+        **pr_answers(path, **PRIVATE),
+        "properties/values": [APPROVAL],
+        "issues/7/comments": [],
+    }
+
+
+@pytest.fixture
+def requests_made(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Exercise real provider selection and token exchange. Any other destination fails the test."""
+    calls: list[str] = []
+
+    def http(url: str, _token: str, body: Any = None, **_: str) -> dict[str, Any]:
+        if url.startswith("https://identity.example/"):
+            calls.append("identity")
+            return {"value": "jwt"}
+        if url == "https://api.anthropic.com/v1/oauth/token":
+            calls.append("sign-in")
+            return {"access_token": "short"}
+        assert url == "https://api.anthropic.com/v1/messages"
+        calls.append("Claude")
+        assert (
+            FAKE_KEY not in json.dumps(body) and "unchanged rules" not in body["system"]
+        )
+        assert "L2: +b" in body["messages"][0]["content"]
+        if body["model"] == "busy":
+            raise agent.Unavailable("HTTP 429")
+        reply = {"findings": [FINDING]} if body["model"] == "m" else {}
+        return {
+            "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": json.dumps(reply)}],
+        }
+
+    def openai(*_: Any) -> None:
+        pytest.fail("private review tried OpenAI, even without a key")
+
+    monkeypatch.setattr(agent, "http", http)
+    monkeypatch.setattr(
+        agent, "PROVIDERS", [("Claude", agent.ask_claude), ("OpenAI", openai)]
+    )
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("path", "model", "key", "why"),
+    [
+        pytest.param("hk.pkl", "m", "", "", id="no-second-reader"),
+        pytest.param("a.py", "busy", "", "HTTP 429", id="no-stand-in"),
+        pytest.param("hk.pkl", "busy", FAKE_KEY, "HTTP 429", id="stray-key"),
+        pytest.param("a.py", "bad", FAKE_KEY, "shape", id="malformed-answer"),
+        pytest.param("a.py", "m", FAKE_KEY, "", id="key-does-not-enable-openai"),
+    ],
+)
+def test_private_claude_only(
+    run: Any,
+    requests_made: list[str],
+    capsys: pytest.CaptureFixture[str],
+    path: str,
+    model: str,
+    key: str,
+    why: str,
+) -> None:
+    answers = private_answers(path)
+    answers["contents/REVIEW.md"] = {
+        "content": base64.b64encode(b"unchanged rules").decode()
+    }
+    env = {
+        **SIGN_IN,
+        "CLAUDE_MODEL": model,
+        "OPENAI_API_KEY": key,
+        "OPENAI_MODEL": "other",
+    }
+    out, summary, hub = run(
+        "review", answers, **env, FIX_FILES="*", GITHUB_REPOSITORY_VISIBILITY="public"
+    )
+    assert requests_made == ["identity", "sign-in", "Claude"]
+    assert not out and "Crash" not in summary + capsys.readouterr().out
+    if why:
+        assert not hub.sent and "Claude" in summary and why in summary
+    else:
+        [(args, sent)] = hub.sent
+        assert args == ("-X", "POST", f"repos/{REPO}/issues/7/comments")
+        assert "read by Claude." in sent["body"] and "/ai-fix" not in sent["body"]
+        if path == "a.py":
+            assert "Crash" in sent["body"]
+
+
+def test_private_comment_updates_only_our_thread_and_keeps_markdown_inert(
+    run: Any,
+    requests_made: list[str],
+) -> None:
+    answers = private_answers()
+    answers["pulls/7/files"].append(
+        {"filename": "![x](https://example.org/image).lock"}
+    )
+    answers["issues/7/comments"] = [
+        {
+            "user": {"login": agent.REVIEW_BOT},
+            "id": 5,
+            "body": f"{agent.HEADING}\n{agent.MARK} head:old -->",
+        }
+    ]
+    answers["issues/comments/5"] = {}
+    out, summary, hub = run("review", answers, **SIGN_IN)
+    [(args, sent)] = hub.sent
+    assert "Claude" in requests_made and not out and "image" not in summary
+    assert args == ("-X", "PATCH", f"repos/{REPO}/issues/comments/5")
+    body = sent["body"]
+    assert (
+        body.startswith(f"{agent.HEADING}\n{agent.MARK} head:{HEAD} -->")
+        and "![x]" in body
+    )
+    assert all(not line or line.startswith("    ") for line in body.splitlines()[2:])
+
+
+def test_private_held_files_do_not_produce_output(
+    run: Any, requests_made: list[str]
+) -> None:
+    out, summary, hub = run("review", private_answers(f"{FAKE_KEY}.py"), **SIGN_IN)
+    assert requests_made == ["identity", "sign-in"]
+    assert (
+        not out
+        and not hub.sent
+        and "nothing to read" in summary
+        and FAKE_KEY not in summary
+    )
+
+
+def test_private_review_fits_even_with_long_omitted_paths(
+    run: Any, requests_made: list[str]
+) -> None:
+    answers = private_answers()
+    answers["pulls/7/files"].extend(
+        {"filename": f"{'long-folder/' * 30}{i}.png"} for i in range(200)
+    )
+    answers["pulls/7"]["changed_files"] += 200
+    out, summary, hub = run("review", answers, **SIGN_IN)
+    [(args, sent)] = hub.sent
+    assert args == ("-X", "POST", f"repos/{REPO}/issues/7/comments")
+    assert "Claude" in requests_made and not out and "long-folder" not in summary
+    body = sent["body"]
+    assert len(body) <= 65_536
+    # The original fixture also has a lock file and a held patch.
+    assert "Crash" in body and "Not read (202)" in body and "shortened" in body
+    assert "long-folder" not in body
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [],
+        None,
+        [{}],
+        [{**APPROVAL, "value": "off"}],
+        [APPROVAL, APPROVAL],
+        agent.Skip("HTTP 403"),
+    ],
+)
+def test_private_variables_alone_never_authorize(
+    run: Any,
+    requests_made: list[str],
+    value: Any,
+) -> None:
+    answers = private_answers()
+    answers["properties/values"] = value
+    answers["pulls/7/files"] = AssertionError("read a private patch")
+    out, summary, hub = run("review", answers, **SIGN_IN)
+    assert not out and not hub.sent and not requests_made and "skipped" in summary
+
+
+def test_private_approval_is_scoped_to_the_organization(
+    run: Any, requests_made: list[str]
+) -> None:
+    repo = "other/project"
+    answers = private_answers()
+    answers["pulls/7"] = make_pr(
+        **PRIVATE, head__repo__full_name=repo, base__repo__full_name=repo
+    )
+    out, summary, hub = run("review", answers, **SIGN_IN, GITHUB_REPOSITORY=repo)
+    assert not requests_made and not hub.sent and not out and "approval" in summary
+
+
+@pytest.mark.parametrize("missing", [k for k in SIGN_IN if k != "CLAUDE_MODEL"])
+def test_private_sign_in_before_reading_files(
+    run: Any,
+    requests_made: list[str],
+    missing: str,
+) -> None:
+    answers = private_answers()
+    answers["pulls/7/files"] = AssertionError("read a private patch")
+    out, summary, hub = run(
+        "review", answers, **{**SIGN_IN, missing: ""}, OPENAI_API_KEY=FAKE_KEY
+    )
+    assert not out and not hub.sent and not requests_made and "not set up" in summary
+
+
+def test_private_rule_refusal_prevents_reading_files(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def denied(url: str, *_: Any, **__: Any) -> Any:
+        if url.startswith("https://identity.example/"):
+            return {"value": "jwt"}
+        assert url == "https://api.anthropic.com/v1/oauth/token"
+        raise agent.Unavailable("HTTP 401")
+
+    monkeypatch.setattr(agent, "http", denied)
+    answers = private_answers()
+    answers["pulls/7/files"] = AssertionError("read a private patch")
+    out, summary, hub = run("review", answers, **SIGN_IN, OPENAI_API_KEY=FAKE_KEY)
+    assert not out and not hub.sent and "Claude" in summary and "HTTP 401" in summary
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"base__repo": None},
+        {"head__repo": {}},
+        {"head__repo__visibility": "public"},
+        {"base__repo__visibility": "internal"},
+        {"head__repo__visibility": None},
+        {"base__repo__visibility": "internal", "head__repo__visibility": "internal"},
+        {"base__repo__visibility": None, "head__repo__visibility": None},
+        {"base__repo__private": False},
+        {"head__repo__private": False},
+        {"base__repo__full_name": "other/project"},
+        {"head__repo__full_name": "other/project"},
+        {"draft": True},
+        {"state": "closed"},
+        {"user__login": "other[bot]"},
+    ],
+)
+def test_private_pr_must_be_live_and_unambiguous(
+    run: Any,
+    requests_made: list[str],
+    change: Any,
+) -> None:
+    answers = private_answers()
+    answers["pulls/7"] = make_pr(**{**PRIVATE, **change})
+    answers["pulls/7/files"] = AssertionError("read a private patch")
+    out, summary, hub = run(
+        "review", answers, **SIGN_IN, GITHUB_REPOSITORY_VISIBILITY="public"
+    )
+    assert not requests_made and not hub.sent and not out and "skipped" in summary
+
+
+def test_private_repo_cannot_receive_the_public_jobs_output(run: Any) -> None:
+    review = json.dumps({"pr": 7, "head": HEAD, "body": "stale"})
+    out, summary, hub = run("comment", private_answers(), REVIEW=review)
+    assert not out and not hub.sent and "visibility" in summary
+
+
+@pytest.mark.parametrize("command", ["review", "propose"])
+def test_no_model_if_the_repository_turns_private_during_collection(
+    run: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
+    answers = pr_answers("hk.pkl") if command == "review" else fix_answers()
+    answers["properties/values"] = [APPROVAL]
+    original = agent.gh_all
+
+    def collect(path: str, *args: str) -> Any:
+        rows = original(path, *args)
+        if path.endswith("/files"):
+            answers["pulls/7"] = make_pr(**PRIVATE)
+        return rows
+
+    monkeypatch.setattr(agent, "gh_all", collect)
+    asked = provide(monkeypatch, Claude="unavailable", OpenAI="unavailable")
+    out, summary, hub = run(command, answers, RUN_ID="9", RUN_SHA=HEAD)
+    assert not asked and not out and not hub.sent and "skipped" in summary
+
+
+def test_recheck_after_claude_before_openai(
+    run: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers = pr_answers("hk.pkl")
+    answers["properties/values"] = [APPROVAL]
+
+    def first(*_: Any) -> Any:
+        answers["pulls/7"] = make_pr(**PRIVATE)
+        return '{"findings": []}', 1, 1
+
+    def second(*_: Any) -> None:
+        pytest.fail("the repository turned private while waiting for Claude")
+
+    monkeypatch.setattr(agent, "PROVIDERS", [("Claude", first), ("OpenAI", second)])
+    out, summary, hub = run("review", answers)
+    assert not out and not hub.sent and "visibility" in summary
+
+
+@pytest.mark.parametrize(
+    "change", ["public", "revoked", "new-head", "public-while-listing"]
+)
+def test_private_comment_rechecks_destination(
+    run: Any,
+    requests_made: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    answers = private_answers()
+    original = agent.gh
+
+    def gh(*args: str, **kwargs: Any) -> Any:
+        if "Claude" in requests_made and (
+            change != "public-while-listing" or "/comments?" in args[-1]
+        ):
+            if change.startswith("public"):
+                answers["pulls/7"] = make_pr()
+            elif change == "revoked":
+                answers["properties/values"] = []
+            else:
+                answers["pulls/7"] = make_pr(**PRIVATE, head__sha="c" * 40)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(agent, "gh", gh)
+    out, summary, hub = run("review", answers, **SIGN_IN)
+    assert (
+        "Claude" in requests_made and not out and not hub.sent and "skipped" in summary
+    )
+
+
+def test_private_fixer_stays_off(run: Any, requests_made: list[str]) -> None:
+    fix = json.dumps({"pr": 7, "head": HEAD, "summary": "s", "edits": [EDIT]})
+    answers = {**fix_answers(**PRIVATE), "properties/values": [APPROVAL]}
+    for command in ("propose", "publish"):
+        out, summary, hub = run(
+            command, answers, **SIGN_IN, FIX=fix, RUN_ID="9", RUN_SHA=HEAD
+        )
+        assert not out and not hub.sent and not requests_made and "public" in summary

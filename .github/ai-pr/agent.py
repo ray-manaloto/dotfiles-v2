@@ -1,14 +1,14 @@
-"""Advisory PR reviewer and fixer on plan credit (D343): Claude first, OpenAI second or as stand-in.
+"""Advisory PR reviewer and fixer on plan credit (D343). Approved private PRs get Claude review only (D568).
 
-Stdlib only, plus `gh` and `betterleaks`, which finds the secrets that no model or comment may get. The provider that answers is used; every other outcome (no credit, at
-the spend limit, not set up, down) counts as "not available" and the next provider is asked. Nothing here blocks a
-merge or turns a check red: a `Skip` writes its reason to the step summary and exits 0. Money is limited by each
-provider's own monthly spend limit (docs/api-credits.md), not here.
+Stdlib only, plus `gh` and `betterleaks`. In public repositories OpenAI reviews risky changes and
+stands in when Claude is unavailable. A `Skip` writes its reason to the step summary and exits 0.
+Each provider enforces its own monthly spend limit (docs/api-credits.md).
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import fnmatch
 import http.client as http_client
 import importlib.util
@@ -19,12 +19,16 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from functools import partial
 from pathlib import Path
+from textwrap import indent
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
+
+    Provider = tuple[str, Callable[..., tuple[str, int, int]]]
 
 ROOT = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location(
@@ -41,6 +45,7 @@ MAX_FILES = 500  # per PR; each one is a call of betterleaks, 0.2 to 0.5 s
 MAX_FIX_BYTES = 150_000
 MAX_OUTPUT_TOKENS = 16_000  # includes the model's thinking
 MAX_FINDINGS = 8  # per reviewer
+MAX_COMMENT_CHARS = 65_536
 MAX_FIX_COMMITS = 2  # per PR
 CALL_TIMEOUT_S = 400
 
@@ -180,17 +185,41 @@ def trusted(repo: str, login: str) -> bool:
     return perm.get("permission") == "admin"
 
 
+def check_private_approval(repo: str) -> None:
+    """Only the organization can set this property. Repository writers can set Actions variables."""
+    if repo.startswith("ray-manaloto/"):
+        properties = gh(f"repos/{repo}/properties/values")
+        if isinstance(properties, list) and [
+            p.get("value")
+            for p in properties
+            if isinstance(p, dict) and p.get("property_name") == "ai-pr-review"
+        ] == ["claude"]:
+            return
+    raise Skip("private review needs the organization's ai-pr-review approval.")
+
+
 def open_pr(repo: str, number: int, *, fix: bool) -> dict[str, Any]:
-    """The live PR, only when it is public, open, and on a branch of this same repository."""
+    """Check both ends of the live PR. The event that scheduled this job can be stale."""
     pr = gh(f"repos/{repo}/pulls/{number}")
-    base, head = pr["base"], pr["head"]
-    if any(
-        (r or {}).get("visibility") != "public" for r in (base["repo"], head["repo"])
-    ):
-        raise Skip("only public repositories are sent to a model.")
-    if pr["state"] != "open" or head["repo"]["full_name"] != repo:
+    try:
+        base, head = pr["base"], pr["head"]
+        visibility = base["repo"]["visibility"]
+        private = visibility == "private"
+        if visibility not in ("public", "private") or any(
+            r["visibility"] != visibility or r.get("private", private) is not private
+            for r in (base["repo"], head["repo"])
+        ):
+            raise Skip("both sides of the PR must be public or both private.")
+        same_repo = base["repo"]["full_name"] == repo == head["repo"]["full_name"]
+    except (KeyError, TypeError) as exc:
+        raise Skip(
+            "cannot tell whether both repositories are public or private."
+        ) from exc
+    if not same_repo or pr.get("state") != "open" or pr.get("number") != number:
         raise Skip("the PR is closed or comes from a fork.")
     if fix:
+        if private:
+            raise Skip("the fixer only runs on public repositories.")
         if head["ref"] in (base["ref"], base["repo"]["default_branch"]):
             raise Skip("the fixer never writes to a base branch.")
         if head["ref"].startswith("mise/upgrade-"):
@@ -199,6 +228,8 @@ def open_pr(repo: str, number: int, *, fix: bool) -> dict[str, Any]:
             raise Skip("auto-merge is on, so a fix could merge without a person.")
     elif pr.get("draft"):
         raise Skip("the PR is a draft.")
+    elif private:
+        check_private_approval(repo)
     return pr
 
 
@@ -218,6 +249,17 @@ def eligible_pr(env: Any, *, fix: bool) -> dict[str, Any]:
         if not trusted(repo, login):
             raise Skip("the PR's author or the person who started this is not trusted.")
     return pr
+
+
+def check_current(
+    repo: str, number: int, head: str, visibility: str, *, fix: bool = False
+) -> None:
+    """Recheck after collecting the files and before posting. Either step can take minutes."""
+    pr = open_pr(repo, number, fix=fix)
+    if pr["base"]["repo"]["visibility"] != visibility:
+        raise Skip("the repository's visibility changed.")
+    if pr["head"]["sha"] != head:
+        raise Skip("the PR has a newer commit; its own review follows.")
 
 
 def file_text(repo: str, path: str, ref: str) -> str:
@@ -311,7 +353,11 @@ def claude_token(env: Any) -> str:
         "workspace_id": env.get("ANTHROPIC_WORKSPACE_ID", ""),
     }
     url = env.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
-    if not url or not all(ids.values()):
+    if (
+        not url
+        or not env.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+        or not all(ids.values())
+    ):
         raise Unavailable("not set up")
     audience = quote("https://api.anthropic.com", safe="")
     identity = http(f"{url}&audience={audience}", env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"])
@@ -333,11 +379,11 @@ def claude_token(env: Any) -> str:
 
 
 def ask_claude(
-    env: Any, prompt: str, data: str, schema: dict[str, Any]
+    env: Any, prompt: str, data: str, schema: dict[str, Any], *, token: str = ""
 ) -> tuple[str, int, int]:
     got = http(
         "https://api.anthropic.com/v1/messages",
-        claude_token(env),
+        token or claude_token(env),
         {
             "model": env["CLAUDE_MODEL"],
             "max_tokens": MAX_OUTPUT_TOKENS,
@@ -400,7 +446,7 @@ def ask_openai(
     return text, use.get("input_tokens", 0), use.get("output_tokens", 0)
 
 
-PROVIDERS: list[tuple[str, Callable[..., tuple[str, int, int]]]] = [
+PROVIDERS: list[Provider] = [
     ("Claude", ask_claude),
     ("OpenAI", ask_openai),
 ]
@@ -421,14 +467,24 @@ def fits(value: Any, schema: dict[str, Any]) -> bool:
 
 
 def ask(
-    env: Any, want: int, prompt: str, data: str, schema: dict[str, Any]
+    env: Any,
+    want: int,
+    prompt: str,
+    data: str,
+    schema: dict[str, Any],
+    *,
+    providers: Sequence[Provider] | None = None,
+    recheck: Callable[[], None] | None = None,
 ) -> tuple[list[tuple[str, dict[str, Any]]], list[str]]:
     """Ask the providers in order until `want` of them answered. Returns the answers and who was not available."""
     answers: list[tuple[str, dict[str, Any]]] = []
     missing: list[str] = []
-    for name, provider in PROVIDERS:
+    for name, provider in PROVIDERS if providers is None else providers:
         if len(answers) == want:
             break
+        # File collection and a preceding provider's reply can each take minutes.
+        if recheck is not None:
+            recheck()
         try:
             text, tokens_in, tokens_out = provider(env, prompt, data, schema)
             got = json.loads(text)
@@ -503,7 +559,7 @@ def risky(f: dict[str, Any]) -> bool:
 
 
 def pick_patches(
-    files: list[dict[str, Any]], limit: int = MAX_DIFF_BYTES
+    files: list[dict[str, Any]], limit: int = MAX_DIFF_BYTES, *, private: bool = False
 ) -> tuple[list[dict[str, str]], dict[str, set[int]], list[str]]:
     """What the model reads, risky files first; the changed lines per file; and what is left out, with the reason."""
     patches: list[dict[str, str]] = []
@@ -525,7 +581,8 @@ def pick_patches(
             why = f"over the limit of {MAX_FILES} files"
         if not why:
             scanned += 1
-            if scrub(patch) != patch:
+            scanned_text = f"{path}\n{patch}" if private else patch
+            if scrub(scanned_text) != scanned_text:
                 why = "looks like a secret"
         if why:
             left_out.append(f"`{path}` ({why})")
@@ -618,32 +675,63 @@ def render_review(
 def review(env: Any) -> None:
     repo = env["GITHUB_REPOSITORY"]
     pr = eligible_pr(env, fix=False)
+    visibility = pr["base"]["repo"]["visibility"]
+    private = visibility == "private"
+    providers = PROVIDERS
+    if private:
+        # Sign in before fetching any private code. Asking for one answer from the usual
+        # list would still try OpenAI if Claude did not answer.
+        try:
+            token = claude_token(env)
+        except Unavailable as exc:
+            raise Skip(f"Claude sign-in failed ({exc}).") from exc
+        providers = [("Claude", partial(ask_claude, token=token))]
     files = gh_all(f"repos/{repo}/pulls/{pr['number']}/files")
-    patches, lines, left_out = pick_patches(files)
+    patches, lines, left_out = pick_patches(files, private=private)
     unlisted = max(pr["changed_files"] - len(files), 0)  # GitHub lists at most 3000
     if unlisted:
         left_out.insert(0, f"{unlisted} file(s) that GitHub did not list")
     head = pr["head"]["sha"]
-    allowed = split_list(env.get("FIX_FILES", ""))
+    allowed = [] if private else split_list(env.get("FIX_FILES", ""))
+    # D568 covers changed code only. Do not add the contents of a private base-branch file.
+    rules = "(none)"
+    if patches and not private:
+        with contextlib.suppress(Missing):  # any other error stops the review
+            rules = file_text(repo, "REVIEW.md", pr["base"]["sha"])[:16_000]
+    recheck = partial(check_current, repo, pr["number"], head, visibility)
     if not patches:
-        if not any(x.endswith(HELD) for x in left_out):
+        if private or not any(x.endswith(HELD) for x in left_out):
             raise Skip(f"nothing to read ({len(left_out)} file(s) left out).")
+        recheck()
         body = scrub(render_review(head, [], [], lines, left_out, allowed), cut=False)
         output("review", {"pr": pr["number"], "head": head, "body": body})
         return
-    try:
-        rules = file_text(repo, "REVIEW.md", pr["base"]["sha"])[:16_000]
-    except Missing:  # any other error stops the review: without its rules it would look like a normal one
-        rules = "(none)"
-    want = 2 if unlisted or any(risky(f) for f in files) else 1
+    want = 2 if not private and (unlisted or any(risky(f) for f in files)) else 1
     data = json.dumps({"patches": patches}, ensure_ascii=False)
-    answers, missing = ask(env, want, REVIEW_PROMPT + rules, data, REVIEW_SCHEMA)
+    answers, missing = ask(
+        env,
+        want,
+        REVIEW_PROMPT + rules,
+        data,
+        REVIEW_SCHEMA,
+        providers=providers,
+        recheck=recheck,
+    )
     if not answers:
         raise Skip("no provider was available.")
-    # GitHub prints this output in the public log of the next job.
     body = render_review(head, answers, missing, lines, left_out, allowed)
-    body = scrub(body, cut=False)
-    output("review", {"pr": pr["number"], "head": head, "body": body})
+    if private:
+        # Keep filenames and model text inert (including Markdown images) and out of job
+        # outputs. GitHub prints the next job's environment in its log.
+        heading, marker, text = body.split("\n", 2)
+        body = f"{heading}\n{marker}\n\n{indent(text, '    ')}"
+        post_review(
+            repo, pr["number"], head, body, visibility="private", skipped=len(left_out)
+        )
+    else:
+        output(
+            "review", {"pr": pr["number"], "head": head, "body": scrub(body, cut=False)}
+        )
 
 
 def is_review(comment: dict[str, Any]) -> bool:
@@ -654,13 +742,28 @@ def is_review(comment: dict[str, Any]) -> bool:
 
 def comment(env: Any) -> None:
     repo, got = env["GITHUB_REPOSITORY"], json.loads(env["REVIEW"])
-    pr = open_pr(repo, int(got["pr"]), fix=False)
-    if pr["head"]["sha"] != got["head"]:
-        raise Skip("the PR has a newer commit; its own review follows.")
-    thread = f"repos/{repo}/issues/{pr['number']}/comments"
+    post_review(repo, int(got["pr"]), got["head"], got["body"], visibility="public")
+
+
+def post_review(
+    repo: str, number: int, head: str, text: str, *, visibility: str, skipped: int = 0
+) -> None:
+    check_current(repo, number, head, visibility)
+    thread = f"repos/{repo}/issues/{number}/comments"
     old = next((c["id"] for c in gh_all(thread) if is_review(c)), None)
     # Each text in it is clean already. A file name can look like a key, and its row must stay readable.
-    body = {"body": scrub(got["body"], cut=False)}
+    text = scrub(text, cut=False)
+    if visibility == "private":
+        # Even 200 omitted paths can overflow one comment. Keep complete lines and the
+        # count, cutting only after redaction so a partial secret cannot escape the scan.
+        if len(text) > MAX_COMMENT_CHARS:
+            end = "\n\n    Review shortened to fit GitHub's comment limit."
+            if skipped:
+                end += f" Not read ({skipped})."
+            text = text[: MAX_COMMENT_CHARS - len(end)].rsplit("\n", 1)[0] + end
+        # Pagination can take time. Recheck the destination immediately before sending private text.
+        check_current(repo, number, head, visibility)
+    body = {"body": text}
     if old:
         gh("-X", "PATCH", f"repos/{repo}/issues/comments/{old}", data=body)
     else:
@@ -788,7 +891,14 @@ def propose(env: Any) -> None:
     if not files:
         raise Skip("the PR changes no file that the fixer may change.")
     data = json.dumps({"report": report, "files": files}, ensure_ascii=False)
-    answers, _ = ask(env, 1, FIX_PROMPT, data, FIX_SCHEMA)
+    answers, _ = ask(
+        env,
+        1,
+        FIX_PROMPT,
+        data,
+        FIX_SCHEMA,
+        recheck=partial(check_current, repo, number, head, "public", fix=True),
+    )
     if not answers:
         raise Skip("no provider was available.")
     got = answers[0][1]
