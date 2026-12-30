@@ -808,6 +808,17 @@ def _lease_group_live(pgid: int, started: str | None) -> bool:
     return True if not saw_observer else live
 
 
+def _read_lease(path: str) -> object:
+    """One lease record; one without a process group yet is starting and gets a second read."""
+    for attempt in range(2):
+        with open(path, encoding="utf-8") as fh:
+            rec = json.load(fh)
+        if attempt or not isinstance(rec, dict) or rec.get("pgid") != 0:
+            break
+        time.sleep(0.5)
+    return rec
+
+
 def _collect_lease_paths(
     lease_dir: str,
 ) -> tuple[list[tuple[str, str]], dict[str, str], list[str]]:
@@ -825,8 +836,9 @@ def _collect_lease_paths(
         if not entry.name.endswith(".json"):
             continue
         try:
-            with open(entry.path, encoding="utf-8") as fh:
-                rec = json.load(fh)
+            rec = _read_lease(entry.path)
+        except FileNotFoundError:
+            continue  # it ended after the folder was listed
         except (OSError, ValueError) as exc:
             errors.append(f"unreadable lease record {entry.name}: {exc}")
             continue
@@ -884,12 +896,21 @@ def _is_missing(path: str) -> bool:
     return False
 
 
+# An engine that does not answer keeps every entry at once, but fails the run only after this long (owner, #1773).
+ENGINE_GRACE_DAYS = 3
 # Contexts that name an engine on another computer. From a Mac they are not asked: its folders are not ours.
 OTHER_COMPUTERS = ("pc",)
 # Only an address that starts with one of these is printed, and then without its user part.
 ADDRESS_SCHEMES = ("tcp", "ssh", "unix", "npipe", "fd", "http", "https")
 # Where a Linux daemon keeps its data, from a package or from the snap.
 DAEMON_DATA = ("/var/lib/docker", "/var/snap/docker")
+# A daemon whose data folder was moved leaves only these.
+DAEMON_SIGNS = (
+    "/usr/bin/dockerd",
+    "/usr/sbin/dockerd",
+    "/usr/local/bin/dockerd",
+    "/etc/docker/daemon.json",
+)
 
 
 def _known_sockets() -> list[str]:
@@ -924,7 +945,7 @@ def _engine_traces() -> list[str]:
             traces.append(meta)
     data = ["~/.orbstack", "~/.colima", "~/.config/colima", "~/.rd"]
     if sys.platform == "linux":
-        data += [*DAEMON_DATA, "~/.local/share/docker"]
+        data += [*DAEMON_DATA, *DAEMON_SIGNS, "~/.local/share/docker"]
     spots = map(os.path.expanduser, data)
     return traces + _known_sockets() + [s for s in spots if not _is_missing(s)]
 
@@ -954,13 +975,16 @@ def _endpoint_key(end: str) -> str:
     return end
 
 
-def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str]]]:
-    """Every engine this machine names, each of which must answer: what to call it and how docker asks it.
+TLS_SETTINGS = ("DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CONFIG")
+
+
+def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str], dict[str, str]]]:
+    """Every engine this machine names, each of which must answer: what to call it, how docker asks it, its settings.
 
     A context is asked by its name, so that its TLS settings are used.
     """
     show = "{{.Name}} {{.DockerEndpoint}}"
-    named: list[tuple[str, str, list[str]]] = []
+    named: list[tuple[str, str, list[str], dict[str, str]]] = []
     listed_contexts = set()
     for config in _context_configs():
         argv = ["docker", *config, "context", "ls", "--format", show]
@@ -976,7 +1000,8 @@ def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str]]]:
             listed_contexts.add((name, end))
             other = name in OTHER_COMPUTERS and end.startswith("ssh://")
             if not (other and sys.platform == "darwin"):
-                named.append((end, f"context {name!r}", [*config, "--context", name]))
+                args = [*config, "--context", name]
+                named.append((end, f"context {name!r}", args, {}))
     # The macOS VM has only the command: docker lists its built-in `default` whether or not an engine exists. That alone,
     # with no trace of an engine (no socket file or link either, no DOCKER_HOST or DOCKER_CONTEXT), is no connection.
     # macOS only: on Linux a stopped daemon with a moved data folder leaves no trace either.
@@ -997,15 +1022,16 @@ def _docker_engines(env: dict[str, str]) -> list[tuple[str, list[str]]]:
         label = (
             f"DOCKER_HOST {_shown(end)}"
             if readable
-            else "DOCKER_HOST (set, its address cannot be read)"
+            else "DOCKER_HOST (set, its address is not shown)"
         )
-        named.append((end, label, ["--host", end]))
+        tls = {k: os.environ[k] for k in TLS_SETTINGS if k in os.environ}
+        named.append((end, label, ["--host", end], tls if "tcp://" in end else {}))
     for sock in _known_sockets():
         end = f"unix://{sock}"
-        named.append((end, f"socket {sock}", ["--host", end]))
-    engines: dict[str, tuple[str, list[str]]] = {}
-    for end, label, args in named:
-        engines.setdefault(_endpoint_key(end), (label, args))
+        named.append((end, f"socket {sock}", ["--host", end], {}))
+    engines: dict[str, tuple[str, list[str], dict[str, str]]] = {}
+    for end, label, args, settings in named:
+        engines.setdefault(_endpoint_key(end), (label, args, settings))
     return list(engines.values())
 
 
@@ -1082,9 +1108,9 @@ def _collect_docker_binds() -> tuple[set[str], str | None]:
     binds: set[str] = set()
     try:
         sources: list = []
-        for label, args in _docker_engines(env):
+        for label, args, settings in _docker_engines(env):
             try:
-                more = _docker_sources(["docker", *args], env)
+                more = _docker_sources(["docker", *args], {**env, **settings})
                 if not all(
                     isinstance(s, str) and s.startswith("/") for s in more or []
                 ):
@@ -1150,7 +1176,12 @@ def _gate_head(repo_path: str, git_prefix: list[str], env: dict[str, str]) -> st
     """Commit that the gate checked in *repo_path*, "" unless its result names exactly HEAD."""
     result = os.path.join(os.path.dirname(repo_path), "results", "result.txt")
     try:
-        with open(result, encoding="utf-8", errors="replace") as fh:
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        with os.fdopen(
+            os.open(result, flags), encoding="utf-8", errors="replace"
+        ) as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                return ""
             heads = re.findall(r"^head=(.*)$", fh.read(131072), re.MULTILINE)
         head = _run_bounded([*git_prefix, "rev-parse", "HEAD"], timeout=15.0, env=env)
     except OSError:
@@ -2032,6 +2063,7 @@ class ScratchRetention:
         self._lease_err: str | None = None
         self._docker_binds: set[str] = set()
         self._docker_err: str | None = None
+        self._engine_failed = False
 
     def _keep(self, label: str, name: str, reason: str) -> None:
         sys.stdout.write(f"KEEP {label}/{name} ({reason})\n")
@@ -2039,17 +2071,47 @@ class ScratchRetention:
     def _refresh_docker(self) -> None:
         self._docker_binds, self._docker_err = _collect_docker_binds()
         if self._docker_err:
-            self.failed = True
+            self._engine_failed = True
             sys.stderr.write(
                 f"WARN trash-retention: Docker probe failed: {self._docker_err}\n"
             )
+
+    def _judge_engines(self) -> None:
+        """Fail once no applying run could ask the engines for ENGINE_GRACE_DAYS; an answer starts over."""
+        state = os.environ.get("XDG_STATE_HOME", "").strip()
+        state = state or os.path.join(self.home, ".local", "state")
+        mark = os.path.join(state, "dotfiles-v2", "trash-engines-silent-since")
+        if not self._engine_failed:
+            if self.mode == "apply":
+                with suppress(FileNotFoundError):
+                    os.unlink(mark)
+            return
+        try:
+            with open(mark, encoding="utf-8") as fh:
+                since = float(fh.read(64))
+        except (OSError, ValueError):
+            since = self.now
+            if self.mode == "apply":
+                os.makedirs(os.path.dirname(mark), mode=0o700, exist_ok=True)
+                with open(mark, "w", encoding="utf-8") as fh:
+                    fh.write(f"{since}\n")
+        silent = (self.now - since) / DAY
+        if silent >= ENGINE_GRACE_DAYS:
+            self.failed = True
+        sys.stderr.write(
+            f"WARN trash-retention: engines did not answer, those entries stay; silent for {silent:.0f} of {ENGINE_GRACE_DAYS} days\n"
+        )
 
     def _refresh_runtime_context(self) -> None:
         if sys.platform == "darwin":
             prefs, perrs = _collect_mac_proc_paths()
         else:
             prefs, perrs = _collect_linux_proc_paths()
-        self._proc_refs = prefs
+        # A process maps and opens the same files many times: one reference is enough.
+        first: dict[str, str] = {}
+        for pid, ref in prefs:
+            first.setdefault(ref, pid)
+        self._proc_refs = [(pid, ref) for ref, pid in first.items()]
         self._proc_err = "; ".join(perrs) if perrs else None
         if perrs:
             self.failed = True
@@ -2137,7 +2199,12 @@ class ScratchRetention:
         if self._proc_err:
             return f"process check failed ({self._proc_err})"
         targets = (raw_path, real_path) if real_path != raw_path else (raw_path,)
+        fold = _same_case if sys.platform == "darwin" else str
+        named = [fold(tgt.rstrip("/") or "/") for tgt in targets]
         for pid, ref in self._proc_refs:
+            # Both tests below need the path in the text; only an escaped `\ ` can hide it.
+            if "\\" not in ref and not any(part in fold(ref) for part in named):
+                continue
             for tgt in targets:
                 if ref.startswith("/") and _path_matches_boundary(ref, tgt):
                     return f"in use by PID {pid}"
@@ -2375,6 +2442,7 @@ class ScratchRetention:
                     os.fsync(info_fd)
                     if identity(lookup(parent_fd, name)) != identity(item):
                         raise Unusable("changed before moving to Trash")
+                    self._note_move(raw_path, dest_name, info_name)
                     _move_noreplace_any(parent_fd, name, files_fd, dest_name)
                 except FileExistsError:
                     with suppress(OSError):
@@ -2421,6 +2489,7 @@ class ScratchRetention:
                 os.fsync(info_fd)
                 if identity(lookup(parent_fd, name)) != identity(item):
                     raise Unusable("changed before moving to Trash")
+                self._note_move(raw_path, dest_name, info_name)
                 _move_noreplace_any(parent_fd, name, files_fd, dest_name)
             except FileExistsError:
                 with suppress(OSError):
@@ -2435,6 +2504,66 @@ class ScratchRetention:
             sys.stdout.write(f"TRASHED {label}/{name} -> Trash/files/{dest_name}\n")
             return dest_name, info_name
         raise ValueError(f"no free Trash name for {name}")
+
+    def _unchecked(self) -> str:
+        state = os.environ.get("XDG_STATE_HOME", "").strip()
+        state = state or os.path.join(self.home, ".local", "state")
+        return os.path.join(state, "dotfiles-v2", "trash-unchecked")
+
+    def _note_move(self, raw_path: str, dest_name: str, info_name: str) -> None:
+        os.makedirs(self._unchecked(), mode=0o700, exist_ok=True)
+        note = os.path.join(self._unchecked(), f"{dest_name}.json")
+        with open(f"{note}.new", "w", encoding="utf-8") as fh:
+            json.dump({"path": raw_path, "dest": dest_name, "info": info_name}, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(f"{note}.new", note)
+
+    def _moved_and_checked(self, dest_name: str) -> None:
+        with suppress(FileNotFoundError):
+            os.unlink(os.path.join(self._unchecked(), f"{dest_name}.json"))
+
+    def _check_earlier_moves(
+        self,
+        label: str,
+        root_path: str,
+        parent_fd: int,
+        fresh_use: Callable[[str, str], str | None],
+    ) -> None:
+        """A run that was killed right after a move never looked again: look now and put back what is in use."""
+        try:
+            notes = sorted(os.listdir(self._unchecked()))
+        except FileNotFoundError:
+            return
+        if not notes:
+            return
+        files_fd, _info_fd = self._open_trash_for_move()
+        for note in (n for n in notes if n.endswith(".json")):
+            try:
+                with open(
+                    os.path.join(self._unchecked(), note), encoding="utf-8"
+                ) as fh:
+                    moved = json.load(fh)
+                raw_path, dest, info = (str(moved[k]) for k in ("path", "dest", "info"))
+                if os.path.dirname(raw_path) != root_path:
+                    continue
+                name = os.path.basename(raw_path)
+                if lookup(files_fd, dest) is not None:
+                    reason = self._put_back_if_used(
+                        parent_fd,
+                        name,
+                        raw_path,
+                        os.path.realpath(raw_path),
+                        (dest, info),
+                        fresh_use,
+                    )
+                    if reason:
+                        self._keep(label, name, f"put back: {reason}")
+            except (OSError, ValueError, KeyError) as exc:
+                fail(f"{label}: earlier move {note}: {exc}")
+                self.failed = True
+            # Once: a note that stayed would fail every run until the Trash entry expires.
+            self._moved_and_checked(note.removesuffix(".json"))
 
     def _written(self, name: str, dir_fd: int, old_name: str) -> bool:
         """True when something in *name* changed since the walk that found it unused.
@@ -2528,6 +2657,9 @@ class ScratchRetention:
             return self._active_proc_reason(raw, real) or self._active_lease_reason(
                 raw, real
             )
+
+        if self.mode == "apply":
+            self._check_earlier_moves(label, root_path, parent_fd, fresh_use)
 
         for name in sorted(os.listdir(parent_fd)):
             if label == "cache" and not GATE_REMOTE_RE.fullmatch(name):
@@ -2626,6 +2758,7 @@ class ScratchRetention:
                 # Look again right before moving: processes and leases, tree, flock, Git, Docker, and
                 # processes and leases once more. The first read sees a user that writes behind the walk
                 # and ends before the last read; the last read sees one that started since the first.
+                walked_inodes = self._lease_inodes
                 use_reason = fresh_use(raw_path, real_path)
                 if use_reason:
                     self._keep(label, name, use_reason)
@@ -2658,7 +2791,6 @@ class ScratchRetention:
                 if docker_reason:
                     self._keep(label, name, docker_reason)
                     continue
-                walked_inodes = self._lease_inodes
                 use_reason = fresh_use(raw_path, real_path)
                 if use_reason:
                     self._keep(label, name, use_reason)
@@ -2671,6 +2803,7 @@ class ScratchRetention:
                 use_reason = self._put_back_if_used(
                     parent_fd, name, raw_path, real_path, moved, fresh_use
                 )
+                self._moved_and_checked(moved[0])
                 if use_reason:
                     self._keep(label, name, f"put back: {use_reason}")
             except Unusable as exc:
@@ -2696,6 +2829,7 @@ class ScratchRetention:
             except (OSError, ValueError) as exc:
                 fail(f"{label} ({path}): {exc}")
                 self.failed = True
+        self._judge_engines()
         return int(self.failed)
 
 

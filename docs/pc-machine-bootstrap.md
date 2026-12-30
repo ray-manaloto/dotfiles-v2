@@ -532,8 +532,8 @@ Where a `docker` command exists, each run reads the bind mount sources of all co
 local folder that the options of a volume name (a bind, or the layers of an overlay). One rule decides which engines are
 asked: every Docker connection this machine knows must answer. A connection is a context (also one in the folder
 `DOCKER_CONFIG` names), `DOCKER_HOST`, or a socket where engines put theirs. If one does not answer within 10 seconds
-per call, or its answer cannot be read, every scratch entry stays and the run fails and names it, without the user part
-of an address. A context without an address, or a list of contexts without `default`, keeps everything too. The only
+per call, or its answer cannot be read, every scratch entry stays and the run names it, without the user part of an
+address; the run fails once no run could ask for three days. A context without an address, or a list of contexts without `default`, keeps everything too. The only
 connections left out are computers named in the code: on macOS the `ssh` context `pc`. A Mac with only the
 command also goes on: the built-in `default` context alone, no file or link at its socket path and nothing else that
 points at an engine. An entry that is a mounted

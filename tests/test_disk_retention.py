@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -18,7 +19,7 @@ import time
 import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from urllib.parse import unquote
 
 import pytest
@@ -82,11 +83,18 @@ def _engine_without_containers(
     )
 
 
+_KEPT_ENV = ("PATH", "HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR")
+
+
 def _undo_but_keep_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`monkeypatch.undo()` also restores the old PATH, where the real `docker` is."""
-    path = os.environ["PATH"]
+    """`monkeypatch.undo()` also restores the real home, state folder, PATH and engine sockets."""
+    keep = {name: os.environ[name] for name in _KEPT_ENV if name in os.environ}
     monkeypatch.undo()
-    monkeypatch.setenv("PATH", path)
+    for name, value in keep.items():
+        monkeypatch.setenv(name, value)
+    for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"):
+        monkeypatch.delenv(name, raising=False)
+    _engine_paths_below(monkeypatch, Path(keep["XDG_RUNTIME_DIR"]))
 
 
 @pytest.fixture
@@ -95,6 +103,8 @@ def mod() -> ModuleType:
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # An engine that does not answer fails at once here; the grace has its own test.
+    vars(module)["ENGINE_GRACE_DAYS"] = 0
     return module
 
 
@@ -1830,7 +1840,9 @@ esac
         res = _dry_run(mod, monkeypatch, home, env_extra=env)
         assert res.returncode == 0, res.stdout + res.stderr
         for name in ("by-context", "by-host"):
-            assert f"KEEP scratch/{name} (bind mount of a Docker " in res.stdout, name
+            assert (
+                f"KEEP scratch/{name} (bind mount of a Docker container)" in res.stdout
+            ), name
         assert "WOULD TRASH scratch/free " in res.stdout
 
         # A second engine that runs but does not answer keeps everything, and the message names it.
@@ -1885,7 +1897,9 @@ esac
         res = _dry_run(mod, monkeypatch, home, env_extra=env)
     assert res.returncode == 0, res.stdout + res.stderr
     for name in ("by-port", "by-host", "by-config"):
-        assert f"KEEP scratch/{name} (bind mount of a Docker " in res.stdout, name
+        assert (
+            f"KEEP scratch/{name} (bind mount of a Docker container)" in res.stdout
+        ), name
     assert "WOULD TRASH scratch/free " in res.stdout
 
 
@@ -2171,12 +2185,23 @@ def test_fake_docker_wins_over_the_tool_dirs() -> None:
     assert behind and "real docker" in Path(behind).read_text(encoding="utf-8")
 
 
+_MACHINE_PATHS = (
+    "/var/run/docker.sock",
+    "/var/lib/docker",
+    "/var/snap/docker",
+    "/etc/docker",
+    "/usr/bin/dockerd",
+    "/usr/sbin/dockerd",
+    "/usr/local/bin/dockerd",
+)
+
+
 def _engine_paths_below(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
     """Look for the engine's own socket and data folder below *root*, not on the machine that runs the test."""
     real_lstat = os.lstat
 
     def lstat(path, **kw):
-        if path in ("/var/run/docker.sock", "/var/lib/docker", "/var/snap/docker"):
+        if str(path).startswith(_MACHINE_PATHS):
             path = f"{root}{path}"
         return real_lstat(path, **kw)
 
@@ -2256,7 +2281,9 @@ esac
         "lower",
         "upper",
     ):
-        assert f"KEEP scratch/{name} (bind mount of a Docker " in res.stdout, name
+        assert (
+            f"KEEP scratch/{name} (bind mount of a Docker container)" in res.stdout
+        ), name
     assert "WOULD TRASH scratch/other " in res.stdout
 
     # `/` of a plugin is the top folder of its server. The local driver would mean this machine.
@@ -2270,7 +2297,7 @@ esac
     names.write_text("\n".join(many) + "\n", encoding="utf-8")
     res = volumes({"device": f"{scratch}/last", "o": "bind", "type": "none"})
     assert res.returncode == 0, res.stdout + res.stderr
-    assert "KEEP scratch/last (bind mount of a Docker " in res.stdout
+    assert "KEEP scratch/last (bind mount of a Docker container)" in res.stdout
     sizes = [int(n) for n in calls.read_text(encoding="utf-8").split()]
     assert len(sizes) == 13 and max(sizes) < 120
 
@@ -2318,7 +2345,7 @@ esac
     )
     res = _dry_run(mod, monkeypatch, home, env_extra={"PATH": path})
     assert res.returncode == 0, res.stdout + res.stderr
-    assert "KEEP scratch/mounted (bind mount of a Docker " in res.stdout
+    assert "KEEP scratch/mounted (bind mount of a Docker container)" in res.stdout
     assert "WOULD TRASH scratch/free " in res.stdout
 
 
@@ -2360,7 +2387,11 @@ esac
     res = _run_inproc(mod, monkeypatch, home, "--apply", env_extra={"PATH": path})
     assert old.is_dir(), res.stdout + res.stderr
     assert res.returncode == (0 if later == "mount" else 1)
-    reason = "bind mount of a Docker" if later == "mount" else "Docker check failed"
+    reason = (
+        "bind mount of a Docker container"
+        if later == "mount"
+        else "Docker check failed"
+    )
     assert f"KEEP scratch/old ({reason}" in res.stdout
 
 
@@ -2930,7 +2961,7 @@ def test_the_snap_data_folder_is_a_trace_without_the_docker_command(
             "",
             {"DOCKER_HOST": "192.0.2.1:2375"},
             "--host tcp://192.0.2.1:2375 ps",
-            "DOCKER_HOST (set, its address cannot be read)",
+            "DOCKER_HOST (set, its address is not shown)",
         ),
     ],
 )
@@ -3160,7 +3191,7 @@ esac
 """,
     )
     monkeypatch.setenv("PATH", path)
-    said = "docker ps failed for DOCKER_HOST (set, its address cannot be read)"
+    said = "docker ps failed for DOCKER_HOST (set, its address is not shown)"
     for address in (
         f"{user}:ab://{word}@box.test:2375",
         f"{user}://{word}@box.test",
@@ -3168,3 +3199,225 @@ esac
     ):
         monkeypatch.setenv("DOCKER_HOST", address)
         assert mod._collect_docker_binds() == (set(), said), address
+
+
+def _old_folders(home: Path, *names: str) -> Path:
+    scratch = home / "dev/tmp"
+    for name in names:
+        (scratch / name).mkdir(parents=True)
+    return scratch
+
+
+def test_an_installed_daemon_without_the_docker_command_keeps_everything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(mod.shutil, "which", lambda *_a, **_kw: None)
+    for sign in ("usr/bin/dockerd", "etc/docker/daemon.json"):
+        root = tmp_path / sign.replace("/", "-")
+        _engine_paths_below(monkeypatch, root)
+        assert mod._collect_docker_binds() == (set(), None), sign
+        (root / sign).mkdir(parents=True)
+        assert "but no docker command" in (mod._collect_docker_binds()[1] or ""), sign
+
+
+def test_a_tls_docker_host_gets_its_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    path = _stub_docker(
+        tmp_path / "bin",
+        """case "$*" in
+  "context ls "*) echo 'default tcp://localhost:1' ;;
+  "--host "*) [ "$DOCKER_TLS_VERIFY" = 1 ] && [ "$DOCKER_CERT_PATH" = /certs ] || exit 1 ;;
+  *) [ -z "$DOCKER_TLS_VERIFY" ] || exit 1 ;;
+esac
+""",
+    )
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.setenv("DOCKER_HOST", "tcp://192.0.2.1:2376")
+    monkeypatch.setenv("DOCKER_TLS_VERIFY", "1")
+    monkeypatch.setenv("DOCKER_CERT_PATH", "/certs")
+    assert mod._collect_docker_binds()[1] is None
+
+
+def test_a_result_file_that_is_a_pipe_keeps_the_copy(
+    tmp_path: Path, mod: ModuleType
+) -> None:
+    (tmp_path / "results").mkdir()
+    os.mkfifo(tmp_path / "results/result.txt")
+
+    def stuck(*_a: object) -> None:
+        raise AssertionError("waits for a writer of the pipe")
+
+    old = signal.signal(signal.SIGALRM, stuck)
+    signal.alarm(5)
+    try:
+        assert mod._gate_head(str(tmp_path / "repo"), ["git"], dict(os.environ)) == ""
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def test_a_lease_record_that_ends_while_listed_is_not_an_error(
+    tmp_path: Path, mod: ModuleType
+) -> None:
+    (tmp_path / "gone.json").symlink_to(tmp_path / "removed")
+    assert mod._collect_lease_paths(str(tmp_path)) == ([], {}, [])
+
+
+def test_a_lease_that_is_still_starting_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    record = tmp_path / "new.json"
+    record.write_text('{"id": "new", "pgid": 0, "cwd": "/work"}', encoding="utf-8")
+    monkeypatch.setattr(mod, "_lease_group_live", lambda *_a: True)
+    monkeypatch.setattr(
+        mod.time,
+        "sleep",
+        lambda _s: record.write_text(
+            '{"id": "new", "pgid": 7, "cwd": "/work"}', encoding="utf-8"
+        ),
+    )
+    assert mod._collect_lease_paths(str(tmp_path)) == ([("new", "/work")], {}, [])
+
+
+def test_a_move_that_was_never_checked_is_checked_by_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = _old_folders(home, "used")
+    real_put_back = mod.ScratchRetention._put_back_if_used
+
+    def killed(*_a: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mod.ScratchRetention, "_put_back_if_used", killed)
+    with pytest.raises(KeyboardInterrupt):
+        _run_inproc(mod, monkeypatch, home, "--apply")
+    assert not (scratch / "used").exists()
+    monkeypatch.setattr(mod.ScratchRetention, "_put_back_if_used", real_put_back)
+    # A container mounted it in the instant of the move.
+    path = _stub_docker(
+        tmp_path / "bin",
+        _OWN_ENGINE
+        + f"""case " $* " in
+  *" ps "*) echo {"ab" * 32} ;;
+  *" container inspect "*) echo '"{scratch / "used"}"' ;;
+esac
+""",
+    )
+    res = _run_inproc(mod, monkeypatch, home, "--apply", env_extra={"PATH": path})
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (scratch / "used").is_dir(), res.stdout
+    assert "KEEP scratch/used (put back: " in res.stdout
+    assert not list((home / ".local/state/dotfiles-v2/trash-unchecked").iterdir())
+
+
+def test_undo_but_keep_path_keeps_the_isolation(
+    monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    before = (os.environ["HOME"], os.environ["XDG_STATE_HOME"])
+    _undo_but_keep_path(monkeypatch)
+    assert (os.environ["HOME"], os.environ["XDG_STATE_HOME"]) == before
+    assert mod._known_sockets() == []
+
+
+def test_a_link_stays_when_a_lease_starts_before_the_first_look(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = home / "dev/tmp"
+    scratch.mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    (scratch / "link").symlink_to(tmp_path / "elsewhere")
+    reads: list[str] = []
+
+    def leases(_folder: str) -> tuple[list, dict[str, str], list]:
+        reads.append("read")
+        return [], {} if len(reads) == 1 else {"1:2": "late"}, []
+
+    monkeypatch.setattr(mod, "_collect_lease_paths", leases)
+    res = _run_inproc(mod, monkeypatch, home, "--apply")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (scratch / "link").is_symlink(), res.stdout
+    assert "KEEP scratch/link (a lease started during the check)" in res.stdout
+
+
+def test_an_engine_that_does_not_answer_fails_the_run_only_after_three_days(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = _old_folders(home, "old")
+    monkeypatch.setattr(mod, "ENGINE_GRACE_DAYS", 3)
+    down = _stub_docker(tmp_path / "down", _OWN_ENGINE + "exit 1\n")
+
+    def run(day: float, path: str | None = None) -> subprocess.CompletedProcess[str]:
+        extra = {"PATH": path} if path else None
+        return _run_inproc(
+            mod, monkeypatch, home, "--apply", now_offset_days=day, env_extra=extra
+        )
+
+    for day in (15, 17.9):
+        res = run(day, down)
+        assert res.returncode == 0, (day, res.stdout + res.stderr)
+        assert (scratch / "old").is_dir() and "Docker probe failed" in res.stderr
+    assert run(18.1, down).returncode == 1
+    res = run(19)  # it answers again
+    assert res.returncode == 0 and not (scratch / "old").exists(), (
+        res.stdout + res.stderr
+    )
+    (scratch / "old").mkdir()
+    assert run(40, down).returncode == 0  # a new outage counts from its start
+
+
+def test_the_process_check_parses_only_tokens_that_can_name_the_entry(
+    monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    # One container had 38,000 references per entry and 1,000 entries: the dry run did not end (#1773).
+    refs = [("1", "/usr/lib/libc.so.6")] * 1000 + [("2", "sh -c 'cd /w/kept && make'")]
+    asked: list[str] = []
+    real = mod._cmdline_references_path
+
+    def counted(token: str, target: str) -> bool:
+        asked.append(token)
+        return real(token, target)
+
+    monkeypatch.setattr(mod, "_cmdline_references_path", counted)
+    probe = SimpleNamespace(_proc_err=None, _proc_refs=refs)
+    reason = mod.ScratchRetention._active_proc_reason(probe, "/w/kept", "/w/kept")
+    assert reason == "in use by PID 2"
+    assert asked == [refs[-1][1]]
+
+
+def test_an_earlier_move_that_cannot_be_undone_is_reported_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    # A run that fails on every start would block landing until the Trash entry expires.
+    home = tmp_path / "home"
+    scratch = _old_folders(home, "used")
+    real_put_back = mod.ScratchRetention._put_back_if_used
+
+    def killed(*_a: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mod.ScratchRetention, "_put_back_if_used", killed)
+    with pytest.raises(KeyboardInterrupt):
+        _run_inproc(mod, monkeypatch, home, "--apply")
+    monkeypatch.setattr(mod.ScratchRetention, "_put_back_if_used", real_put_back)
+    (scratch / "used").mkdir()  # the name is taken again
+    path = _stub_docker(
+        tmp_path / "bin",
+        _OWN_ENGINE
+        + f"""case " $* " in
+  *" ps "*) echo {"ab" * 32} ;;
+  *" container inspect "*) echo '"{scratch / "used"}"' ;;
+esac
+""",
+    )
+    res = _run_inproc(mod, monkeypatch, home, "--apply", env_extra={"PATH": path})
+    assert res.returncode == 1 and "stays in the Trash" in res.stderr, res.stderr
+    res = _run_inproc(mod, monkeypatch, home, "--apply", env_extra={"PATH": path})
+    assert res.returncode == 0, res.stdout + res.stderr
