@@ -14,8 +14,9 @@ Leave it running to detect a working screen that stays unchanged for 20 minutes.
 Every five minutes the Mac's `global/fleet-watch` pitchfork job and pc's
 `dev.mise.fleet-watch-timer.timer` each run `mise run fleet:watch --scheduled`.
 Each scans the local Herdr tabs and Docker guests. The scan filters peer
-addresses before reading tab details or screens. It skips GitHub, Git and
-the delivery inbox. Guests and the VM skip this mode. One scan runs at a time.
+addresses before reading tab details or screens. It skips Git and the
+delivery inbox. It queries GitHub only to verify an explicit PR wait.
+Guests and the VM skip this mode. One scan runs at a time.
 
 The first scan can report a blocked prompt. Every later scan reports it
 again until it is gone, so a menu that survives `esc` stays in the log.
@@ -23,8 +24,9 @@ again until it is gone, so a menu that survives `esc` stays in the log.
 compares screen fingerprints across scans. A screen change, a replacement
 session or a gap over ten minutes starts the clock again. A failed or
 malformed `hc ls` leaves the time of the last observation unchanged. The private
-file `~/.local/state/dotfiles-v2/fleet-watch/<mac|pc>.json` stores only
-fingerprints, times and completion status. The service log lists event kinds,
+file `~/.local/state/dotfiles-v2/fleet-watch/<mac|pc>.json` stores screen
+fingerprints, times, completion status and alarm receipts by tab ID.
+The service log lists event kinds,
 tab IDs and queue names, with short commit IDs for D24 requests. Each error
 names the affected source and gives a short reason. Raw command output,
 paths and queue contents stay out of the log. Use
@@ -66,6 +68,68 @@ landing report and a merged PR whose head matches the worktree.
 The watcher reads local state, agent screens, GitHub metadata and review queues.
 It never sends input to a tab, closes a menu or restarts a session.
 
+## Receiving stalled session alarms
+
+In the lead's Claude Code session, start one foreground command per host
+with the [Monitor tool](https://code.claude.com/docs/en/tools-reference#monitor-tool).
+Monitor forwards each output line to the session. Use a 30-minute timeout
+and start the command again when it ends. Run the first from the Mac's
+dotfiles-v2 checkout. The second locates the checkout on pc using the
+managed launcher link.
+
+```sh
+mise run -q fleet:watch --listen
+ssh -T -o BatchMode=yes pc 'cd "$(git -C "$(dirname "$(realpath "$HOME/.local/bin/dotfiles-sanctioned")")" rev-parse --show-toplevel)" && exec /usr/local/bin/mise run -q fleet:watch --listen'
+```
+
+Each listener holds a private local socket until the command exits. It
+acknowledges a line after flushing it to Monitor. This confirms the handoff
+to the output stream. It cannot confirm that a human read it. Typing into
+the focused Herdr view could send the alarm to the wrong conversation.
+
+The scheduled scan sends `STANDS-STILL pc/t7 idle for 15 min` once when
+the tab first qualifies. It repeats after two hours while the same stop
+continues. A new Herdr status time starts a new stop. The clock survives
+scanner restarts. A missing listener or acknowledgement leaves a pending
+receipt. The next run logs `ERROR DELIVERY-MISS` and retries, reporting
+the missed delivery even if the tab has resumed or Herdr is unavailable.
+A temporary wait silences the alarm without resetting its reminder clock.
+Missing status times for unexplained stops and failed allowance probes
+make the scan partial. A complete scan with
+undelivered alarms makes `--check` warn. Restore the listener on that host.
+
+### Exclusions and waits
+
+On each host maintain `~/.local/state/dotfiles-v2/fleet-watch/parked.json`
+as a private file. Replace it atomically. Both hosts can use the same
+[file format](../schemas/fleet_watch_parking.schema.json). Use the local
+Herdr ID prefixed with `mac/` or `pc/`. Put the lead's own tab and sessions
+outside its responsibility in `others`. Update the IDs when tabs move.
+Without this file the scan considers every watched local agent tab.
+
+```json
+{
+  "others": ["mac/t1", "pc/t2"],
+  "parked": [
+    {"tab": "pc/t3", "reason": {"pr": "org/repo#12"}},
+    {"tab": "mac/t4", "reason": {"quota": "codex"}},
+    {"tab": "pc/t5", "reason": {"owner": "Which build?", "at": 1800000000}},
+    {"tab": "pc/t6", "reason": {"until": 1800003600, "why": "Scheduled restart"}}
+  ]
+}
+```
+
+The scan checks each applicable reason again every run. One valid wait
+is enough. Times are Unix seconds. The PR must still be open. A question
+must have gone to the owner less than 24 hours ago. A timed wait must
+end within the next six hours. "Finished" never counts as a reason.
+An allowance wait requires every group to have a fresh reading below 5%
+remaining from `env:quota`. Antigravity tabs get this check automatically.
+Claude uses an unexpired limiting window from the fresh statusline cache
+to respect the [Claude probe interval](allowance-watch.md). A missing, stale
+or invalid cache counts as a failed probe. An unreadable reason cannot silence
+an alarm. Question text and reasons stay out of the log.
+
 ## What the watcher reports
 
 The watcher follows Claude Code, Codex, Antigravity, OpenCode and ZCode.
@@ -90,6 +154,7 @@ watcher looks back up to six rows for the controls and stops at newer activity.
 | `STATUSLINE-ERROR` | Antigravity reports a status line error |
 | `CONTEXT-HIGH` | At most 15% left in Codex or at least 85% used in Antigravity or Claude |
 | `STALL` | A working screen stays unchanged for 20 minutes without evidence of an active background test or wait |
+| `STANDS-STILL` | Scheduled scan only. A watched local tab has been idle, done, stopped, blocked or in error for at least 15 minutes without a valid wait |
 | `RESULT-UNCOLLECTED` | Herdr reports done for over 10 minutes. A question instead produces `WAITING-ON-DECISION`, as does a blocked tab without a recognized permission prompt |
 | `CONTENT-CHECK-STOP` | A visible Codex notice says a content check stopped the request |
 | `REVIEW-UNCLAIMED` | An outstanding request has waited at least 30 minutes for a reader |
