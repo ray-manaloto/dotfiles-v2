@@ -341,12 +341,18 @@ def new_content(
     return list(by_id.values()), left
 
 
+# A finished copy ends in the stamp `save` was given; a work folder never does.
+SAVED = re.compile(r"\.[0-9]{8}T[0-9]{6}\Z")
+
+
 def _sweep(parent: str) -> None:
     """Remove the work folders that a killed run left."""
     for name in os.listdir(parent):
         path = os.path.join(parent, name)
-        if name.startswith((".partial-", ".scan-")) and (
-            os.lstat(path).st_mtime < time.time() - 86400
+        if (
+            name.startswith((".partial-", ".scan-"))
+            and not SAVED.search(name)  # an entry may be named like a work folder
+            and os.lstat(path).st_mtime < time.time() - 86400
         ):
             shutil.rmtree(path, ignore_errors=True)
 
@@ -519,8 +525,6 @@ def save(
             return 0, left
         parent = os.path.join(root, label)
         name = os.path.basename(entry).encode("utf-8", "surrogateescape")[:180]
-        if name.startswith(b"."):  # `_sweep` deletes old work folders, all dotted
-            name = b"dot" + name
         final = os.path.join(parent, f"{name.decode('utf-8', 'ignore')}.{stamp}")
         if os.path.isdir(final):  # saved by an earlier run; nothing changed since
             return 0, [("saved by an earlier run", "see NOT-SAVED.txt beside the copy")]

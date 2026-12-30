@@ -3462,18 +3462,36 @@ def test_a_second_run_prints_no_name_of_an_earlier_save(
     assert _FAKE_TOKEN not in str(first) + str(again)
 
 
-@pytest.mark.parametrize("name", [".partial-x", ".scan-x"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".partial-x",
+        ".scan-x",
+        pytest.param(
+            os.fsdecode(b"\xff.partial-x"),
+            marks=pytest.mark.skipif(
+                sys.platform != "linux", reason="only Linux takes such a name"
+            ),
+            id="invalid-utf8",
+        ),
+    ],
+)
 def test_the_sweep_of_work_folders_keeps_a_saved_copy(
     tmp_path: Path, mod: ModuleType, name: str
 ) -> None:
     kept = tmp_path / "kept"
     save = mod.research_save.save
+    stamp = "20260101T000000"
     _write(tmp_path / name / "report.md", "found it\n")
     _write(tmp_path / "other" / "report.md", "found more\n")
-    save(str(tmp_path / name), str(kept), "scratch", "stamp", set())
+    save(str(tmp_path / name), str(kept), "scratch", stamp, set())
     (copy,) = (kept / "scratch").iterdir()
-    os.utime(copy, (0, 0))
+    left_over = kept / "scratch" / ".partial-k3j9x1_a"
+    left_over.mkdir()
+    for folder in (copy, left_over):
+        os.utime(folder, (0, 0))
 
-    save(str(tmp_path / "other"), str(kept), "scratch", "stamp", set())
+    save(str(tmp_path / "other"), str(kept), "scratch", stamp, set())
 
     assert (copy / "report.md").read_text() == "found it\n"
+    assert not left_over.exists()
