@@ -75,6 +75,18 @@ def test_a_failed_download_touches_nothing_and_is_tried_again(home: Path) -> Non
     assert _now(home) == "v2"
 
 
+def test_a_failed_download_is_not_blamed_when_the_container_was_gone(
+    home: Path,
+) -> None:
+    assert _run(home, "v1") == 0
+    (home / "now").unlink()
+    (home / "id").unlink()
+    assert _run(home, "v2", gone="v2") == 1
+    assert _now(home) == "v1"
+    assert _run(home, "v2") == 0
+    assert _now(home) == "v2"
+
+
 def test_a_bad_version_goes_back_and_is_left_alone_until_the_file_changes(
     home: Path,
 ) -> None:

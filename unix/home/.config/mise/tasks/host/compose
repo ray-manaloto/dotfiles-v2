@@ -51,12 +51,13 @@ if up "${file}"; then
 	rm -f "${bad}"
 	exit 0
 fi
+failed="$(containers)" || failed=""
 echo "host:compose: the update failed; putting the last good version back" >&2
 if ! up "${good}"; then
 	echo "FAIL: ${file##*/} could not be applied, and no earlier version became healthy" >&2
-elif [[ "$(containers)" == "${before}" ]]; then
+elif [[ -z ${failed} || "$(containers)" == "${before}" ]]; then
 	# A failed download, for example: the version was never started, so the next run tries it again.
-	echo "FAIL: ${file##*/} could not be applied; the running container was not touched" >&2
+	echo "FAIL: ${file##*/} could not be applied; the last good version runs" >&2
 else
 	printf '%s\n' "${declared}" >"${bad}"
 	echo "FAIL: ${file##*/} was not healthy; the last good version runs again" >&2
