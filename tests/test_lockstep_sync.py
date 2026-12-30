@@ -745,6 +745,7 @@ def test_a_refused_mirror_step_names_its_reason_and_the_steps_it_skipped(
             "apm-plugins",
             "zsh-completions",
             "pitchfork-supervisor",
+            "compose-services",
             "codex-hook-trust",
         ],
     }
@@ -845,6 +846,7 @@ def test_mac_sync_reconciles_a_stale_mirror_with_the_real_helper(lk: Env) -> Non
         "apm-plugins",
         "zsh-completions",
         "pitchfork-supervisor",
+        "compose-services",
         "codex-hook-trust",
     ]
     assert result["rollout"]["claude_mirrors"] == {

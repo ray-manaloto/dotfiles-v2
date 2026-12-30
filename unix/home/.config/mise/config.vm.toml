@@ -34,6 +34,9 @@ dotfile_groups = [
   "claude-mods",
 ]
 
+[bootstrap.compose.mac-agent]
+skip = true
+
 [bootstrap.packages]
 "brew:tailscale" = "latest"
 # config.macos.toml declares git for the Mac host. The VM loads that file too and keeps Apple's git for now (#1453).
