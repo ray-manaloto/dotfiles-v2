@@ -37,29 +37,29 @@ bad="${state}/bad.yaml"
 declared="$("${compose[@]}" -f "${file}" config)"
 # Replaces a container only when its image or options changed, and always waits for the health check.
 up() { [[ -f $1 ]] && "${compose[@]}" -f "$1" up -d --wait --wait-timeout 60 --remove-orphans; }
-containers() { "${compose[@]}" -f "${file}" ps -aq --no-trunc; }
 
 if [[ -f ${bad} && "$(<"${bad}")" == "${declared}" ]] && up "${good}"; then
 	echo "host:compose: this version failed here before and the last good one runs; waiting for a change of ${file##*/} (remove ${bad/#"${HOME}"/~} to try again)" >&2
 	exit 0
 fi
 
-before="$(containers)"
+# Download first: a version that cannot be downloaded never ran, so it is not remembered as bad.
+if ! "${compose[@]}" -f "${file}" pull --policy missing --quiet; then
+	up "${good}" || true
+	echo "FAIL: ${file##*/} could not be downloaded; the next run tries again" >&2
+	exit 1
+fi
 if up "${file}"; then
 	printf '%s\n' "${declared}" >"${good}.new"
 	mv -f "${good}.new" "${good}"
 	rm -f "${bad}"
 	exit 0
 fi
-failed="$(containers)" || failed=""
 echo "host:compose: the update failed; putting the last good version back" >&2
-if ! up "${good}"; then
-	echo "FAIL: ${file##*/} could not be applied, and no earlier version became healthy" >&2
-elif [[ -z ${failed} || "$(containers)" == "${before}" ]]; then
-	# A failed download, for example: the version was never started, so the next run tries it again.
-	echo "FAIL: ${file##*/} could not be applied; the last good version runs" >&2
-else
+if up "${good}"; then
 	printf '%s\n' "${declared}" >"${bad}"
 	echo "FAIL: ${file##*/} was not healthy; the last good version runs again" >&2
+else
+	echo "FAIL: ${file##*/} could not be applied, and no earlier version became healthy" >&2
 fi
 exit 1

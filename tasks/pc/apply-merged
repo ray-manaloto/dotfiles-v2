@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+#MISE description="On pc: apply merged system files and rebuild the runner image while the runners are idle (a timer runs it every 15 minutes)"
+#MISE timeout="90m"
+# After a merge pc:sync moves pc's checkout, and the next run of this task applies what it declares (#1821, D156, D162).
+# A busy runner or a running update means: next time. A version that failed is tried again after 6 hours, because every
+# try stops the runners. The unit stays failed until then, which the pc doctor's timer-health reports. See
+# docs/pc-machine-bootstrap.md ("Merged changes apply themselves").
+set -euo pipefail
+
+taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=tasks/lib/pc-host.sh
+source "$taskdir/../lib/pc-host.sh"
+if ! pc_on_host; then
+	echo "SKIP: pc:apply-merged (pc host only)"
+	exit 0
+fi
+
+# mise stops a oneshot service whose unit changed, and a merge can change the unit this task runs in. So the work gets
+# a unit of its own; when mise stops this one, the work goes on and nothing has failed.
+if [[ -n ${INVOCATION_ID:-} && -z ${PC_APPLY_MERGED_UNIT:-} ]]; then
+	trap 'exit 0' TERM
+	systemd-run --user --quiet --wait --collect --same-dir --description="pc:apply-merged at work" \
+		--setenv=PC_APPLY_MERGED_UNIT=1 --setenv=PATH --setenv=MISE_ENV --setenv=MISE_YES \
+		bash "${BASH_SOURCE[0]}"
+	exit
+fi
+
+# pc:update holds Omarchy's update lock while it updates and restarts pc; the two never run together.
+if [[ -z ${OMARCHY_UPDATE_LOCK_FD:-} ]]; then
+	flock -n "${XDG_RUNTIME_DIR:?}/omarchy-update.lock" true || {
+		echo "pc:apply-merged: an update is running; next time"
+		exit 0
+	}
+	OMARCHY_PATH=/usr/share/omarchy exec omarchy-update-lock run bash "${BASH_SOURCE[0]}"
+fi
+
+state="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2/pc-apply-merged"
+mkdir -p "$state"
+head=$(git -C "$taskdir" rev-parse HEAD)
+if [[ -f $state/failed && $(<"$state/failed") == "$head" && -z $(find "$state/failed" -mmin +360) ]]; then
+	echo "pc:apply-merged: this version failed less than 6 hours ago; see $state/log" >&2
+	exit 1
+fi
+
+# The phone message passes through a public service: only our own words, never log text.
+notify() { sudo -n /usr/local/sbin/hw-notify "$1" "$2" || echo "pc:apply-merged: the message was not sent" >&2; }
+fail() {
+	printf '%s\n' "$head" >"$state/failed"
+	notify high "pc could not apply a merged update: $1. The old version keeps running."
+	exit 1
+}
+
+applied=()
+: >"$state/log"
+if [[ $(cat "$state/applied" 2>/dev/null) != "$head" ]]; then
+	# A slot that no commit declared was added by hand to qualify it (`gha-slot slot add`); the apply would delete it.
+	last=$(cat "$state/applied" 2>/dev/null) || last=$head
+	declared=$(git -C "$taskdir" show "$last:./../../unix/home/.config/mise/assets/pc/runner.json" | jq -er '.slots | keys[]')
+	live=$(sudo -n jq -er '.slots | keys[]' /etc/gha-runner/runner.json)
+	extra=$(grep -vxF -- "$declared" <<<"$live") || true
+	if [[ -n $extra ]]; then
+		echo "pc:apply-merged: ${extra//$'\n'/, } is being qualified on this host; next time"
+		exit 0
+	fi
+	rc=0
+	mise run pc:apply-system --apply --allow-runner-change </dev/null >"$state/log" 2>&1 || rc=$?
+	cat "$state/log"
+	case $rc in
+	0) ;;
+	5 | 75)
+		echo "pc:apply-merged: a runner is busy or a sync is running; next time"
+		exit 0
+		;;
+	*) fail "the system files (exit $rc)" ;;
+	esac
+	grep -q '^CHANGE ' "$state/log" && applied+=("system files")
+	grep -q '^MANUAL ' "$state/log" && applied+=("cooling files (restart the cooling units by hand)")
+	grep -q '^CHANGE .* file:/etc/docker/daemon.json$' "$state/log" &&
+		applied+=("Docker settings (they start with the next: sudo systemctl restart docker)")
+	printf '%s\n' "$head" >"$state/applied"
+fi
+
+# Runners start a new container per job, so moving the image needs no idle runner.
+image_log=$(sudo -n /usr/local/sbin/gha-slot build --if-changed </dev/null 2>&1) || {
+	printf '%s\n' "$image_log" | tee -a "$state/log" >&2
+	fail "the runner image"
+}
+printf '%s\n' "$image_log" | tee -a "$state/log"
+[[ $image_log == *"gha-slot: built "* ]] && applied+=("the runner image")
+
+rm -f "$state/failed"
+if ((${#applied[@]})); then
+	text=$(printf ', %s' "${applied[@]}")
+	notify default "pc applied merged updates: ${text:2}"
+fi

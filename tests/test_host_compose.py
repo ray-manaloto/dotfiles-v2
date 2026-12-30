@@ -10,21 +10,17 @@ import pytest
 
 TASK = Path(__file__).resolve().parents[1] / "unix/home/.config/mise/tasks/host/compose"
 STATE = ".local/state/dotfiles-v2/host-compose"
-# A compose file here holds one version. `now` is the version that runs and `id` its container. Versions in SICK start
+# A compose file here holds one version. `now` is the version that runs. Versions in SICK start
 # but never get healthy, and a version in GONE cannot be downloaded.
 DOCKER = """#!/usr/bin/env bash
 file=$5
 case "$6" in
 config) cat "${file}" ;;
-ps) cat "${HOME}/id" 2>/dev/null || true ;;
+pull) [[ " ${GONE} " != *" $(<"${file}") "* ]] ;;
 up)
 	want=$(<"${file}")
 	echo "${want}" >>"${HOME}/ups"
-	[[ " ${GONE} " != *" ${want} "* ]] || exit 1
-	if [[ ${want} != "$(cat "${HOME}/now" 2>/dev/null)" ]]; then
-		echo "${want}" >"${HOME}/now"
-		echo "${RANDOM}${RANDOM}" >"${HOME}/id"
-	fi
+	echo "${want}" >"${HOME}/now"
 	[[ " ${SICK} " != *" ${want} "* ]]
 	;;
 esac
@@ -66,21 +62,13 @@ def _now(home: Path) -> str:
     return (home / "now").read_text().strip()
 
 
-def test_a_failed_download_touches_nothing_and_is_tried_again(home: Path) -> None:
-    assert _run(home, "v1") == 0
-    assert _run(home, "v2", gone="v2") == 1
-    assert _now(home) == "v1"
-    assert not (home / STATE / "bad.yaml").exists()
-    assert _run(home, "v2") == 0
-    assert _now(home) == "v2"
-
-
-def test_a_failed_download_is_not_blamed_when_the_container_was_gone(
-    home: Path,
+@pytest.mark.parametrize("left", ["v1", "", "v0"])
+def test_a_failed_download_is_not_blamed_whatever_ran_before(
+    home: Path, left: str
 ) -> None:
+    """The good version, no container at all, or what an interrupted run left behind."""
     assert _run(home, "v1") == 0
-    (home / "now").unlink()
-    (home / "id").unlink()
+    (home / "now").write_text(left + "\n")
     assert _run(home, "v2", gone="v2") == 1
     assert _now(home) == "v1"
     assert _run(home, "v2") == 0
@@ -103,7 +91,6 @@ def test_a_bad_version_goes_back_and_is_left_alone_until_the_file_changes(
 def test_a_run_after_an_interrupted_one_still_goes_back(home: Path) -> None:
     assert _run(home, "v1") == 0
     (home / "now").write_text("v2\n")  # the run was killed while v2 was starting
-    (home / "id").write_text("interrupted\n")
     assert _run(home, "v2", sick="v2") == 1
     assert _now(home) == "v1"
 

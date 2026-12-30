@@ -2,7 +2,7 @@
 # Base: GitHub's official runner image (Ubuntu 24.04, user `runner`, uid 1001). Toolchains are mise-first: the
 # image carries mise and sccache; each repo's own tools are installed by `gha-slot warm` (a trusted step, from the
 # repo's default branch) into the slot's tools volume, which jobs see read-only at /cache/mise.
-# Build on the PC: gha-slot build  (bump the versions below, then rebuild).
+# Bump the versions below; after the merge pc builds, tests and uses it by itself (`mise run pc:apply-merged`, #1821).
 ARG RUNNER_VERSION=2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
 ARG MISE_VERSION=2026.12.22@sha256:e1f5580ab239e3eee23fddfcc3c0695c59e9de6a54607d73f9389d13fa73d455
 FROM jdxcode/mise:${MISE_VERSION} AS mise

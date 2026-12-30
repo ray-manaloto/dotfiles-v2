@@ -10192,6 +10192,7 @@ PC_UPDATE_UNITS = {
     "pc-update-detect": "pc:update --detect",
     "pc-update-window": "pc:update --scheduled",
     "pc-update-resume": "pc:update --resume",
+    "pc-apply-merged": "pc:apply-merged",
 }
 PC_UPDATE_STATE = "cat ~/.local/state/dotfiles-v2/pc-update/detect.json"
 # Only a lock held by verification excuses an overdue reboot. A crashed run
@@ -10240,7 +10241,7 @@ def _pc_update_declared(repo_root: Path) -> list[str]:
         if not isinstance(spec, dict) or task not in str(spec.get("exec_start", "")):
             errors.append(
                 f"{label}: [bootstrap.linux.systemd.units.{unit}] must run `mise run {task}` in {path.name}; "
-                "pc would stop receiving drivers and container-runtime updates"
+                "pc would stop receiving merged changes, drivers and container-runtime updates"
             )
         elif unit != "pc-update-resume" and not (
             isinstance(units.get(f"{unit}-timer"), dict)

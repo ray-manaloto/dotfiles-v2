@@ -651,8 +651,8 @@ and [amd-pstate](https://github.com/gregkh/linux/blob/v7.3.7/drivers/cpufreq/amd
 
 `pc:sync` bootstraps only `dotfiles,tools,task`, and `pc:up` installs mise and then runs `pc:sync`.
 Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
-`linux-systemd-units`), so a merged change to pc's system files does not reach the host by itself;
-`mise run pc:doctor` reports it as `pc resources differ` with the command to run.
+`linux-systemd-units`); `pc:apply-merged` below does that by itself after a merge. Until then
+`mise run pc:doctor` reports `pc resources differ`.
 
 `mise run pc:apply-system --apply --allow-runner-change` installs `/etc/sysctl.d/90-dotfiles-dev.conf` (the D46
 development values and the job fence's bridge value) and loads it at once. The pc doctor checks the file and the live values.
@@ -662,7 +662,7 @@ development values and the job fence's bridge value) and loads it at once. The p
 1. It takes the `pc-sync.lock` flock, requires a clean checkout on `main` whose HEAD is contained in
    `origin/main`, requires `~/.config/mise` linked to that checkout, and exits 4 when pc is offline.
    It never advances the checkout; run `pc:sync` first to pick up a merged change.
-2. It prints `mise bootstrap plan` classified (`CHANGE`, `RUNNER`, `MANUAL`, `REFUSE`, `RESTART`) plus
+2. It prints `mise bootstrap plan` classified (`CHANGE`, `RUNNER`, `MANUAL`, `STOP`, `REFUSE`) plus
    user-unit drift from `mise bootstrap linux systemd-units status --json` and the
    `--only files,services,firewall,linux-systemd-units --dry-run` output. Without `--apply` it stops here.
 3. Only an allowlist of resources applies without a flag (smartd, scrutiny, disk-health, the hw-watch,
@@ -677,20 +677,41 @@ development values and the job fence's bridge value) and loads it at once. The p
    does not come back). Residual risk: `gha-slot` has no maintenance hook, so a job accepted between the final idle
    check and the stop completing is cancelled by the stop; it never runs beside the apply. A classifier
    crash or unknown exit code also refuses (exit 6).
-4. `--apply` runs `mise bootstrap --only files`, `daemon-reload`, then
-   `--only services,firewall`. When a user unit differs, the task then runs `--only linux-systemd-units`.
-   This part acts on every declared user unit, so the runner guard checks all their names. Files do not notify services, so the task itself runs
-   `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
-   (`cpupower`, `smartd`, `scrutiny`, the `hw-watch`, `hw-heartbeat` and `pc-silent` timers, and `systemd-modules-load` for
-   `br_netfilter.conf`), even when a later stage failed (exit 9). Restarts are queued in
-   `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
-   queued, the next `--apply` retries them (even on a clean plan) and drops each entry only when its restart
-   succeeds. A changed `90-dotfiles-dev.conf` is queued as `systemd-sysctl.service`, but the task only runs
-   `sysctl -p` on that file: a full run re-applies every sysctl file (systemd's sets `rp_filter` on all interfaces).
-   Both systemd units are queued even when they failed at boot.
-   It never restarts `gha-fence` or the cooling units.
+4. `--apply` runs `mise bootstrap --only files,services,firewall`, then `daemon-reload` and, when a user unit differs,
+   `--only linux-systemd-units` (that part acts on every declared user unit, so the runner guard checks all their names).
+   A changed file takes effect through mise itself, as `config.pc.toml` declares it: `notify` reloads or restarts
+   `cpupower`, `smartd`, `scrutiny` and the `hw-watch`, `hw-heartbeat` and `pc-silent` timers; `on_change` loads the
+   `br_netfilter` module, our own sysctl file, the job fence's rules and ufw. mise repeats a step that a stopped run
+   missed (jdx/mise#17235), also when the plan is clean again. The fence and ufw files are checked before they are
+   loaded: a broken one fails the apply and leaves the live rules alone. Nothing restarts `gha-slot`, `gha-fence`, the
+   cooling units or Docker.
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
+
+## Merged changes apply themselves
+
+The user timer `pc-apply-merged-timer` runs `mise run pc:apply-merged` every 15 minutes (D156, D162, D589). `pc:sync` moves
+the checkout after a merge; the next run applies what that commit declares, once:
+
+1. **System files:** `pc:apply-system --apply --allow-runner-change`, with its checks above. A busy runner or a
+   running user job whose own unit changed (exit 5), a running sync (exit 75) or a running `pc:update` (Omarchy's update lock) means: next time. So does a slot that somebody added on pc with `gha-slot slot add` to qualify
+   it: the declared `runner.json` would delete it.
+2. **Runner image:** `gha-slot build --if-changed` compares the label `gha-slot.dockerfile` on the image with the hash of
+   `/etc/gha-runner/Dockerfile`, digests included. It builds beside the image in use, starts the new one once with a
+   job's rights and no network, and only then moves the name. Running jobs keep their image, the next job of each slot
+   gets the new one, so no slot has to be idle. The replaced image stays as `local/gha-runner:previous` until the new
+   one has run a job.
+3. **Report:** a phone message only when something changed or failed. A failed version is tried again after 6 hours, a
+   new merge at once. Until then the unit stays failed and `pc:doctor` is red (`timer-health`, `bootstrap-plan`,
+   `runner-image-fresh`). The last output is in `~/.local/state/dotfiles-v2/pc-apply-merged/log`.
+
+The work runs in a unit of its own (`systemd-run`): mise stops a oneshot service whose unit changed, and a merge can
+change this one.
+
+Two things wait for a hand, and the message says so: a changed cooling unit, and Docker's own settings, because a
+restart of dockerd would stop every container. To go back, revert the merge. If jobs fail on a new image and the old
+one still exists: `systemctl --user stop dev.mise.pc-apply-merged-timer.timer && sudo docker tag local/gha-runner:previous
+local/gha-runner:latest`, then revert and start the timer again.
 
 ## pc updates
 

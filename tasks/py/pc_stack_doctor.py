@@ -970,6 +970,22 @@ def runner_config() -> str:
     return table
 
 
+def runner_image_fresh() -> str:
+    """The image the runners start was built from the installed Dockerfile, digests included (#1150)."""
+    want = run("sha256sum", "/etc/gha-runner/Dockerfile").stdout.split()[0]
+    image = run(
+        "sudo", "-n", "jq", "-er", ".image", "/etc/gha-runner/runner.json"
+    ).stdout.strip()
+    label = '{{index .Config.Labels "gha-slot.dockerfile"}}'
+    have = run("docker", "image", "inspect", "-f", label, image).stdout.strip()
+    if have != want:
+        raise ValueError(
+            f"{image} was not built from the installed Dockerfile; pc:apply-merged builds it, and "
+            "`journalctl --user -u dev.mise.pc-apply-merged` says why it did not"
+        )
+    return f"{image} matches its Dockerfile"
+
+
 def runner_memory_budget() -> str:
     report = run("sudo", "-n", RUNNER_BUDGET_CHECKER, "budget-check").stdout.strip()
     if not report:
@@ -1187,6 +1203,7 @@ def main() -> int:
         ("runner-memory-budget", runner_memory_budget),
         ("runner-orphans", runner_orphans),
         ("runner-config", runner_config),
+        ("runner-image-fresh", runner_image_fresh),
         ("apt-cache-route", apt_cache_route),
     )
     ok = True

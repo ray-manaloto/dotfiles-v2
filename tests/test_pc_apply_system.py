@@ -1,4 +1,4 @@
-"""pc:apply-system routing (pc:up / pc:sync / pc:apply-system) and its guards, classifier and restarts."""
+"""pc:apply-system routing (pc:up / pc:sync / pc:apply-system) and its guards and classifier."""
 
 import base64
 import importlib.util
@@ -88,7 +88,7 @@ def test_classify_clean_plan_is_exit_0(helper: ModuleType) -> None:
     ) == (0, [])
 
 
-def test_classify_disk_health_apply_restarts_only_its_units(helper: ModuleType) -> None:
+def test_classify_disk_health_apply_needs_no_runner_flag(helper: ModuleType) -> None:
     plan = {
         "resources": [
             res("file", "/etc/smartd.conf", "update"),
@@ -108,10 +108,6 @@ def test_classify_disk_health_apply_restarts_only_its_units(helper: ModuleType) 
     }
     code, lines = helper.decide(plan, False)
     assert code == 10
-    assert [ln for ln in lines if ln.startswith("RESTART")] == [
-        "RESTART smartd.service",
-        "RESTART scrutiny.service",
-    ]
     assert not [ln for ln in lines if ln.startswith(("RUNNER", "REFUSE"))]
 
 
@@ -137,8 +133,6 @@ def test_classify_runner_content_needs_the_flag(
     assert code == 11 and any(ln.startswith("REFUSE") for ln in lines)
     code, lines = helper.decide(plan, True)
     assert code == 10 and any(ln.startswith("RUNNER") for ln in lines)
-    # Runner units are never in the restart set, flag or not.
-    assert not [ln for ln in lines if ln.startswith("RESTART")]
 
 
 def test_classify_unknown_needs_a_created_unit_file(helper: ModuleType) -> None:
@@ -168,7 +162,6 @@ def test_classify_cooling_is_reported_not_restarted(helper: ModuleType) -> None:
     code, lines = helper.decide(plan, False)
     assert code == 10
     assert any(ln.startswith("MANUAL") for ln in lines)
-    assert not [ln for ln in lines if ln.startswith("RESTART")]
 
 
 def test_classify_unreadable_plan_is_exit_12(tmp_path: Path) -> None:
@@ -252,6 +245,7 @@ def run_apply(
     busy_rc: str = "1",
     move_slots: bool = False,
     flock_rc: int = 0,
+    job: str = "inactive",
     docker_ps: str = (
         "echo pc-x86-glaze-20261130150017; echo pc-x86-dotfiles-20261130150018;"
         " echo pc-hub-caddy"
@@ -259,7 +253,6 @@ def run_apply(
     python: str = sys.executable,
     fail_services: bool = False,
     fail_files: bool = False,
-    fail_restart: bool = False,
     list_units_rc: int = 0,
     first_enable: bool = False,
     unexpected_slot_start: bool = False,
@@ -285,6 +278,7 @@ def run_apply(
         }
         (tmp_path / f"units{int(desired)}.json").write_text(json.dumps(report))
     (tmp_path / "stamp").write_text("100")
+    (tmp_path / "job").write_text(job)
     stub(bindir, "flock", f"exit {flock_rc}")
     stub(bindir, "sudo", 'shift; exec "$@"')
     stub(bindir, "sysctl", f'echo "sysctl $*" >> "{calls}"')
@@ -298,8 +292,7 @@ def run_apply(
   [ -f "$f" ] || f="{tmp_path}/plan$((n-1)).json"; echo $((n+1)) > "{tmp_path}/n"; cat "$f";;
 "bootstrap --only linux-systemd-units --yes") touch "{tmp_path}/units-applied"; echo "mise $*" >> "{calls}";;
 *--dry-run*) echo "would write file /etc/smartd.conf";;
-*"--only files"*) {"echo failing >&2; exit 1" if fail_files else ":"}; echo "mise $*" >> "{calls}";;
-*"--only services"*) {"touch '" + str(tmp_path) + "/slot-changed'" if move_slots else ":"}; {"touch '" + str(tmp_path) + "/toolchains-active'; echo 200 > '" + str(tmp_path) + "/toolchains-stamp'" if first_enable else ":"}; {"touch '" + str(tmp_path) + "/unexpected-active'; echo 200 > '" + str(tmp_path) + "/unexpected-stamp'" if unexpected_slot_start else ":"}; {"echo failing >&2; exit 1" if fail_services else ":"}; echo "mise $*" >> "{calls}";;
+*"--only files,services"*) {"echo failing >&2; exit 1" if fail_files else ":"}; {"touch '" + str(tmp_path) + "/slot-changed'" if move_slots else ":"}; {"touch '" + str(tmp_path) + "/toolchains-active'; echo 200 > '" + str(tmp_path) + "/toolchains-stamp'" if first_enable else ":"}; {"touch '" + str(tmp_path) + "/unexpected-active'; echo 200 > '" + str(tmp_path) + "/unexpected-stamp'" if unexpected_slot_start else ":"}; {"echo failing >&2; exit 1" if fail_services else ":"}; echo "mise $*" >> "{calls}";;
 *) echo "mise $*" >> "{calls}";;
 esac""",
     )
@@ -311,8 +304,7 @@ is-active) case "$3" in gha-slot@toolchains.service) [ -f "{tmp_path}/toolchains
 is-enabled) [ "$3" = gha-slot@toolchains.service ] && [ -f "{tmp_path}/toolchains-active" ]; exit $?;;
 list-units) [ {list_units_rc} -eq 0 ] || exit {list_units_rc}; echo "gha-slot@glaze.service loaded active running x"; echo "gha-slot@dotfiles.service loaded active running x"; echo "gha-slot@unused.service loaded inactive dead x"; if [ -f "{tmp_path}/toolchains-active" ]; then echo "gha-slot@toolchains.service loaded active running x"; elif [ {1 if first_enable else 0} -eq 1 ]; then echo "gha-slot@toolchains.service loaded inactive dead x"; fi; if [ -f "{tmp_path}/unexpected-active" ]; then echo "gha-slot@unexpected.service loaded active running x"; else echo "gha-slot@unexpected.service loaded inactive dead x"; fi;;
 start) if [ {1 if move_restarted_slots else 0} -eq 1 ]; then case "$2" in gha-slot@glaze.service) echo 200 > "{tmp_path}/glaze-stamp";; esac; fi; echo "systemctl $*" >> "{calls}";;
-show) case "$2" in gha-slot@glaze.service) cat "{tmp_path}/glaze-stamp" 2>/dev/null || echo 100;; gha-slot@dotfiles.service) cat "{tmp_path}/dotfiles-stamp" 2>/dev/null || echo 100;; gha-slot@toolchains.service) cat "{tmp_path}/toolchains-stamp" 2>/dev/null || echo 100;; gha-slot@unexpected.service) cat "{tmp_path}/unexpected-stamp" 2>/dev/null || echo 100;; gha-slot@unused.service) if [ -f "{tmp_path}/slot-changed" ]; then echo 200; else echo 100; fi;; *) cat "{tmp_path}/stamp";; esac;;
-reload-or-restart) echo "systemctl $*" >> "{calls}"; exit {1 if fail_restart else 0};;
+show) case "$2" in dev.mise.*) cat "{tmp_path}/job";; gha-slot@glaze.service) cat "{tmp_path}/glaze-stamp" 2>/dev/null || echo 100;; gha-slot@dotfiles.service) cat "{tmp_path}/dotfiles-stamp" 2>/dev/null || echo 100;; gha-slot@toolchains.service) cat "{tmp_path}/toolchains-stamp" 2>/dev/null || echo 100;; gha-slot@unexpected.service) cat "{tmp_path}/unexpected-stamp" 2>/dev/null || echo 100;; gha-slot@unused.service) if [ -f "{tmp_path}/slot-changed" ]; then echo 200; else echo 100; fi;; *) cat "{tmp_path}/stamp";; esac;;
 *) echo "systemctl $*" >> "{calls}";;
 esac""",
     )
@@ -359,35 +351,23 @@ def test_probe_runs_the_systemd_units_status_call(tmp_path: Path, host: Path) ->
     assert argv and set(argv) == {"bootstrap linux systemd-units status --json"}
 
 
-def test_apply_restarts_only_changed_units_that_were_active(
+def test_apply_leaves_files_services_and_reloads_to_one_mise_run(
     tmp_path: Path, host: Path
 ) -> None:
     result, calls = run_apply(tmp_path)
     assert result.returncode == 0, result.stderr
     assert calls == [
-        "mise bootstrap --only files --yes",
+        "mise bootstrap --only files,services,firewall --yes",
         "systemctl daemon-reload",
-        "mise bootstrap --only services,firewall --yes",
-        "systemctl reload-or-restart -- smartd.service",
     ]
     assert "applied; plan is clean" in result.stdout
 
 
-def test_changed_cpu_limit_restarts_active_cpupower(tmp_path: Path, host: Path) -> None:
-    plan = {"resources": [res("file", "/etc/default/cpupower-service.conf", "update")]}
-    result, calls = run_apply(
-        tmp_path, allow="true", plans=(plan, CLEAN_PLAN), active="cpupower.service"
-    )
-    assert result.returncode == 0, result.stderr
-    restart = "systemctl reload-or-restart -- cpupower.service"
-    assert calls.count(restart) == 1
-    assert calls.index("mise bootstrap --only files --yes") < calls.index(restart)
-
-
-def test_nothing_to_apply_is_a_noop(tmp_path: Path, host: Path) -> None:
+def test_a_clean_plan_only_repeats_a_missed_command(tmp_path: Path, host: Path) -> None:
     result, calls = run_apply(tmp_path, plans=(CLEAN_PLAN,))
     assert result.returncode == 0 and "nothing to apply" in result.stdout
-    assert calls == []
+    assert calls == ["mise bootstrap --only files --yes"]
+    assert run_apply(tmp_path, mode="preview", plans=(CLEAN_PLAN,))[1] == []
 
 
 def test_runner_change_is_refused_without_the_flag(tmp_path: Path, host: Path) -> None:
@@ -424,11 +404,32 @@ def test_runner_change_with_flag_and_idle_slots_applies_without_restarting_runne
     assert not [c for c in calls if "restart" in c]
     # Admission is closed by draining the slot units around the apply, and reopened afterwards.
     assert calls[0] == "systemctl stop gha-slot@glaze.service gha-slot@dotfiles.service"
-    assert calls.index("mise bootstrap --only files --yes") == 1
+    assert calls.index("mise bootstrap --only files,services,firewall --yes") == 1
     assert calls[-3] == "mise bootstrap --only linux-systemd-units --yes"
     assert calls[-2:] == [
         "systemctl start gha-slot@glaze.service",
         "systemctl start gha-slot@dotfiles.service",
+    ]
+
+
+def test_a_running_job_whose_unit_changed_is_not_stopped(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(tmp_path, unit_drift=True, job="activating")
+    assert result.returncode == 5 and "agents-secrets-timer is running" in result.stderr
+    assert calls == []
+
+
+def test_a_slot_declared_stopped_is_not_started_again(
+    tmp_path: Path, host: Path
+) -> None:
+    stop = res("service", "gha-slot@glaze", "update") | {"desired": "stopped; disabled"}
+    result, calls = run_apply(
+        tmp_path, allow="true", plans=({"resources": [stop]}, CLEAN_PLAN)
+    )
+    assert result.returncode == 0, result.stderr
+    assert [c for c in calls if " start " in c] == [
+        "systemctl start gha-slot@dotfiles.service"
     ]
 
 
@@ -633,14 +634,6 @@ def test_unlisted_resources_need_the_flag(
     assert code == 10
 
 
-def test_restarts_still_run_when_the_services_stage_fails(
-    tmp_path: Path, host: Path
-) -> None:
-    result, calls = run_apply(tmp_path, fail_services=True)
-    assert result.returncode == 9, result.stderr
-    assert "systemctl reload-or-restart -- smartd.service" in calls
-
-
 def test_first_install_of_a_protected_unit_needs_only_the_flag(
     helper: ModuleType,
 ) -> None:
@@ -696,10 +689,9 @@ def test_runner_apply_drains_slots_and_restores_them_when_a_stage_fails(
     assert result.returncode == 9, result.stderr
     stops = [i for i, c in enumerate(calls) if c.startswith("systemctl stop ")]
     starts = [i for i, c in enumerate(calls) if c.startswith("systemctl start ")]
-    last_mise = max(i for i, c in enumerate(calls) if c.startswith("mise "))
+    last_change = max(i for i, c in enumerate(calls) if "daemon-reload" in c)
     assert len(stops) == 1 and len(starts) == 2
-    assert max(stops) < calls.index("mise bootstrap --only files --yes")
-    assert min(starts) > last_mise
+    assert max(stops) < last_change < min(starts)
 
 
 def test_slots_are_restored_when_the_files_stage_fails(
@@ -715,77 +707,6 @@ def test_slots_are_restored_when_the_files_stage_fails(
 def test_non_runner_apply_never_stops_slots(tmp_path: Path, host: Path) -> None:
     _, calls = run_apply(tmp_path)
     assert not [c for c in calls if "gha-slot" in c]
-
-
-def test_failed_files_stage_keeps_restarts_queued_for_the_next_apply(
-    tmp_path: Path, host: Path
-) -> None:
-    """F3: the files stage dies after writing; the retry sees a clean plan but still restarts."""
-    result, calls = run_apply(tmp_path, fail_files=True)
-    assert result.returncode == 9
-    assert not [c for c in calls if "reload-or-restart" in c]
-    queue = tmp_path / "state/dotfiles-v2/apply-system.pending-restarts"
-    assert queue.read_text().split() == ["smartd.service"]
-    result, calls = run_apply(tmp_path, plans=(CLEAN_PLAN,))
-    assert result.returncode == 0, result.stderr
-    assert "systemctl reload-or-restart -- smartd.service" in calls
-    assert queue.read_text().strip() == ""
-
-
-def test_a_failed_restart_stays_queued_until_it_succeeds(
-    tmp_path: Path, host: Path
-) -> None:
-    result, _ = run_apply(tmp_path, fail_restart=True)
-    assert result.returncode == 9
-    queue = tmp_path / "state/dotfiles-v2/apply-system.pending-restarts"
-    assert queue.read_text().split() == ["smartd.service"]
-    result, calls = run_apply(tmp_path, plans=(CLEAN_PLAN,))
-    assert result.returncode == 0, result.stderr
-    assert "systemctl reload-or-restart -- smartd.service" in calls
-    assert queue.read_text().strip() == ""
-
-
-@pytest.mark.parametrize(
-    "active", ["systemd-modules-load.service systemd-sysctl.service", ""]
-)
-def test_bridge_module_then_value_are_loaded_before_the_slots_return(
-    tmp_path: Path, host: Path, active: str
-) -> None:
-    """Also when both units failed at boot (not active)."""
-    plan = {
-        "resources": [
-            res("file", "/etc/sysctl.d/90-dotfiles-dev.conf", "update"),
-            res("file", "/etc/modules-load.d/br_netfilter.conf", "create"),
-        ]
-    }
-    result, calls = run_apply(
-        tmp_path,
-        allow="true",
-        plans=(plan, CLEAN_PLAN),
-        active=active,
-    )
-    assert result.returncode == 0, result.stderr
-    # Our own sysctl file only: systemd-sysctl itself is never restarted.
-    assert calls[-4:] == [
-        "systemctl reload-or-restart -- systemd-modules-load.service",
-        "sysctl -p /etc/sysctl.d/90-dotfiles-dev.conf",
-        "systemctl start gha-slot@glaze.service",
-        "systemctl start gha-slot@dotfiles.service",
-    ]
-
-
-def test_a_dead_queued_unit_is_dropped_instead_of_wedging_every_apply(
-    tmp_path: Path, host: Path
-) -> None:
-    state = tmp_path / "state/dotfiles-v2"
-    state.mkdir(parents=True)
-    queue = state / "apply-system.pending-restarts"
-    queue.write_text("--evil.service\nsmartd.service\n")
-    result, calls = run_apply(tmp_path, plans=(CLEAN_PLAN,))
-    assert result.returncode == 0, result.stderr
-    assert "systemctl reload-or-restart -- smartd.service" in calls
-    assert not [c for c in calls if "evil" in c]
-    assert queue.read_text().strip() == ""
 
 
 @pytest.mark.parametrize(

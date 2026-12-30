@@ -6,7 +6,8 @@
 #                                  add a slot to the config (backup first, atomic replace), then dry-run it;
 #                                  enabling it stays separate: systemctl enable --now gha-slot@<name>.service;
 #                                  removing a slot is a manual step (README: "Retire a slot")
-#   gha-slot build                 build the runner image (Dockerfile next to the config)
+#   gha-slot build [--if-changed]  build the runner image (Dockerfile next to the config), test it and only then use it;
+#                                  the replaced image stays as <image>:previous until the new one has run a job
 #   gha-slot smoke <slot>          start a job container with the slot's limits and run local checks (no GitHub)
 #   gha-slot exec <slot> <cmd...>  run a command in a fresh job container with the slot's limits (no GitHub)
 #   gha-slot warm <slot> [dir]     trusted step: install the repo's mise tools (default branch, or a local
@@ -849,10 +850,13 @@ once() {
     --entrypoint bash "$IMAGE" -c "$SEED"' exec ./run.sh')
   ROUND_CLEANUP_CID=$cid
   unset jit
+  local ran
+  ran=$(docker inspect -f '{{.Image}}' "$cid" 2>/dev/null) || ran=
   wait_for_runner "$cid"
   cleanup || die "runner/container cleanup was incomplete; inspect the round and remove leftovers before retrying"
   trap - EXIT INT TERM
   TOKEN=""
+  drop_previous_image "$ran"
   flock -u 7
   exec 7<&-
 }
@@ -865,6 +869,43 @@ test_run() { # $1 = name suffix, rest = bash script; a job-shaped container with
   owner_args
   args+=("${OWNER_ARGS[@]}")
   docker "${args[@]}" --entrypoint bash "$IMAGE" -c "$SEED $*"
+}
+
+# Build beside the image in use, start it once, and only then move the tag. Running containers keep their image; the
+# next round of every slot starts the new one. The label lets the pc doctor compare the image with the Dockerfile.
+build_image() { # $1 = --if-changed: do nothing when the image was built from this Dockerfile
+  local image file sum have new
+  image=$(cfg .image); file="$DIR/Dockerfile"; new="${image%:*}:candidate"
+  exec 8>"$STATE/build.lock"
+  flock -n 8 || die "another image build is running"
+  sum=$(sha256sum "$file") && sum=${sum%% *}
+  have=$(docker image inspect -f '{{index .Config.Labels "gha-slot.dockerfile"}}' "$image" 2>/dev/null) || have=
+  if [[ "${1:-}" == --if-changed && "$have" == "$sum" ]]; then
+    echo "gha-slot: $image is current"
+    return 0
+  fi
+  docker build --label "gha-slot.dockerfile=$sum" -t "$new" -f "$file" "$DIR" || die "the image build failed; $image stays"
+  [[ "$(sha256sum "$file")" == "$sum "* ]] || die "the Dockerfile changed during the build; $image stays"
+  # The rights of a job, no network and no runner registration.
+  timeout --kill-after=5s 120 docker run --rm -e container=docker --network none --cap-drop ALL \
+    --security-opt no-new-privileges -u 1001:1001 --memory 2g --pids-limit 512 --entrypoint bash "$new" -ec '
+      ./bin/Runner.Listener --version; mise --version; sccache --version; uv --version
+      ! sudo -n true 2>/dev/null' || die "the new image failed its start test; $image stays"
+  # An image that never ran a job does not push out the one that did.
+  if docker image inspect "$image" >/dev/null 2>&1 && ! docker image inspect "${image%:*}:previous" >/dev/null 2>&1; then
+    docker tag "$image" "${image%:*}:previous" || die "cannot keep the old image; $image stays"
+  fi
+  docker tag "$new" "$image"
+  docker rmi "$new" >/dev/null
+  echo "gha-slot: built $image"
+}
+
+drop_previous_image() { # $1 = id of the image that just ran a job
+  local previous="${IMAGE%:*}:previous"
+  [[ -n "$1" && "$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" == "$1" ]] || return 0
+  docker image inspect "$previous" >/dev/null 2>&1 || return 0
+  # Refused while another slot still runs it: the next job tries again.
+  docker rmi "$previous" >/dev/null 2>&1 || true
 }
 
 dry_run() {
@@ -1042,7 +1083,7 @@ case "${1:-}" in
       *) die "usage: gha-slot slot add <repo> [options]  (removing a slot is a manual step: see the README)" ;;
     esac ;;
   build)
-    docker build -t "$(cfg .image)" -f "$DIR/Dockerfile" "$DIR" ;;
+    build_image "${2:-}" ;;
   dry-run)
     dry_run "${2:-}" ;;
   smoke)
