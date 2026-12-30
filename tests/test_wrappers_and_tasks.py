@@ -1984,7 +1984,7 @@ def test_maintenance_daily_staggers_default_hour_on_vm_without_mise_env(
         "stays-frozen",
         "froze-in-between",
         "really-fails",
-        "another-froze",
+        "failed-during-a-freeze",
         "timed-out",
     ],
 )
@@ -1998,13 +1998,11 @@ def test_a_guest_frozen_for_a_moment_is_waited_for(
     (state / "frozen").write_text({"thaws": "3", "stays-frozen": "9999"}.get(case, "0"))
     if case == "froze-in-between":
         (state / "fail-once").touch()
-        (state / "paused-event").touch()
-    if case in ("really-fails", "another-froze", "timed-out"):
+    if case in ("really-fails", "failed-during-a-freeze", "timed-out"):
         (state / "fail").write_text("124" if case == "timed-out" else "1")
-    if case in ("another-froze", "timed-out"):
+    if case in ("failed-during-a-freeze", "timed-out"):
+        # A recorded pause is no proof that the exec was refused.
         (state / "paused-event").touch()
-    # Docker's name filter also matches longer names, so the event says which guest froze.
-    froze = "proj-a-longer" if case == "another-froze" else "proj-a"
     _make_stub(bin_stub, "sleep", "exit 0")
     _make_stub(bin_stub, "python3", "exit 0")
     _make_stub(bin_stub, "mise", """echo '{'; echo '  "latest": "2026.12.20",'""")
@@ -2021,14 +2019,18 @@ inspect)
     echo $(($(<"$S/frozen") - 1)) >"$S/frozen"; echo true
   elif [[ "$*" == *Paused* ]]; then echo false
   else echo true; fi ;;
-events) [[ "$*" != *container=proj-a* || ! -e "$S/paused-event" ]] || echo {froze} ;;
+events) [[ "$*" != *container=proj-a* || ! -e "$S/paused-event" ]] || echo proj-a ;;
 exec)
   name=dotfiles-v2; [[ "$*" != *proj-a* ]] || name=proj-a
   cat >/dev/null
   echo "$name" >>"$S/exec.log"
   [ "$name" = proj-a ] || exit 0
-  if [ -e "$S/fail-once" ]; then rm "$S/fail-once"; exit 1; fi
-  [ ! -e "$S/fail" ] || exit "$(<"$S/fail")" ;;
+  if [ -e "$S/fail-once" ]; then
+    rm "$S/fail-once"
+    echo "Error response from daemon: Container proj-a is paused, unpause the container before exec" >&2
+    exit 1
+  fi
+  [ ! -e "$S/fail" ] || {{ echo "the check says no" >&2; exit "$(<"$S/fail")"; }} ;;
 esac
 """,
     )
@@ -2059,3 +2061,5 @@ esac
     assert ran.count("dotfiles-v2") == 1, said
     assert proc.returncode == (case not in ("thaws", "froze-in-between")), said
     assert ("proj-a is still paused" in proc.stderr) == (case == "stays-frozen"), said
+    # What the command itself reports on stderr still comes through.
+    assert ("the check says no" in proc.stderr) == (case not in wanted), said

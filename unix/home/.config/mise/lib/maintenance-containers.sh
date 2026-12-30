@@ -66,20 +66,20 @@ wait_for_thaw() {
 	done
 }
 
-# Run a command against a guest once it is not frozen, and once more when a freeze hit it on the way in.
+# Run a command against a guest once it is not frozen, and once more when Docker refused it for a freeze.
+# The caller sets pipefail.
 past_a_freeze() {
-	local name="$1" since rc=0
+	local name="$1" errors rc=0 refused=false
 	shift
 	wait_for_thaw "${name}" || return 1
-	since="$(($(date +%s) - 1))"
-	local began=${SECONDS}
-	"$@" || rc=$?
-	# A refused exec fails at once with 1. A long run that fails, or times out, is not run again.
-	((rc == 1 && SECONDS - began < 30)) || return "${rc}"
-	local froze
-	froze="$(guest_docker events --since "${since}" --until "$(($(date +%s) + 1))" --filter "container=${name}" --filter event=pause --format '{{.Actor.Attributes.name}}' 2>/dev/null </dev/null)" || froze=""
-	# The name filter also matches longer names.
-	grep -qxF -- "${name}" <<<"${froze}" || return "${rc}"
+	errors="$(mktemp)" || return 1
+	{ "$@" 2>&1 1>&3 3>&- | tee "${errors}" >&2; } 3>&1 || rc=$?
+	# Only Docker's refusal means the command never ran. Any other failure stands.
+	if ((rc == 1)) && grep -q "Error response from daemon: .* is paused, unpause the container before exec" "${errors}"; then
+		refused=true
+	fi
+	rm -f "${errors}"
+	[[ ${refused} == true ]] || return "${rc}"
 	wait_for_thaw "${name}" || return 1
 	"$@"
 }
@@ -97,6 +97,7 @@ run_container_checks() {
 		fi
 		return 0
 	fi
+	# shellcheck disable=SC2329 # wait_for_thaw calls it
 	guest_docker() { run_local_docker 60 "$@"; }
 	local list_out
 	# A frozen guest is not "running" to Docker: list it too, or its step is left out without a word.
