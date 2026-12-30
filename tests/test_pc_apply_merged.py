@@ -19,7 +19,7 @@ STATE = ".local/state/dotfiles-v2/pc-apply-merged"
 SAY = 'sed 1d "${HOME}/%s"; exit "$(head -1 "${HOME}/%s")"'
 STUBS = {
     "mise": 'echo apply >>"${HOME}/calls"; ' + SAY % ("apply", "apply"),
-    "sudo": 'shift; case "$1" in *hw-notify) echo "$2 $3" >>"${HOME}/sent" ;; jq) jq -r "$3" "${HOME}/live" ;; '
+    "sudo": 'shift; case "$1" in *hw-notify) echo "$2 $3" >>"${HOME}/sent"; exit "${UNSENT:-0}" ;; jq) jq -r "$3" "${HOME}/live" ;; test) [[ -e ${HOME}/live ]] ;; '
     '*) echo build >>"${HOME}/calls"; ' + SAY % ("build", "build") + " ;; esac",
     "git": 'if [[ $3 == show ]]; then cat "${HOME}/declared-${4%%:*}"; else cat "${HOME}/head"; fi',
     "flock": 'exit "${UPDATING:-0}"',
@@ -38,6 +38,7 @@ class Pc:
         self.home = home
         _stub(home / "bin", STUBS)
         self.set("head", "commit-1")
+        self.set("uptime", "700.12 9000.00")
         for name in ("live", "declared-commit-1", "declared-commit-2"):
             self.set(name, '{"slots": {"a": {}, "b": {}}}')
         self.set("apply", "0\nCHANGE update file:/etc/smartd.conf")
@@ -55,6 +56,7 @@ class Pc:
             "MISE_ENV": "linux,pc",
             "XDG_RUNTIME_DIR": str(self.home),
             "OMARCHY_UPDATE_LOCK_FD": "9",
+            "PC_APPLY_MERGED_UPTIME": str(self.home / "uptime"),
         }
         done = subprocess.run(
             ["bash", str(TASK)], env=base | env, capture_output=True, check=False
@@ -118,7 +120,46 @@ def test_a_slot_added_by_hand_is_not_deleted_but_a_retired_one_is(pc: Pc) -> Non
     assert pc.run()[1] == ["apply", "build"]
 
 
+def test_declaring_a_slot_that_was_added_by_hand_ends_the_wait(pc: Pc) -> None:
+    pc.run()
+    pc.set("head", "commit-2")
+    pc.set("live", '{"slots": {"a": {}, "b": {}, "new": {}}}')
+    assert pc.run()[1] == []
+    pc.set("declared-commit-2", '{"slots": {"a": {}, "b": {}, "new": {}}}')
+    assert pc.run()[1] == ["apply", "build"]
+
+
+def test_an_unreadable_slot_list_is_reported_and_a_missing_one_is_not(pc: Pc) -> None:
+    pc.set("live", "broken")
+    rc, calls, sent = pc.run()
+    assert (rc, calls) == (1, []) and "slots could not be read" in sent
+    (pc.home / STATE / "failed").unlink()
+    (pc.home / "live").unlink()
+    assert pc.run()[1] == ["apply", "build"]
+
+
+BY_HAND = "CHANGE update file:/etc/docker/daemon.json\nMANUAL file:/etc/h1"
+
+
+@pytest.mark.parametrize("part", ["apply", "build"])
+def test_what_needs_a_hand_is_told_although_a_step_failed(pc: Pc, part: str) -> None:
+    pc.set("apply", ("9\n" if part == "apply" else "0\n") + BY_HAND)
+    if part == "build":
+        pc.set("build", "1\nno")
+    rc, _, sent = pc.run()
+    assert rc == 1 and "restart docker" in sent and "cooling units by hand" in sent
+
+
+def test_a_message_that_was_not_sent_goes_out_later(pc: Pc) -> None:
+    pc.run(UNSENT="1")
+    assert pc.run()[2] == "default pc applied merged updates: system files\n"
+    assert pc.run()[2] == ""
+
+
 def test_it_stays_away_during_an_update_and_off_pc(pc: Pc) -> None:
+    (pc.home / "uptime").write_text("90.00 100.00\n")
+    assert pc.run() == (0, [], "")
+    (pc.home / "uptime").write_text("601.00 100.00\n")
     assert pc.run(OMARCHY_UPDATE_LOCK_FD="", UPDATING="1") == (0, [], "")
     assert pc.run(MISE_ENV="container") == (0, [], "")
 
@@ -133,6 +174,8 @@ case "$1 $2" in
 "build "*) [[ ${FAIL} != build ]] || exit 1; echo new >"$(tag "$5")"; echo "${3#*=}" >"${HOME}/labels/new" ;;
 "run "*) [[ ${FAIL} != test ]] ;;
 "tag "*) cp "$(tag "$2")" "$(tag "$3")" ;;
+"inspect -f") echo new ;;
+"logs "*) cat "${HOME}/joblog" ;;
 "rmi "*) mv "$(tag "$2")" "${HOME}/gone" ;;
 esac
 """
@@ -203,3 +246,31 @@ def test_an_image_that_never_ran_a_job_does_not_replace_the_kept_one(
 def test_a_bad_image_is_never_used(slot: Path, fail: str) -> None:
     assert _build(slot, "--if-changed", fail=fail) == 1
     assert _tags(slot)["latest"] == "old"
+
+
+@pytest.mark.parametrize(
+    ("log", "kept"),
+    [
+        ("Job build completed with result: Succeeded", False),
+        ("Job build completed with result: Failed", True),
+        ("Runner listener exit with terminated error", True),
+    ],
+)
+def test_the_old_image_stays_until_a_job_succeeded(
+    slot: Path, log: str, kept: bool
+) -> None:
+    assert _build(slot) == 0
+    (slot / "joblog").write_text(log + "\n")
+    text = GHA_SLOT.read_text()
+    start = text.index("drop_previous_image() {")
+    body = text[start : text.index("\n}\n", start) + 3]
+    subprocess.run(
+        [
+            "bash",
+            "-c",
+            f"set -euo pipefail; IMAGE=r:latest\n{body}drop_previous_image c",
+        ],
+        env={"HOME": str(slot), "PATH": f"{slot}/bin:{os.environ['PATH']}"},
+        check=True,
+    )
+    assert ("previous" in _tags(slot)) is kept

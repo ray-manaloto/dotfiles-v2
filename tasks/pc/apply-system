@@ -9,8 +9,8 @@
 # path that applies the `files`, `services` and `firewall` parts, from the checkout pc:sync maintains
 # (same lock, clean tree, on main, HEAD contained in origin/main; the checkout is never advanced here).
 # Exit codes: 3 refused by the clean-tree or monotonic guard, 4 target offline, 5 a runner slot is busy
-# or its state unknown, 6 refused by the classifier (runner content without --allow-runner-change, or an
-# unknown resource), 7 a gha-slot ActiveEnterTimestamp moved, 8 drift remains after apply, 9 a bootstrap stage failed, 75 another
+# or its state unknown, 6 refused, nothing applied (runner content without --allow-runner-change, an
+# unknown resource, or a firewall file that does not load), 7 a gha-slot ActiveEnterTimestamp moved, 8 drift remains after apply, 9 a bootstrap stage failed, 75 another
 # pc:sync/pc:apply-system holds the lock. 5 also means that a user job runs whose changed unit would stop it. Reloads are mise's own (`notify` and `on_change` in config.pc.toml),
 # and mise repeats one that a stopped run missed. Runner units and cooling units are never restarted.
 set -euo pipefail
@@ -210,10 +210,35 @@ restore_slots() {
 on_exit() {
 	local rc=$?
 	trap - EXIT
-	if ((${#drained[@]})); then restore_slots || { ((rc)) || rc=7; }; fi
+	# A slot that stays down is never "busy, next time" (5).
+	if ((${#drained[@]})); then restore_slots || rc=7; fi
 	exit "$rc"
 }
 trap on_exit EXIT
+close_slots() { # idle is only a snapshot: stop the active slot units until the apply ends
+	echo "--- runner slots (recheck right before applying) ---"
+	check_slots_settled
+	if ((slots_busy)); then
+		echo "pc:apply-system: refusing, a runner slot is busy or its state is unknown; wait for the jobs to finish" >&2
+		exit 5
+	fi
+	drain_slots || exit 5
+}
+check_rules() { # a broken rule file is refused before it replaces the good one
+	local tool file
+	grep -qE '^CHANGE .* file:/etc/(ufw/|gha-runner/fence)' "$lock_dir/apply-system.decision" || return 0
+	for file in ufw-before ufw-after fence fence6; do
+		tool=iptables-restore
+		[[ $file != fence6 ]] || tool=ip6tables-restore
+		sudo -n "$tool" --test --noflush "$target/assets/pc/$file.rules" </dev/null || {
+			echo "pc:apply-system: refusing, $file.rules is not valid; nothing applied" >&2
+			exit 6
+		}
+	done
+}
+# Set while a runner or firewall change is being applied. After a stopped run the plan can be clean although mise still
+# owes a reload; the slots are closed for that one too.
+owed="$lock_dir/apply-system.runner-owed"
 
 echo "--- mise bootstrap plan (declared vs on disk) ---"
 rc=0
@@ -240,9 +265,17 @@ if ((decision == 11)); then
 	echo "pc:apply-system: refused (see REFUSE lines above)" >&2
 	exit 6
 fi
+if [[ $mode == apply && -e $owed && $allow != true ]]; then
+	echo "pc:apply-system: refusing, an earlier runner or firewall change is not finished; add --allow-runner-change" >&2
+	exit 6
+fi
 if ((decision == 0)); then
-	# The plan does not show an `on_change` command that a stopped run still owes; mise runs it here.
-	[[ $mode != apply ]] || mise bootstrap --only files --yes </dev/null || exit 9
+	if [[ $mode == apply ]]; then
+		[[ ! -e $owed ]] || close_slots
+		# The plan does not show an `on_change` command that a stopped run still owes; mise runs it here.
+		mise bootstrap --only files --yes </dev/null || exit 9
+		rm -f "$owed"
+	fi
 	echo "pc:apply-system: nothing to apply"
 	exit 0
 fi
@@ -257,17 +290,10 @@ for u in $(sed -n 's/^CHANGE update linux-systemd-unit://p' "$lock_dir/apply-sys
 		exit 5
 	fi
 done
-if grep -q '^RUNNER ' "$lock_dir/apply-system.decision"; then
-	echo "--- runner slots (recheck right before applying) ---"
-	check_slots_settled
-	if ((slots_busy)); then
-		echo "pc:apply-system: refusing, a runner slot is busy or its state is unknown; wait for the jobs to finish" >&2
-		exit 5
-	fi
-	# Idle is only a snapshot: close admission by stopping the active slot units, held until the apply ends.
-	if ! drain_slots; then
-		exit 5
-	fi
+check_rules
+if [[ -e $owed ]] || grep -q '^RUNNER ' "$lock_dir/apply-system.decision"; then
+	close_slots
+	touch "$owed"
 fi
 
 slots_before=$(slot_stamps)
@@ -290,6 +316,7 @@ sudo -n systemctl daemon-reload </dev/null || apply_rc=$?
 if ((apply_rc == 0)) && grep -q '^CHANGE [^ ]* linux-systemd-unit:' "$lock_dir/apply-system.decision"; then
 	mise bootstrap --only linux-systemd-units --yes </dev/null || apply_rc=$?
 fi
+((apply_rc)) || rm -f "$owed"
 
 drained_before_restore=()
 if ((${#drained[@]})); then

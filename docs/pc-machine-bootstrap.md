@@ -682,8 +682,9 @@ development values and the job fence's bridge value) and loads it at once. The p
    A changed file takes effect through mise itself, as `config.pc.toml` declares it: `notify` reloads or restarts
    `cpupower`, `smartd`, `scrutiny` and the `hw-watch`, `hw-heartbeat` and `pc-silent` timers; `on_change` loads the
    `br_netfilter` module, our own sysctl file, the job fence's rules and ufw. mise repeats a step that a stopped run
-   missed (jdx/mise#17235), also when the plan is clean again. The fence and ufw files are checked before they are
-   loaded: a broken one fails the apply and leaves the live rules alone. Nothing restarts `gha-slot`, `gha-fence`, the
+   missed (jdx/mise#17235), also when the plan is clean again. The fence and ufw files are checked before the
+   apply writes them: a broken one is refused (exit 6) and nothing changes. After a run that stopped in the middle of a
+   runner or firewall change, the next one closes the slots again before it makes up the reload. Nothing restarts `gha-slot`, `gha-fence`, the
    cooling units or Docker.
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
@@ -695,15 +696,17 @@ the checkout after a merge; the next run applies what that commit declares, once
 
 1. **System files:** `pc:apply-system --apply --allow-runner-change`, with its checks above. A busy runner or a
    running user job whose own unit changed (exit 5), a running sync (exit 75) or a running `pc:update` (Omarchy's update lock) means: next time. So does a slot that somebody added on pc with `gha-slot slot add` to qualify
-   it: the declared `runner.json` would delete it.
+   it, until a commit declares it: the declared `runner.json` would delete it. pc's first 10 minutes after a start
+   belong to `pc:update --resume`.
 2. **Runner image:** `gha-slot build --if-changed` compares the label `gha-slot.dockerfile` on the image with the hash of
    `/etc/gha-runner/Dockerfile`, digests included. It builds beside the image in use, starts the new one once with a
    job's rights and no network, and only then moves the name. Running jobs keep their image, the next job of each slot
-   gets the new one, so no slot has to be idle. The replaced image stays as `local/gha-runner:previous` until the new
-   one has run a job.
+   gets the new one, so no slot has to be idle. The replaced image stays as `local/gha-runner:previous` until a job
+   has succeeded on the new one.
 3. **Report:** a phone message only when something changed or failed. A failed version is tried again after 6 hours, a
    new merge at once. Until then the unit stays failed and `pc:doctor` is red (`timer-health`, `bootstrap-plan`,
-   `runner-image-fresh`). The last output is in `~/.local/state/dotfiles-v2/pc-apply-merged/log`.
+   `runner-image-fresh`). The last output is in `~/.local/state/dotfiles-v2/pc-apply-merged/log`,
+   and `journalctl --user -u pc-apply-merged-work` has every run, also why one waited.
 
 The work runs in a unit of its own (`systemd-run`): mise stops a oneshot service whose unit changed, and a merge can
 change this one.

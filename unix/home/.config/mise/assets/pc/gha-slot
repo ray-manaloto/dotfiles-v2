@@ -850,13 +850,11 @@ once() {
     --entrypoint bash "$IMAGE" -c "$SEED"' exec ./run.sh')
   ROUND_CLEANUP_CID=$cid
   unset jit
-  local ran
-  ran=$(docker inspect -f '{{.Image}}' "$cid" 2>/dev/null) || ran=
   wait_for_runner "$cid"
+  drop_previous_image "$cid"
   cleanup || die "runner/container cleanup was incomplete; inspect the round and remove leftovers before retrying"
   trap - EXIT INT TERM
   TOKEN=""
-  drop_previous_image "$ran"
   flock -u 7
   exec 7<&-
 }
@@ -884,7 +882,7 @@ build_image() { # $1 = --if-changed: do nothing when the image was built from th
     echo "gha-slot: $image is current"
     return 0
   fi
-  docker build --label "gha-slot.dockerfile=$sum" -t "$new" -f "$file" "$DIR" || die "the image build failed; $image stays"
+  timeout --kill-after=30s 3000 docker build --label "gha-slot.dockerfile=$sum" -t "$new" -f "$file" "$DIR" || die "the image build failed; $image stays"
   [[ "$(sha256sum "$file")" == "$sum "* ]] || die "the Dockerfile changed during the build; $image stays"
   # The rights of a job, no network and no runner registration.
   timeout --kill-after=5s 120 docker run --rm -e container=docker --network none --cap-drop ALL \
@@ -900,9 +898,12 @@ build_image() { # $1 = --if-changed: do nothing when the image was built from th
   echo "gha-slot: built $image"
 }
 
-drop_previous_image() { # $1 = id of the image that just ran a job
-  local previous="${IMAGE%:*}:previous"
-  [[ -n "$1" && "$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" == "$1" ]] || return 0
+drop_previous_image() { # $1 = container that just ended
+  local previous="${IMAGE%:*}:previous" ran
+  ran=$(docker inspect -f '{{.Image}}' "$1" 2>/dev/null) || return 0
+  [[ "$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" == "$ran" ]] || return 0
+  # The runner also exits 0 when it could not listen at all; only its own line proves a job.
+  docker logs "$1" 2>&1 | grep 'completed with result: Succeeded' >/dev/null || return 0
   docker image inspect "$previous" >/dev/null 2>&1 || return 0
   # Refused while another slot still runs it: the next job tries again.
   docker rmi "$previous" >/dev/null 2>&1 || true

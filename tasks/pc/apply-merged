@@ -19,10 +19,21 @@ fi
 # a unit of its own; when mise stops this one, the work goes on and nothing has failed.
 if [[ -n ${INVOCATION_ID:-} && -z ${PC_APPLY_MERGED_UNIT:-} ]]; then
 	trap 'exit 0' TERM
-	systemd-run --user --quiet --wait --collect --same-dir --description="pc:apply-merged at work" \
+	if systemctl --user --quiet is-active pc-apply-merged-work; then
+		echo "pc:apply-merged: the last run is still at work"
+		exit 0
+	fi
+	systemd-run --user --quiet --wait --collect --same-dir --unit=pc-apply-merged-work \
+		--property=RuntimeMaxSec=85min --property=TimeoutStopSec=10min --description="pc:apply-merged at work" \
 		--setenv=PC_APPLY_MERGED_UNIT=1 --setenv=PATH --setenv=MISE_ENV --setenv=MISE_YES \
 		bash "${BASH_SOURCE[0]}"
 	exit
+fi
+
+# After a restart pc:update finishes its run and tries for the lock below only once.
+if (($(cut -d. -f1 "${PC_APPLY_MERGED_UPTIME:-/proc/uptime}") < 600)); then
+	echo "pc:apply-merged: pc has just started; next time"
+	exit 0
 fi
 
 # pc:update holds Omarchy's update lock while it updates and restarts pc; the two never run together.
@@ -42,21 +53,36 @@ if [[ -f $state/failed && $(<"$state/failed") == "$head" && -z $(find "$state/fa
 	exit 1
 fi
 
+# What the next message has to say. It stays until a message went out, so a failed or stopped run loses nothing.
+add() { grep -qxF -- "$1" "$state/message" 2>/dev/null || printf '%s\n' "$1" >>"$state/message"; }
 # The phone message passes through a public service: only our own words, never log text.
-notify() { sudo -n /usr/local/sbin/hw-notify "$1" "$2" || echo "pc:apply-merged: the message was not sent" >&2; }
+notify() { # $1 = priority, $2 = text, $3 = text before the list of what was applied
+	local text=$2
+	[[ ! -s $state/message ]] || text+="$3$(sed '$!s/$/,/' "$state/message" | tr '\n' ' ')"
+	if sudo -n /usr/local/sbin/hw-notify "$1" "${text% }"; then
+		rm -f "$state/message"
+	else
+		echo "pc:apply-merged: the message was not sent" >&2
+	fi
+}
 fail() {
 	printf '%s\n' "$head" >"$state/failed"
-	notify high "pc could not apply a merged update: $1. The old version keeps running."
+	notify high "pc could not apply a merged update: $1." " Applied: "
 	exit 1
 }
+slots_at() { git -C "$taskdir" show "$1:./../../unix/home/.config/mise/assets/pc/runner.json" | jq -r '.slots | keys[]'; }
 
-applied=()
 : >"$state/log"
-if [[ $(cat "$state/applied" 2>/dev/null) != "$head" ]]; then
-	# A slot that no commit declared was added by hand to qualify it (`gha-slot slot add`); the apply would delete it.
-	last=$(cat "$state/applied" 2>/dev/null) || last=$head
-	declared=$(git -C "$taskdir" show "$last:./../../unix/home/.config/mise/assets/pc/runner.json" | jq -er '.slots | keys[]')
-	live=$(sudo -n jq -er '.slots | keys[]' /etc/gha-runner/runner.json)
+last=$(cat "$state/applied" 2>/dev/null) || last=
+if [[ $last != "$head" ]]; then
+	# A slot that neither this commit nor the last applied one declares was added by hand to qualify it
+	# (`gha-slot slot add`); the apply would delete it.
+	declared=$(slots_at "$head") || fail "the declared runner slots could not be read"
+	[[ -z $last ]] || declared+=$'\n'$(slots_at "$last" 2>/dev/null) || true
+	live=
+	if sudo -n test -e /etc/gha-runner/runner.json; then
+		live=$(sudo -n jq -r '.slots | keys[]' /etc/gha-runner/runner.json) || fail "pc's own runner slots could not be read"
+	fi
 	extra=$(grep -vxF -- "$declared" <<<"$live") || true
 	if [[ -n $extra ]]; then
 		echo "pc:apply-merged: ${extra//$'\n'/, } is being qualified on this host; next time"
@@ -66,30 +92,30 @@ if [[ $(cat "$state/applied" 2>/dev/null) != "$head" ]]; then
 	mise run pc:apply-system --apply --allow-runner-change </dev/null >"$state/log" 2>&1 || rc=$?
 	cat "$state/log"
 	case $rc in
-	0) ;;
+	0 | 7 | 8 | 9) # 7 to 9: it failed after files were written
+		if grep -q '^MANUAL ' "$state/log"; then add "cooling files (restart the cooling units by hand)"; fi
+		if grep -q '^CHANGE .* file:/etc/docker/daemon.json$' "$state/log"; then
+			add "Docker settings (they start with the next: sudo systemctl restart docker)"
+		fi
+		((rc == 0)) || fail "the system files (exit $rc)"
+		if grep -q '^CHANGE ' "$state/log"; then add "system files"; fi
+		;;
 	5 | 75)
 		echo "pc:apply-merged: a runner is busy or a sync is running; next time"
 		exit 0
 		;;
-	*) fail "the system files (exit $rc)" ;;
+	*) fail "the system files (exit $rc), nothing was changed" ;;
 	esac
-	grep -q '^CHANGE ' "$state/log" && applied+=("system files")
-	grep -q '^MANUAL ' "$state/log" && applied+=("cooling files (restart the cooling units by hand)")
-	grep -q '^CHANGE .* file:/etc/docker/daemon.json$' "$state/log" &&
-		applied+=("Docker settings (they start with the next: sudo systemctl restart docker)")
 	printf '%s\n' "$head" >"$state/applied"
 fi
 
 # Runners start a new container per job, so moving the image needs no idle runner.
 image_log=$(sudo -n /usr/local/sbin/gha-slot build --if-changed </dev/null 2>&1) || {
 	printf '%s\n' "$image_log" | tee -a "$state/log" >&2
-	fail "the runner image"
+	fail "the runner image, the old one stays in use"
 }
 printf '%s\n' "$image_log" | tee -a "$state/log"
-[[ $image_log == *"gha-slot: built "* ]] && applied+=("the runner image")
+if [[ $image_log == *"gha-slot: built "* ]]; then add "the runner image"; fi
 
 rm -f "$state/failed"
-if ((${#applied[@]})); then
-	text=$(printf ', %s' "${applied[@]}")
-	notify default "pc applied merged updates: ${text:2}"
-fi
+[[ ! -s $state/message ]] || notify default "pc applied merged updates:" " "

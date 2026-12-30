@@ -246,6 +246,7 @@ def run_apply(
     move_slots: bool = False,
     flock_rc: int = 0,
     job: str = "inactive",
+    bad_rules: str = "none",
     docker_ps: str = (
         "echo pc-x86-glaze-20261130150017; echo pc-x86-dotfiles-20261130150018;"
         " echo pc-hub-caddy"
@@ -278,10 +279,17 @@ def run_apply(
         }
         (tmp_path / f"units{int(desired)}.json").write_text(json.dumps(report))
     (tmp_path / "stamp").write_text("100")
+    (tmp_path / "n").unlink(missing_ok=True)
     (tmp_path / "job").write_text(job)
     stub(bindir, "flock", f"exit {flock_rc}")
     stub(bindir, "sudo", 'shift; exec "$@"')
     stub(bindir, "sysctl", f'echo "sysctl $*" >> "{calls}"')
+    for tool in ("iptables-restore", "ip6tables-restore"):
+        stub(
+            bindir,
+            tool,
+            f'case "$*" in "--test --noflush "*/{bad_rules}.rules) exit 1;; "--test "*) ;; *) exit 2;; esac',
+        )
     # The first `plan -J` returns plan0, later ones the next fixture (the last repeats).
     stub(
         bindir,
@@ -303,7 +311,8 @@ esac""",
 is-active) case "$3" in gha-slot@toolchains.service) [ -f "{tmp_path}/toolchains-active" ]; exit $?;; gha-slot@unexpected.service) [ -f "{tmp_path}/unexpected-active" ]; exit $?;; esac; case " {active} " in *" $3 "*) exit 0;; *) exit 3;; esac;;
 is-enabled) [ "$3" = gha-slot@toolchains.service ] && [ -f "{tmp_path}/toolchains-active" ]; exit $?;;
 list-units) [ {list_units_rc} -eq 0 ] || exit {list_units_rc}; echo "gha-slot@glaze.service loaded active running x"; echo "gha-slot@dotfiles.service loaded active running x"; echo "gha-slot@unused.service loaded inactive dead x"; if [ -f "{tmp_path}/toolchains-active" ]; then echo "gha-slot@toolchains.service loaded active running x"; elif [ {1 if first_enable else 0} -eq 1 ]; then echo "gha-slot@toolchains.service loaded inactive dead x"; fi; if [ -f "{tmp_path}/unexpected-active" ]; then echo "gha-slot@unexpected.service loaded active running x"; else echo "gha-slot@unexpected.service loaded inactive dead x"; fi;;
-start) if [ {1 if move_restarted_slots else 0} -eq 1 ]; then case "$2" in gha-slot@glaze.service) echo 200 > "{tmp_path}/glaze-stamp";; esac; fi; echo "systemctl $*" >> "{calls}";;
+start) if [ {1 if move_restarted_slots else 0} -eq 1 ]; then case "$2" in gha-slot@glaze.service) echo 200 > "{tmp_path}/glaze-stamp";; esac; fi; echo "systemctl $*" >> "{calls}"; [ ! -f "{tmp_path}/stuck" ];;
+stop) echo "systemctl $*" >> "{calls}"; [ ! -f "{tmp_path}/stuck" ];;
 show) case "$2" in dev.mise.*) cat "{tmp_path}/job";; gha-slot@glaze.service) cat "{tmp_path}/glaze-stamp" 2>/dev/null || echo 100;; gha-slot@dotfiles.service) cat "{tmp_path}/dotfiles-stamp" 2>/dev/null || echo 100;; gha-slot@toolchains.service) cat "{tmp_path}/toolchains-stamp" 2>/dev/null || echo 100;; gha-slot@unexpected.service) cat "{tmp_path}/unexpected-stamp" 2>/dev/null || echo 100;; gha-slot@unused.service) if [ -f "{tmp_path}/slot-changed" ]; then echo 200; else echo 100; fi;; *) cat "{tmp_path}/stamp";; esac;;
 *) echo "systemctl $*" >> "{calls}";;
 esac""",
@@ -410,6 +419,52 @@ def test_runner_change_with_flag_and_idle_slots_applies_without_restarting_runne
         "systemctl start gha-slot@glaze.service",
         "systemctl start gha-slot@dotfiles.service",
     ]
+
+
+def test_a_reload_owed_after_a_failed_runner_change_waits_for_idle_slots(
+    tmp_path: Path, host: Path
+) -> None:
+    clean = (CLEAN_PLAN,)
+    failed = run_apply(
+        tmp_path, allow="true", plans=(RUNNER_PLAN, CLEAN_PLAN), fail_services=True
+    )
+    assert failed[0].returncode == 9
+    result, calls = run_apply(tmp_path, plans=clean)
+    assert (result.returncode, calls) == (6, []), result.stderr
+    result, calls = run_apply(tmp_path, allow="true", plans=clean, busy_rc="0")
+    assert (result.returncode, calls) == (5, []), result.stderr
+    result, calls = run_apply(tmp_path, allow="true", plans=clean)
+    assert result.returncode == 0, result.stderr
+    assert calls == [
+        "systemctl stop gha-slot@glaze.service gha-slot@dotfiles.service",
+        "mise bootstrap --only files --yes",
+        "systemctl start gha-slot@glaze.service",
+        "systemctl start gha-slot@dotfiles.service",
+    ]
+    assert run_apply(tmp_path, plans=clean)[1] == ["mise bootstrap --only files --yes"]
+
+
+@pytest.mark.parametrize("name", ["ufw-after", "fence6"])
+def test_a_firewall_file_that_does_not_load_changes_nothing(
+    tmp_path: Path, host: Path, name: str
+) -> None:
+    plan = {"resources": [res("file", "/etc/gha-runner/fence.rules", "update")]}
+    result, calls = run_apply(
+        tmp_path, allow="true", plans=(plan, CLEAN_PLAN), bad_rules=name
+    )
+    assert result.returncode == 6 and f"{name}.rules is not valid" in result.stderr
+    assert calls == []
+    result, calls = run_apply(tmp_path, allow="true", plans=(plan, CLEAN_PLAN))
+    assert result.returncode == 0 and calls, result.stderr
+
+
+def test_a_slot_that_stays_down_is_a_failure_not_a_busy_runner(
+    tmp_path: Path, host: Path
+) -> None:
+    (tmp_path / "stuck").touch()
+    result, calls = run_apply(tmp_path, allow="true", plans=(RUNNER_PLAN, CLEAN_PLAN))
+    assert result.returncode == 7 and "start it by hand" in result.stderr
+    assert not [c for c in calls if c.startswith("mise")]
 
 
 def test_a_running_job_whose_unit_changed_is_not_stopped(
