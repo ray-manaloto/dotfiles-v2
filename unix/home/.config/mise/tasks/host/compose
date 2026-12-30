@@ -19,7 +19,8 @@ fi
 # DOTFILES_V2_ROOT is the checkout behind ~/.config/mise (conf.d/roots.toml), as in the declaration.
 file="${DOTFILES_V2_ROOT:?}/docker/mac-agent/compose.yaml"
 compose=(docker --context desktop-linux compose)
-unset DOCKER_HOST
+# A caller's own setting of any of these could lead to another engine.
+unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_CONFIG
 umask 077
 
 # One run at a time: the sync, a land and the daily run can meet. macOS lockf keeps the lock until fd 9 closes.

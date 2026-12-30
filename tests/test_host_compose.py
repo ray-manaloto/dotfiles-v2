@@ -14,6 +14,7 @@ STATE = ".local/state/dotfiles-v2/host-compose"
 # but never get healthy, and a version in GONE cannot be downloaded.
 DOCKER = """#!/usr/bin/env bash
 file=$5
+[[ -z "${DOCKER_HOST}${DOCKER_CONFIG}" ]] || exit 9
 case "$6" in
 config) cat "${file}" ;;
 pull)
@@ -58,6 +59,8 @@ def _run(
             "SICK": sick,
             "GONE": gone,
             "LATER": later,
+            "DOCKER_HOST": "tcp://elsewhere",
+            "DOCKER_CONFIG": "/elsewhere",
         },
         capture_output=True,
         check=False,
