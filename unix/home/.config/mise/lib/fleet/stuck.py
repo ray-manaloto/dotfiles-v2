@@ -32,7 +32,7 @@ _PRS = """pullRequests(states: OPEN, first: 100) { pageInfo { hasNextPage } node
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } } } }"""
 # Lists open and merged pull requests only, never closed ones.
 _IN_PR = """
-fragment F on Commit { associatedPullRequests(first: 1) { totalCount } }"""
+fragment F on Commit { associatedPullRequests(first: 100) { nodes { number state } } }"""
 
 type Place = tuple[str, core.Target, list[str]]
 
@@ -52,14 +52,14 @@ def classify(
     project: str,
     copies: list[tuple[str, dict]],
     prs: list[dict],
-    on_github: dict[str, bool],
+    on_github: dict[str, list[dict]],
     records: dict[tuple[str, str], StuckRecord],
     now_ns: int,
 ) -> list[StuckCase]:
     """One case per project, branch and commit. *copies* are candidates with their place.
 
-    *on_github* has every commit that GitHub knows, and whether an open or merged pull
-    request contains it. GitHub also knows commits of closed ones and deleted branches.
+    *on_github* has every commit that GitHub knows, and the open and merged pull requests
+    that contain it. GitHub also knows commits of closed ones and deleted branches.
     """
     cases: dict[tuple[str | None, str], StuckCase] = {}
 
@@ -76,15 +76,24 @@ def classify(
     copies_of: dict[str, list[str]] = {}
     for place, entry in copies:
         branch, head = entry["branch"], entry["head"]
-        if on_github.get(head):
+        inside = on_github.get(head, [])
+        pr = by_branch.get(branch)
+        # In a stack only the upper pull request may have the newer commit of the lower one.
+        elsewhere = pr is not None and all(
+            p["state"] == "OPEN" and p["number"] != pr["number"] for p in inside
+        )
+        if inside and not elsewhere:
             copies_of.setdefault(head, []).append(place)
             continue
         if known := cases.get((branch, head)):
             known.places.append(place)
             continue
-        # A copy that GitHub knows is older than the pull request: somebody replaced it.
-        pr = None if head in on_github else by_branch.get(branch)
-        if head in on_github:
+        if inside:
+            kind = StuckKind.PR_BEHIND
+            detail = f"newer commits are only in #{inside[0]['number']}"
+        elif head in on_github:
+            # It is older than the pull request: somebody replaced it.
+            pr = None
             kind, detail = StuckKind.NO_PR, "in no open pull request"
         else:
             kind = StuckKind.UNPUBLISHED
@@ -124,10 +133,10 @@ def classify(
     return list(cases.values())
 
 
-def github(project: str, heads: list[str]) -> tuple[list[dict], dict[str, bool]]:
+def github(project: str, heads: list[str]) -> tuple[list[dict], dict[str, list[dict]]]:
     """Open pull requests, and *on_github* for classify(). Needs no fetch."""
     prs: list[dict] = []
-    present: dict[str, bool] = {}
+    present: dict[str, list[dict]] = {}
     for start in range(0, max(len(heads), 1), 100):
         part = heads[start : start + 100]
         fields = " ".join(
@@ -145,14 +154,15 @@ def github(project: str, heads: list[str]) -> tuple[list[dict], dict[str, bool]]
             raise OSError("GitHub query failed")
         repo = json.loads(out)["data"]["repository"]
         if repo["isArchived"]:
-            return [], dict.fromkeys(heads, True)  # Nobody can finish work there.
+            # Nobody can finish work there.
+            return [], {h: [{"number": 0, "state": "MERGED"}] for h in heads}
         if not start:
             if repo["pullRequests"]["pageInfo"]["hasNextPage"]:
                 raise ValueError("More than 100 open pull requests")
             prs = repo["pullRequests"]["nodes"]
         for i, head in enumerate(part):
             if found := repo[f"c{i}"]:
-                present[head] = found["associatedPullRequests"]["totalCount"] > 0
+                present[head] = found["associatedPullRequests"]["nodes"]
     return prs, present
 
 

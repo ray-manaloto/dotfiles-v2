@@ -37,6 +37,10 @@ def pull(**changes):
     } | changes
 
 
+def inside(number=1031, state="OPEN"):
+    return [{"number": number, "state": state}]
+
+
 def classify(copies, prs=(), present=(), records=()):
     known = {(r.project, r.head): r for r in records}
     return stuck.classify("demo", copies, list(prs), dict(present), known, NOW)
@@ -51,6 +55,17 @@ def test_newer_copy_of_an_open_pull_request_is_flagged():
     assert "5 commit(s)" in case.detail
 
 
+def test_newer_commit_that_only_another_pull_request_has():
+    """The lower pull request of a stack still shows its old version as green."""
+    copies = [("mac:/repo", entry())]
+    (case,) = classify(copies, [pull()], present={MAC_HEAD: inside(1032)})
+    assert (case.kind, case.pr) == ("PR-BEHIND", 1031)
+    assert "#1032" in case.detail
+    for settled in (inside(1032) + inside(), inside(1032, "MERGED")):
+        (case,) = classify(copies, [pull()], present={MAC_HEAD: settled})
+        assert case.kind == "PR-IDLE"
+
+
 def test_finished_or_fresh_branches_are_no_candidates():
     behind = entry(branch="main", status="behind", local_only=0)
     rows = [entry(status="squash-merged"), entry(age_days=0.5), behind]
@@ -62,7 +77,7 @@ def test_unpublished_work_is_one_case_per_commit():
     (case,) = classify(copies)
     assert (case.kind, case.places) == ("UNPUBLISHED", ["mac:/repo", "pc:/repo"])
     # A pull request has the commit although this checkout never fetched it.
-    assert classify(copies, present={MAC_HEAD: True}) == []
+    assert classify(copies, present={MAC_HEAD: inside()}) == []
     # A stranger's fork can use the same branch name.
     (case,) = classify(copies, [pull(isCrossRepository=True, isDraft=True)])
     assert (case.kind, case.pr) == ("UNPUBLISHED", None)
@@ -74,9 +89,9 @@ def test_a_pushed_commit_without_a_pull_request_is_flagged():
         ("mac:/repo", e)
         for e in stuck.candidates([entry(status="pushed", local_only=0)])
     ]
-    assert classify(copies, present={MAC_HEAD: False})[0].kind == "NO-PR"
+    assert classify(copies, present={MAC_HEAD: []})[0].kind == "NO-PR"
     # After a force-push the machine has the old version, not a newer one.
-    cases = classify(copies, [pull()], present={MAC_HEAD: False})
+    cases = classify(copies, [pull()], present={MAC_HEAD: []})
     assert [(c.kind, c.pr) for c in cases] == [("NO-PR", None), ("PR-IDLE", 1031)]
     (case,) = classify(copies)
     assert (case.kind, case.detail[:4]) == ("UNPUBLISHED", "some")
@@ -89,7 +104,7 @@ def test_green_pull_request_that_nobody_merges():
     assert classify([], [pull(isDraft=True)]) == []
     assert classify([], [pull(isCrossRepository=True)]) == []
     copies = [(p, entry(head=PR_HEAD)) for p in ("mac:/repo", "pc:/repo")]
-    (case,) = classify(copies, [pull()], present={PR_HEAD: True})
+    (case,) = classify(copies, [pull()], present={PR_HEAD: inside()})
     assert (case.kind, case.places) == ("PR-IDLE", ["mac:/repo", "pc:/repo"])
     assert classify([], [pull(commits={"nodes": [{"commit": red}]})]) == []
 
