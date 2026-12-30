@@ -1331,6 +1331,25 @@ def test_private_held_files_do_not_produce_output(
     )
 
 
+def test_private_review_fits_even_with_long_omitted_paths(
+    run: Any, requests_made: list[str]
+) -> None:
+    answers = private_answers()
+    answers["pulls/7/files"].extend(
+        {"filename": f"{'long-folder/' * 30}{i}.png"} for i in range(200)
+    )
+    answers["pulls/7"]["changed_files"] += 200
+    out, summary, hub = run("review", answers, **SIGN_IN)
+    [(args, sent)] = hub.sent
+    assert args == ("-X", "POST", f"repos/{REPO}/issues/7/comments")
+    assert "Claude" in requests_made and not out and "long-folder" not in summary
+    body = sent["body"]
+    assert len(body) <= 65_536
+    # The original fixture also has a lock file and a held patch.
+    assert "Crash" in body and "Not read (202)" in body and "shortened" in body
+    assert "long-folder" not in body
+
+
 @pytest.mark.parametrize(
     "value",
     [

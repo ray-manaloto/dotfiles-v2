@@ -45,6 +45,7 @@ MAX_FILES = 500  # per PR; each one is a call of betterleaks, 0.2 to 0.5 s
 MAX_FIX_BYTES = 150_000
 MAX_OUTPUT_TOKENS = 16_000  # includes the model's thinking
 MAX_FINDINGS = 8  # per reviewer
+MAX_COMMENT_CHARS = 65_536
 MAX_FIX_COMMITS = 2  # per PR
 CALL_TIMEOUT_S = 400
 
@@ -724,7 +725,9 @@ def review(env: Any) -> None:
         # outputs. GitHub prints the next job's environment in its log.
         heading, marker, text = body.split("\n", 2)
         body = f"{heading}\n{marker}\n\n{indent(text, '    ')}"
-        post_review(repo, pr["number"], head, body, visibility="private")
+        post_review(
+            repo, pr["number"], head, body, visibility="private", skipped=len(left_out)
+        )
     else:
         output(
             "review", {"pr": pr["number"], "head": head, "body": scrub(body, cut=False)}
@@ -743,16 +746,24 @@ def comment(env: Any) -> None:
 
 
 def post_review(
-    repo: str, number: int, head: str, text: str, *, visibility: str
+    repo: str, number: int, head: str, text: str, *, visibility: str, skipped: int = 0
 ) -> None:
     check_current(repo, number, head, visibility)
     thread = f"repos/{repo}/issues/{number}/comments"
     old = next((c["id"] for c in gh_all(thread) if is_review(c)), None)
     # Each text in it is clean already. A file name can look like a key, and its row must stay readable.
-    body = {"body": scrub(text, cut=False)}
+    text = scrub(text, cut=False)
     if visibility == "private":
+        # Even 200 omitted paths can overflow one comment. Keep complete lines and the
+        # count, cutting only after redaction so a partial secret cannot escape the scan.
+        if len(text) > MAX_COMMENT_CHARS:
+            end = "\n\n    Review shortened to fit GitHub's comment limit."
+            if skipped:
+                end += f" Not read ({skipped})."
+            text = text[: MAX_COMMENT_CHARS - len(end)].rsplit("\n", 1)[0] + end
         # Pagination can take time. Recheck the destination immediately before sending private text.
         check_current(repo, number, head, visibility)
+    body = {"body": text}
     if old:
         gh("-X", "PATCH", f"repos/{repo}/issues/comments/{old}", data=body)
     else:
