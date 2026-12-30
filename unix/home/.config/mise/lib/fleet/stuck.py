@@ -26,19 +26,25 @@ RECORDS = Path.home() / ".local/state/dotfiles-v2/fleet-stuck/records"
 REGISTRY = Path(__file__).resolve().parents[6] / "docker/ubuntu/guest-ports.json"
 _SOURCE = Path(stuck_read.__file__).read_text()
 _GUEST = re.compile(r"dotfiles-v2|proj-[a-z0-9][a-z0-9-]*")
+_IN_MAIN = {"base", "no-commits", "merged", "squash-merged"}
 _PRS = """pullRequests(states: OPEN, first: 100) { pageInfo { hasNextPage } nodes {
   number headRefName headRefOid isDraft isCrossRepository
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } } } }"""
+# Lists open and merged pull requests only, never closed ones.
+_IN_PR = """
+fragment F on Commit { associatedPullRequests(first: 1) { totalCount } }"""
 
 type Place = tuple[str, core.Target, list[str]]
 
 
 def candidates(entries: Iterable[dict]) -> list[dict]:
-    """Commits on no remote as far as this checkout knows, and whose content main lacks."""
+    """Work that main lacks. "Pushed" may rest on an old fetch, so GitHub is asked as well."""
     return [
         e
         for e in entries
-        if e["local_only"] and e["status"] != "squash-merged" and e["age_days"] >= 1
+        if e["status"] not in _IN_MAIN
+        and (e["status"], e["branch"]) != ("behind", "main")
+        and e["age_days"] >= 1
     ]
 
 
@@ -46,11 +52,15 @@ def classify(
     project: str,
     copies: list[tuple[str, dict]],
     prs: list[dict],
-    on_github: set[str],
+    on_github: dict[str, bool],
     records: dict[tuple[str, str], StuckRecord],
     now_ns: int,
 ) -> list[StuckCase]:
-    """One case per project, branch and commit. *copies* are candidates with their place."""
+    """One case per project, branch and commit. *copies* are candidates with their place.
+
+    *on_github* has every commit that GitHub knows, and whether an open or merged pull
+    request contains it. GitHub also knows commits of closed ones and deleted branches.
+    """
     cases: dict[tuple[str | None, str], StuckCase] = {}
 
     def waiting(head: str) -> str | None:
@@ -64,24 +74,29 @@ def classify(
     by_branch = {p["headRefName"]: p for p in prs if not p["isCrossRepository"]}
     for place, entry in copies:
         branch, head = entry["branch"], entry["head"]
-        if head in on_github:
+        if on_github.get(head):
             continue
         if known := cases.get((branch, head)):
             known.places.append(place)
             continue
         pr = by_branch.get(branch)
+        if head in on_github:
+            kind, detail = StuckKind.NO_PR, "in no open pull request"
+        else:
+            kind = StuckKind.UNPUBLISHED
+            detail = f"{entry['local_only'] or 'some'} commit(s) that GitHub lacks"
         cases[branch, head] = StuckCase(
-            kind=StuckKind.PR_BEHIND if pr else StuckKind.UNPUBLISHED,
+            kind=StuckKind.PR_BEHIND if pr else kind,
             project=project,
             branch=branch,
             head=head,
-            detail=f"{entry['local_only']} commit(s) that GitHub lacks, "
-            f"last one {entry['age_days']:.0f} day(s) old",
+            detail=f"{detail}, last one {entry['age_days']:.0f} day(s) old",
             places=[place],
             pr=pr["number"] if pr else None,
             waiting=waiting(head),
         )
-    behind = {case.pr for case in cases.values()}
+    # A decision about the newer copy says nothing about the pull request itself.
+    behind = {case.pr for case in cases.values() if case.waiting is None}
     for pr in prs:
         commit = pr["commits"]["nodes"][0]["commit"]
         committed = core.parse_rfc3339(commit["committedDate"])
@@ -105,18 +120,19 @@ def classify(
     return list(cases.values())
 
 
-def github(project: str, heads: list[str]) -> tuple[list[dict], set[str]]:
-    """Open pull requests, and which of *heads* GitHub has. Needs no fetch."""
+def github(project: str, heads: list[str]) -> tuple[list[dict], dict[str, bool]]:
+    """Open pull requests, and *on_github* for classify(). Needs no fetch."""
     prs: list[dict] = []
-    present: set[str] = set()
+    present: dict[str, bool] = {}
     for start in range(0, max(len(heads), 1), 100):
         part = heads[start : start + 100]
         fields = " ".join(
-            f'c{i}: object(oid: "{h}") {{ oid }}' for i, h in enumerate(part)
+            f'c{i}: object(oid: "{h}") {{ ...F }}' for i, h in enumerate(part)
         )
         query = (
             f'{{ repository(owner: "ray-manaloto", name: "{project}") '
             f"{{ isArchived {'' if start else _PRS} {fields} }} }}"
+            + (_IN_PR if part else "")
         )
         rc, out, _ = core.default_runner(
             ["gh", "api", "graphql", "-f", f"query={query}"], 60
@@ -125,12 +141,14 @@ def github(project: str, heads: list[str]) -> tuple[list[dict], set[str]]:
             raise OSError("GitHub query failed")
         repo = json.loads(out)["data"]["repository"]
         if repo["isArchived"]:
-            return [], set(heads)  # Nobody can finish work there any more.
+            return [], dict.fromkeys(heads, True)  # Nobody can finish work there.
         if not start:
             if repo["pullRequests"]["pageInfo"]["hasNextPage"]:
                 raise ValueError("More than 100 open pull requests")
             prs = repo["pullRequests"]["nodes"]
-        present.update(h for i, h in enumerate(part) if repo[f"c{i}"])
+        for i, head in enumerate(part):
+            if found := repo[f"c{i}"]:
+                present[head] = found["associatedPullRequests"]["totalCount"] > 0
     return prs, present
 
 

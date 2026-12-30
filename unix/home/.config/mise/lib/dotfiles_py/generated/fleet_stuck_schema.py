@@ -15,11 +15,12 @@ Work that is on no GitHub branch or does not move, from fleet:stuck (docs/fleet-
 
 class StuckKind(StrEnum):
     """
-    PR-BEHIND: a machine has commits its open pull request lacks. UNPUBLISHED: commits GitHub lacks and no open pull request. PR-IDLE: an open pull request is green and nobody merges it.
+    PR-BEHIND: a machine has commits its open pull request lacks. UNPUBLISHED: commits GitHub lacks and no open pull request. NO-PR: GitHub has the commits, but no open pull request contains them. PR-IDLE: an open pull request is green and nobody merges it.
     """
 
     PR_BEHIND = "PR-BEHIND"
     UNPUBLISHED = "UNPUBLISHED"
+    NO_PR = "NO-PR"
     PR_IDLE = "PR-IDLE"
 
 

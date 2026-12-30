@@ -6,8 +6,8 @@
   "$defs": {
     "StuckKind": {
       "type": "string",
-      "description": "PR-BEHIND: a machine has commits its open pull request lacks. UNPUBLISHED: commits GitHub lacks and no open pull request. PR-IDLE: an open pull request is green and nobody merges it.",
-      "enum": ["PR-BEHIND", "UNPUBLISHED", "PR-IDLE"]
+      "description": "PR-BEHIND: a machine has commits its open pull request lacks. UNPUBLISHED: commits GitHub lacks and no open pull request. NO-PR: GitHub has the commits, but no open pull request contains them. PR-IDLE: an open pull request is green and nobody merges it.",
+      "enum": ["PR-BEHIND", "UNPUBLISHED", "NO-PR", "PR-IDLE"]
     },
     "StuckRecord": {
       "type": "object",

@@ -38,7 +38,7 @@ def pull(**changes):
 
 def classify(copies, prs=(), present=(), records=()):
     known = {(r.project, r.head): r for r in records}
-    return stuck.classify("demo", copies, list(prs), set(present), known, NOW)
+    return stuck.classify("demo", copies, list(prs), dict(present), known, NOW)
 
 
 def test_newer_copy_of_an_open_pull_request_is_flagged():
@@ -51,7 +51,8 @@ def test_newer_copy_of_an_open_pull_request_is_flagged():
 
 
 def test_finished_or_fresh_branches_are_no_candidates():
-    rows = [entry(status="squash-merged"), entry(local_only=0), entry(age_days=0.5)]
+    behind = entry(branch="main", status="behind", local_only=0)
+    rows = [entry(status="squash-merged"), entry(age_days=0.5), behind]
     assert stuck.candidates(rows) == []
 
 
@@ -59,11 +60,22 @@ def test_unpublished_work_is_one_case_per_commit():
     copies = [("mac:/repo", entry()), ("pc:/repo", entry())]
     (case,) = classify(copies)
     assert (case.kind, case.places) == ("UNPUBLISHED", ["mac:/repo", "pc:/repo"])
-    # GitHub has the commit although this checkout never fetched it.
-    assert classify(copies, present=[MAC_HEAD]) == []
+    # A pull request has the commit although this checkout never fetched it.
+    assert classify(copies, present={MAC_HEAD: True}) == []
     # A stranger's fork can use the same branch name.
     (case,) = classify(copies, [pull(isCrossRepository=True, isDraft=True)])
     assert (case.kind, case.pr) == ("UNPUBLISHED", None)
+
+
+def test_a_pushed_commit_without_a_pull_request_is_flagged():
+    """An old fetch still says "pushed" after GitHub deleted the branch."""
+    copies = [
+        ("mac:/repo", e)
+        for e in stuck.candidates([entry(status="pushed", local_only=0)])
+    ]
+    assert classify(copies, present={MAC_HEAD: False})[0].kind == "NO-PR"
+    (case,) = classify(copies)
+    assert (case.kind, case.detail[:4]) == ("UNPUBLISHED", "some")
 
 
 def test_green_pull_request_that_nobody_merges():
@@ -83,6 +95,13 @@ def test_a_record_covers_one_commit_until_its_time():
     assert waiting() == waiting(until_unix_ns=NOW + 1) == "stopped"
     assert waiting(until_unix_ns=NOW) is None
     assert waiting(head=OTHER) is None
+    # The settled copy does not settle the pull request on GitHub.
+    record = StuckRecord(project="demo", head=MAC_HEAD, reason="dropped")
+    cases = classify([("mac:/repo", entry())], [pull()], records=[record])
+    assert [(c.kind, c.waiting) for c in cases] == [
+        ("PR-BEHIND", "dropped"),
+        ("PR-IDLE", None),
+    ]
 
 
 def test_unreadable_sources_are_unknown(monkeypatch, tmp_path):
@@ -92,12 +111,14 @@ def test_unreadable_sources_are_unknown(monkeypatch, tmp_path):
     monkeypatch.setattr(
         stuck, "read_machine", lambda name, active: (name, answers[name])
     )
-    monkeypatch.setattr(stuck, "RECORDS", tmp_path)
+    monkeypatch.setattr(stuck, "RECORDS", tmp_path / "none")
+    monkeypatch.setattr(stuck, "REGISTRY", tmp_path / "guests.json")
+    stuck.REGISTRY.write_text('[{"guest": "proj-shipkit"}, {"guest": "proj-skills"}]')
 
     def github(project, heads):
         if project == "skills":
             raise OSError
-        return [], set()
+        return [], {}
 
     monkeypatch.setattr(stuck, "github", github)
     result = stuck.report()
@@ -115,7 +136,13 @@ def test_reader_audits_only_our_main_checkouts(tmp_path, monkeypatch):
         git("-C", str(path), "remote", "add", "origin", f"git@github.com:{owner}/x.git")
     (tmp_path / "linked").mkdir()
     (tmp_path / "linked/.git").write_text("gitdir: elsewhere\n")
-    assert set(stuck_read.checkouts(str(tmp_path))) == {str(ours), str(foreign)}
+    (tmp_path / "leftover/.git").mkdir(parents=True)
+    closed = tmp_path / "closed"
+    closed.mkdir(mode=0)
+    found = set(stuck_read.checkouts(str(tmp_path)))
+    assert found == {str(ours), str(foreign), str(closed)}
+    assert stuck_read.audit(str(closed), ["x"])["entries"] is None
+    closed.rmdir()
 
     tool = tmp_path / "bin/shipkit"
     tool.parent.mkdir()
@@ -125,6 +152,9 @@ def test_reader_audits_only_our_main_checkouts(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{tool.parent}:/usr/bin:/bin")
     assert stuck_read.audit(str(foreign), ["x"]) is None
     assert stuck_read.audit(str(ours), ["y"]) is None
+    with monkeypatch.context() as other_user:
+        other_user.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        assert stuck_read.audit(str(ours), ["x"])["entries"] is None
     assert stuck_read.audit(str(ours), ["x"])["entries"] == [entry()]
     tool.write_text(
         "#!/bin/sh\necho '" + payload.replace("local_only", "renamed") + "'\n"

@@ -22,14 +22,24 @@ FIELDS = ("head", "status", "local_only", "age_days")
 
 
 def checkouts(root, depth=5):
-    """Yield main checkouts. A linked worktree has a .git file and belongs to one of them."""
-    if os.path.isdir(os.path.join(root, ".git")):
-        yield root
-    if depth == 0 or os.path.exists(os.path.join(root, ".git")):
+    """Yield main checkouts, and folders that cannot be read, which audit() then rejects.
+
+    A linked worktree has a .git file and belongs to one of the checkouts.
+    """
+    git = os.path.join(root, ".git")
+    if os.path.isdir(git):
+        # Tests leave empty .git folders behind. Without objects there are no commits.
+        if os.path.isdir(os.path.join(git, "objects")) or not os.access(git, os.X_OK):
+            yield root
+        return
+    if depth == 0 or os.path.exists(git):
         return
     try:
         entries = [e for e in os.scandir(root) if e.is_dir(follow_symlinks=False)]
-    except (FileNotFoundError, NotADirectoryError, PermissionError):
+    except PermissionError:
+        yield root
+        return
+    except (FileNotFoundError, NotADirectoryError):
         return
     for entry in entries:
         if not entry.name.startswith(".") and entry.name != "node_modules":
@@ -61,8 +71,9 @@ def audit(path, active):
 
     row = {"path": path, "project": None, "entries": None}
     try:
-        url = run("git", "-C", path, "config", "--get", "remote.origin.url")
         # Exit 1 means that there is no origin. Anything else is a broken checkout.
+        # Without --local git also exits 1 for a repository of another user.
+        url = run("git", "-C", path, "config", "--local", "--get", "remote.origin.url")
         if url.returncode not in (0, 1):
             return row
         match = ORIGIN.search(url.stdout.decode(errors="replace").strip())
