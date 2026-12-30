@@ -841,8 +841,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     tests = new Mapping {}
   }
   ["betterleaks-config"] = new Step {
-    glob = List(".betterleaks.toml")
-    check = "betterleaks config check .betterleaks.toml"
+    glob = List(".betterleaks.toml", ".github/ai-pr/betterleaks.toml")
+    check = "for f in {{files}}; do betterleaks config check \"$f\" || exit 1; done"
   }
   ["mcp-policy"] = new Step {
     glob =
