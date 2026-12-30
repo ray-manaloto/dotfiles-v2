@@ -18,6 +18,8 @@ updates it after each push, and never blocks a merge.
   with a hit is not sent, a CI log and the comment show `[secret]` in place of the rest of the line, and a log with a
   private key is not sent at all. A call such as `token = read(env)` looks like a password, so it counts too. If betterleaks
   is missing or fails, nothing is sent, posted or committed, and the summary of the run says so.
+  No scan finds every way to write a secret: a value on the line after `password:` in a diff passes, for example. Known
+  gaps are in [#1734](https://github.com/ray-manaloto/dotfiles-v2/issues/1734). The scan is a second net, not a reason to commit a secret.
 - **Fixer:** after a failed `Lint and gates` or Python test job of a ready PR, or on `/ai-fix` or `/ai-fix F1`, it proposes a small change,
   checks it in a job without secrets, and commits it through the `ray-manaloto-autofix` App. That check is quick and
   static; whether a failed test passes now shows only in the CI run of the new commit. At most two commits per PR,
