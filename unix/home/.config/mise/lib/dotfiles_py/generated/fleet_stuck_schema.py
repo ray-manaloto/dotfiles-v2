@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 from .common import envelope_schema
 
@@ -65,6 +65,54 @@ class StuckCase(BaseModel):
     waiting: StrictStr | None
     """
     The recorded reason, or null when the case is flagged.
+    """
+
+
+class StuckCard(BaseModel):
+    """
+    One case on its way to the board and to the lead's alarm.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    case: StuckCase
+    opened_unix_ns: Annotated[StrictInt, Field(ge=0)]
+    """
+    Epoch nanoseconds from time.time_ns().
+    """
+    task: StrictStr | None = None
+    """
+    The task on the board; null until the board confirmed it.
+    """
+    alarmed: StrictBool = False
+    settled: StrictStr | None = None
+    """
+    Why the card is to be closed; the card leaves the file once the board closed it.
+    """
+
+
+class StuckRun(BaseModel):
+    """
+    State of the scheduled run, private to the Mac.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    timestamp_unix_ns: Annotated[StrictInt, Field(ge=0)]
+    """
+    Epoch nanoseconds from time.time_ns().
+    """
+    cards: Annotated[list[StuckCard], Field(validate_default=True)] = []
+    unknown: list[StrictStr] = []
+    alarm_unix_ns: Annotated[StrictInt | None, Field(ge=0)] = None
+    """
+    When the lead last acknowledged an alarm.
     """
 
 

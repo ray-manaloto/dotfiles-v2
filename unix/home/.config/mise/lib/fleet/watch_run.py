@@ -23,8 +23,8 @@ MAX_AGE_NS = 600 * 10**9
 REMINDER_SECONDS = 2 * 3600
 
 
-def awaiting_first_scan(path: Path) -> bool:
-    """Give a newly deployed job two ticks without claiming it ran."""
+def awaiting_first_scan(path: Path, max_age_ns: int = MAX_AGE_NS) -> bool:
+    """Give a newly deployed job time for its first run without claiming it ran."""
     if path.exists() or path.is_symlink():
         return False
     marker = path.with_suffix(".first-check")
@@ -39,7 +39,7 @@ def awaiting_first_scan(path: Path) -> bool:
         started = int(marker.read_text(encoding="ascii"))
     except ValueError:
         return False
-    return 0 <= time_ns() - started < MAX_AGE_NS
+    return 0 <= time_ns() - started < max_age_ns
 
 
 def last_scan(path: Path) -> FleetWatchRun | None:

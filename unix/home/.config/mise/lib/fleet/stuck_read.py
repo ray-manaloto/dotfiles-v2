@@ -37,6 +37,8 @@ def separate(root):
             target = os.fsdecode(file.read()).partition("gitdir:")[2].strip()
     except OSError:
         return True  # audit() reports it as unknown.
+    if not target:
+        return False  # uv marks folders of its cache with an empty .git file.
     target = os.path.join(root, target)
     return os.path.isdir(target) and not os.path.exists(
         os.path.join(target, "commondir")

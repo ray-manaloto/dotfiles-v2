@@ -32,6 +32,21 @@ The report still lists the work, with the reason in `waiting`. It is flagged aga
 when somebody adds a commit. Leave the time out only for a final decision. The files stay on the machine,
 because they can name private projects. An invalid file stops the check.
 
+## Who hears of it
+
+The Mac's `global/fleet-stuck` pitchfork job runs `mise run fleet:stuck --scheduled` every hour.
+
+- **Board:** each flagged case gets one task in `work/<project>`, assigned to `lead`. The task is canceled, with
+  the reason, once somebody recorded a decision or the case is gone. A case whose machine or project did not
+  answer keeps its task. A new commit makes a new case.
+- **Alarm:** the lead's listener of [fleet:watch](fleet-watch.md#receiving-stalled-session-alarms) gets one line
+  when there is a new case, and once a day while any is open. It names the new cases first, as many as fit.
+
+`~/.local/state/dotfiles-v2/fleet-stuck/run.json` records what arrived, so a run that was cut off, or that found
+no listener or no board, is made up for by the next one. It also names private projects. If it is damaged the
+job stops. The doctor check `fleet-stuck-last-run` fails after twelve hours without a run. It warns
+while something has not arrived or a source is unknown. An unknown source alone raises no task and no alarm.
+
 ## Not covered yet
 
 Only checkouts below `ROOTS` in `unix/home/.config/mise/lib/fleet/stuck_read.py` are searched, with their linked
@@ -39,5 +54,4 @@ worktrees wherever these are. Clones elsewhere, such as test clones in `~/dev/tm
 as unknown. A checkout without an `origin` is skipped as well, because nothing ties it to a project. Branches
 that exist only on GitHub, without a copy on a machine or a pull request, are missing too.
 
-Stashes, changes that were never committed, and GitHub's "blocked by" follow in later steps of #1825, as do
-the board card and the alarm. Until then nothing runs this check by itself.
+Stashes, changes that were never committed, and GitHub's "blocked by" follow in later steps of #1825.

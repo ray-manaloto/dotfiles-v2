@@ -273,11 +273,15 @@ def report() -> StuckReport:
     )
 
 
-def main() -> int:
+def main(scheduled: bool = False, check: bool = False) -> int:
     """Exit 1 for flagged work, 2 when nothing is flagged but a source is unknown."""
     if core.detect_local_host(core.default_runner) is not core.FleetHost.MAC:
         sys.stdout.write("SKIP: fleet:stuck runs on the Mac, which reaches the rest\n")
         return 0
+    if scheduled or check:
+        from fleet import stuck_deliver
+
+        return stuck_deliver.check() if check else stuck_deliver.scheduled()
     result = report()
     sys.stdout.write(result.model_dump_json() + "\n")
     if any(case.waiting is None for case in result.cases):

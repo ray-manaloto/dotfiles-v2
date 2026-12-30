@@ -169,6 +169,8 @@ def test_reader_audits_only_our_main_checkouts(tmp_path, monkeypatch):
         git("-C", str(path), "remote", "add", "origin", f"git@github.com:{owner}/x.git")
     (tmp_path / "linked").mkdir()
     (tmp_path / "linked/.git").write_text("gitdir: elsewhere\n")
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache/.git").touch()
     git("init", "-q", f"--separate-git-dir={tmp_path}/.store", str(tmp_path / "apart"))
     git("-C", str(ours), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
         "commit", "-q", "--allow-empty", "-m", "x")  # fmt: skip

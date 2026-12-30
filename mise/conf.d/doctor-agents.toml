@@ -91,6 +91,12 @@ run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then 
 hint = "Check the global/fleet-watch pitchfork job on Mac or dev.mise.fleet-watch-timer.timer on pc. See docs/fleet-watch.md."
 timeout = "30s"
 
+[doctor.checks.fleet-stuck-last-run]
+description = "On the Mac host, fleet:stuck ran within twelve hours. Warns while a case has not reached the board and the lead, and while a source is unknown."
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else mise run -q fleet:stuck --check; fi'
+hint = "Check the global/fleet-stuck pitchfork job (`pitchfork logs fleet-stuck`), then run `mise run fleet:stuck --scheduled`. See docs/fleet-stuck.md."
+timeout = "30s"
+
 [doctor.checks.agents-config-links]
 description = "No dangling symlink under ~/.config/agents (the retired managed ~/.config/agents/AGENTS.md link left orphaned when the canonical file moved to ~/.agents/AGENTS.md)"
 run = "python3 -I -B tasks/py/doctor_checks.py agents-config-links"

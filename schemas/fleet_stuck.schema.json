@@ -48,6 +48,44 @@
         }
       }
     },
+    "StuckCard": {
+      "type": "object",
+      "description": "One case on its way to the board and to the lead's alarm.",
+      "additionalProperties": false,
+      "required": ["case", "opened_unix_ns"],
+      "properties": {
+        "case": { "$ref": "#/$defs/StuckCase" },
+        "opened_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
+        "task": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "The task on the board; null until the board confirmed it."
+        },
+        "alarmed": { "type": "boolean", "default": false },
+        "settled": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "Why the card is to be closed; the card leaves the file once the board closed it."
+        }
+      }
+    },
+    "StuckRun": {
+      "type": "object",
+      "description": "State of the scheduled run, private to the Mac.",
+      "additionalProperties": false,
+      "required": ["timestamp_unix_ns"],
+      "properties": {
+        "timestamp_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
+        "cards": { "type": "array", "items": { "$ref": "#/$defs/StuckCard" }, "default": [] },
+        "unknown": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "alarm_unix_ns": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": null,
+          "description": "When the lead last acknowledged an alarm."
+        }
+      }
+    },
     "StuckReport": {
       "type": "object",
       "additionalProperties": false,
