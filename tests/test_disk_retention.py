@@ -3256,6 +3256,10 @@ def test_a_result_file_that_is_a_pipe_keeps_the_copy(
     signal.alarm(5)
     try:
         assert mod._gate_head(str(tmp_path / "repo"), ["git"], dict(os.environ)) == ""
+        (tmp_path / "results/result.txt").unlink()
+        (tmp_path / "other").write_text("commit=" + "a" * 40 + "\n", encoding="utf-8")
+        (tmp_path / "results/result.txt").symlink_to(tmp_path / "other")
+        assert mod._gate_head(str(tmp_path / "repo"), ["git"], dict(os.environ)) == ""
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, old)
@@ -3289,16 +3293,8 @@ def test_a_move_that_was_never_checked_is_checked_by_the_next_run(
 ) -> None:
     home = tmp_path / "home"
     scratch = _old_folders(home, "used")
-    real_put_back = mod.ScratchRetention._put_back_if_used
-
-    def killed(*_a: object) -> None:
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(mod.ScratchRetention, "_put_back_if_used", killed)
-    with pytest.raises(KeyboardInterrupt):
-        _run_inproc(mod, monkeypatch, home, "--apply")
+    _kill_right_after_the_move(mod, monkeypatch, home)
     assert not (scratch / "used").exists()
-    monkeypatch.setattr(mod.ScratchRetention, "_put_back_if_used", real_put_back)
     # A container mounted it in the instant of the move.
     path = _stub_docker(
         tmp_path / "bin",
@@ -3312,7 +3308,7 @@ esac
     res = _run_inproc(mod, monkeypatch, home, "--apply", env_extra={"PATH": path})
     assert res.returncode == 0, res.stdout + res.stderr
     assert (scratch / "used").is_dir(), res.stdout
-    assert "KEEP scratch/used (put back: " in res.stdout
+    assert "KEEP scratch/used (bind mount of a Docker container)" in res.stdout
     assert not list((home / ".local/state/dotfiles-v2/trash-unchecked").iterdir())
 
 
@@ -3398,15 +3394,7 @@ def test_an_earlier_move_that_cannot_be_undone_is_reported_once(
     # A run that fails on every start would block landing until the Trash entry expires.
     home = tmp_path / "home"
     scratch = _old_folders(home, "used")
-    real_put_back = mod.ScratchRetention._put_back_if_used
-
-    def killed(*_a: object) -> None:
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(mod.ScratchRetention, "_put_back_if_used", killed)
-    with pytest.raises(KeyboardInterrupt):
-        _run_inproc(mod, monkeypatch, home, "--apply")
-    monkeypatch.setattr(mod.ScratchRetention, "_put_back_if_used", real_put_back)
+    _kill_right_after_the_move(mod, monkeypatch, home)
     (scratch / "used").mkdir()  # the name is taken again
     path = _stub_docker(
         tmp_path / "bin",
@@ -3421,3 +3409,112 @@ esac
     assert res.returncode == 1 and "stays in the Trash" in res.stderr, res.stderr
     res = _run_inproc(mod, monkeypatch, home, "--apply", env_extra={"PATH": path})
     assert res.returncode == 0, res.stdout + res.stderr
+
+
+def _kill_right_after_the_move(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, home: Path, *args: str
+) -> None:
+    real = mod.ScratchRetention._put_back_if_used
+
+    def killed(*_a: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mod.ScratchRetention, "_put_back_if_used", killed)
+    with pytest.raises(KeyboardInterrupt):
+        _run_inproc(mod, monkeypatch, home, "--apply", *args)
+    monkeypatch.setattr(mod.ScratchRetention, "_put_back_if_used", real)
+
+
+def test_a_killed_move_is_undone_even_when_its_folder_is_not_scanned_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    # The last gate copy: the next run has no reason to scan the cache folder.
+    home = tmp_path / "home"
+    scratch = _old_folders(home, "used")
+    _kill_right_after_the_move(mod, monkeypatch, home)
+    (tmp_path / "elsewhere/tmp").mkdir(parents=True)
+    res = _run_inproc(
+        mod,
+        monkeypatch,
+        home,
+        "--apply",
+        "--scratch-root",
+        str(tmp_path / "elsewhere/tmp"),
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (scratch / "used").is_dir(), res.stdout
+
+
+@pytest.mark.parametrize("damage", ["null", "[]", "{", "{}"])
+def test_a_damaged_move_note_is_reported_once_and_cleanup_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType, damage: str
+) -> None:
+    home = tmp_path / "home"
+    scratch = _old_folders(home, "old")
+    notes = home / ".local/state/dotfiles-v2/trash-unchecked"
+    notes.mkdir(parents=True)
+    (notes / "bad.json").write_text(damage, encoding="utf-8")
+    res = _run_inproc(mod, monkeypatch, home, "--apply")
+    assert res.returncode == 1 and "earlier move bad.json" in res.stderr, res.stderr
+    assert not (scratch / "old").exists()
+    assert not list(notes.iterdir())
+
+
+def test_a_second_run_leaves_the_cleanup_to_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    scratch = _old_folders(home, "old")
+    state = home / ".local/state/dotfiles-v2"
+    state.mkdir(parents=True)
+    with (state / "trash-apply.lock").open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        res = _run_inproc(mod, monkeypatch, home, "--apply")
+    assert res.returncode == 0 and "another run" in res.stdout, res.stdout + res.stderr
+    assert (scratch / "old").is_dir()
+
+
+@pytest.mark.parametrize("record", ["inf", "nan", "99999999999", "folder"])
+def test_a_bad_record_of_engine_silence_does_not_hide_the_outage_or_stop_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType, record: str
+) -> None:
+    home = tmp_path / "home"
+    _old_folders(home, "old")
+    monkeypatch.setattr(mod, "ENGINE_GRACE_DAYS", 3)
+    mark = home / ".local/state/dotfiles-v2/trash-engines-silent-since"
+    mark.parent.mkdir(parents=True)
+    if record == "folder":
+        mark.mkdir()  # cannot be read or written, as any user
+    else:
+        mark.write_text(record, encoding="utf-8")
+    down = _stub_docker(tmp_path / "down", _OWN_ENGINE + "exit 1\n")
+
+    def run(day: float) -> subprocess.CompletedProcess[str]:
+        return _run_inproc(
+            mod,
+            monkeypatch,
+            home,
+            "--apply",
+            now_offset_days=day,
+            env_extra={"PATH": down},
+        )
+
+    first = run(20)  # no traceback: an unwritable record fails the run and says why
+    if record == "folder":
+        assert first.returncode == 1 and "engine silence record" in first.stderr, (
+            first.stderr
+        )
+    else:
+        assert first.returncode == 0 and run(24).returncode == 1, first.stderr
+
+
+def test_one_reference_per_path_is_kept(
+    monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    refs = [("1", "/usr/lib/libc.so.6"), ("2", "/usr/lib/libc.so.6"), ("2", "/w/kept")]
+    for name in ("_collect_mac_proc_paths", "_collect_linux_proc_paths"):
+        monkeypatch.setattr(mod, name, lambda: (refs, []))
+    monkeypatch.setattr(mod, "_collect_lease_paths", lambda _d: ([], {}, []))
+    probe = SimpleNamespace(lease_dir="", failed=False)
+    mod.ScratchRetention._refresh_runtime_context(probe)
+    assert probe._proc_refs == [("1", "/usr/lib/libc.so.6"), ("2", "/w/kept")]

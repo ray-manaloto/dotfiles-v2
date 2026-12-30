@@ -2078,9 +2078,14 @@ class ScratchRetention:
 
     def _judge_engines(self) -> None:
         """Fail once no applying run could ask the engines for ENGINE_GRACE_DAYS; an answer starts over."""
-        state = os.environ.get("XDG_STATE_HOME", "").strip()
-        state = state or os.path.join(self.home, ".local", "state")
-        mark = os.path.join(state, "dotfiles-v2", "trash-engines-silent-since")
+        mark = os.path.join(self._state_dir(), "trash-engines-silent-since")
+        try:
+            self._count_silence(mark)
+        except OSError as exc:
+            fail(f"engine silence record {mark}: {exc}")
+            self.failed = True
+
+    def _count_silence(self, mark: str) -> None:
         if not self._engine_failed:
             if self.mode == "apply":
                 with suppress(FileNotFoundError):
@@ -2089,6 +2094,8 @@ class ScratchRetention:
         try:
             with open(mark, encoding="utf-8") as fh:
                 since = float(fh.read(64))
+            if not since <= self.now:  # nan, or written while the clock was ahead
+                raise ValueError(since)
         except (OSError, ValueError):
             since = self.now
             if self.mode == "apply":
@@ -2099,7 +2106,7 @@ class ScratchRetention:
         if silent >= ENGINE_GRACE_DAYS:
             self.failed = True
         sys.stderr.write(
-            f"WARN trash-retention: engines did not answer, those entries stay; silent for {silent:.0f} of {ENGINE_GRACE_DAYS} days\n"
+            f"WARN trash-retention: engines did not answer, those entries stay; silent for {int(silent)} of {ENGINE_GRACE_DAYS} days\n"
         )
 
     def _refresh_runtime_context(self) -> None:
@@ -2505,10 +2512,13 @@ class ScratchRetention:
             return dest_name, info_name
         raise ValueError(f"no free Trash name for {name}")
 
-    def _unchecked(self) -> str:
+    def _state_dir(self) -> str:
         state = os.environ.get("XDG_STATE_HOME", "").strip()
         state = state or os.path.join(self.home, ".local", "state")
-        return os.path.join(state, "dotfiles-v2", "trash-unchecked")
+        return os.path.join(state, "dotfiles-v2")
+
+    def _unchecked(self) -> str:
+        return os.path.join(self._state_dir(), "trash-unchecked")
 
     def _note_move(self, raw_path: str, dest_name: str, info_name: str) -> None:
         os.makedirs(self._unchecked(), mode=0o700, exist_ok=True)
@@ -2523,44 +2533,43 @@ class ScratchRetention:
         with suppress(FileNotFoundError):
             os.unlink(os.path.join(self._unchecked(), f"{dest_name}.json"))
 
-    def _check_earlier_moves(
-        self,
-        label: str,
-        root_path: str,
-        parent_fd: int,
-        fresh_use: Callable[[str, str], str | None],
-    ) -> None:
-        """A run that was killed right after a move never looked again: look now and put back what is in use."""
+    def _undo_unchecked_moves(self) -> None:
+        """A run that was killed right after a move never looked again: put it back, then this run judges it."""
         try:
-            notes = sorted(os.listdir(self._unchecked()))
+            notes = sorted(
+                n for n in os.listdir(self._unchecked()) if n.endswith(".json")
+            )
         except FileNotFoundError:
             return
-        if not notes:
-            return
-        files_fd, _info_fd = self._open_trash_for_move()
-        for note in (n for n in notes if n.endswith(".json")):
+        for note in notes:
             try:
                 with open(
                     os.path.join(self._unchecked(), note), encoding="utf-8"
                 ) as fh:
                     moved = json.load(fh)
                 raw_path, dest, info = (str(moved[k]) for k in ("path", "dest", "info"))
-                if os.path.dirname(raw_path) != root_path:
-                    continue
-                name = os.path.basename(raw_path)
+                files_fd, info_fd = self._open_trash_for_move()
+                assert info_fd is not None
+                folder, name = os.path.split(raw_path)
+                shared = self.tmp_dir and os.path.realpath(folder) == os.path.realpath(
+                    self.tmp_dir
+                )
+                parent_fd = (_open_shared_dir if shared else directory)(
+                    self.stack, folder
+                )
                 if lookup(files_fd, dest) is not None:
-                    reason = self._put_back_if_used(
-                        parent_fd,
-                        name,
-                        raw_path,
-                        os.path.realpath(raw_path),
-                        (dest, info),
-                        fresh_use,
+                    if parent_fd is None:
+                        raise ValueError(f"{folder} is gone, {name} stays in the Trash")
+                    try:
+                        _move_noreplace_any(files_fd, dest, parent_fd, name)
+                    except OSError as exc:
+                        raise ValueError(f"{name} stays in the Trash: {exc}") from exc
+                    os.unlink(info, dir_fd=info_fd)
+                    sys.stdout.write(
+                        f"PUT BACK {raw_path}: its move was never checked\n"
                     )
-                    if reason:
-                        self._keep(label, name, f"put back: {reason}")
-            except (OSError, ValueError, KeyError) as exc:
-                fail(f"{label}: earlier move {note}: {exc}")
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                fail(f"earlier move {note}: {exc}")
                 self.failed = True
             # Once: a note that stayed would fail every run until the Trash entry expires.
             self._moved_and_checked(note.removesuffix(".json"))
@@ -2657,9 +2666,6 @@ class ScratchRetention:
             return self._active_proc_reason(raw, real) or self._active_lease_reason(
                 raw, real
             )
-
-        if self.mode == "apply":
-            self._check_earlier_moves(label, root_path, parent_fd, fresh_use)
 
         for name in sorted(os.listdir(parent_fd)):
             if label == "cache" and not GATE_REMOTE_RE.fullmatch(name):
@@ -2822,6 +2828,20 @@ class ScratchRetention:
             targets.append(("tmp", self.tmp_dir))
         if not targets:
             return 0
+        if self.mode == "apply":
+            # Two runs at once would undo each other's moves.
+            state = self._state_dir()
+            os.makedirs(state, mode=0o700, exist_ok=True)
+            lock = open(os.path.join(state, "trash-apply.lock"), "a")  # noqa: SIM115
+            self.stack.callback(lock.close)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                sys.stdout.write(
+                    "SKIP trash-retention: another run is cleaning these folders\n"
+                )
+                return 0
+            self._undo_unchecked_moves()
         self._load_context()
         for label, path in targets:
             try:
