@@ -182,6 +182,13 @@ def test_reader_audits_only_our_main_checkouts(tmp_path, monkeypatch):
     assert found == {str(ours), str(foreign), str(closed), str(tmp_path / "apart")}
     assert stuck_read.audit(str(closed), ["x"])["entries"] is None
     closed.rmdir()
+    # Its Git directory cannot be reached, so nobody knows what it holds.
+    (tmp_path / "vault").mkdir()
+    (tmp_path / ".store").rename(tmp_path / "vault/store")
+    (tmp_path / "apart/.git").write_text(f"gitdir: {tmp_path}/vault/store\n")
+    (tmp_path / "vault").chmod(0)
+    assert stuck_read.separate(str(tmp_path / "apart"))
+    (tmp_path / "vault").chmod(0o700)
 
     tool = tmp_path / "bin/shipkit"
     tool.parent.mkdir()

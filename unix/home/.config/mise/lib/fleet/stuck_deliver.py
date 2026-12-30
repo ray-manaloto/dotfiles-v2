@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -12,6 +13,7 @@ from filelock import FileLock
 from dotfiles_py.generated.fleet_stuck_schema import (
     StuckCard,
     StuckCase,
+    StuckKind,
     StuckReport,
     StuckRun,
 )
@@ -56,6 +58,8 @@ def create(card: StuckCard) -> str:
     case = card.case
     lines = [title(case), case.detail, f"Commit {case.head}", *case.places, ""]
     lines.append("Finish it, or record a decision: docs/fleet-stuck.md in dotfiles-v2.")
+    # Two branches can share a commit, and all cards of a run share their time.
+    digest = hashlib.sha256(json.dumps(key(case)).encode()).hexdigest()[:32]
     return board(
         "create",
         f"work/{case.project}",
@@ -64,13 +68,14 @@ def create(card: StuckCard) -> str:
         # For the lead, so that no worker takes it by itself.
         "--for=lead",
         "--no-sync",
-        f"--idempotency-key=stuck-{case.kind.value}-{case.head}-{card.opened_unix_ns}",
+        f"--idempotency-key=stuck-{digest}-{card.opened_unix_ns}",
     )
 
 
 def close(task: str, reason: str) -> None:
     try:
-        board("cancel", task, reason[:900])
+        # Without the first word a reason like "-dropped" would be read as an option.
+        board("cancel", task, f"Settled: {reason[:900]}")
     except BoardError as error:
         if str(error) != _CLOSED:
             raise
@@ -80,17 +85,26 @@ def key(case: StuckCase) -> tuple:
     return case.kind, case.project, case.branch, case.head
 
 
-def unread(case: StuckCase, unknown: list[str]) -> bool:
-    """Could the case be missing only because its source did not answer?"""
-    return f"GitHub {case.project}" in unknown or any(
+def silent(place: str, unknown: list[str]) -> bool:
+    """Did the machine, checkout or a folder above it not answer?"""
+    return any(
         place == source
-        or place.startswith(f"{source}:")
+        or place.startswith(f"{source}/" if ":" in source else f"{source}:")
         or (
             source.endswith(" guests")
             and place.startswith(source.removesuffix(" guests") + "/")
         )
-        for place in case.places
         for source in unknown
+    )
+
+
+def unread(case: StuckCase, unknown: list[str]) -> bool:
+    """Could the case be missing only because its source did not answer?"""
+    if f"GitHub {case.project}" in unknown:
+        return True
+    # GitHub alone knows whether a pull request still waits for its merge.
+    return case.kind is not StuckKind.PR_IDLE and any(
+        silent(place, unknown) for place in case.places
     )
 
 
@@ -99,13 +113,22 @@ def merge(old: list[StuckCard], report: StuckReport) -> list[StuckCard]:
     cases = {key(case): case for case in report.cases}
     cards = []
     for card in old:
+        if card.settled:
+            # The board may have closed it already. If the case is back, it gets a new card.
+            cards.append(card)
+            continue
         case = cases.pop(key(card.case), None)
         changes = {}
         if case:
             changes["settled"] = case.waiting
             # The text of a card that may not exist yet must stay the same.
             if card.task and case.waiting is None:
-                changes["case"] = case
+                kept = [
+                    place
+                    for place in card.case.places
+                    if place not in case.places and silent(place, report.unknown)
+                ]
+                changes["case"] = case.model_copy(update={"places": case.places + kept})
         elif not unread(card.case, report.unknown):
             changes["settled"] = "no longer found: merged, uploaded or removed"
         cards.append(card.model_copy(update=changes))
@@ -134,7 +157,7 @@ def alarm_line(cards: list[StuckCard], unknown: int) -> str:
 def deliver(old: StuckRun, report: StuckReport, path: Path) -> bool:
     """Save before and after each step, so that a stopped run repeats at most that step."""
     now = report.timestamp_unix_ns
-    cards = {key(card.case): card for card in merge(old.cards, report)}
+    cards = dict(enumerate(merge(old.cards, report)))
     alarmed_at = old.alarm_unix_ns
 
     def save() -> None:
@@ -165,7 +188,7 @@ def deliver(old: StuckRun, report: StuckReport, path: Path) -> bool:
             delivered = False
             if str(error) in _OFFLINE:
                 break
-    due = alarmed_at is None or now - alarmed_at >= REMINDER_NS
+    due = alarmed_at is None or not 0 <= now - alarmed_at < REMINDER_NS
     flagged = {name: card for name, card in cards.items() if not card.settled}
     if flagged and (due or not all(card.alarmed for card in flagged.values())):
         line = alarm_line(list(flagged.values()), len(report.unknown))
@@ -193,7 +216,14 @@ def load(path: Path) -> StuckRun:
 def scheduled() -> int:
     STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with FileLock(STATE.with_suffix(".lock"), timeout=0):
-        return 0 if deliver(load(STATE), stuck.report(), STATE) else 2
+        try:
+            run, report = load(STATE), stuck.report()
+        except ValueError as error:
+            # The error quotes the file, which can name private projects.
+            kind = type(error).__name__
+            sys.stdout.write(f"ERROR {STATE.name} or a record is invalid: {kind}\n")
+            return 1
+        return 0 if deliver(run, report, STATE) else 2
 
 
 def check() -> int:

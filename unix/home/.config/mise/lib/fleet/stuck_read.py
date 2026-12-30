@@ -39,10 +39,13 @@ def separate(root):
         return True  # audit() reports it as unknown.
     if not target:
         return False  # uv marks folders of its cache with an empty .git file.
-    target = os.path.join(root, target)
-    return os.path.isdir(target) and not os.path.exists(
-        os.path.join(target, "commondir")
-    )
+    try:
+        os.stat(os.path.join(root, target, "HEAD"))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return not os.path.exists(os.path.join(root, target, "commondir"))
 
 
 def checkouts(root, depth=5):

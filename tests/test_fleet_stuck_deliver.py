@@ -90,7 +90,8 @@ def test_one_card_and_one_alarm_per_case_until_it_is_settled(world):
         ("cancel", "task-1"),
         ("cancel", "task-2"),
     ]
-    assert (closed[0][2], closed[1][2][:15]) == ("dropped", "no longer found")
+    assert closed[0][2] == "Settled: dropped"
+    assert closed[1][2].startswith("Settled: no longer found")
     assert world.run(case(waiting="dropped"), hours=60) == []
     assert len(world.lines) == 3
     # Its time is over: a new card, not the canceled one.
@@ -116,6 +117,57 @@ def test_a_silent_source_settles_nothing(world, source, kept):
     world.run(case())
     calls = world.run(hours=1, unknown=[source])
     assert [c[0] for c in calls] == ([] if kept else ["cancel"])
+
+
+def test_a_folder_above_the_checkout_can_be_silent(world):
+    world.run(case())
+    assert world.run(hours=1, unknown=["pc/proj-demo:/workspace"]) == []
+    assert len(world.run(hours=2, unknown=["pc/proj-demo:/work"])) == 1
+
+
+def test_a_silent_copy_stays_known_while_another_one_answers(world):
+    guest, mac = "pc/proj-demo:/workspace/demo", "mac:/demo"
+    world.run(case(places=[mac, guest]))
+    world.run(case(places=[mac]), hours=1, unknown=["pc/proj-demo"])
+    assert world.run(hours=2, unknown=["pc/proj-demo"]) == []
+    assert len(world.run(hours=3)) == 1
+
+
+def test_a_merged_pull_request_needs_no_answer_from_the_copies(world):
+    world.run(case(kind="PR-IDLE"))
+    assert len(world.run(hours=1, unknown=["pc/proj-demo"])) == 1
+
+
+def test_branches_at_the_same_commit_get_their_own_cards(world):
+    calls = world.run(case(), case(branch="wt/other"), case(project="other"))
+    assert len({call[-1] for call in calls}) == 3
+
+
+def test_a_case_that_returns_after_an_unconfirmed_cancel_gets_a_new_card(world):
+    ((*_, first),) = world.run(case())
+    world.fail = {"cancel": "network_error"}  # The board may have closed it anyway.
+    world.run(hours=1)
+    world.fail = {}
+    cancel, create = world.run(case(), hours=2)
+    assert (cancel[0], cancel[1], create[0]) == ("cancel", "task-1", "create")
+    assert create[-1] != first
+    assert "1 new, 1 open" in world.lines[-1]
+
+
+def test_a_corrected_clock_does_not_stop_the_reminder(world):
+    world.run(case(), hours=9000)
+    world.run(case())
+    assert len(world.lines) == 2
+
+
+def test_a_damaged_file_stops_the_job_without_quoting_it(world, monkeypatch, capsys):
+    monkeypatch.setattr(deliver, "STATE", world.path)
+    monkeypatch.setattr(deliver.stuck, "report", lambda: pytest.fail("ran anyway"))
+    world.path.write_text('{"cards": [{"case": {"project": "secret-project"}}]}')
+    assert deliver.scheduled() == 1
+    output = "".join(capsys.readouterr())
+    assert "invalid" in output
+    assert "secret" not in output
 
 
 def test_a_failed_board_is_made_up_for(world):

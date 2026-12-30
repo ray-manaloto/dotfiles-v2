@@ -43,9 +43,10 @@ The Mac's `global/fleet-stuck` pitchfork job runs `mise run fleet:stuck --schedu
   when there is a new case, and once a day while any is open. It names the new cases first, as many as fit.
 
 `~/.local/state/dotfiles-v2/fleet-stuck/run.json` records what arrived, so a run that was cut off, or that found
-no listener or no board, is made up for by the next one. It also names private projects. If it is damaged the
-job stops. The doctor check `fleet-stuck-last-run` fails after twelve hours without a run. It warns
-while something has not arrived or a source is unknown. An unknown source alone raises no task and no alarm.
+no listener or no board, is made up for by the next one. It also names private projects. If it or a record is
+invalid the job stops, and `mise run fleet:stuck` shows which record. The doctor check `fleet-stuck-last-run`
+fails after twelve hours without a run. It warns while something has not arrived or a source is unknown. An
+unknown source alone raises no task and no alarm.
 
 ## Not covered yet
 
