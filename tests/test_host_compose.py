@@ -16,7 +16,10 @@ DOCKER = """#!/usr/bin/env bash
 file=$5
 case "$6" in
 config) cat "${file}" ;;
-pull) [[ " ${GONE} " != *" $(<"${file}") "* ]] ;;
+pull)
+	[[ -z ${LATER} ]] || echo "${LATER}" >"${HOME}/docker/mac-agent/compose.yaml"
+	[[ " ${GONE} " != *" $(<"${file}") "* ]]
+	;;
 up)
 	want=$(<"${file}")
 	echo "${want}" >>"${HOME}/ups"
@@ -41,7 +44,9 @@ def home(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _run(home: Path, version: str, *, sick: str = "", gone: str = "") -> int:
+def _run(
+    home: Path, version: str, *, sick: str = "", gone: str = "", later: str = ""
+) -> int:
     (home / "docker/mac-agent/compose.yaml").write_text(version + "\n")
     (home / "ups").write_text("")
     return subprocess.run(
@@ -52,6 +57,7 @@ def _run(home: Path, version: str, *, sick: str = "", gone: str = "") -> int:
             "DOTFILES_V2_ROOT": str(home),
             "SICK": sick,
             "GONE": gone,
+            "LATER": later,
         },
         capture_output=True,
         check=False,
@@ -73,6 +79,12 @@ def test_a_failed_download_is_not_blamed_whatever_ran_before(
     assert _now(home) == "v1"
     assert _run(home, "v2") == 0
     assert _now(home) == "v2"
+
+
+def test_the_version_that_ran_is_saved_although_the_file_changed(home: Path) -> None:
+    assert _run(home, "v1", later="v2") == 0
+    assert _now(home) == "v1"
+    assert (home / STATE / "good.yaml").read_text() == "v1\n"
 
 
 def test_a_bad_version_goes_back_and_is_left_alone_until_the_file_changes(

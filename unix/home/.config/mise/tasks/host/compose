@@ -31,10 +31,13 @@ lockf -t 300 9 || {
 	exit 1
 }
 
+# next: what this run read and starts, so a change of the file in the meantime waits for the next run.
 # good: the last version that was healthy, complete with its options. bad: the version that failed.
+next="${state}/next.yaml"
 good="${state}/good.yaml"
 bad="${state}/bad.yaml"
 declared="$("${compose[@]}" -f "${file}" config)"
+printf '%s\n' "${declared}" >"${next}"
 # Replaces a container only when its image or options changed, and always waits for the health check.
 up() { [[ -f $1 ]] && "${compose[@]}" -f "$1" up -d --wait --wait-timeout 60 --remove-orphans; }
 
@@ -44,14 +47,13 @@ if [[ -f ${bad} && "$(<"${bad}")" == "${declared}" ]] && up "${good}"; then
 fi
 
 # Download first: a version that cannot be downloaded never ran, so it is not remembered as bad.
-if ! "${compose[@]}" -f "${file}" pull --policy missing --quiet; then
+if ! "${compose[@]}" -f "${next}" pull --policy missing --quiet; then
 	up "${good}" || true
 	echo "FAIL: ${file##*/} could not be downloaded; the next run tries again" >&2
 	exit 1
 fi
-if up "${file}"; then
-	printf '%s\n' "${declared}" >"${good}.new"
-	mv -f "${good}.new" "${good}"
+if up "${next}"; then
+	mv -f "${next}" "${good}"
 	rm -f "${bad}"
 	exit 0
 fi
