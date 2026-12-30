@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import runpy
@@ -5,14 +6,144 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 import types
 from pathlib import Path
 
 import pytest
+from test_opencode_paid import assert_gone
+
+from mise_config_files import global_config
 
 LAND = Path(__file__).resolve().parents[1] / "tasks/pr/land"
 REPO_ROOT = LAND.parents[2]
+
+
+def test_retire_only_managed_host_landing_links(tmp_path: Path) -> None:
+    home = tmp_path / "isolated home"
+    land = home / ".config/fnox/land"
+    land.mkdir(parents=True)
+    config = REPO_ROOT / "unix/home/.config/mise"
+    hook = (
+        global_config(config)["bootstrap"]["hooks"]["pre-dotfiles"]["run"]
+        .replace("{{ config_root }}", str(home))
+        .replace("{{ mise_config_dir }}", str(config))
+    )
+
+    def apply_twice() -> None:
+        for _ in range(2):
+            subprocess.run(
+                ["sh", "-ec", hook],
+                cwd=home,
+                env={
+                    "HOME": str(home),
+                    "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+                    "CLAUDE_CONFIG_DIR": str(home / ".claude"),
+                    "CODEX_HOME": str(home / ".codex"),
+                },
+                stdin=subprocess.DEVNULL,
+                check=True,
+                timeout=30,
+            )
+
+    first = land / "host-dotfiles-v2.toml"
+    second = land / "host-shipkit.toml"
+    source = tmp_path / "old/unix/home"
+    first.symlink_to(source / ".config/mise/../../.config/fnox/land" / first.name)
+    second.symlink_to(source / ".config/fnox/land" / second.name)
+    apply_twice()
+    assert not os.path.lexists(first) and not os.path.lexists(second)
+
+    first.write_text("keep")
+    other = tmp_path / "custom" / second.name
+    second.symlink_to(other)
+    apply_twice()
+    assert first.read_text() == "keep"
+    assert second.readlink() == other
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://github.com/ray-manaloto/guest-example",
+        "git@github.com:ray-manaloto/guest-example.git",
+        "ssh://git@github.com/ray-manaloto/guest-example.git",
+    ],
+)
+def test_host_landing_scopes_proxy_to_declared_origin(tmp_path, monkeypatch, origin):
+    home = tmp_path / 'home with "quotes"'
+    agents = home / ".config/fnox/agents.toml"
+    agents.parent.mkdir(parents=True)
+    agents.write_text("[leases.gh-other]\n[leases.gh-guest-example] # project\n")
+    monkeypatch.setattr(os, "environ", {"HOME": str(home)})
+    main = runpy.run_path(str(REPO_ROOT / "unix/home/.local/bin/shipkit-land-gh"))[
+        "main"
+    ]
+    monkeypatch.setitem(main.__globals__, "profile", lambda: None)
+    monkeypatch.setitem(
+        main.__globals__,
+        "command",
+        lambda *args: origin if args[0] == "git" else args[-1],
+    )
+    monkeypatch.setattr(sys, "argv", ["shipkit-land-gh", "repo", "view"])
+    captured = []
+
+    def run(cmd, **kwargs):
+        config = Path(cmd[cmd.index("-c") + 1])
+        captured.append(config)
+        assert config.parent == Path(os.environ["GH_CONFIG_DIR"])
+        assert kwargs["stderr"] == subprocess.DEVNULL
+        assert "--no-defaults" in cmd and "--no-daemon" in cmd
+        assert tomllib.loads(config.read_text()) == {
+            "import": [str(agents)],
+            "proxy": {
+                "egress": "strict",
+                "rules": [
+                    {
+                        "lease": "gh-guest-example",
+                        "domain": "api.github.com",
+                        "header": "authorization",
+                        "methods": ["GET", "POST"],
+                        "paths": ["/graphql", "/repos/ray-manaloto/guest-example"],
+                    }
+                ],
+            },
+        }
+        return types.SimpleNamespace(returncode=7)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert main() == 7
+    assert len(captured) == 1 and not captured[0].parent.exists()
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://github.com/ray-manaloto/test",
+        "https://github.com/other/test-tools",
+        "git@github.com.other:ray-manaloto/test-tools",
+        "https://github.com/ray-manaloto/../test-tools",
+        "ssh://git@github.com/ray-manaloto/test-tools.git?query",
+    ],
+)
+def test_host_landing_rejects_undeclared_or_foreign_origin(
+    tmp_path, monkeypatch, origin
+):
+    agents = tmp_path / ".config/fnox/agents.toml"
+    agents.parent.mkdir(parents=True)
+    agents.write_text(
+        "# [leases.gh-test]\n[leases.gh-test.permissions]\n[leases.gh-test-tools]\n"
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    helper = runpy.run_path(str(REPO_ROOT / "unix/home/.local/bin/shipkit-land-gh"))
+    host_config = helper["host_config"]
+    monkeypatch.setitem(host_config.__globals__, "command", lambda *args: origin)
+    with pytest.raises(
+        ValueError, match=r"^no landing lease configured for this origin$"
+    ):
+        host_config(tmp_path)
+    assert not (tmp_path / "land.toml").exists()
 
 
 @pytest.mark.parametrize(
@@ -161,6 +292,8 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
     dot_drift = case in {"dotfiles-drift", "self-resume"}
     self_land = case.startswith("self-")
     resume = case in {"self-resume", "self-sync-retry"}
+    # Only these two (a direct land and a handoff) sync real targets and check main's roadmap: both are slow.
+    full = case in {"in-sync", "self-land"}
     origin = tmp_path / "origin"
     main = tmp_path / "main"
     feature = tmp_path / "feature"
@@ -215,14 +348,12 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         "pr_ship_receipts.py",
         "mise_host_floor.py",
         "deps_bulk_floor.py",
+        *(["doctor_checks.py"] if full else []),
     ):
         (origin / "tasks/py" / helper).write_bytes(
             (LAND.parents[1] / "py" / helper).read_bytes()
         )
     (origin / "tasks/env").mkdir(parents=True, exist_ok=True)
-    (origin / "tasks/py/doctor_checks.py").write_bytes(
-        (LAND.parents[1] / "py/doctor_checks.py").read_bytes()
-    )
     (origin / "tasks/env/quota").write_text("#!/bin/sh\n", encoding="utf-8")
     for module in (
         "lockstep_sync.py",
@@ -419,8 +550,7 @@ def test_pr_land_requires_main_to_match_origin(tmp_path, case, agent_free_ps):
         env["HC_TERMINAL_ID"] = "t2"
     if case == "self-land":
         env.pop("usage_pr")
-    if case in {"self-land", "in-sync"}:
-        env["DOTFILES_LOCKSTEP_HOLD"] = "ctr-pc"
+    env["DOTFILES_LOCKSTEP_HOLD"] = "ctr-pc" if full else "mac,pc,ctr-pc,ctr-mac,vm"
     if case == "self-credential":
         env.update(
             GH_TOKEN="fixture-secret", HTTPS_PROXY="http://fixture-proxy.invalid"
@@ -565,8 +695,8 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         receipt = _wait_for_lockstep_receipt(lockstep_state)
         assert receipt["sha"] == merged and receipt["trigger"] == "land", receipt
         assert set(receipt["targets"]) == {"mac", "pc", "ctr-pc", "ctr-mac", "vm"}
-        if case in {"self-land", "in-sync"}:
-            assert receipt["targets"]["ctr-pc"]["status"] == "held"
+        held = {n for n, t in receipt["targets"].items() if t["status"] == "held"}
+        assert held == ({"ctr-pc"} if full else set(receipt["targets"])), receipt
         if resume:
             # The resume can return while the detached sync still owns the fixture.
             return
@@ -609,7 +739,7 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
             retirement = (tmp_path / "state/shipkit/land/retired-tabs.log").read_text()
             assert "busy (t2) resume fixture-session" in retirement
         # Warn-only roadmap drift on the merged main is printed, never fatal.
-        assert (
+        assert not full or (
             "pr:land: WARNING: roadmap-drift: ROADMAP.md:1 " in result.stderr
             and "`tasks/env/quota`" in result.stderr
         ), result.stderr
@@ -1422,3 +1552,198 @@ def test_strict_dotfiles_check_is_an_allowlist_and_fails_on_orphans(tmp_path) ->
     assert (
         _land_dotfiles_strict(tmp_path / "stateless", stateless).returncode == 1
     )  # fail closed
+
+
+def _prep_land_post_env(
+    tmp_path: Path, *, mise_body: str | None
+) -> tuple[Path, Path, dict[str, str]]:
+    """Build a scratch main checkout and environment for exercising land-post's dep runner."""
+    main = tmp_path / "main"
+    home = tmp_path / "home"
+    bin_dir = tmp_path / "bin"
+    for d in (main / "tasks/pr", home / ".config", bin_dir):
+        d.mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(
+        HOME=str(home),
+        PATH=f"{bin_dir}{os.pathsep}{env['PATH']}",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        XDG_STATE_HOME=str(tmp_path / "state"),
+        XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_DATA_HOME=str(home / ".local/share"),
+        MISE_DATA_DIR=str(home / "mise-data"),
+        MISE_CONFIG_DIR=str(home / "mise-cfg"),
+        MISE_STATE_DIR=str(home / "mise-state"),
+        SHIPKIT_MAIN_ROOT=str(main),
+        SHIPKIT_PLAN_ID="fixture",
+        VIRTUAL_ENV=str(tmp_path / "caller-venv"),
+        DOTFILES_DOCTOR_SCOPE="repo",
+        MISE_PROJECT_ROOT=str(tmp_path / "caller-root"),
+        MISE_CONFIG_ROOT=str(tmp_path / "caller-cfg"),
+    )
+    subprocess.run(["git", "init", "-q", "-b", "main", str(main)], check=True, env=env)
+    (main / "tasks/pr/land-dotfiles").write_text(
+        "#!/bin/sh\nexit 0\n", encoding="utf-8"
+    )
+    (main / "tasks/pr/land-dotfiles").chmod(0o755)
+    (main / "tasks/py").mkdir(parents=True)
+    (main / "tasks/py/plan_close.py").write_text(
+        "import sys; sys.exit(0)\n", encoding="utf-8"
+    )
+    (main / "tasks/py/doctor_checks.py").write_text(
+        "import sys; sys.exit(0)\n", encoding="utf-8"
+    )
+    if mise_body is not None:
+        mise = bin_dir / "mise"
+        mise.write_text("#!/bin/sh\n" + mise_body, encoding="utf-8")
+        mise.chmod(0o755)
+    return main, bin_dir, env
+
+
+def test_land_post_deps_order_env_failures_and_continuation(tmp_path: Path) -> None:
+    """Failed uv still runs bun; failed bun warns with one-line detail; env/cwd/stdin stay clean."""
+    log = tmp_path / "mise.log"
+    mise_body = f"""
+if [ "$1" = "deps" ]; then
+  stdin_bytes=$(wc -c | tr -d ' ')
+  printf '%s|cwd=%s|yes=%s|data=%s|venv=%s|scope=%s|proot=%s|croot=%s|stdin=%s\\n' \\
+    "$*" "$PWD" "${{MISE_YES:-}}" "${{MISE_DATA_DIR:-}}" "${{VIRTUAL_ENV:-}}" \\
+    "${{DOTFILES_DOCTOR_SCOPE:-}}" "${{MISE_PROJECT_ROOT:-}}" "${{MISE_CONFIG_ROOT:-}}" "$stdin_bytes" >> '{log}'
+  if [ "$2 $3" = "uv --explain" ]; then exit 1; fi
+  if [ "$2" = "uv" ]; then printf 'uv first noise\\nuv tail error\\n'; exit 2; fi
+  if [ "$2" = "bun" ]; then printf 'bun first noise\\nbun tail error\\n'; exit 3; fi
+fi
+exit 0
+"""
+    main, _, env = _prep_land_post_env(tmp_path, mise_body=mise_body)
+    proc = subprocess.run(
+        ["bash", str(LAND_POST)],
+        cwd=tmp_path,
+        env=env,
+        input="caller-stdin-should-not-reach-mise\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    entries = log.read_text(encoding="utf-8").splitlines()
+    assert [e.split("|", 1)[0] for e in entries] == [
+        "deps uv --explain",
+        "deps uv",
+        "deps bun",
+    ]
+    expected_ctx = (
+        f"cwd={main.resolve()}|yes=1|data={env['MISE_DATA_DIR']}"
+        "|venv=|scope=|proot=|croot=|stdin=0"
+    )
+    assert all(e.split("|", 1)[1] == expected_ctx for e in entries), entries
+    assert (
+        "WARNING: could not verify or sync main's .venv; 'mise deps uv' failed (rc 2): uv tail error"
+        in proc.stderr
+    )
+    assert "uv first noise" not in proc.stderr
+    assert "WARNING: 'mise deps bun' failed (rc 3): bun tail error" in proc.stderr
+    assert "bun first noise" not in proc.stderr
+
+
+def test_land_post_deps_handles_missing_mise_without_extra_attempt(
+    tmp_path: Path,
+) -> None:
+    """Missing mise on PATH produces bounded rc 124 warnings for both uv and bun and continues."""
+    main, bin_dir, env = _prep_land_post_env(tmp_path, mise_body=None)
+    # Build a minimal PATH without `mise` while retaining real binaries (never a mise shim for python3).
+    (bin_dir / "python3").symlink_to(Path(sys.executable).resolve())
+    for tool in ("bash", "sh", "env", "readlink", "git"):
+        resolved = shutil.which(tool)
+        assert resolved, f"missing {tool}"
+        (bin_dir / tool).symlink_to(resolved)
+    env["PATH"] = str(bin_dir)
+    proc = subprocess.run(
+        ["bash", str(LAND_POST)],
+        cwd=main,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert (
+        "WARNING: could not verify or sync main's .venv; 'mise deps uv' failed (rc 124): did not complete:"
+        in proc.stderr
+    )
+    assert "WARNING: 'mise deps bun' failed (rc 124): did not complete:" in proc.stderr
+
+
+def test_land_post_deps_timeout_kills_term_resistant_child_after_leader_exits(
+    tmp_path: Path,
+) -> None:
+    """Explain timeout skips extra uv attempt; bun timeout SIGKILLs a TERM-resistant orphan holding stdout."""
+    script = tmp_path / "land-post-fast"
+    text = LAND_POST.read_text(encoding="utf-8")
+    for literal in ("timeout=300", "timeout=60", "grace=5.0"):
+        assert literal in text, f"missing expected literal {literal} in land-post"
+    patched = (
+        text.replace("timeout=300", "timeout=1.0")
+        .replace("timeout=60", "timeout=1.0")
+        .replace("grace=5.0", "grace=0.3")
+    )
+    script.write_text(patched, encoding="utf-8")
+    script.chmod(0o755)
+
+    log = tmp_path / "calls.log"
+    child_pid_file = tmp_path / "orphan.pid"
+    mise_body = f"""
+if [ "$1" = "deps" ]; then
+  printf '%s\\n' "$*" >> '{log}'
+  if [ "$2 $3" = "uv --explain" ]; then
+    exec sleep 30
+  fi
+  if [ "$2" = "bun" ]; then
+    # Wait until the TERM-resistant child installs its trap and writes its PID atomically, then let the leader exit first.
+    sh -c 'trap "" TERM; printf "%s\\n" "$$" > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 30' sh '{child_pid_file}' &
+    i=0
+    while [ ! -f '{child_pid_file}' ] && [ "$i" -lt 40 ]; do
+      sleep 0.05
+      i=$((i + 1))
+    done
+    exit 0
+  fi
+fi
+exit 0
+"""
+    main, _, env = _prep_land_post_env(tmp_path, mise_body=mise_body)
+    try:
+        started = time.monotonic()
+        proc = subprocess.run(
+            ["bash", str(script)],
+            cwd=main,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        elapsed = time.monotonic() - started
+        assert proc.returncode == 0, proc.stderr
+        assert elapsed < 10.0, f"unbounded wait: {elapsed:.2f}s"
+        calls = log.read_text(encoding="utf-8").splitlines()
+        # Explain timeout must not trigger a second `deps uv` call, and `deps bun` still runs.
+        assert calls == ["deps uv --explain", "deps bun"], calls
+        assert "'mise deps uv' failed (rc 124): did not complete:" in proc.stderr
+        assert "'mise deps bun' failed (rc 124): did not complete:" in proc.stderr
+        assert child_pid_file.is_file()
+        orphan_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+        # The new parent may not have reaped the killed child yet.
+        assert_gone(orphan_pid)
+    except BaseException:
+        if child_pid_file.is_file():
+            raw = child_pid_file.read_text(encoding="utf-8").strip()
+            if raw.isdigit():
+                with contextlib.suppress(OSError):
+                    os.kill(int(raw), 9)
+        raise

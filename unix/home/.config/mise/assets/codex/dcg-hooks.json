@@ -30,6 +30,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "request_user_input|request_user_input_async",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/bin/sh -c 'HOOK=\"$HOME/.gemini/config/hooks/research-question-gate.py\"; [ -f \"$HOOK\" ] || { echo \"research-question-gate: hook missing (failing open)\" >&2; echo \"{}\"; exit 0; }; OUT=\"$(/usr/bin/python3 -I -B \"$HOOK\" --harness codex)\" && [ -n \"$OUT\" ] && printf \"%s\\n\" \"$OUT\" || echo \"{}\"'",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUse": [

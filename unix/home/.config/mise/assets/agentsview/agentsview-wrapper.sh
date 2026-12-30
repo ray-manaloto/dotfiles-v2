@@ -1,35 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-data_dir="${MISE_DATA_DIR:-${HOME}/.local/share/mise}"
-bin=""
-if command -v mise >/dev/null 2>&1; then
-	bin="$(mise which --tool github:kenn-io/agentsview agentsview 2>/dev/null || true)"
-	if [[ -z ${bin} || ${bin} == */command-wrappers/* || ${bin} == */.local/bin/* || ! -x ${bin} ]]; then
-		candidate="$(mise which agentsview 2>/dev/null || true)"
-		if [[ -n ${candidate} && ${candidate} != */command-wrappers/* && ${candidate} != */.local/bin/* && -x ${candidate} ]]; then
-			bin="${candidate}"
-		else
-			bin=""
+# mise's fixed path to the globally selected version, so resolving the tool starts no mise (docs/harness-config.md,
+# "Hooks skip the mise shims").
+installs="${MISE_DATA_DIR:-${HOME}/.local/share/mise}/installs/github-kenn-io-agentsview"
+bin="${installs}/global/agentsview"
+if [[ ! -x ${bin} ]]; then
+	# mise makes the link after the global postinstall hook, so on a first install bootstrap:skills gets here.
+	found="$(mise -C "${HOME}" which --tool github:kenn-io/agentsview agentsview 2>/dev/null || true)"
+	if [[ ! -x ${found} || ${found} == */command-wrappers/* || ${found} == */.local/bin/* ]]; then
+		# mise drops the link while the selected version is not installed, e.g. after its download failed in a sync.
+		found="${installs}/latest/agentsview"
+		if [[ ! -x ${found} ]]; then
+			echo "agentsview-wrapper: ${bin} is missing (with mise on PATH run: mise -C ~ install github:kenn-io/agentsview)" >&2
+			exit 127
 		fi
+		echo "agentsview-wrapper: the selected version is not installed, using the newest installed one (run: mise -C ~ install github:kenn-io/agentsview)" >&2
 	fi
-fi
-if [[ -z ${bin} || ! -x ${bin} ]]; then
-	latest_match="$(
-		for match in "${data_dir}/installs/github-kenn-io-agentsview"/*/agentsview; do
-			[[ -x ${match} ]] && printf '%s\n' "${match}"
-		done | sort -V | tail -n 1 || true
-	)"
-	if [[ -n ${latest_match} && -x ${latest_match} ]]; then
-		bin="${latest_match}"
-	else
-		# No shim fallback: config.toml shims.exclude keeps mise from shimming this name.
-		bin=""
-	fi
-fi
-if [[ -z ${bin} || ! -x ${bin} ]]; then
-	echo "agentsview-wrapper: executable 'agentsview' not found (install github:kenn-io/agentsview via mise)" >&2
-	exit 127
+	bin="${found}"
 fi
 
 orig_server="${AGENTSVIEW_SERVER-}"

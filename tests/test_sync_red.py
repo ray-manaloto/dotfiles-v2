@@ -241,6 +241,24 @@ def test_the_owner_hears_the_second_failure_of_a_commit_once_and_the_recovery(tm
     assert sr.notify_red(green, state, send) == "nothing new" and len(sent) == 2
 
 
+def test_the_notice_takes_only_a_declared_check_or_target_from_the_log(tmp_path):
+    """#1767: the first FAIL row's word can be anything a step printed, also a secret."""
+    word = "sk" + "-proj-" + "a1" * 18
+    log = tmp_path / "pc.log"
+    red = receipt("r1", "failed", 1, pc="failed")
+    red["targets"]["pc"].update(log=str(log))
+    for printed, told in (
+        (f"FAIL {word}: said", "unnamed check"),
+        (f"FAIL  {word}  said", "unnamed check"),
+        ("FAIL  pc-host  said", "pc-host"),
+        ("FAIL mise-lock-fresh: said", "mise-lock-fresh"),
+    ):
+        log.write_text(printed + "\n")
+        [row] = sr.first_errors(red)
+        assert row.endswith(f"first FAIL in the log: {told}")
+        assert word not in row
+
+
 def test_failures_before_a_good_sync_do_not_count(tmp_path):
     """A crash before the commit is known records sha "unknown", so two of them can be unrelated."""
     crash = {**receipt("r3", "failed", 3), "sha": "unknown", "error": "x"}

@@ -20,6 +20,7 @@ and per-run costs stay out of the repo.
   3. Ended: the OpenAI triage and autofix pilot went away with our OpenAI review (D259).
   4. A capped Gemini API key, after the owner claims the Google developer credits.
   5. Coding agents on Anthropic and OpenAI credit: [`api:agent`](#a-coding-agent-on-credit).
+  6. PR reviews on GitHub, on Anthropic and OpenAI credit (D343): [ai-pr-review.md](ai-pr-review.md).
 
 ## What each pool covers
 

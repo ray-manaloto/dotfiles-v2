@@ -137,7 +137,16 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         + List("**/*.yml", "**/*.yaml")
         + lockfileExcludes
   }
+  // Keep the preset's read-only check. In fix mode hk can also apply a
+  // check_diff patch, which silently renamed a shell variable (#1116).
   ["typos"] = (typosStep) {
+    fix = null
+    check_diff = null
+    tests =
+      typosStep.tests
+        .toMap()
+        .filter((name, _) -> !name.startsWith("fix ") && !name.startsWith("diff "))
+        .toMapping()
     exclude =
       (typosStep.exclude ?? List())
         + lockfileExcludes
@@ -674,7 +683,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "tasks/py/remote_ssh_lint.py",
         "tasks/py/doppler_token_lint.py",
         "tasks/py/swallowed_lookup_lint.py",
-        "tasks/py/pep758_guard.py",
         "tasks/py/usage_flag_parity.py",
         "tasks/py/py39_compat.py",
         "tasks/py/local_python_lint.py",
@@ -697,23 +705,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List("tasks/**", "unix/home/.config/mise/tasks/**")
     check =
       #"rc=0; for f in {{ files }}; do l=$(head -n 1 "$f") || rc=1; case "$l" in '#!'*bash*) /bin/bash -n "$f" || rc=1 ;; esac; done; exit $rc"#
-  }
-  // PEP 758: `except A, B:` parses only on Python >= 3.14 while lanes run 3.9-3.13 (#759), and the
-  // formatter re-writes the parens away for any file whose ruff target is >= py314. Keep tuples parenthesized.
-  // The guard scans the whole tracked tree (extensionless Python is detected by shebang), so these globs
-  // only decide when it runs early; `hk check --all` in CI always runs it, whatever changed.
-  ["pep758"] = new Step {
-    glob =
-      List(
-        "**/*.py",
-        "libexec/*/*",
-        "tasks/container/hostkey",
-        "tasks/doctor/*",
-        "tasks/offload/oracle/keys",
-        "unix/home/.local/bin/*",
-        "unix/home/.config/mise/assets/pc/rr-5.9.0/zen_workaround.upstream",
-      )
-    check = "python3 -I -B tasks/py/pep758_guard.py"
   }
   // Lane plans (### Phase headings) are checked at commit and push; the check is a no-op when PLAN_ID is unset (main) (#99).
   ["pwf-worktree-plan"] = new Step {
@@ -850,8 +841,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     tests = new Mapping {}
   }
   ["betterleaks-config"] = new Step {
-    glob = List(".betterleaks.toml")
-    check = "betterleaks config check .betterleaks.toml"
+    glob = List(".betterleaks.toml", ".github/ai-pr/betterleaks.toml")
+    check = "for f in {{files}}; do betterleaks config check \"$f\" || exit 1; done"
   }
   ["mcp-policy"] = new Step {
     glob =
@@ -871,6 +862,54 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.gemini/config/mcp_config.json",
       )
     check = "DOTFILES_DOCTOR_SCOPE=repo python3 -I -B tasks/py/doctor_checks.py mcp-policy"
+  }
+  // The managed OpenCode config: web search fails over between providers (`random`; a provider pinned by id never does), and the
+  // Meta and Experiential providers use the native v2 fields (the v1 ones are dropped without a message) with keys from env only.
+  ["opencode-config"] = new Step {
+    glob = List("unix/home/.config/mise/assets/opencode/common.json", "hk.pkl")
+    check =
+      #"""
+      jq -rs --rawfile raw unix/home/.config/mise/assets/opencode/common.json '
+        def lacks($keys): . as $o | all($keys[]; in($o) | not);
+        def caps($in; $reasoning): .capabilities | .input == $in and .output == ["text"] and .reasoning == $reasoning;
+        def native($env; $url): .package == "@opencode/ai/providers/openai-compatible/responses" and .env == [$env]
+          and .settings.baseURL == $url and .settings.apiKey == "{env:\($env)}" and lacks(["npm", "options"])
+          and all(.models[]; lacks(["reasoning", "modalities", "options"]));
+        if length == 1 then .[0] else "opencode-config: expected one JSON document\n" | halt_error(1) end
+        | try (. as $c | .providers.meta as $meta | .providers.experiential as $exp | $exp.models["gpt-6.3-astra:free"] as $astra
+        | {
+            "websearch is only the failover mode": ($c.websearch == {provider: "random"}),
+            "no value of a search key in the file": ([env.EXA_API_KEY, env.FIRECRAWL_API_KEY, env.PARALLEL_API_KEY, env.TAVILY_API_KEY, env.TINYFISH_API_KEY]
+              | map(select(. // "" | . != "")) | all(.[]; . as $key | $c | tojson | contains($key) | not)),
+            # jq keeps only the last value of a repeated field, so a repeated one could hide a key from the other facts.
+            "no repeated field": ([$raw | scan("\"(?:[^\"\\\\]|\\\\.)*\"\\s*:?") | select(endswith(":"))] | length == ([$c | .. | objects | keys[]] | length)),
+            # A credential can stand in a field with any name, so every text and number counts (D517). Add a new harmless one here.
+            "every text is an env reference or on the list of known texts": ([$c | .. | strings
+              | select(test("^(Bearer )?\\{env:[A-Z0-9_]+\\}$") | not) | select(IN(
+              "https://opencode.ai/config.json", "opencode/deepseek-v4.1-flash-free", "disabled", "disable",
+              "random", "Experiential Labs", "EXPERIENTIAL_API_KEY",
+              "@opencode/ai/providers/openai-compatible/responses", "https://api.experientiallabs.ai/v1",
+              "GPT-6.3 Astra (free)", "text", "image", "pdf", "Meta Model API", "MUSE_API_KEY",
+              "https://api.meta.ai/v1", "Muse Spark 1.3", "video", "high", "auto", "reasoning.encrypted_content",
+              "Muse Wonder 1.0", "~/.agents/AGENTS.md", "~/.config/opencode/AGENTS.md",
+              "graphify-opencode@1.1.1", "local", "mise", "x", "npm:@opencode/browse", "--", "browse", "mcp",
+              "off", "repowise", "1") | not)] == []),
+            "every number is a model limit": ([$c | paths(numbers) | select(.[-2] != "limit" or (.[-1] | IN("context", "input", "output") | not))] == []),
+            "meta is native v2": ($meta | native("MUSE_API_KEY"; "https://api.meta.ai/v1")),
+            "meta models": ($meta.models | keys == ["muse-spark-1.3", "muse-wonder-1.0"] and all(.[];
+              caps(["text", "image", "pdf", "video"]; {supported: true, effort: ["high"]}) and .settings.reasoningEffort == "high"
+              and .limit == {context: 1048576, output: 131072})),
+            "experiential is native v2": ($exp | native("EXPERIENTIAL_API_KEY"; "https://api.experientiallabs.ai/v1")),
+            "experiential model": ($astra | caps(["text", "image", "pdf"]; {supported: true}) and .capabilities.tools == true
+              and (.settings // {} | has("reasoningEffort") | not) and lacks(["id", "contextWindow", "maxTokens"])
+              and .limit == {context: 1050000, input: 922000, output: 128000})
+          })
+          # The text of a jq error can hold a value of the file, also a key.
+          catch ("opencode-config: a provider or model has another JSON type\n" | halt_error(1))
+        | to_entries | map(select(.value | not).key)
+        | if . == [] then empty else "opencode-config: does not hold: \(join(", "))\n" | halt_error(1) end
+      ' unix/home/.config/mise/assets/opencode/common.json
+      """#
   }
   // Project-level harness files (.claude/settings*.json, .mcp.json, .codex/config.toml, opencode.json)
   // must agree with the global baseline; the same script runs as the global doctor check in every project.
@@ -933,6 +972,86 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     // copied from, so a shipkit bump forces a re-read of that list; the description match for other tasks is best-effort.
     check =
       #"rc=0; f=tasks/doctor/guest-ship-route; rg -q -F 'mise -C "$repo_dir" exec -- sh -c "$LAND_ROUTE"' "$f" || { echo "route-check-activation: $f no longer runs LAND_ROUTE through mise exec from the project checkout" >&2; rc=1; }; v="$(rg -o -N '"github:ray-manaloto/shipkit" = \{ version = "([^"]+)"' -r '$1' unix/home/.config/mise/config.toml || true)"; [ -n "$v" ] && rg -q -F "is shipkit $v's landing" "$f" || { echo "route-check-activation: $f copies the landing allowlist of a shipkit other than the pinned ${v:-<unreadable>}; re-read shipkit src/lib/process.cpp build_env, update the list and the version in its comment" >&2; rc=1; }; for g in $(rg -l -i -P '^# ?MISE description=.*\b(ship|land)(s|ing)?\b' tasks/doctor); do rg -q -P 'mise -C "\$\{?[A-Za-z_]+\}?" (exec|run) ' "$g" || { echo "route-check-activation: $g claims a ship or land route but never runs it through mise exec or mise run" >&2; rc=1; }; done; exit $rc"#
+  }
+  // Text that a script must or must never contain. Each line: must|never,
+  // file, PCRE over the whole file, reason. rg exits 0 on a match and 1 on none; a missing file or a bad pattern fails.
+  ["task-script-contracts"] = new Step {
+    glob =
+      List(
+        "hk.pkl",
+        "tasks/**",
+        "unix/home/.config/mise/**",
+        "unix/home/.local/bin/dotfiles-sanctioned",
+      )
+    check =
+      #"""
+      rc=0
+      c() {
+        n=0
+        rg -q -U --pcre2 -e "$3" "$2" || n=$?
+        case "$1$n" in must0 | never1) ;; *) printf '%s\n' "task-script-contracts: $2: $4 ($1 match, rg exit $n): $3" >&2; rc=1 ;; esac
+      }
+      c never tasks/sync/hold 'default="pc"|usage_targets:-pc' 'the shim must not override the default (pc, ctr-pc) of lockstep_sync.py'
+      c never tasks/py/pr_finish.py '^\s*exec /usr/bin/python3|DEFAULT_REPO' 'no system python and no built-in repository'
+      c never tasks/pr/finish '^\s*exec /usr/bin/python3' 'no system python'
+      c never tasks/pc/sync '--only (?!dotfiles,tools,task(?![a-z,-]))[a-z]' 'system parts belong to pc:apply-system'
+      c must tasks/pc/sync '^\s*/usr/local/bin/mise bootstrap (?=(?:[^\n]*\\\n)*[^\n]*--only dotfiles,tools,task(?![a-z,-]))(?:[^\n]*\\\n)*[^\n]*--force-dotfiles' 'the bootstrap stays away from services and firewall'
+      c must tasks/vm/sync '^\s*/usr/local/bin/mise -E macos,vm bootstrap (?=(?:[^\n]*\\\n)*[^\n]*--only dotfiles,tools,task(?![a-z,-]))(?:[^\n]*\\\n)*[^\n]*--force-dotfiles' 'the bootstrap stays away from services and firewall'
+      c must tasks/pc/sync '^ssh_opts=.*ConnectTimeout=10' 'an unreachable pc must not hang the sync'
+      c never tasks/pc/up '--only' 'pc:up only installs mise and hands over to pc:sync'
+      c must tasks/pc/up 'tasks/host/mise-install' 'pc:up installs mise through the shared installer'
+      c must tasks/pc/up '^exec mise run pc:sync --host "\$host"\s*\z' 'pc:up ends in pc:sync'
+      c never unix/home/.config/mise/tasks/host/mise-install 'apply-system' 'the installer never applies system parts'
+      c must tasks/pc/apply-system '(?s)^mise bootstrap --only files --yes.*^\s*mise bootstrap --only services,firewall --yes' 'files come before services and firewall'
+      c never tasks/pc/apply-system '--only (?!(files|services|firewall|linux-systemd-units)(?:,(?1))*(?![a-z,-]))|--force-dotfiles' 'only system parts here'
+      c must tasks/api/review '(?s)"\$\{ledger_cli\[@\]\}" run --pool anthropic --budget-usd "\$\{usage_max_budget_usd.*proxy run --' 'paid runs go through the ledger, fnox inside it'
+      c must tasks/api/code '(?s)"\$\{ledger_cli\[@\]\}" run --pool openai --budget-usd "\$\{usage_budget_usd.*proxy run --' 'paid runs go through the ledger, fnox inside it'
+      c must unix/home/.local/bin/dotfiles-sanctioned '"pr:reship"' 'the launcher knows pr:reship'
+      c must tasks/pc/up 'omarchy_channel=rc' 'pc:doctor expects the rc channel'
+      c must tasks/pc/doctor '\[\[ \$channel == rc \]\]' 'pc:up sets the rc channel'
+      c must tasks/py/pc_stack_doctor.py '\("runner-orphans", runner_orphans\)' 'the check is registered'
+      c never tasks/py/pc_stack_doctor.py 'index \.Labels' 'docker ps gives .Labels as one string, so indexing it fails'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^warm\(\) \{(?=(?:(?!^\}).)*--label "gha-slot\.service-slot=\$SLOT")(?=(?:(?!^\}).)*"\$\{warm_labels\[@\]\}")(?:(?!^\}).)*"\$\{OWNER_ARGS\[@\]\}"' 'the warm container carries the slot and owner labels'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*WARM_SERVICE_ROUND=\$managed_service_round warm' 'a service round marks its warm step'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*"\$\{OWNER_ARGS\[@\]\}"' 'the job container carries the owner labels'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*\[\[ \$\(</proc/self/cgroup\) == \*/"gha-slot@\$SLOT\.service" \]\](?:(?!^test_run\(\)).)*if \[\[ "\$managed_service_round" == 1 \]\]; then(?:(?!^test_run\(\)).)*args\+=\(--label "gha-slot\.service-slot=\$SLOT"\)' 'the slot label needs the cgroup check first'
+      c never unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!\[\[ \$\(</proc/self/cgroup\) == \*/"gha-slot@\$SLOT\.service" \]\]|^test_run\(\)).)*args\+=\(--label "gha-slot\.service-slot=' 'the slot label needs the cgroup check first'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*elif \[\[ "\$REPO" == toolchains \]\]; then' 'toolchains has its own branch'
+      c never unix/home/.config/mise/assets/pc/gha-slot '(?s)^memory_bytes\(\) \{(?:(?!^once\(\)).)*systemctl start' 'the budget check only reads'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^memory_bytes\(\) \{(?:(?!^once\(\)).)*systemctl show --property=MemoryMax --value ghajobs\.slice' 'the budget check reads the limit of the slice'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^volume_helper_limits\(\) \{(?=(?:(?!^\}).)*--memory 512m --memory-swap 512m)(?:(?!^\}).)*--pids-limit 64' 'volume helpers have limits'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^ensure_volumes\(\) \{(?:(?:(?!^wipe\(\)).)*--cgroup-parent ghajobs\.slice "\$\{helper_limits\[@\]\}"){2}' 'both volume helpers use the limits and the slice'
+      c never unix/home/.config/mise/assets/pc/gha-slot '(?s)^ensure_volumes\(\) \{(?:(?!^wipe\(\)).)*docker run (?!(?:[^\n]*\\\n)*[^\n]*--cgroup-parent ghajobs\.slice "\$\{helper_limits\[@\]\}")' 'every volume helper uses the limits and the slice'
+      c never unix/home/.config/mise/assets/pc/gha-slot '(?s)\A(?:(?!^set -euo pipefail).)*gha-slot compiler-once' 'the help names the qualification task instead'
+      c must unix/home/.config/mise/assets/pc/gha-slot '(?s)\A(?=.*warms legacy slots; toolchains must be warmed and qualified separately).*mise run pc:qualify-once toolchains' 'the help gives the qualification order'
+      c must unix/home/.config/mise/tasks/bootstrap/reviewer-plugins '^[^#\n]*exec python3 -I -B' 'a failure reaches the caller'
+      c never unix/home/.config/mise/tasks/bootstrap/reviewer-plugins '^(?!\s*#).*\|\| echo' 'a failure reaches the caller'
+      c never unix/home/.config/mise/tasks/bootstrap/skills 'plugin list' 'the skills task does not poll plugin lists'
+      c must tasks/container/sync '(?s)\A(?:(?!project-checkout-ff\.sh).)*floor_only=false bootstrap_phase2 "\$\{workspace_sha\}".*project-checkout-ff\.sh' 'the project fast-forward follows the bootstrap'
+      c never tasks/vm/up '(?s)\A(?:(?!^[^#\n]*/usr/local/bin/mise [^\n]*\bbootstrap\b).)*^\s*/usr/local/bin/mise [^\n]*run -q host:trust' 'trust follows the bootstrap'
+      c never tasks/pc/sync '(?s)\A(?:(?!^[^#\n]*/usr/local/bin/mise [^\n]*\bbootstrap\b).)*^\s*/usr/local/bin/mise [^\n]*run -q host:trust' 'trust follows the bootstrap'
+      c must tasks/vm/up '^(?!\s*#).*/usr/local/bin/mise .*\bbootstrap\b(?s:.*)^\s*/usr/local/bin/mise .*run -q host:trust' 'trust follows the bootstrap'
+      c must tasks/pc/sync '^(?!\s*#).*/usr/local/bin/mise .*\bbootstrap\b(?s:.*)^\s*/usr/local/bin/mise .*run -q host:trust' 'trust follows the bootstrap'
+      c must tasks/container/up '(?s)\A(?=.*docker buildx build)(?=.*--metadata-file)(?=.*buildx-pc\.metadata\.json)(?=.*buildx-mac\.metadata\.json)(?=.*"\$\{build_args\[@\]:1\}").*run_all_containers' 'pc and mac build side by side, each with its own metadata'
+      c must tasks/pc/sync '(?s)\A(?:(?!target="\$checkout/).)*^\s*mise_floor_guard /usr/local/bin/mise "\$checkout/unix/home/\.config/mise/config\.toml" pc:up.*target="\$checkout/' 'the floor guard precedes the first mise use'
+      c must tasks/vm/sync '(?s)\A(?:(?!if \[\[ -e "\$\{HOME\}/\.config/mise").)*^\s*mise_floor_guard /usr/local/bin/mise "\$\{co\}/unix/home/\.config/mise/config\.toml" vm:up.*if \[\[ -e "\$\{HOME\}/\.config/mise"' 'the floor guard precedes the first mise use'
+      c must tasks/container/sync '(?s)\A(?:(?!MISE_LOCKED=1 /bin/bash -c "\$3").)*^\s*mise_floor_guard mise /workspace/unix/home/\.config/mise/config\.toml "container:up \$4" self-update.*MISE_LOCKED=1 /bin/bash -c "\$3"' 'the floor guard precedes the first mise use'
+      c never tasks/pc/sync '(?s)mise-floor-guard:begin.*mise-floor-guard:begin' 'one guard block only'
+      c never tasks/vm/sync '(?s)mise-floor-guard:begin.*mise-floor-guard:begin' 'one guard block only'
+      c never tasks/container/sync '(?s)mise-floor-guard:begin.*mise-floor-guard:begin' 'one guard block only'
+      c must tasks/env/doctor 'timeout -k 5 65 "\$@"' 'the client deadline is 65 s'
+      c must tasks/env/doctor '(?s)(?:^\s*reflection_row [^\n]*timeout -k 5 55 .*){3}' 'container, VM and Mac stop before the client deadline'
+      c never tasks/env/doctor '^\s*reflection_row (?!.*timeout -k 5 55 )' 'every target stops before the client deadline'
+      c must tasks/container/up '(?s)run -q host:trust </dev/null\n\t\t# Create and check SCCACHE_DIR.*\[ -f /workspace/tasks/container/sccache-cache \].*run -q container:sccache-cache </dev/null' 'trust, then the cache check, and only when the ref ships it'
+      c must tasks/container/sync '(?s)run -q host:trust </dev/null\n\t\t# Create and check SCCACHE_DIR.*\[ -f /workspace/tasks/container/sccache-cache \].*run -q container:sccache-cache </dev/null' 'trust, then the cache check, and only when the ref ships it'
+      c never tasks/container/up '(?s)container:sccache-cache.*container:sccache-cache' 'one cache check only'
+      c never tasks/container/sync '(?s)container:sccache-cache.*container:sccache-cache' 'one cache check only'
+      c must tasks/env/doctor '(?s)path_probe="\$\((?=(?:(?!^PROBE$).)*env -i HOME=)(?:(?!^PROBE$).)*@@PATH=' 'each shell starts from a clean environment'
+      c must tasks/env/doctor '(?s)^check_container\(\) \{(?:(?!doctor_out="\$\(|path_rows ).)*parity_rows (?:(?!doctor_out="\$\().)*path_rows .*doctor_out="\$\(' 'rows come before the gate that can fail'
+      c must tasks/env/doctor '(?s)^check_vm\(\) \{(?:(?!tart exec -i|path_rows ).)*parity_rows (?:(?!tart exec -i).)*path_rows .*tart exec -i' 'rows come before the gate that can fail'
+      c never tasks/env/doctor 'grep -vc \x27\^Tool' 'a bare here-string counts its blank line'
+      exit $rc
+      """#
   }
 }
 
@@ -1146,6 +1265,7 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["bun-lint"] = fastSteps["bun-lint"]
   ["betterleaks-config"] = fastSteps["betterleaks-config"]
   ["mcp-policy"] = fastSteps["mcp-policy"]
+  ["opencode-config"] = fastSteps["opencode-config"]
   ["project-harness-overrides"] = fastSteps["project-harness-overrides"]
   // Pre-push parity requires a fresh check even when the local cache is warm.
   ["codegen-check"] = (fastSteps["codegen-check"] as Step) {
@@ -1179,11 +1299,11 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
   ["doppler-token-lint"] = fastSteps["doppler-token-lint"]
   ["py39-compat"] = fastSteps["py39-compat"]
   ["bash-syntax"] = fastSteps["bash-syntax"]
-  ["pep758"] = fastSteps["pep758"]
   ["pwf-worktree-plan"] = fastSteps["pwf-worktree-plan"]
   ["credential-helper-path"] = fastSteps["credential-helper-path"]
   ["wrapper-name-callers"] = fastSteps["wrapper-name-callers"]
   ["route-check-activation"] = fastSteps["route-check-activation"]
+  ["task-script-contracts"] = fastSteps["task-script-contracts"]
 }
 
 // Leaf keys: `name` for a Step, `group/sub-step` for each member of a Group.

@@ -130,15 +130,10 @@ def known_commits(oids: list[str]) -> set[str]:
     return {oids[i] for i, kind in enumerate(answers) if kind == "commit"}
 
 
-def server_oids(remote: str) -> list[str]:
-    """Branch and tag oids the push target holds right now (`git ls-remote`).
-
-    Local tracking refs can be stale (a server branch deleted without `fetch --prune`),
-    so they must not decide what counts as already published. Raises if the server
-    cannot be listed, which blocks the push rather than scanning too little.
-    """
+def _ls_remote(remote: str, *patterns: str) -> list[tuple[str, bytes]]:
+    """(oid, ref) rows of the branches and tags the push target holds now. Raises if it cannot be listed."""
     result = run_git(
-        ["ls-remote", "--heads", "--tags", "--", remote],
+        ["ls-remote", "--heads", "--tags", "--", remote, *patterns],
         capture_output=True,
         check=False,
     )
@@ -147,12 +142,33 @@ def server_oids(remote: str) -> list[str]:
         raise ValueError(
             f"git ls-remote of the push target failed (exit {result.returncode})"
         )
-    oids: list[str] = []
+    rows: list[tuple[str, bytes]] = []
     for row in result.stdout.split(b"\n"):
-        oid = row.split(b"\t", 1)[0].strip().decode("ascii", errors="replace")
-        if oid and oid not in oids:
+        oid, _, ref = row.partition(b"\t")
+        if oid.strip():
+            rows.append((oid.strip().decode("ascii", errors="replace"), ref.strip()))
+    return rows
+
+
+def server_oids(remote: str) -> list[str]:
+    """Branch and tag oids the push target holds right now (`git ls-remote`).
+
+    Local tracking refs can be stale (a server branch deleted without `fetch --prune`),
+    so they must not decide what counts as already published. Raises if the server
+    cannot be listed, which blocks the push rather than scanning too little.
+    """
+    oids: list[str] = []
+    for oid, _ in _ls_remote(remote):
+        if oid not in oids:
             oids.append(oid)
     return oids
+
+
+def server_branch(remote: str, branch: str) -> str:
+    """The oid of `refs/heads/<branch>` on the push target right now, or "" if it has none (raises like server_oids)."""
+    ref = f"refs/heads/{branch}"
+    found = [oid for oid, name in _ls_remote(remote, ref) if name == ref.encode()]
+    return found[0] if len(found) == 1 else ""
 
 
 def push_log_opts(hook_stdin: bytes, remote: str) -> list[str] | None:

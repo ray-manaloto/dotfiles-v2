@@ -67,6 +67,10 @@ _ZCODE_QUOTA_RE = re.compile(
     r"|\berror\s+(?:1113|1005)\b|exceed(?:ed)?\s+quota\s+limit",
     re.IGNORECASE,
 )
+_CLAUDE_QUOTA_RE = re.compile(
+    r"^You['\u2019]ve hit your limit(?:\s*·\s*resets\b|\s*$)",
+    re.IGNORECASE | re.MULTILINE,
+)
 _MCP_KINDS = frozenset({"mcp_tool_call", "mcp_tool_use", "mcptoolcall", "mcp_call"})
 _MCP_TOOL_NAMES = frozenset({"call_mcp_tool"})
 _TOOL_EVENT_KINDS = (
@@ -325,6 +329,18 @@ def classify_failure(
     harness: EnvSmokeHarness, text: str
 ) -> tuple[EnvSmokeStatus, str] | None:
     """Map provider quota/rate-limit failures to SKIP_* statuses post-hoc."""
+    if harness == EnvSmokeHarness.CLAUDE and (
+        _CLAUDE_QUOTA_RE.search(text)
+        or any(
+            isinstance(doc, dict)
+            and doc.get("type") == "result"
+            and _result_doc_failed(doc)
+            and isinstance(message := doc.get("result"), str)
+            and _CLAUDE_QUOTA_RE.match(message)
+            for doc in _json_documents(text)
+        )
+    ):
+        return EnvSmokeStatus.SKIP_QUOTA, "Claude usage limit reached"
     if harness == EnvSmokeHarness.ZCODE and (m := _ZCODE_QUOTA_RE.search(text)):
         return EnvSmokeStatus.SKIP_QUOTA, f"zcode quota error ({m.group(0)})"
     if harness in {EnvSmokeHarness.OPENCODE, EnvSmokeHarness.HERMES} and (
