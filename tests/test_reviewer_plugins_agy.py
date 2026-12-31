@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import shutil
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -898,6 +899,12 @@ def test_sync_codex_installs_the_plugins_of_a_moved_marketplace_again(
         f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{live_ref}"\n',
         encoding="utf-8",
     )
+    copy = tmp_path / ".codex/plugins/cache/m/p/1.0.0"
+    copy.mkdir(parents=True)
+    (copy / ".codex-marketplace-install.json").write_text(
+        json.dumps({"source": "https://github.com/o/r.git", "revision": live_ref}),
+        encoding="utf-8",
+    )
     monkeypatch.delenv("CODEX_HOME", raising=False)
     calls: list[str] = []
     left = iter(rcs)
@@ -917,6 +924,169 @@ def test_sync_codex_installs_the_plugins_of_a_moved_marketplace_again(
     assert calls == expect_calls
     fails = [line for line in log if line.startswith(lib.FAIL)]
     assert (not fails) if expect_fail is None else any(expect_fail in f for f in fails)
+
+
+def _codex_home_with_plugin(
+    tmp_path: Path, *, receipt: str | None, installed: str, clone_at: str = SHA
+) -> tuple[Path, Path]:
+    """A pinned marketplace `m` whose clone holds plugin `p`, and an installed copy of `p`."""
+    codex = tmp_path / ".codex"
+    clone = codex / ".tmp/marketplaces/m"
+    copy = codex / "plugins/cache/m/p/1.0.0"
+    for root, body in ((clone, "new"), (copy, installed)):
+        (root / "hooks").mkdir(parents=True)
+        (root / "hooks/run.sh").write_text(body, encoding="utf-8")
+        (root / ".git").mkdir()
+    (clone / ".claude-plugin").mkdir()
+    catalog = json.dumps({"plugins": [{"name": "p", "source": "./"}]})
+    (clone / ".claude-plugin/marketplace.json").write_text(catalog, encoding="utf-8")
+    (copy / ".claude-plugin").mkdir()
+    (copy / ".claude-plugin/marketplace.json").write_text(catalog, encoding="utf-8")
+    (clone / ".git/HEAD").write_text(clone_at + "\n", encoding="utf-8")
+    if receipt:
+        (copy / ".codex-marketplace-install.json").write_text(
+            json.dumps({"source": "https://github.com/o/r.git", "revision": receipt}),
+            encoding="utf-8",
+        )
+    (codex / "config.toml").write_text(
+        f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{SHA}"\n',
+        encoding="utf-8",
+    )
+    return clone, copy
+
+
+def _codex_runs(
+    lib: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, add_rcs: list[int]
+) -> Any:
+    """Return (sync, check, calls); `plugin add` copies the clone, as Codex does, unless its rc says it failed."""
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setattr(lib, "_applies", lambda spec, name, host: True)
+    clone = tmp_path / ".codex/.tmp/marketplaces/m"
+    copy = tmp_path / ".codex/plugins/cache/m/p/1.0.0"
+    calls: list[str] = []
+    left = iter(add_rcs)
+
+    def run(argv, timeout=180):
+        calls.append(" ".join(a for a in argv[2:] if a != "marketplace"))
+        if argv[2:] != ["add", "p@m"]:
+            if argv[3] == "add":
+                (clone / ".git/HEAD").write_text(SHA + "\n", encoding="utf-8")
+            return 0, ""
+        rc = next(left)
+        if rc == 0:
+            shutil.rmtree(copy)
+            shutil.copytree(clone, copy, ignore=lambda d, names: _links(d, names))
+        return rc, "out"
+
+    monkeypatch.setattr(lib, "_run", run)
+    spec = {"marketplaces": {"m": f"o/r@{SHA}"}, "plugins": ["p@m"]}
+    state = ({"p@m"}, {"m"}, {})
+    monkeypatch.setattr(lib, "_harness_bins", lambda manifest, home: {"codex": "codex"})
+    monkeypatch.setattr(lib, "_read_states", lambda b, **_kw: {"codex": state})
+    return (
+        lambda: lib._sync_codex(spec, {}, "codex", state, home=tmp_path),
+        lambda: lib.check({"codex": spec}, tmp_path, plugins_only=True),
+        calls,
+    )
+
+
+def _links(folder: str, names: list[str]) -> list[str]:
+    return [n for n in names if (Path(folder) / n).is_symlink()]
+
+
+def test_a_missed_codex_reinstall_is_red_and_repeated_until_it_succeeds(
+    monkeypatch, tmp_path
+) -> None:
+    """The marketplace is at the pin, the installed copy is not, and no marketplace moves in this run (#1916)."""
+    lib = _lib()
+    _codex_home_with_plugin(tmp_path, receipt=OLD, installed="old")
+    sync, check, calls = _codex_runs(lib, monkeypatch, tmp_path, [1, 0])
+    errs = check()
+    assert len(errs) == 1, errs
+    assert "p@m" in errs[0]
+    assert OLD[:12] in errs[0]
+    assert SHA[:12] in errs[0]
+    assert any(line.startswith(lib.FAIL) for line in sync())
+    assert len(check()) == 1
+    assert not lib.sync_failed(sync())
+    assert check() == []
+    assert sync() == []
+    assert calls == ["add p@m", "add p@m"]
+
+
+def test_a_codex_plugin_without_a_receipt_is_compared_with_the_clone(
+    monkeypatch, tmp_path
+) -> None:
+    """A plugin in a subfolder never carries a receipt. It is reinstalled when its files differ, and only then."""
+    lib = _lib()
+    clone, copy = _codex_home_with_plugin(tmp_path, receipt=None, installed="old")
+    (clone / "link").symlink_to("hooks")  # Codex does not copy links
+    sync, check, calls = _codex_runs(lib, monkeypatch, tmp_path, [0])
+    errs = check()
+    assert len(errs) == 1, errs
+    assert "hooks/run.sh" in errs[0]
+    sync()
+    assert calls == ["add p@m"]
+    (copy / ".git/index").write_text("refreshed", encoding="utf-8")
+    (copy / "hooks/__pycache__").mkdir()
+    (copy / "hooks/__pycache__/x.pyc").write_text("x", encoding="utf-8")
+    assert check() == []
+    assert sync() == []
+    assert calls == ["add p@m"]
+
+
+@pytest.mark.parametrize(
+    ("damage", "want"),
+    [
+        (lambda clone, copy: (copy / "hooks/run.sh").chmod(0o755), "hooks/run.sh"),
+        (lambda clone, copy: (copy / "extra").write_text("x"), "extra"),
+        (
+            lambda clone, copy: (copy / ".codex-marketplace-install.json").write_text(
+                "{"
+            ),
+            "receipt",
+        ),
+        (
+            lambda clone, copy: (copy / ".codex-marketplace-install.json").write_text(
+                json.dumps({"source": "fork/r", "revision": SHA})
+            ),
+            "another repository",
+        ),
+        (
+            lambda clone, copy: (clone / ".claude-plugin/marketplace.json").write_text(
+                "{}"
+            ),
+            "not in the catalog",
+        ),
+        (lambda clone, copy: shutil.rmtree(copy), "no installed copy"),
+    ],
+)
+def test_codex_copies_that_cannot_be_proven_are_not_at_the_pin(
+    monkeypatch, tmp_path, damage, want
+) -> None:
+    lib = _lib()
+    clone, copy = _codex_home_with_plugin(tmp_path, receipt=None, installed="new")
+    _, check, _ = _codex_runs(lib, monkeypatch, tmp_path, [])
+    assert check() == []
+    damage(clone, copy)
+    errs = check()
+    assert len(errs) == 1, errs
+    assert want in errs[0]
+
+
+def test_a_codex_clone_behind_its_registered_pin_is_cloned_again(
+    monkeypatch, tmp_path
+) -> None:
+    """Without this, every `plugin add` would install the old commit again."""
+    lib = _lib()
+    _codex_home_with_plugin(tmp_path, receipt=OLD, installed="old", clone_at=OLD)
+    sync, check, calls = _codex_runs(lib, monkeypatch, tmp_path, [0])
+    errs = check()
+    assert len(errs) == 1, errs
+    assert OLD[:12] in errs[0]
+    sync()
+    assert calls == ["remove m", f"add o/r@{SHA}", "add p@m"]
+    assert check() == []
 
 
 @pytest.mark.parametrize(
