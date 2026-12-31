@@ -28,6 +28,10 @@
 # Known limits: `zsh -f` in a guest reads /etc/zsh/zshenv but no file of the scratch HOME, so it sees the live values;
 # so does every zsh there once the probe replaces the scratch .zshenv, for example with the link of our own dotfiles;
 # and where the system's files set PATH, a PATH that the command itself extends is lost in the shells that read them.
+# A login bash in a guest sees the live folders again once the probed command has created .bash_profile or .bash_login,
+# because it then skips .profile. A new skill or mise tool written there ends with exit 70; a write to a live file that
+# is not in the list below ends with exit 0 and goes unnoticed (#1187).
+# This is no sandbox: the command runs as the same user and can read any file whose full path it knows.
 # A direct `ssh` takes the home folder from the user database, so it uses the live ~/.ssh. A process that starts a
 # session of its own (setsid) is not stopped.
 # Must run on macOS /bin/bash 3.2.
