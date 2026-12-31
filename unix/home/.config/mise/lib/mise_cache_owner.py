@@ -84,7 +84,9 @@ def owner_fault(
     """What is wrong with the owners under *root*, or "". With *record*, a complete pass without a fault is recorded, and a
     fault removes the record, so that the doctor looks at every file until it is gone."""
     stamp = mise_binaries.record_path(root, "cache-owners")
-    since = 0 if full else mise_binaries.cutoff(stamp)
+    # A pass renews a record of half a day, so that it does not run out just before the doctor of the same rollout.
+    age = mise_binaries.DAY_NS // (2 if record else 1)
+    since = 0 if full else mise_binaries.cutoff(stamp, age)
     publish = record and not since
     try:
         with mise_binaries.recorded(stamp) if publish else contextlib.nullcontext():
@@ -225,13 +227,13 @@ def main() -> int:
     parser.add_argument("--limit", type=float, default=float("inf"), help="seconds")
     args = parser.parse_args()
     deadline = time.monotonic() + args.limit
-    # mise resolves its cache from XDG_CACHE_HOME in a shell, but from the OS default under launchd and pitchfork.
-    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-    if sys.platform == "darwin":
-        base = Path.home() / "Library/Caches"
+    # On the Mac, mise uses ~/.cache in a shell, but ~/Library/Caches under launchd and pitchfork, which make the daily
+    # pass. So every caller looks at both.
+    bases = (os.environ.get("XDG_CACHE_HOME"), "~/.cache", "~/Library/Caches")
     env = {**os.environ, "MISE_AUTO_INSTALL": "0"}
     resolved = cache_dir(["mise"], env, min(args.limit, 60))
-    named = (os.environ.get("MISE_CACHE_DIR"), resolved, Path(base, "mise"))
+    default = [Path(base, "mise").expanduser() for base in bases if base]
+    named = (os.environ.get("MISE_CACHE_DIR"), resolved, *default)
     rc = 0
     for root in dict.fromkeys(
         Path(d).resolve() for d in named if d and Path(d).is_dir()
@@ -244,8 +246,9 @@ def main() -> int:
             fault, failed = f"no usable record for {root}: {exc}", True
         if fault:
             rc = 1 if failed else rc
+            # maintenance_daily takes a line for harmless only when it starts with WARN.
             sys.stderr.write(
-                f"mise-cache-writable: {'' if failed else 'WARN '}{fault}\n"
+                f"{'' if failed else 'WARN  '}mise-cache-writable: {fault}\n"
             )
         if not args.check:
             took = time.monotonic() - began

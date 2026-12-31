@@ -14,8 +14,8 @@ data_dir="${MISE_DATA_DIR:-${HOME}/.local/share/mise}"
 installs_dir="${usage_dir:-${data_dir}/installs}"
 
 if [[ ! -d ${installs_dir} ]]; then
-	[[ ${quiet} == "true" ]] || echo "host:harden-bins: installs dir absent (${installs_dir}), nothing to do"
-	[[ ${scheduled} == true ]] || exit 0
+	[[ ${quiet} == "true" ]] || echo "host:harden-bins: installs dir absent (${installs_dir}), nothing to harden"
+	[[ ${scheduled} == true || ${full} == true ]] || exit 0
 fi
 
 py_bin=""
@@ -41,13 +41,13 @@ if [[ ${usage_dry_run:-false} == true ]]; then scan+=(--dry-run); fi
 # preview leaves it out.
 owners=("${py_bin}" -I -B "${lib_dir}/mise_cache_owner.py" --full)
 [[ ${usage_dry_run:-false} != true ]] || owners=(true)
-if [[ ${scheduled} != true ]]; then
-	[[ ${full} == true ]] || exec "${scan[@]}"
-	failed=0
+[[ ${scheduled} == true || ${full} == true ]] || exec "${scan[@]}"
+failed=0
+if [[ -d ${installs_dir} ]]; then
 	"${scan[@]}" || failed=1
-	"${owners[@]}" || failed=1
-	exit "${failed}"
 fi
+"${owners[@]}" || failed=1
+[[ ${scheduled} == true ]] || exit "${failed}"
 
 # Only hosts have a timer. Reuse the daily remote plugin check's guest selection.
 # shellcheck source=unix/home/.config/mise/lib/maintenance-containers.sh
@@ -59,10 +59,5 @@ run_guest_check() {
 	run_local_docker "$2" exec -u dev -e MISE_AUTO_INSTALL=0 -e MISE_NOT_FOUND_AUTO_INSTALL=0 \
 		"$1" mise -E container,linux -C /home/dev run --skip-tools host:harden-bins --full </dev/null
 }
-failed=0
-if [[ -d ${installs_dir} ]]; then
-	"${scan[@]}" || failed=1
-fi
-"${owners[@]}" || failed=1
 run_container_checks host:harden-bins "full binary hardening" 1200 "${role}" || failed=1
 exit "${failed}"

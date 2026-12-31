@@ -260,7 +260,7 @@ on the host and in each running development guest. To check an older installatio
 `mise-cache-writable` check works the same way since #1861, because asking for the owner of every file took minutes in
 a rollout: it looks at every folder, and at files only in folders that changed since the last complete pass. A new file
 changes its folder. Only a `chown` of an existing file does not, and the next daily pass finds that. `container:sync`
-makes a missing pass before the guest's doctor, for at most 300 seconds.
+makes a pass before the guest's doctor when the last one is over 12 hours old, for at most 300 seconds.
 
 ## Recording with rr on pc
 

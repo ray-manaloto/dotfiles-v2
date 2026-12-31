@@ -72,14 +72,14 @@ def record_path(root: Path, kind: str) -> Path:
     return state / "dotfiles-v2" / f"{kind}-{identity.st_dev}-{identity.st_ino}"
 
 
-def cutoff(record: Path) -> int:
-    """The recorded start time, or 0 (look at everything) without a record of the last day."""
+def cutoff(record: Path, age: int = DAY_NS) -> int:
+    """The recorded start time, or 0 (look at everything) without a record younger than *age*, one day."""
     try:
         previous = record.stat().st_mtime_ns
     except FileNotFoundError:
         return 0
     # A missed nightly run or a clock rollback cannot hide drift indefinitely.
-    return previous if 0 <= time.time_ns() - previous < DAY_NS else 0
+    return previous if 0 <= time.time_ns() - previous < age else 0
 
 
 @contextlib.contextmanager

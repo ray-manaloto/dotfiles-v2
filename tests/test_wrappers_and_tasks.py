@@ -1874,6 +1874,12 @@ def test_maintenance_runs_host_then_containers_sequentially(
         f"{name} mise -E container,linux -C /home/dev run --skip-tools host:harden-bins --full"
         for name in ("dotfiles-v2", "proj-alpha", "proj-beta")
     ]
+    # Without an installs folder there is nothing to harden, but the cache still has owners.
+    order_log.unlink()
+    alone = {**base_env, "usage_dir": str(home / "none"), "usage_full": "true"}
+    subprocess.run(harden, env=alone, check=True)
+    (owners,) = order_log.read_text().splitlines()
+    assert "mise_cache_owner.py --full " in owners
 
     # F4: docker inspect daemon error mid-exec must fail closed, never SKIP.
     _make_stub(

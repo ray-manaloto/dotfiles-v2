@@ -273,6 +273,19 @@ def test_without_a_record_of_the_last_day_every_file_is_looked_at(
     assert "root-file" in _doctor(cache)
 
 
+def test_a_pass_renews_its_record_after_half_a_day(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else it could run out between container:sync and the doctor of the same rollout, minutes later."""
+    now = owner.time.time_ns()
+    for age, renewed in ((11, False), (13, True)):
+        os.utime(_record(cache), ns=(now, now))
+        clock = now + age * 3600 * 10**9
+        monkeypatch.setattr(owner.time, "time_ns", lambda t=clock: t)
+        assert _pass(cache) == ""
+        assert (_record(cache).stat().st_mtime_ns != now) is renewed, age
+
+
 def test_a_pass_that_runs_out_of_time_leaves_no_new_record(cache: Path) -> None:
     os.utime(_record(cache), (86400, 86400))
     for look in (_doctor, _pass):
@@ -298,12 +311,13 @@ def test_a_record_that_cannot_be_removed_is_an_error(cache: Path) -> None:
 
 
 @pytest.mark.skipif(os.getuid() == 0, reason="root writes and reads every folder")
-def test_the_command_looks_at_all_three_folders_and_fails_only_where_it_must(
+def test_the_command_looks_at_every_cache_folder_and_fails_only_where_it_must(
     tmp_path: Path,
 ) -> None:
     home, state = tmp_path / "home", tmp_path / "state"
-    default = home / ("Library/Caches" if sys.platform == "darwin" else ".cache")
-    folders = [tmp_path / "named", tmp_path / "resolved", default / "mise"]
+    folders = [tmp_path / "named", tmp_path / "resolved"]
+    # The Mac has a second default folder: shells use the first, the daily pass under pitchfork the other.
+    folders += [home / base / "mise" for base in (".cache", "Library/Caches")]
     for folder in folders:
         (folder / "sub").mkdir(parents=True)
     mise = tmp_path / "bin/mise"
@@ -327,13 +341,15 @@ def test_the_command_looks_at_all_three_folders_and_fails_only_where_it_must(
 
     assert (run("--check").returncode, state.exists()) == (0, False)
     made = run("--limit", "300")
-    assert made.returncode == 0 and made.stdout.count(" looked at in ") == 3
-    assert len(list((state / "dotfiles-v2").iterdir())) == 3
+    assert made.returncode == 0 and made.stdout.count(" looked at in ") == 4
+    assert len(list((state / "dotfiles-v2").iterdir())) == 4
     for folder in folders:
         (folder / "sub").chmod(0)
         seen, warned = run("--check"), run("--full")
         assert seen.returncode == 1 and str(folder) in seen.stderr
-        assert warned.returncode == 0 and "WARN could not read" in warned.stderr
+        assert warned.returncode == 0 and warned.stderr.startswith(
+            "WARN  mise-cache-writable: could not"
+        )
         assert run("--check", "--limit", "0").returncode == 1
         (state / "dotfiles-v2").chmod(0o500)
         assert run("--full").returncode == 1
