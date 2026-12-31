@@ -170,8 +170,9 @@ def _read_mark(path: str, now: float) -> float | None:
 
 def _write_mark(path: str, at: float) -> None:
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
+    with open(f"{path}.new", "w", encoding="utf-8") as fh:
         fh.write(f"{at}\n")
+    os.replace(f"{path}.new", path)
 
 
 def lookup(dfd: int | None, name: str) -> os.stat_result | None:
@@ -1975,6 +1976,8 @@ class MacTrash:
         self.now = _check_clock()
         self.days = _retention_days(mode)
         self.cutoff = self.now - self.days * DAY
+        self.deadline: float | None = None  # a time.monotonic() to stop at
+        self.unfinished = False
 
     def _sidecar_epoch(
         self, name: str, item: os.stat_result, *, dated: bool = True
@@ -2087,6 +2090,12 @@ class MacTrash:
                 self.failed = True
                 return 1
         for name, full_path, item in owned:
+            if self.deadline is not None and time.monotonic() > self.deadline:
+                self.unfinished = True
+                sys.stdout.write(
+                    "SKIP trash-retention: time is up, the next purge goes on with the rest\n"
+                )
+                break
             try:
                 when = added.get(full_path)
                 epoch = _mac_deletion_epoch(
@@ -2120,7 +2129,12 @@ class MacTrash:
 
 
 # macOS lets no background program list ~/.Trash, so only a run started from a terminal or a landing purges it.
-TRASH_PURGE_EVERY_S = 20 * 3600  # --if-due: how often a landing purges
+TRASH_PURGE_EVERY_S = (
+    20 * 3600
+)  # --if-due: how long a purge that went through is enough
+# --if-due stops between two entries after this long. A removal that is cut off half way counts as new for another
+# retention period, so the caller's own time limit is only the backstop.
+TRASH_PURGE_BUDGET_S = 60
 TRASH_PURGE_GRACE_DAYS = 3  # how long the row accepts that no run could
 
 
@@ -2143,6 +2157,12 @@ def _purge_mac_trash(
             "SKIP trash-retention: the Trash was purged less than 20 hours ago\n"
         )
         return 0
+    if mode == "apply" and _has_unchecked(home):
+        # A run killed right after a move: only a full run puts it back, and it must do so before anything is deleted.
+        sys.stdout.write(
+            "SKIP trash-retention: a move still waits for its second look\n"
+        )
+        return 0
     try:
         trash_fd = directory(stack, ".Trash", home_fd)
     except OSError as exc:
@@ -2153,12 +2173,15 @@ def _purge_mac_trash(
     if trash_fd is None:
         return 0
     info_dir = _default_mac_trash_info_dir(home)
+    purge = MacTrash(stack, trash_fd, trash_path, mode, info_dir=info_dir)
+    if if_due:
+        purge.deadline = time.monotonic() + TRASH_PURGE_BUDGET_S
     try:
-        rc = MacTrash(stack, trash_fd, trash_path, mode, info_dir=info_dir).run()
+        rc = purge.run()
     except BlockingIOError:  # MacTrash.run holds a flock on ~/.Trash while it deletes
         sys.stdout.write("SKIP trash-retention: another purge is running\n")
         return 0
-    if mode == "apply" and not rc:
+    if mode == "apply" and not rc and not purge.unfinished:
         _write_mark(purged, now)
         with suppress(FileNotFoundError):
             os.unlink(unlisted)

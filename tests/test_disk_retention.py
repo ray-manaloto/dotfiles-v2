@@ -4179,7 +4179,10 @@ def _mac_home(tmp_path: Path) -> tuple[Path, Path]:
     return home, home / ".local/state/dotfiles-v2"
 
 
-mac_only = pytest.mark.skipif(sys.platform != "darwin", reason="macOS Trash")
+def mac_only(test):
+    """Needs a real macOS: skipped elsewhere, and in the subset the shipping Mac runs."""
+    skip = pytest.mark.skipif(sys.platform != "darwin", reason="macOS Trash")
+    return pytest.mark.macos_host(skip(test))
 
 
 @mac_only
@@ -4248,6 +4251,27 @@ def test_nothing_is_moved_through_a_linked_mac_trash(tmp_path: Path) -> None:
     assert done.returncode == 1, done.stdout
     assert (home / "dev/tmp/old-work/notes.txt").is_file()
     assert list(elsewhere.iterdir()) == []
+
+
+@mac_only
+@pytest.mark.parametrize("held_by", ["the time budget", "an unchecked move"])
+def test_a_purge_that_must_stop_keeps_the_entry_and_is_not_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType, held_by: str
+) -> None:
+    home, state = _mac_home(tmp_path)
+    expired = home / ".Trash/by-hand"
+    expired.write_text("x", encoding="utf-8")
+    if held_by == "the time budget":
+        monkeypatch.setattr(mod, "TRASH_PURGE_BUDGET_S", -1)
+    else:
+        (state / "trash-unchecked").mkdir(parents=True)
+        (state / "trash-unchecked/by-hand.json").write_text("{}", encoding="utf-8")
+
+    done = _run_inproc(mod, monkeypatch, home, "--apply", "--trash-only", "--if-due")
+
+    assert done.returncode == 0, done.stderr
+    assert "SKIP trash-retention: " in done.stdout
+    assert expired.is_file() and not (state / "trash-purged").exists()
 
 
 @mac_only

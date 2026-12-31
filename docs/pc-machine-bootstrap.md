@@ -581,8 +581,10 @@ dates every entry, also one put into the Trash by hand.
 
 On the Mac, macOS lets a program started in the background move things into `~/.Trash` but not open or list it (#1793).
 The nightly run therefore only moves. Entries are deleted by a run that may list the folder: a landing
-(`tasks/pr/land-after`, at most once in 20 hours and within 120 seconds, never failing the land) or
-`mise run host:prune --apply` from a terminal. Two deleting runs do not overlap: the second finds the lock on
+(`tasks/pr/land-after`, which never fails the land) or `mise run host:prune --apply` from a terminal. After a purge
+that went through, landings leave the Trash alone for 20 hours. A landing's purge stops between two entries after 60
+seconds and the next one goes on; a removal that is cut off half way (300 second limit) counts as new again. While a
+move still waits for its second look, nothing is deleted. Two deleting runs do not overlap: the second finds the lock on
 `~/.Trash` and says that another purge is running. A run that may not list says so, with the time of the last purge;
 the check fails only when no purge run has finished for three days. Every other error fails as before.
 

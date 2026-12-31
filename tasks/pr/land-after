@@ -41,10 +41,11 @@ if [[ ${2:-} != --doctor-only ]]; then
 		(cd "${HOME}" && mise prune --configs --yes </dev/null) || echo "pr:land: WARNING: 'mise prune --configs' failed; run it by hand" >&2
 
 		# The Mac's Trash is purged here (D191, D527): macOS does not let the nightly background run list it (#1793).
-		# At most once in 20 hours, time-limited, and never a failed land; the trash-retention row shows what stays.
+		# Not again for 20 hours after a purge that went through. It stops between entries after a minute (timeout is the
+		# backstop) and never fails the land; the trash-retention row shows what stays.
 		if [[ ${OSTYPE} == darwin* ]]; then
-			(cd "${HOME}" && timeout -k 10 120 mise -C "${HOME}" exec -- python3 -I -B "${main_root}/unix/home/.config/mise/lib/trash_retention.py" --apply --trash-only --if-due </dev/null) ||
-				echo "pr:land: WARNING: the Trash purge failed or ran over 120s; run 'mise run host:prune --apply' from a terminal" >&2
+			(cd "${HOME}" && timeout -k 10 300 mise -C "${HOME}" exec -- python3 -I -B "${main_root}/unix/home/.config/mise/lib/trash_retention.py" --apply --trash-only --if-due </dev/null) ||
+				echo "pr:land: WARNING: the Trash purge failed or ran over 300s; run 'mise run host:prune --apply' from a terminal" >&2
 		fi
 	fi
 
