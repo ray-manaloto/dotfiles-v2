@@ -389,7 +389,8 @@ source "${root}/tasks/lib/pc-docker.sh"
 source "${root}/tasks/lib/project-lock.sh"
 # shellcheck disable=SC2034 # read by take_project_lock: a rollout holds a guest only while container:up holds it
 project_lock_task=container:up
-built_sha="" # what a finished project guest was set up from
+built_sha=""       # what a finished project guest was set up from
+catch_up_due=false # a project guest's lock was taken, so a rollout may have left it out
 stopped_guest_id=""
 reused_guest_id=""
 candidate_id=""
@@ -404,18 +405,19 @@ restart_stopped_guest() {
 	}
 }
 
-# Main may have moved while a project guest was set up, and a rollout then left that guest out (#1835).
+# Main may have moved while a project guest was set up, and a rollout then left that guest out (#1835). A run that
+# left the guest as it was (a postponed recreate) has no built_sha, so it syncs too.
 catch_up_project() {
-	[[ -n ${project_repo} && -n ${built_sha} && ${ref} == main ]] || return 0
-	local latest again="mise run container:sync --project ${project_repo} --target pc"
-	latest="$(git ls-remote "${repo_url}" refs/heads/main </dev/null | cut -f1)" || latest=""
+	[[ -n ${project_repo} && ${catch_up_due:-false} == true && ${ref} == main ]] || return 0
+	local latest again="mise run container:sync --project ${project_repo} --target pc --host ${host} --ref main"
+	latest="$(timeout 60 git ls-remote "${repo_url}" refs/heads/main </dev/null | cut -f1)" || latest=""
 	if [[ ! ${latest} =~ ^[0-9a-f]{40}$ ]]; then
 		echo "container:up: cannot tell whether main moved while ${name} was set up; run: ${again}" >&2
 		return 1
 	fi
 	[[ ${latest} != "${built_sha}" ]] || return 0
-	echo "container:up: main moved while ${name} was set up; syncing it"
-	(cd "${root}" && mise run -q container:sync --project "${project_repo}" --target pc --ref main </dev/null) || {
+	echo "container:up: syncing ${name} with main, in case a rollout left it out"
+	(cd "${root}" && mise run -q container:sync --project "${project_repo}" --target pc --host "${host}" --ref main </dev/null) || {
 		echo "container:up: ${name} is up but still behind main; run: ${again}" >&2
 		return 1
 	}
@@ -1036,6 +1038,7 @@ up_pc() {
 	local cuda="${usage_cuda:-false}"
 	if [[ -n ${project_repo} ]]; then
 		take_project_lock || return 1
+		catch_up_due=true
 		trap finish_project EXIT
 	fi
 	existing_snapshot="$(snapshot_container "${pc_docker[@]}")" || return 1

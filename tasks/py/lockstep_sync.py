@@ -306,7 +306,8 @@ def discover_proj() -> tuple[list[str], str]:
             if extra["candidate"]:
                 names.add(base)
                 why = "a replacement that is not in service yet"
-            sys.stdout.write(f"sync:all: left out {name} of {project}: {why}\n")
+            # stderr: `ready:table --json` calls this and prints its own JSON on stdout.
+            sys.stderr.write(f"sync:all: left out {name} of {project}: {why}\n")
         elif is_proj(name) and base in ("", name):
             names.add(name)
         else:
@@ -317,6 +318,9 @@ def discover_proj() -> tuple[list[str], str]:
             "(proj-<repo> after the project label; letters, digits and - only)"
         )
     return sorted(names), ""
+
+
+REBUILT = "being rebuilt"
 
 
 def rebuild_hold(log_text: str, now: float) -> tuple[str, str]:
@@ -334,7 +338,7 @@ def rebuild_hold(log_text: str, now: float) -> tuple[str, str]:
         since = datetime.strptime(said["since"], "%Y-%m-%d %H:%M:%S %z")
         age = now - since.timestamp()
         if age <= REBUILD_LIMIT_SECONDS:
-            return f"being rebuilt: container:up holds the project lock ({holder})", ""
+            return f"{REBUILT}: container:up holds the project lock ({holder})", ""
         return (
             "",
             f"container:up has held the project lock for {format_age(age)}: {holder}",
@@ -2061,9 +2065,14 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
             "unverified; the runner CI-gates and re-syncs that tip\n"
         )
     if receipt.get("held"):
-        out.write(
-            f"sync:all: held: {', '.join(receipt['held'])} (not synced; clear with `mise run sync:hold --off`)\n"
+        set_by_hand = any(
+            not str(receipt.get("targets", {}).get(n, {}).get("reason", "")).startswith(
+                REBUILT
+            )
+            for n in receipt["held"]
         )
+        clear = "; clear with `mise run sync:hold --off`" if set_by_hand else ""
+        out.write(f"sync:all: held: {', '.join(receipt['held'])} (not synced{clear})\n")
     if receipt["status"] == "partial":
         out.write(
             "sync:all: WARNING partial sync: every target was held, nothing synced\n"

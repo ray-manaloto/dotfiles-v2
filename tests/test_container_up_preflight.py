@@ -1324,16 +1324,23 @@ def test_mac_build_disk_guard_refuses_at_39_gib_and_leaves_pc_unchanged(
 
 
 @pytest.mark.parametrize(
-    ("latest", "sync_rc", "syncs", "ok", "said"),
+    ("built", "latest", "sync_rc", "syncs", "ok", "said"),
     [
-        ("a" * 40, 0, False, True, ""),
-        ("b" * 40, 0, True, True, "main moved"),
-        ("b" * 40, 1, True, False, "still behind main"),
-        ("", 0, False, False, "cannot tell whether main moved"),
+        ("a" * 40, "a" * 40, 0, False, True, ""),
+        ("a" * 40, "b" * 40, 0, True, True, "syncing proj-alpha"),
+        ("a" * 40, "b" * 40, 1, True, False, "still behind main"),
+        ("a" * 40, "", 0, False, False, "cannot tell whether main moved"),
+        ("", "a" * 40, 0, True, True, "syncing proj-alpha"),  # a postponed recreate
     ],
 )
 def test_a_finished_project_guest_catches_up_with_main(
-    tmp_path: Path, latest: str, sync_rc: int, syncs: bool, ok: bool, said: str
+    tmp_path: Path,
+    built: str,
+    latest: str,
+    sync_rc: int,
+    syncs: bool,
+    ok: bool,
+    said: str,
 ) -> None:
     calls = tmp_path / "calls"
     script = "\n".join(
@@ -1341,7 +1348,10 @@ def test_a_finished_project_guest_catches_up_with_main(
             "set -euo pipefail",
             'git() { [[ -n $LATEST ]] && printf "%s\\trefs/heads/main\\n" "$LATEST"; }',
             'mise() { printf "%s\\n" "$*" >>"$CALLS"; return "$SYNC_RC"; }',
-            f"project_repo=ray-manaloto/alpha built_sha={'a' * 40} ref=main",
+            # macOS `timeout` would run the real git, not the stand-in above.
+            'timeout() { shift; "$@"; }',
+            f"project_repo=ray-manaloto/alpha built_sha={built} ref=main",
+            "catch_up_due=true host=otherhost",
             f"name=proj-alpha root={tmp_path} repo_url=unused",
             _function_source("catch_up_project"),
             "catch_up_project",
@@ -1363,8 +1373,9 @@ def test_a_finished_project_guest_catches_up_with_main(
     assert said in proc.stdout + proc.stderr
     assert calls.exists() is syncs
     if syncs:
-        assert "container:sync --project ray-manaloto/alpha --target pc --ref main" in (
-            calls.read_text(encoding="utf-8")
+        assert (
+            "container:sync --project ray-manaloto/alpha --target pc --host otherhost --ref main"
+            in calls.read_text(encoding="utf-8")
         )
 
 

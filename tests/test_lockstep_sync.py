@@ -2476,10 +2476,10 @@ def test_a_projects_other_containers_are_named_and_left_out(lk: Env) -> None:
         )
     )
     proc = lk.run("run", FAKE_PROJ=ps)
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.returncode == 0, proc.stderr + proc.stderr
     assert [t for t in lk.last()["targets"] if t.startswith("proj-")] == ["proj-alpha"]
-    assert "left out proj-alpha-candidate-0QtH5vqeoI" in proc.stdout
-    assert "left out proj-alpha-failed-0123456789ab" in proc.stdout
+    assert "left out proj-alpha-candidate-0QtH5vqeoI" in proc.stderr
+    assert "left out proj-alpha-failed-0123456789ab" in proc.stderr
     assert len(_proj_calls(lk)) == 1
 
 
@@ -2487,7 +2487,7 @@ def test_a_replacement_alone_still_counts_its_project_in(lk: Env) -> None:
     # No rebuild holds the lock, so the leftover of an interrupted one cannot pass: its project's sync fails.
     (lk.fake / "rc-proj-beta").write_text("1")
     proc = lk.run("run", FAKE_PROJ="proj-beta-candidate-Ab1|ray-manaloto/beta")
-    assert proc.returncode == 1, proc.stdout
+    assert proc.returncode == 1, proc.stderr
     assert lk.last()["targets"]["proj-beta"]["status"] == "failed"
 
 
