@@ -71,7 +71,16 @@ def options(tool, args):
     rest = deque(args)
     while rest:
         arg = rest.popleft()
+        if arg == "--":
+            break  # the rest is the opening prompt
         flag, sep, inline = arg.partition("=")
+        if (
+            tool == "agy"
+            and arg in ("-i", "--conversation")
+            and list(rest)[:1] == ["--"]
+        ):
+            # agy takes "--" as their value, so what follows may still restrict it
+            raise ValueError("unsupported launch option --")
         if not arg.startswith("-") or flag in OMIT[tool].split():
             continue
         if arg in SWITCHES[tool].split():
@@ -96,8 +105,15 @@ def options(tool, args):
             ):
                 continue  # the thread's current choice wins over the launch
             yield from (flag, value)
+            # claude's --add-dir takes a list; every word up to the next option is one of them
+            while tool == "claude" and flag == "--add-dir" and not sep:
+                if not rest or rest[0].startswith("-"):
+                    break
+                yield rest.popleft()
         else:
-            raise ValueError("unsupported launch option")
+            # the flag's name only: its value may be private
+            name = flag if re.fullmatch(r"--[\w-]{1,40}|-\w", flag) else "?"
+            raise ValueError(f"unsupported launch option {name}")
 
 
 def can_activate(cwd=None):
@@ -377,6 +393,34 @@ def covered(row, tool):
     return False
 
 
+def refusal(tool, address, argv):
+    """Why this launch cannot be kept, to end the check's line; empty when that is not why."""
+    try:
+        if Path(argv[0]).name != tool:  # a tab that starts a shell: ask what runs in it
+            current = json.loads(capture(HC, "get", address, "--json"))
+            argv = (current.get("foreground") or current)["argv"]
+        if Path(argv[0]).name != tool:
+            return ""
+    except (
+        OSError,
+        sp.SubprocessError,
+        ValueError,
+        TypeError,
+        LookupError,
+        AttributeError,
+    ):
+        return ""  # an odd answer about one tab must not end the whole check
+    try:
+        list(options(tool, argv[1:]))
+    except OSError:
+        return ": cannot read the launch profile"
+    except (AttributeError, TypeError):
+        return ""  # an argument that is not text
+    except ValueError as exc:
+        return f": {exc}"
+    return ""
+
+
 def check(target=None, expected=None):
     live = json.loads(capture(HC, "ls", "--json"))["terminals"]
     rows = registry() if live else {}
@@ -404,7 +448,10 @@ def check(target=None, expected=None):
             started = row.get("program_started_ms") or row.get("created_ms", 0)
             legacy = 0 < started < installed
             prefix = "NOTE (before installation): " if legacy else ""
-            sys.stderr.write(f"{prefix}{address} {tool} has no kept resume command\n")
+            why = refusal(tool, address, argv)
+            sys.stderr.write(
+                f"{prefix}{address} {tool} has no kept resume command{why}\n"
+            )
             missing |= not legacy
     return int(missing or bool(target))
 
