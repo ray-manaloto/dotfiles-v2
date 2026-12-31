@@ -1,8 +1,8 @@
 """Zero-token quota pre-flight readers for the 6 smoke-tested AI harnesses.
 
 Adapted (read-only logic, not imported) from the herdr-app session-tree meters.
-Every reset/expiry is derived from provider payloads compared to the current
-time; nothing here hardcodes a calendar date.
+Reset estimates are for display. Decisions use the measured balance and its age.
+An actual plan or credit expiry still limits which units can be spent.
 """
 
 from __future__ import annotations
@@ -38,7 +38,6 @@ PROBE_TIMEOUT_S = 15.0
 # A login renewal cut off halfway can log the account out (anthropics/claude-code#95822).
 EXIT_GRACE_S = 5.0
 FRESH = timedelta(minutes=5)
-STALE = timedelta(minutes=60)
 CLOCK_SLACK = timedelta(minutes=1)
 MIN_PERCENT_LEFT = 5
 MAX_PROBE_BYTES = 4 * 1024 * 1024
@@ -284,15 +283,12 @@ def _decide(
     ``unread`` says that a window which applies was reported without a readable number.
     """
     left = min((w.remaining_percent for w in relevant), default=None)
-    # Several windows can be equally low: work resumes only after the last of them resets.
+    # Show the latest estimate for tied windows. Only a new reading proves a refill.
     resets_at = max(
         (w.reset for w in relevant if w.remaining_percent == left and w.reset),
         key=datetime.fromisoformat,
         default=None,
     )
-    current = [
-        w for w in relevant if not w.reset or datetime.fromisoformat(w.reset) > now
-    ]
     age = None if read_at is None else max(timedelta(0), now - read_at)
     fresh = False
     verdict = EnvSmokeCanReview.UNKNOWN
@@ -300,20 +296,16 @@ def _decide(
         reason = "the age of the numbers is unknown"
     elif read_at - now > CLOCK_SLACK:
         reason = "the numbers are dated in the future"
-    elif age > STALE:
-        reason = "the numbers are over 60 minutes old"
-    elif blocked or any(w.remaining_percent <= 0 for w in current):
-        fresh = age <= FRESH
+    elif age > FRESH:
+        reason = "the numbers are over 5 minutes old"
+    elif blocked or left == 0:
+        fresh = True
         verdict = EnvSmokeCanReview.NO
         reason = blocked or "nothing left"
     elif unread:
         reason = "a window could not be read"
     elif left is None:
         reason = "no numbers for this login"
-    elif len(current) < len(relevant):
-        reason = "a window has reset since the reading"
-    elif age > FRESH:
-        reason = "the numbers are over 5 minutes old"
     else:
         # A small balance is a real measurement even if a review might not finish.
         fresh = True
@@ -563,7 +555,7 @@ def _collect_codex_bucket(
 
 
 def parse_codex_rate_limits(
-    result: Json, *, now: datetime, model: str = CODEX_SMOKE_MODEL
+    result: Json, *, now: datetime, model: str | None = CODEX_SMOKE_MODEL
 ) -> EnvSmokeQuotaReading:
     """Read `account/rateLimits/read`: its windows, its own verdict and the saved free resets."""
     by_id = result.get("rateLimitsByLimitId")
@@ -573,6 +565,9 @@ def parse_codex_rate_limits(
     complete = True
     if buckets is not None:
         for key, bucket in buckets.items():
+            if model is None and key != "codex":
+                # A shared balance alone cannot clear an unidentified model's limit.
+                complete = False
             if not isinstance(bucket, dict) or not re.fullmatch(
                 r"[A-Za-z0-9_. -]{1,64}", str(key)
             ):
@@ -629,33 +624,84 @@ def _format_codex_rpc_error(err: Any) -> str:
     return sanitize_diagnostic(str(err))[:160]
 
 
+def _codex_configured_model(reply: Json) -> str | None:
+    """Keep only the model. Never include config contents or errors in a reading."""
+    result = reply.get("result")
+    config = result.get("config") if isinstance(result, dict) else None
+    value = _label(config.get("model")) if isinstance(config, dict) else None
+    return value if value and value == value.strip() else None
+
+
 def probe_codex(
-    binary: str, *, now: datetime | None = None, rpc_fn: RpcFn | None = None
+    binary: str,
+    *,
+    now: datetime | None = None,
+    rpc_fn: RpcFn | None = None,
+    configured_model: bool = False,
 ) -> EnvSmokeQuotaReading:
+    """Read the session's configured model for env:quota. Smoke prompts pin their own."""
     now = now or now_utc()
     call = rpc_fn or (lambda a, m, acc: rpc(a, m, acc))
     try:
-        reply = call(
-            [binary, "app-server"],
-            [
+        messages: list[Json] = [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "clientInfo": {"name": "dotfiles-v2-env-smoke", "version": "1"}
+                },
+            },
+            {"jsonrpc": "2.0", "method": "initialized"},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "account/rateLimits/read",
+                "params": {},
+            },
+        ]
+        model: str | None = CODEX_SMOKE_MODEL
+        if configured_model:
+            messages.append(
                 {
                     "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "clientInfo": {"name": "dotfiles-v2-env-smoke", "version": "1"}
-                    },
-                },
-                {"jsonrpc": "2.0", "method": "initialized"},
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "account/rateLimits/read",
-                    "params": {},
-                },
-            ],
-            lambda item: item.get("id") == 2,
-        )
+                    "id": 3,
+                    "method": "config/read",
+                    "params": {"includeLayers": False},
+                }
+            )
+            # Both replies use the same client and can arrive in either order.
+            # Keep only the model from the settings response.
+            limits: Json | None = None
+            config_seen = False
+
+            def received(item: Json) -> bool:
+                nonlocal limits, config_seen, model
+                if item.get("id") == 2:
+                    limits = item
+                elif item.get("id") == 3:
+                    model = _codex_configured_model(item)
+                    config_seen = True
+                return limits is not None and config_seen
+
+            try:
+                call([binary, "app-server"], messages, received)
+            except (OSError, ValueError):
+                # The settings reply may be what failed. Ask for the limits alone if none came.
+                if limits is None:
+                    limits = call(
+                        [binary, "app-server"],
+                        messages[:-1],
+                        lambda item: item.get("id") == 2,
+                    )
+            if limits is None:
+                raise ValueError("incomplete Codex session reading")
+            model = model if config_seen else None
+            reply = limits
+        else:
+            reply = call(
+                [binary, "app-server"], messages, lambda item: item.get("id") == 2
+            )
         if "error" in reply:
             raise ValueError(
                 f"rateLimits/read error: {_format_codex_rpc_error(reply['error'])}"
@@ -663,7 +709,7 @@ def probe_codex(
         result = reply["result"]
         if not isinstance(result, dict):
             raise TypeError("rateLimits result is not an object")
-        return parse_codex_rate_limits(result, now=now)
+        return parse_codex_rate_limits(result, now=now, model=model)
     except (
         AttributeError,
         OSError,

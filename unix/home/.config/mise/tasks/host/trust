@@ -41,6 +41,7 @@ agy_settings="${HOME}/.gemini/antigravity-cli/settings.json"
 codex_config="${HOME}/.codex/config.toml"
 # Claude Code keeps per-project state in $CLAUDE_CONFIG_DIR/.claude.json, else ~/.claude.json.
 claude_state="${CLAUDE_CONFIG_DIR:-${HOME}}/.claude.json"
+# Keep the accounts in step with _OWNER_ACCOUNTS in lib/project_wrappers.py.
 owner_re='^((https|ssh)://)?([^@/]+@)?github\.com[:/](ray-manaloto|sortakool)/'
 
 # add_unique <array-name> <value>: append unless already present (bash 3.2 has no assoc arrays).

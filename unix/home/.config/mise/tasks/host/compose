@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+#MISE description="Apply the Mac host's [bootstrap.compose] services, and put the last good version back when the new one is not healthy"
+#MISE timeout="20m"
+#USAGE flag "--dry-run" help="Only compare the services with their declaration"
+# The lock-step sync, pr:land and maintenance:daily run this after a merge; the doctor check mac-compose-current compares
+# (`mise bootstrap compose status`). `mise bootstrap compose apply` runs the same `up`, but it has no way back and counts
+# a container that is still starting as done (2026.12.22), so a run after an interrupted one would accept a bad version.
+# See docs/mise-services.md (#1821).
+set -euo pipefail
+
+if [[ "$(uname -s)" != Darwin || -f "${HOME}/.config/dotfiles-v2/vm-env.sh" ]]; then
+	echo "SKIP: host:compose (Mac host only)"
+	exit 0
+fi
+if [[ ${usage_dry_run:-false} == true ]]; then
+	exec mise -C "${HOME}" bootstrap compose status
+fi
+
+# DOTFILES_V2_ROOT is the checkout behind ~/.config/mise (conf.d/roots.toml), as in the declaration.
+file="${DOTFILES_V2_ROOT:?}/docker/mac-agent/compose.yaml"
+compose=(docker --context desktop-linux compose)
+unset DOCKER_HOST
+umask 077
+
+# One run at a time: the sync, a land and the daily run can meet. macOS lockf keeps the lock until fd 9 closes.
+state="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/host-compose"
+mkdir -p "${state}"
+exec 9<"${state}"
+lockf -t 300 9 || {
+	echo "host:compose: another run holds the lock" >&2
+	exit 1
+}
+
+# good: the last version that was healthy, complete with its options. bad: the version that failed.
+good="${state}/good.yaml"
+bad="${state}/bad.yaml"
+declared="$("${compose[@]}" -f "${file}" config)"
+# Replaces a container only when its image or options changed, and always waits for the health check.
+up() { [[ -f $1 ]] && "${compose[@]}" -f "$1" up -d --wait --wait-timeout 60 --remove-orphans; }
+containers() { "${compose[@]}" -f "${file}" ps -aq --no-trunc; }
+
+if [[ -f ${bad} && "$(<"${bad}")" == "${declared}" ]] && up "${good}"; then
+	echo "host:compose: this version failed here before and the last good one runs; waiting for a change of ${file##*/} (remove ${bad/#"${HOME}"/~} to try again)" >&2
+	exit 0
+fi
+
+before="$(containers)"
+if up "${file}"; then
+	printf '%s\n' "${declared}" >"${good}.new"
+	mv -f "${good}.new" "${good}"
+	rm -f "${bad}"
+	exit 0
+fi
+failed="$(containers)" || failed=""
+echo "host:compose: the update failed; putting the last good version back" >&2
+if ! up "${good}"; then
+	echo "FAIL: ${file##*/} could not be applied, and no earlier version became healthy" >&2
+elif [[ -z ${failed} || "$(containers)" == "${before}" ]]; then
+	# A failed download, for example: the version was never started, so the next run tries it again.
+	echo "FAIL: ${file##*/} could not be applied; the last good version runs" >&2
+else
+	printf '%s\n' "${declared}" >"${bad}"
+	echo "FAIL: ${file##*/} was not healthy; the last good version runs again" >&2
+fi
+exit 1

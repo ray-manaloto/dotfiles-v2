@@ -6,6 +6,8 @@ import importlib.util
 import os
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
 
 def _load_conftest():
     spec = importlib.util.spec_from_file_location(
@@ -33,7 +35,12 @@ def test_real_tool_dirs_prefers_pin_over_stale_real_binary_on_path(
     _tool(pinned / "shipkit", "echo 0.1.2")
     _tool(
         fake_mise / "mise",
-        f'[ "$1 $2" = "which shipkit" ] && echo "{pinned}/shipkit"',
+        f'[ "$1 $2" = "which shipkit" ] && [ -d "$MISE_STATE_DIR" ] || exit 1\n'
+        f'case "$MISE_TRUSTED_CONFIG_PATHS" in "{REPO_ROOT}"*) echo "{pinned}/shipkit" ;; esac',
+    )
+    # Never the caller's state folder: each checkout would leave records there (#1563).
+    monkeypatch.setenv(
+        "MISE_STATE_DIR", str(tmp_path / "host-state-that-must-not-be-used")
     )
     monkeypatch.setenv("PATH", f"{stale}:{fake_mise}:/usr/bin:/bin")
     conftest = _load_conftest()

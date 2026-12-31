@@ -171,11 +171,9 @@ def check(
     return reasons, facts
 
 
-def ship_argv(
-    trusted: Path, title: str, body_file: str, base: str = "main"
-) -> list[str]:
+def ship_argv(trusted: Path, title: str, body_file: str, base: str = "") -> list[str]:
     argv = ["mise", "-C", str(trusted), "run", "pr:ship", "--skip-local-gates"]
-    if base != "main":
+    if base:  # an open PR's own target, main included; else pr:ship resolves it
         argv += ["--base", base]
     if title:
         argv += ["--title", title]
@@ -227,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.writelines(f"pr:reship: refused: {r}\n" for r in reasons)
         return EX_REFUSED
     pr = facts["pr"]
-    command = ship_argv(REPO, args.title, args.body_file, pr["base"] if pr else "main")
+    command = ship_argv(REPO, args.title, args.body_file, pr["base"] if pr else "")
     sys.stdout.write(
         f"pr:reship: {facts['branch']} at {facts['head'][:8]} is finished (Stage 1, Stage 2 and local gates at HEAD"
         + (

@@ -521,6 +521,31 @@ def check(mise_toml, workflow=None):
         for name in providers
         if not any(isinstance(g, dict) and name in g for g in groups.values())
     ]
+    if "codex-marketplaces" in groups:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            from deps_upgrade_providers import MARKETPLACES, marketplace_pin_errors
+        finally:
+            sys.path.pop(0)
+        group = groups["codex-marketplaces"]
+        provider = config.get("deps", {}).get("codex-marketplaces", {})
+        files = provider.get("upgrade", {}).get("files", [])
+        if (
+            group.get("codex-marketplaces") != ["*"]
+            or not isinstance(files, list)
+            or MARKETPLACES not in files
+        ):
+            problems.append(
+                "codex-marketplaces: include every marketplace pin and its source file"
+            )
+        if (
+            "codex-marketplaces" not in MONTHLY
+            or "codex-marketplaces" not in NO_AUTOMERGE
+        ):
+            problems.append(
+                "codex-marketplaces: keep monthly updates and manual approval"
+            )
+        problems.extend(marketplace_pin_errors(Path(mise_toml).parent))
     if workflow is not None:
         with open(workflow, encoding="utf-8") as handle:
             text = handle.read()

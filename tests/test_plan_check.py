@@ -7,10 +7,11 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
-from test_pr_ship_receipts import EMPTY_TABLE, PLAN, ROOT, Repo
+from test_pr_ship_receipts import EMPTY_TABLE, PLAN, ROOT, Repo, seed_learn
 
 HOME_FILES = ROOT / "unix/home"
 LEARN = ".config/mise/assets/hooks/portable-learn-hook.py"
@@ -63,6 +64,7 @@ def lane(tmp_path):
     sign(folder)
     (folder / "findings.md").write_text(TEMPLATE)
     (folder / "progress.md").write_text("## Session\n")
+    seed_learn(repo.env, repo.work, timestamp_unix_ns=time.time_ns())
     return repo, folder, pkg
 
 

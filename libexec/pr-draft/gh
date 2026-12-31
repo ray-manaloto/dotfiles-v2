@@ -4,6 +4,7 @@
 import contextlib
 import json
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -124,12 +125,31 @@ def main():
             and args[3:4] == ["-R"]
             and args[5:6] == ["--json"]
         ):
-            view = json.loads(
-                output(gh, *args[:-1], args[-1] + ",isDraft,isCrossRepository")
-            )
+            marker = os.environ.get("DOTFILES_DRAFT_LEARN")
+            fields = args[-1].split(",")
+            extra = ["isDraft", "isCrossRepository"]
+            if marker:
+                extra.extend(("body", "commits"))
+            requested = ",".join(dict.fromkeys(fields + extra))
+            view = json.loads(output(gh, *args[:-1], requested))
             draft = view.pop("isDraft")
             if type(draft) is not bool or type(view["isCrossRepository"]) is not bool:
                 raise ValueError("gh returned no draft or repository identity")
+            if marker and view.get("headRefOid") == os.environ["DOTFILES_DRAFT_HEAD"]:
+                verifier = (
+                    Path(__file__).resolve().parents[2] / "tasks/py/pr_ship_receipts.py"
+                )
+                try:
+                    runpy.run_path(str(verifier))["require_learn_checklist"](
+                        Path.cwd(), view
+                    )
+                except ValueError as exc:
+                    # Shipkit drops this command's stderr. Return only the diagnostic to pr:ship.
+                    Path(marker).write_text(f"pr:ship: post-task-learn: {exc}\n")
+                    raise
+                for field in ("body", "commits"):
+                    if field not in fields:
+                        view.pop(field, None)
             if draft:
                 promote(gh, args[2], args[4], view)
             elif view.get("headRefOid") == os.environ["DOTFILES_DRAFT_HEAD"]:

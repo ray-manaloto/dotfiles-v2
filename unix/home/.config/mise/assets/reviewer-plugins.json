@@ -97,12 +97,12 @@
         "sha256": "8a75e6a2a42d90e4dc066036785bd664a42fe9161893cb66325b4e15d2730db9"
       },
       "gcalendar": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/gcalendar/gcalendar.zip?v=e9003e2050a5",
-        "sha256": "e9003e2050a5cb7f34cb917a3c7a6371464033c69fe97e58af8047ace1584c1d"
+        "archive": "https://www.gstatic.com/antigravity/plugins/gcalendar/gcalendar.zip?v=b7298d55138d",
+        "sha256": "b7298d55138dfa24e9e86311fec6b4a6d10d684e1b0fa718906a1a5078344e28"
       },
       "gdocs": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/gdocs/gdocs.zip?v=bbfd142cbb33",
-        "sha256": "bbfd142cbb333c8d72a6a8d82b5000bfd8f7226400b9c35f75b8e0887e56a0d2"
+        "archive": "https://www.gstatic.com/antigravity/plugins/gdocs/gdocs.zip?v=32095240ff2b",
+        "sha256": "32095240ff2b6adabab3e4220ddaf98c04404604481ad79b6eac2e8eb78fd3ae"
       },
       "gdrive": {
         "archive": "https://www.gstatic.com/antigravity/plugins/gdrive/gdrive.zip?v=815de09bdf3e",
@@ -130,8 +130,8 @@
         "sha256": "dc024364bd66877c660dce5ba30acf1bd3ef5c22c6d0a744e3aba99602163c93"
       },
       "gslides": {
-        "archive": "https://www.gstatic.com/antigravity/plugins/gslides/gslides.zip?v=d02844ba2a2c",
-        "sha256": "d02844ba2a2c97e68a797bcd723b5657e964218951bb46e58003d4415c518a57"
+        "archive": "https://www.gstatic.com/antigravity/plugins/gslides/gslides.zip?v=13b2b67b239d",
+        "sha256": "13b2b67b239d0997bb4b0dd208ca7e67bc9838bcbfac5f4bfb616f14c2ffe52b"
       },
       "last30days-skill": "https://github.com/mvanhorn/last30days-skill",
       "skills": "https://github.com/ray-manaloto/skills"

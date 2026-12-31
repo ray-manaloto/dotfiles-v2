@@ -9,9 +9,11 @@ codex_astra_model = "{{ read_json(path='../data/models.json')['codex']['astra'][
 codex_astra_effort = "{{ read_json(path='../data/models.json')['codex']['astra']['effort'] }}"
 
 [env]
-# Days a `pc:trash` entry stays in the Linux Trash before `host:prune --apply` removes it (owner, 2026-12-13:
-# "make configurable, default to 30 days"). The doctor check trash-retention fails at this plus 2 days.
-DOTFILES_TRASH_RETENTION_DAYS = "30"
+# Days an entry stays in the Trash (Linux freedesktop Trash, macOS ~/.Trash) and days unused scratch,
+# ~/.cache/gate-remote.* and container /tmp entries wait before `host:prune --apply` moves them to Trash
+# (owner D191 / #1348: "7 days everywhere", one configurable setting). The doctor check trash-retention
+# fails on Trash entries older than this plus 2 days.
+DOTFILES_TRASH_RETENTION_DAYS = "7"
 LAST30DAYS_CONFIG_DIR = "{{ vars.last30days_config_dir }}"
 LAST30DAYS_MEMORY_DIR = "{{ vars.last30days_memory_dir }}"
 # YouTube search and transcripts via local yt-dlp only, so an empty ScrapeCreators balance (HTTP 402)
@@ -146,6 +148,9 @@ exclude = ["*"]
 "~/.claude/settings.json/env-common" = { source = "{{ mise_config_dir }}/assets/claude/env-common.json.tera", merge = true, template = "tera", permissions = "0600" }
 "~/.claude/statusline.sh" = { main_checkout = true }
 "~/.claude/subagent-statusline.sh" = { main_checkout = true }
+# Codex reads ~/.codex/.env at start and passes it to its hooks: tokeneconomizer then skips two python3 shim starts per
+# call (#1606). A block, so anything else in that file stays. shell_environment_policy keeps it out of commands.
+"~/.codex/.env/hook-python" = { block = "TE_PYTHON={{ env.HOME }}/.local/share/mise/installs/python/global/bin/python3", template = "tera" }
 "~/.codex/AGENTS.md" = { source = "{{ mise_config_dir }}/assets/agents/codex-AGENTS.md.tera", mode = "template", depends = [
   "~/.agents/AGENTS.md",
 ] }
@@ -222,6 +227,9 @@ exclude = ["*"]
 [hook "hk-pre-merge-commit"]
 	command = test \"${HK:-1}\" = \"0\" || \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run pre-merge-commit --from-hook
 	event = pre-merge-commit
+[hook "review-pre-push"]
+	command = exec /usr/bin/python3 -I -S -X pycache_prefix=\"$HOME/.cache/dotfiles-v2/pre-push\" \"$HOME/.config/mise/assets/hooks/review-receipt.py\"
+	event = pre-push
 [hook "hk-pre-push"]
 	command = "test \"${HK:-1}\" = \"0\" && exit 0; /usr/bin/python3 -I -S -c 'import os; os.set_blocking(2, True); os.set_blocking(1, True)' </dev/null || :; exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \"$(command -v mise || (test -x \"$HOME/.local/bin/mise\" && printf %s/.local/bin/mise \"$HOME\") || printf /usr/local/bin/mise)\" x hk -- hk run pre-push --from-hook"
 	event = pre-push
@@ -251,7 +259,7 @@ exclude = ["*"]
 "~/.zcode/cli/setting.json" = { main_checkout = true }
 "~/.zshenv" = { main_checkout = true }
 
-# After `mise bootstrap` installs tools (the pc, VM and container lock-step syncs run `--only dotfiles,tools,task`),
+# After `mise bootstrap` installs tools (the pc, VM and container lock-step syncs all run the `tools` part),
 # restart the pitchfork supervisor only if it runs another pitchfork than the one now installed. mise reloads the launchd
 # agent only when its plist changes, and an auto-started supervisor never restarts itself. A failed refresh fails the
 # bootstrap on purpose. The Mac host sync runs no bootstrap and calls the same task as its own step (docs/mise-services.md).
@@ -270,12 +278,16 @@ PATH="$(dirname "{{ mise_bin }}"):$PATH"
 local_vars=$(git rev-parse --local-env-vars)
 for var in $local_vars; do unset "$var"; done
 config_dir=$(cd "{{ mise_config_dir }}" && pwd -P)
-top=$(git -C "$config_dir" rev-parse --show-toplevel 2>/dev/null) || {
-  reason=$(LC_ALL=C git -C "$config_dir" rev-parse --show-toplevel 2>&1) || :
-  case "$reason" in "fatal: not a git repository ("*) exit 0 ;; esac
+# A damaged .git can make Git discover an enclosing checkout instead.
+top=$config_dir
+while [ ! -e "$top/.git" ] && [ ! -L "$top/.git" ]; do
+  top=${top%/*}
+  [ -n "$top" ] || exit 0  # No checkout in the image build.
+done
+if ! checkout=$(git -C "$top" rev-parse --show-toplevel 2>/dev/null) || [ "$checkout" != "$top" ]; then
   echo "post-tools: cannot resolve the config checkout" >&2
   exit 1
-}
+fi
 # hk install removes every local hk hook. Match only the two settings from
 # the old postinstall, leaving other commands and explicit opt-outs alone.
 section=hook.hk-pre-commit

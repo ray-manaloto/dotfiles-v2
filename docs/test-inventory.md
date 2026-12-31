@@ -5,10 +5,11 @@ numbers from CI, and use the rules below to decide what a test is for (#1299, D1
 
 ## Which tests are slow
 
-Every full CI run stores how long each test took. Pick a successful merge-queue run and download its reports:
+A merge-queue run stores how long each test took; a run on `main` normally reuses that result and stores nothing. Pick a
+successful one and download its reports. If it has none, take the next older one:
 
 ```sh
-gh run list --workflow ci.yml --event merge_group --status success --limit 1
+gh run list --workflow ci.yml --event merge_group --status success --limit 5
 gh run download <run-id> --pattern 'pytest-*' --dir <new directory>
 grep -rhoE '<testcase [^>]*' <new directory> |
   sed -E 's/.* classname="([^"]*)" name="([^"]*)" time="([^"]*)".*/\3 \1 \2/' | sort -rn | head -40

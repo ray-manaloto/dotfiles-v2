@@ -48,6 +48,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import main_checkout_ff
+from pr_ship_receipts import first_commit_ns, iso_to_ns, matches_land, state_dir
 
 OWNER_EMAIL = "1428022+sortakool@users.noreply.github.com"
 # The repository this script runs from: the verified export under `dotfiles-sanctioned`, else the checkout already
@@ -528,6 +529,7 @@ def review_argv(
     repo_root: str,
 ) -> list:
     """`plan_key` is the absolute task_plan.md path; it is also passed as --plan-path."""
+    ids = list(dict.fromkeys(ids))  # record-review refuses a count that repeats an ID
     argv = [
         *mise_run("learn:record-review"),
         "--plan-key",
@@ -901,12 +903,6 @@ def bot_comment_gate(args, issue_comments: list, review_comments: list) -> None:
 # ---------------------------------------------------------------- learn ledger (read-only checks)
 
 
-def state_dir() -> Path:
-    xdg = os.environ.get("XDG_STATE_HOME", "").strip()
-    base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "state"
-    return base / "agy-learn"
-
-
 def parse_jsonl(text: str) -> list:
     rows = []
     for line in text.splitlines():
@@ -940,35 +936,6 @@ def ledger_rows(ledger, name: str) -> list:
     return ledger.rows(name) if ledger else read_jsonl(state_dir() / name)
 
 
-# Outcomes that are a finished review. Mirrors shipkit's is_done_outcome (src/lib/learn.cpp:27),
-# which pr:land uses. A hook-written owing_learn marker, or a row with no outcome, is not a review
-# and must not suppress recording one (pr:land then refused: "no post-task-learn review recorded").
-DONE_OUTCOMES = frozenset({"proposed", "no_new_proposals", "applied"})
-
-
-def iso_to_ns(stamp: str) -> int | None:
-    """An ISO-8601 instant (gh's `committedDate`) as unix nanoseconds, or None when unparsable."""
-    try:
-        moment = datetime.fromisoformat(stamp.strip().replace("Z", "+00:00"))
-    except (ValueError, AttributeError):
-        return None
-    if moment.tzinfo is None:
-        return None
-    return int(moment.timestamp()) * 1_000_000_000 + moment.microsecond * 1000
-
-
-def first_commit_ns(view: dict) -> int | None:
-    """The PR's earliest commit time, exactly as shipkit's pr land reads it (min committedDate)."""
-    stamps = [
-        ns
-        for c in view.get("commits") or []
-        if isinstance(c, dict)
-        and isinstance(c.get("committedDate"), str)
-        and (ns := iso_to_ns(c["committedDate"])) is not None
-    ]
-    return min(stamps) if stamps else None
-
-
 def review_satisfies_land(
     plan_id: str, slug: str, since_ns: int | None, ledger=None
 ) -> bool:
@@ -980,15 +947,9 @@ def review_satisfies_land(
     """
     if since_ns is None or not (plan_id or slug):
         return False
-    field, want = ("plan_id", plan_id) if plan_id else ("worktree_slug", slug)
     return any(
-        r.get(field) == want
-        and isinstance(r.get("outcome"), str)
-        and r.get("outcome") in DONE_OUTCOMES
-        and isinstance(r.get("timestamp_unix_ns"), int)
-        and not isinstance(r.get("timestamp_unix_ns"), bool)
-        and r["timestamp_unix_ns"] >= since_ns
-        for r in ledger_rows(ledger, "reviews.jsonl")
+        matches_land(row, plan_id, slug, since_ns)
+        for row in ledger_rows(ledger, "reviews.jsonl")
     )
 
 
