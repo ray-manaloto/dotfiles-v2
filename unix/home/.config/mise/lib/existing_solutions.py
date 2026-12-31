@@ -17,6 +17,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+from collections.abc import Generator
+from contextlib import contextmanager
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
@@ -39,8 +41,26 @@ BUILT_IN: dict[str, Any] = {
         "*/fixtures/*",
         "*/generated/*",
     ],
-    "scripts": ["*.py", "*.sh", "*.bash", "*.js", "*.mjs", "*.ts", "scripts/*"],
-    "tooling": [".github/workflows/*", "*Dockerfile*", "*mise*.toml", "*hk.pkl"],
+    "scripts": [
+        "*.py",
+        "*.sh",
+        "*.bash",
+        "*.js",
+        "*.mjs",
+        "*.ts",
+        "scripts/*",
+        "*.service",
+        "*.timer",
+    ],
+    "tooling": [
+        ".github/workflows/*",
+        "*Dockerfile*",
+        "*mise*.toml",
+        "*hk.pkl",
+        "*pitchfork*.toml",
+        "*compose*.y*ml",
+        "*hooks*.json",
+    ],
 }
 HEADING = "Existing solutions"
 FULL = {
@@ -66,15 +86,30 @@ SKELETON = {
 
 # A job, task, hook step or service that starts inside an existing file. These are the formats of GitHub, mise and hk.
 DEFINITIONS = (
-    ("*.y*ml", re.compile(r"\s+(runs-on:|uses:\s*\S+\.ya?ml\b)")),
-    ("*.toml", re.compile(r"\s*\[+(tasks|bootstrap\.[\w.]*(services|units|agents))\.")),
+    ("*.github/workflows/*", re.compile(r"\s+(runs-on:|uses:\s*\S+\.ya?ml\b)")),
+    ("*compose*.y*ml", re.compile(r"\s+(image|build):")),
+    ("*hooks*.json", re.compile(r'.*"command"\s*:')),
+    (
+        "*.toml",
+        re.compile(
+            r"\s*\[+(tasks|hooks|daemons|bootstrap\.[\w.]*(services|units|agents|hooks|compose))"
+            r'\.("[^"]*"|[^.\]"]+)\]'
+        ),
+    ),
     (
         "*.pkl",
         re.compile(
-            r"(?!\s*//).*\bnew\s+(Step|Group)\b"
-            r'|\s*\["[^"]+"\]\s*=\s*(\(|(?!true\b|false\b|null\b)[A-Za-z_]\w*(\.|\s*$))'
+            r"((?!//).)*\bnew\s+(Step|Group)\b"
+            r'|\s*\["[^"]+"\]\s*(\{|=\s*\(|=\s*(?!true\b|false\b|null\b)[A-Za-z_]\w*(\.|\s*$))'
         ),
     ),
+)
+# The hints of the printed form. They hold the very words that an answer is searched for.
+HINTS = re.compile(
+    "|".join(
+        r"\s+".join([re.escape(word) for word in hint.split()])
+        for hint in re.findall(r"\(.*?\)", SKELETON["full"])
+    )
 )
 LINK = re.compile(r"https?://[^\s)>\]`]+")
 VERSION_NUMBER = re.compile(r"\d+\.\d+")
@@ -103,6 +138,7 @@ def new_change(path: str, new: bool = False, executable: bool = False) -> dict:
         "link": False,
         "added": [],
         "removed": [],
+        "whole": [],
     }
 
 
@@ -111,7 +147,8 @@ def matches(path: str, patterns: list[str]) -> bool:
 
 
 def read_settings(text: str) -> dict[str, Any]:
-    if "\ufffd" in text:  # what stands here for a byte that isn't UTF-8
+    # What stands here for a byte that isn't UTF-8, read from a file or from git.
+    if re.search("[\ufffd\udc80-\udcff]", text):
         raise Unjudgeable(f"{SETTINGS_FILE} is not valid UTF-8")
     try:
         data = json.loads(text)
@@ -189,7 +226,7 @@ def git(
         env=env,
         check=False,
     )
-    return None if done.returncode else done.stdout.decode("utf-8", "replace")
+    return None if done.returncode else done.stdout.decode("utf-8", "surrogateescape")
 
 
 def is_ancestor(repo: Path, older: str, newer: str) -> bool:
@@ -208,29 +245,18 @@ def merge_base(repo: Path, wanted: str) -> str:
     raise Unjudgeable("found no main branch to compare with")
 
 
-def layer_base(repo: Path, base: str) -> str:
-    """In a stack, the uploaded tip of the layer below, whose own plan covers that work. Else `base`."""
-    branch = git(repo, "symbolic-ref", "-q", "--short", "HEAD")
-    if not branch:  # a detached HEAD can't tell its own uploaded branch from another
-        return base
-    own = f"refs/remotes/origin/{branch.strip()}"
-    form = "--format=%(objectname) %(refname)"
-    where = "refs/remotes/origin/wt/"
-    args = ("--merged=HEAD", f"--no-merged={base}", "--sort=committerdate")
-    for line in (git(repo, "for-each-ref", *args, form, where) or "").splitlines():
-        tip, ref = line.split(" ", 1)
-        # Only a layer that has all of `base`: otherwise main's newer work would count as this branch's.
-        if ref != own and is_ancestor(repo, base, tip):
-            base = tip
-    return base
+def layer_base(repo: Path) -> str:
+    """Where a branch in a stack left the layer below, or "". Git keeps that layer as the branch's upstream."""
+    branch = git(repo, "symbolic-ref", "-q", "--short", "HEAD") or ""
+    below = (git(repo, "rev-parse", "--abbrev-ref", "@{upstream}") or "").strip()
+    if not below.startswith("origin/wt/") or below == f"origin/{branch.strip()}":
+        return ""
+    return merge_base(repo, below)
 
 
 def branch_changes(
     repo: Path, base: str, staged: bool, limits: dict[str, Any]
 ) -> list[dict]:
-    diff = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "-U0"]
-    diff += ["--src-prefix=a/", "--dst-prefix=b/", *(["--cached"] if staged else [])]
-    diff += [layer_base(repo, base), "--"]
     names: list[str] = []
     if not staged:
         listed = git(repo, "ls-files", "--others", "--exclude-standard", "-z")
@@ -245,34 +271,60 @@ def branch_changes(
             and not name.endswith("/")
             and (matches(name, known) or is_executable(repo / name))
         ]
-    text = diff_with_new_files(repo, diff, names) if names else git(repo, *diff)
-    if text is None:
-        raise Unjudgeable("git could not show the diff")
-    changes = parse_diff(text)
-    for change in changes:
-        # Git shows no mode for a file that only moved.
-        if change["was"] and is_executable(repo / change["path"]):
-            change["executable"] = True
+    changes = changes_since(repo, base, staged, names)
+    if below := layer_base(repo):
+        # Own work differs from main and from the layer below. The smaller difference is this branch's part.
+        layer = {c["path"]: c for c in changes_since(repo, below, staged, names)}
+        changes = [
+            min(change, layer[change["path"]], key=lambda c: len(c["added"]))
+            for change in changes
+            if change["path"] in layer
+        ]
     return changes
 
 
-def diff_with_new_files(repo: Path, diff: list[str], names: list[str]) -> str | None:
-    """The diff with untracked files in it, so git recognises a moved one. Works on a copy of the index."""
+def changes_since(repo: Path, base: str, staged: bool, names: list[str]) -> list[dict]:
+    """What differs from `base`, with the untracked files in `names`."""
+    diff = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U0"]
+    diff += ["--src-prefix=a/", "--dst-prefix=b/", *(["--cached"] if staged else [])]
+    with index_with(repo, names) as env:
+        text = git(repo, *diff, "-M", base, "--", env=env)
+        changes = parse_diff(text or "")
+        whole = text
+        if any(change["was"] for change in changes):
+            whole = git(repo, *diff, "--no-renames", base, "--", env=env)
+    if text is None or whole is None:
+        raise Unjudgeable("git could not show the diff")
+    unmoved = {change["path"]: change for change in parse_diff(whole)}
+    for change in changes:
+        if change["was"]:
+            # Git shows neither the mode nor the lines of a file that only moved. Without the move it shows both.
+            here = unmoved.get(change["path"], change)
+            change.update(executable=here["executable"], link=here["link"])
+            change["whole"] = here["added"]
+    return changes
+
+
+@contextmanager
+def index_with(repo: Path, names: list[str]) -> Generator[dict[str, str] | None]:
+    """A copy of the index that knows these untracked files too, so git recognises a moved one."""
+    if not names:
+        yield None
+        return
     index = git(repo, "rev-parse", "--git-path", "index")
     if index is None:
-        return None
+        raise Unjudgeable("git could not find its index")
     with tempfile.TemporaryDirectory() as scratch:
-        copy = Path(scratch) / "index"
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
         try:
-            shutil.copyfile(repo / index.rstrip("\n"), copy)
-        except OSError:
-            return None
-        env = {**os.environ, "GIT_INDEX_FILE": str(copy)}
+            shutil.copyfile(repo / index.rstrip("\n"), env["GIT_INDEX_FILE"])
+        except OSError as exc:
+            raise Unjudgeable("git's index cannot be copied") from exc
         add = ["--literal-pathspecs", "add", "--intent-to-add"]
         add += ["--pathspec-from-file=-", "--pathspec-file-nul"]
         if git(repo, *add, stdin="\0".join(names), env=env) is None:
-            return None
-        return git(repo, *diff, env=env)
+            raise Unjudgeable("git could not take in the new files")
+        yield env
 
 
 def is_executable(path: Path) -> bool:
@@ -295,12 +347,16 @@ def judge_need(
         if change["link"] or matches(path, limits["excluded"]):
             continue
         script = matches(path, limits["scripts"])
+        added = change["added"]
         new = change["new"] or (change["chmod"] and not script)
         if was := change["was"]:
             # It moved. If its old place or name didn't count as a script, nobody has judged it yet.
             ran = change["executable"] and not change["chmod"]
             known = matches(was, limits["scripts"]) or ran
-            new = not known or matches(was, limits["excluded"])
+            excluded = matches(was, limits["excluded"])
+            new = not known or excluded
+            if excluded or not (known or matches(was, limits["tooling"])):
+                added = change["whole"] or added
         if new and (script or change["executable"]):
             return "full", f"{path} is a new script", True
         if not (script or change["executable"] or matches(path, limits["tooling"])):
@@ -308,11 +364,11 @@ def judge_need(
         for pattern, definition in DEFINITIONS:
             if fnmatchcase(path, pattern):
                 before = sum(1 for line in change["removed"] if definition.match(line))
-                after = sum(1 for line in change["added"] if definition.match(line))
+                after = sum(1 for line in added if definition.match(line))
                 if after > before:
                     return "full", f"{path} gets a new job, task, step or service", True
         tooling = path
-        total += len(change["added"])
+        total += len(added)
     if total > limits["line_limit"]:
         limit = limits["line_limit"]
         return "full", f"{total} added lines of tooling, the limit is {limit}", False
@@ -356,7 +412,7 @@ def labelled(text: str, name: str) -> str | None:
 def common_problem(text: str) -> str:
     """What makes any answer invalid, whichever point it stands under."""
     if not re.search(r"\w", text):
-        return "is empty"
+        return "is empty, the answer goes on the same line"
     if PLACEHOLDER.search(text):
         return "still has a placeholder"
     for line in text.splitlines():
@@ -383,6 +439,12 @@ def reference_problem(text: str | None) -> str:
     return ""
 
 
+def without_title(text: str, name: str) -> str:
+    """The answer alone, or the printed form would pass by its own words."""
+    text = HINTS.sub("", text)
+    return re.sub(rf"^\W*{re.escape(name)}\W*", "", text, flags=re.IGNORECASE)
+
+
 def full_problems(points: dict[int, str], new_thing: bool) -> list[dict[str, Any]]:
     missing: list[dict[str, Any]] = []
 
@@ -395,14 +457,16 @@ def full_problems(points: dict[int, str], new_thing: bool) -> list[dict[str, Any
         if text is None:
             add(number, name, "is missing")
             continue
+        text = without_title(text, name)
         if number == 5:
-            add(5, name, "" if re.search(r"\w", text) else "is empty")
+            filled = re.search(r"\w", text) and not PLACEHOLDER.search(text)
+            add(5, name, "" if filled else "is empty")
             continue
         if problem := common_problem(text):
             add(number, name, problem)
             continue
         links = {link.rstrip(".,;:") for link in LINK.findall(text)}
-        if number == 1 and not NOT_APPLICABLE.search(text):
+        if number == 1 and (new_thing or not NOT_APPLICABLE.match(text)):
             if not VERSION_NUMBER.search(text):
                 add(1, name, "names no version in use")
             if not links and (new_thing or not re.search(r"\bdocs?/", text)):
@@ -491,8 +555,13 @@ def load_limits(args: argparse.Namespace, result: dict[str, Any]) -> tuple[str, 
             text = args.settings.read_text("utf-8", errors="replace")
         result["configured"] = text is not None
         return "", read_settings(text) if text is not None else BUILT_IN
+    # Until git has answered: a project that has the file wants a refusal when git fails, not silence.
+    result["configured"] = (args.repo / SETTINGS_FILE).is_file()
     base = merge_base(args.repo, args.base)
-    text = git(args.repo, "show", f"{base}:{SETTINGS_FILE}")
+    listed = git(args.repo, "ls-tree", "--full-tree", base, "--", SETTINGS_FILE)
+    text = git(args.repo, "show", f"{base}:{SETTINGS_FILE}") if listed else None
+    if listed is None or (listed and text is None):
+        raise Unjudgeable(f"git could not read {SETTINGS_FILE} in the base commit")
     result["configured"] = text is not None
     # The branch's own copy is read as well: a broken one must never reach main, where it would stop everybody.
     mine = None
@@ -544,7 +613,11 @@ def judge(args: argparse.Namespace, result: dict[str, Any]) -> None:
     for name in names:
         was = args.moves.get(name, "")
         path = args.repo / (was or name)
-        target = new_change(name, not path.exists(), is_executable(path))
+        new = (
+            not path.exists()
+            and git(args.repo, "cat-file", "-e", f"{base}:{name}") is None
+        )
+        target = new_change(name, new, is_executable(path))
         targets.append({**target, "was": was})
     need, why, new_thing = judge_need(changes, targets, limits)
     if not result["configured"]:

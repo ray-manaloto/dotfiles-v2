@@ -406,5 +406,82 @@
     "exit": 1,
     "needed": "full",
     "missing": ["Existing solutions"]
+  },
+  "the printed form, filled in thinly": {
+    "plan": "plans/skeleton-filled-thinly.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Own tools", "Ready-made solutions", "Verdict", "Left to build"]
+  },
+  "a table below an existing task": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/task-sub-table.diff",
+    "exit": 0,
+    "needed": "short",
+    "missing": []
+  },
+  "a hk step named in a comment": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/step-in-comment.diff",
+    "exit": 0,
+    "needed": "short",
+    "missing": []
+  },
+  "a new hk step that amends": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-step-amended.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new mise hook": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-mise-hook.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new compose service in mise": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-mise-compose.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new unit file": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-unit.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new pitchfork daemon": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-daemon.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new container service": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-container-service.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new hook in a hooks file": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-json-hook.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "not applicable said in passing": {
+    "plan": "plans/not-applicable-in-passing.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Own tools", "Own tools", "Own tools"]
   }
 }

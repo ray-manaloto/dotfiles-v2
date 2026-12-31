@@ -18,7 +18,9 @@ first edit; that is part of the rule, not a courtesy.
 
 All lines since the merge base count together, new and unstaged files included. A moved file isn't a new one,
 unless its old place or name didn't count, such as `tests/`. Links and files that git ignores never count.
-In a stack, a branch answers only for its own layer once the layer below is uploaded.
+In a stack, a branch answers only for its own layer. Git must know the layer below as its upstream; it does if the
+branch was made from `origin/wt/<parent>`, otherwise run `git branch --set-upstream-to=origin/wt/<parent>`.
+A mise task counts as new when it has its own table, `[tasks.name]`, or its own file.
 A job or hk step that replaces another in the same number can't be told from a rename; only its lines count then.
 The full form is always accepted where the short one is enough.
 
@@ -73,7 +75,7 @@ own limits.
 | | Edit | Commit |
 |---|---|---|
 | Section or point missing, plan or settings unreadable | refused | refused |
-| The check crashes or gives no valid answer | goes through; Claude and Antigravity show a warning | refused |
+| The check crashes, takes too long or gives no valid answer | goes through; Claude and Antigravity show a warning | refused |
 
 One bug would otherwise stop every edit on every machine, the repair included. The commit step runs the copy in the
 worktree, so a branch that repairs the check can be committed.

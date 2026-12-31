@@ -51,8 +51,18 @@
         "type": "string",
         "minLength": 1
       },
-      "description": "Scripts, tasks and hooks. A new one always needs the full form.",
-      "default": ["*.py", "*.sh", "*.bash", "*.js", "*.mjs", "*.ts", "scripts/*"]
+      "description": "Scripts, tasks, hooks and unit files. A new one always needs the full form.",
+      "default": [
+        "*.py",
+        "*.sh",
+        "*.bash",
+        "*.js",
+        "*.mjs",
+        "*.ts",
+        "scripts/*",
+        "*.service",
+        "*.timer"
+      ]
     },
     "tooling": {
       "type": "array",
@@ -61,7 +71,15 @@
         "minLength": 1
       },
       "description": "Other tooling whose added lines count.",
-      "default": [".github/workflows/*", "*Dockerfile*", "*mise*.toml", "*hk.pkl"]
+      "default": [
+        ".github/workflows/*",
+        "*Dockerfile*",
+        "*mise*.toml",
+        "*hk.pkl",
+        "*pitchfork*.toml",
+        "*compose*.y*ml",
+        "*hooks*.json"
+      ]
     }
   }
 }

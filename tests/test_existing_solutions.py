@@ -237,26 +237,115 @@ def test_executable_moved_out_of_tests_is_a_new_script(linked: Path) -> None:
 
 def test_upper_layer_answers_only_for_its_own_work(linked: Path) -> None:
     env = _clean_git_env()
-    _stage(linked, "parent.py", "x = 1\n")
-    _git(linked, "commit", "-qm", "parent", env=env)
-    _git(linked, "update-ref", "refs/remotes/origin/wt/change", "HEAD", env=env)
-    # Its own upload doesn't settle a branch.
+
+    def commit(path: str, text: str) -> None:
+        _stage(linked, path, text)
+        _git(linked, "commit", "-qm", path, env=env)
+
+    def publish(name: str) -> None:
+        _git(linked, "update-ref", f"refs/remotes/origin/{name}", "HEAD", env=env)
+
+    def follow(name: str) -> None:
+        _git(linked, "config", "remote.origin.url", ".", env=env)
+        fetch = "+refs/heads/*:refs/remotes/origin/*"
+        _git(linked, "config", "remote.origin.fetch", fetch, env=env)
+        _git(linked, "branch", f"--set-upstream-to=origin/{name}", env=env)
+
+    commit("lower.py", "x = 1\n")
+    publish("wt/change")
+    follow(
+        "wt/change"
+    )  # as after `git push -u`: its own upload doesn't settle a branch
     assert _edit(linked, "data.json")["permissionDecision"] == "deny"
     _git(linked, "checkout", "-qb", "wt/upper", env=env)
+    assert _edit(linked, "data.json")["permissionDecision"] == "deny"
+    follow("wt/change")
     assert _edit(linked, "data.json") == {}
-    _stage(linked, "docs/guide.md", "text\n")
-    assert _commit_check(linked).returncode == 0
-    _stage(linked, "upper.py", "x = 1\n")
-    refused = _commit_check(linked).stderr
-    assert "upper.py is a new script" in refused
-    # The limits still come from main, never from the layer below.
-    _git(linked, "reset", "-q", "--hard", env=env)
+    commit("docs/guide.md", "text\n")
+
+    # The layer below moves on, then main does, and each is merged here.
     _git(linked, "checkout", "-q", "wt/change", env=env)
+    commit("lower.py", "x = 2\n")
+    commit("lower2.py", "x = 1\n")
+    publish("wt/change")
+    _git(linked, "checkout", "-qb", "main-next", "origin/main", env=env)
+    commit("from_main.py", "x = 1\n")
+    publish("main")
+    _git(linked, "checkout", "-q", "wt/upper", env=env)
+    for merged in ("origin/wt/change", "origin/main"):
+        assert _edit(linked, "data.json") == {}
+        _git(linked, "merge", "-q", "--no-commit", "--no-ff", merged, env=env)
+        done = _commit_check(linked)
+        assert done.returncode == 0, done.stderr
+        _git(linked, "commit", "-qm", "merge", env=env)
+    assert _edit(linked, "data.json") == {}
+
+    _stage(linked, "upper.py", "x = 1\n")
+    assert "upper.py is a new script" in _commit_check(linked).stderr
+
+
+def test_workflow_moved_out_of_docs_counts_whole(linked: Path) -> None:
+    env = _clean_git_env()
+    _stage(linked, "docs/ci.yml", "jobs:\n  one:\n    runs-on: ubuntu\n")
+    _git(linked, "commit", "-qm", "sample", env=env)
+    _git(linked, "update-ref", "refs/remotes/origin/main", "HEAD", env=env)
+    _plan(linked, "short")
+    (linked / ".github/workflows").mkdir(parents=True)
+    _git(linked, "mv", "docs/ci.yml", ".github/workflows/ci.yml", env=env)
+    assert "ci.yml gets a new job" in _commit_check(linked).stderr
+
+
+def test_commit_judges_the_staged_mode(linked: Path) -> None:
+    env = _clean_git_env()
+    _stage(linked, "tests/helper", "#!/bin/sh\n")
+    _git(linked, "update-index", "--chmod=+x", "tests/helper", env=env)
+    _git(linked, "commit", "-qm", "helper", env=env)
+    _git(linked, "update-ref", "refs/remotes/origin/main", "HEAD", env=env)
+    (linked / "share").mkdir()
+    _git(linked, "mv", "tests/helper", "share/helper", env=env)
+    (linked / "share/helper").chmod(0o644)
+    assert "share/helper is a new script" in _commit_check(linked).stderr
+
+
+def test_git_that_fails_is_no_missing_settings_file(linked: Path) -> None:
+    head = _git(linked, "rev-parse", "origin/main^{tree}", env=_clean_git_env())
+    tree = (head if isinstance(head, str) else head.stdout).strip()
+    objects = linked.parent.rglob(f"objects/{tree[:2]}/{tree[2:]}")
+    next(objects).rename(linked.parent / "lost-object")
+    assert _edit(linked, "app.py")["permissionDecision"] == "deny"
+
+
+def test_slow_check_says_so_and_never_passes_a_commit(linked: Path) -> None:
+    home = linked.parent / "home"
+    (home / CHECK_IN_HOME).write_text("import time\ntime.sleep(20)\n")
+    guard = home / GUARD_IN_HOME
+    text = guard.read_text()
+    assert text.count("EDIT_SECONDS = 6") == text.count("COMMIT_SECONDS = 60") == 1
+    text = text.replace("EDIT_SECONDS = 6", "EDIT_SECONDS = 1")
+    guard.write_text(text.replace("COMMIT_SECONDS = 60", "COMMIT_SECONDS = 1"))
+    assert "took too long" in _edit(linked, "app.py")["additionalContext"]
+    _stage(linked, "app.py", "x = 2\n")
+    done = _commit_check(linked)
+    assert done.returncode == 1
+    assert "took too long" in done.stderr
+
+
+def test_limits_come_from_main_not_from_the_layer_below(linked: Path) -> None:
+    env = _clean_git_env()
     _stage(linked, "existing-solutions.json", '{"version": 1, "scripts": []}')
     _git(linked, "commit", "-qm", "loose limits", env=env)
-    _git(linked, "update-ref", "refs/remotes/origin/wt/change", "HEAD", env=env)
-    _git(linked, "checkout", "-qB", "wt/upper", env=env)
+    _git(linked, "update-ref", "refs/remotes/origin/wt/lower", "HEAD", env=env)
+    _git(linked, "config", "remote.origin.url", ".", env=env)
+    fetch = "+refs/heads/*:refs/remotes/origin/*"
+    _git(linked, "config", "remote.origin.fetch", fetch, env=env)
+    _git(linked, "branch", "--set-upstream-to=origin/wt/lower", env=env)
     assert _edit(linked, "upper.py")["permissionDecision"] == "deny"
+
+
+def test_script_written_again_is_not_a_new_one(linked: Path) -> None:
+    _plan(linked, "short")
+    (linked / "app.py").unlink()
+    assert _edit(linked, "app.py") == {}
 
 
 def test_executable_without_a_known_name_is_tooling(linked: Path) -> None:

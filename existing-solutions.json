@@ -36,7 +36,11 @@
     "tasks/*",
     "*/mise/tasks/*",
     "*/bin/*",
-    "*/hooks/*"
+    "*/hooks/*",
+    "*.service",
+    "*.timer",
+    "*.socket",
+    "*.plist"
   ],
   "tooling": [
     ".github/workflows/*",
@@ -44,6 +48,8 @@
     "unix/home/.config/mise/*.toml",
     "*hk*.pkl",
     "*Dockerfile*",
-    "*hooks*.json"
+    "*hooks*.json",
+    "*pitchfork*.toml",
+    "*compose*.y*ml"
   ]
 }

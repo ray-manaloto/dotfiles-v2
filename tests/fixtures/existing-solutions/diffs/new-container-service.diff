@@ -1,0 +1,7 @@
+diff --git a/docker/compose.yaml b/docker/compose.yaml
+index 000000000..111111111 100644
+--- a/docker/compose.yaml
++++ b/docker/compose.yaml
+@@ -9,0 +10,2 @@
++  example:
++    image: example

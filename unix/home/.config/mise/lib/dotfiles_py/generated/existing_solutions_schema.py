@@ -59,15 +59,20 @@ class ExistingSolutions(BaseModel):
         "*.mjs",
         "*.ts",
         "scripts/*",
+        "*.service",
+        "*.timer",
     ]
     """
-    Scripts, tasks and hooks. A new one always needs the full form.
+    Scripts, tasks, hooks and unit files. A new one always needs the full form.
     """
     tooling: list[ToolingItem] = [
         ".github/workflows/*",
         "*Dockerfile*",
         "*mise*.toml",
         "*hk.pkl",
+        "*pitchfork*.toml",
+        "*compose*.y*ml",
+        "*hooks*.json",
     ]
     """
     Other tooling whose added lines count.

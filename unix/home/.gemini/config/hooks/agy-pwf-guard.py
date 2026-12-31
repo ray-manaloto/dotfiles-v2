@@ -1271,10 +1271,17 @@ def _check_worktree_rm(
     return _allow()
 
 
+# The hook itself is stopped after 10 seconds in Claude. A commit can wait.
+EDIT_SECONDS = 6
+COMMIT_SECONDS = 60
+CHECK_BROKEN = "the check for existing solutions is broken"
+CHECK_SLOW = "the check for existing solutions took too long"
+
+
 def _existing_solutions(
-    repo_root: Path, plan: Path | None, *args: str, env: dict[str, str] | None = None
-) -> dict[str, Any] | None:
-    """The check's verdict with `ok` added, or None when the check itself is broken."""
+    repo_root: Path, plan: Path | None, *args: str, env: dict[str, str], seconds: int
+) -> dict[str, Any] | str:
+    """The check's verdict with `ok` added, or what is wrong with the check itself."""
     command = ["/usr/bin/python3", "-I", "-B", str(EXISTING_SOLUTIONS)]
     command += ["--repo", str(repo_root), *(["--plan", str(plan)] if plan else [])]
     try:
@@ -1283,16 +1290,18 @@ def _existing_solutions(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=6,
+            timeout=seconds,
             env=env,
             check=False,
         )
         verdict = json.loads(done.stdout)
         if not isinstance(verdict["version"], int):
-            return None
+            return CHECK_BROKEN
         return {**verdict, "ok": done.returncode == 0}
+    except subprocess.TimeoutExpired:
+        return CHECK_SLOW
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-        return None
+        return CHECK_BROKEN
 
 
 def _check_edit(
@@ -1311,12 +1320,12 @@ def _check_edit(
     }
     args.append(f"--moves={json.dumps(names)}")
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    verdict = _existing_solutions(repo_root, plan, *args, env=env)
-    if verdict is None:
+    verdict = _existing_solutions(repo_root, plan, *args, env=env, seconds=EDIT_SECONDS)
+    if isinstance(verdict, str):
         # One bug here would otherwise stop every edit on every machine, its own repair included.
         return {
             "decision": "allow",
-            "reason": "PWF guard: the check for existing solutions is broken, so this edit was NOT checked. "
+            "reason": f"PWF guard: {verdict}, so this edit was NOT checked. "
             "The commit will be refused until it works. Tell your lead.",
         }
     if verdict["ok"]:
@@ -1337,10 +1346,13 @@ def _check_commit(repo_root: Path) -> int:
         return 0
     plan = _resolve_active_plan(repo_root)
     # Git's own variables stay: a partial commit names its index in them.
-    verdict = _existing_solutions(repo_root, plan, "--staged", env=dict(os.environ))
-    if verdict is None:
+    env = dict(os.environ)
+    verdict = _existing_solutions(
+        repo_root, plan, "--staged", env=env, seconds=COMMIT_SECONDS
+    )
+    if isinstance(verdict, str):
         sys.stderr.write(
-            f"The check for existing solutions is broken: run python3 -I -B {EXISTING_SOLUTIONS.name} --staged by hand. "
+            f"{verdict[0].upper()}{verdict[1:]}: run python3 -I -B {EXISTING_SOLUTIONS.name} --staged by hand. "
             "This step runs the copy in your worktree, so repairing it there lets the commit through.\n"
         )
         return 1
