@@ -1795,6 +1795,7 @@ def test_maintenance_runs_host_then_containers_sequentially(
         f'  printf "docker:%s\\n" "$*" >> "{order_log}"\n'
         "  exit 0\n"
         "fi\n"
+        'case "$*" in *State.Paused*) echo false ;; esac\n'
         "exit 0",
     )
     _make_stub(
@@ -1923,7 +1924,7 @@ shift 2
 case "$1" in
 ps) printf '%s\\n' 'dotfiles-v2|' 'pc-hub-caddy|' 'proj-a|x/a' 'proj-b|x/b' 'proj-none|' 'proj-a-candidate-1|x/a' ;;
 exec) [ "$3" = dotfiles-v2 ] || exit 1; export GUEST="$3"; shift 3; exec "$@" ;;
-inspect) case "$*" in *proj-b) echo running ;; *) echo exited ;; esac ;;
+inspect) case "$*" in *State.Paused*) echo false ;; *proj-b) echo running ;; *) echo exited ;; esac ;;
 esac""",
     )
 

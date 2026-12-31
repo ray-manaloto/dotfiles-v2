@@ -56,8 +56,15 @@ run_local_docker() {
 # A lock-step sync freezes a guest for some seconds while it changes its checkout, and Docker refuses `exec` meanwhile.
 # The caller supplies guest_docker <docker arguments...>.
 wait_for_thaw() {
-	local name="$1" tries=0
-	while [[ "$(guest_docker inspect --format '{{.State.Paused}}' "${name}" 2>/dev/null </dev/null)" == true ]]; do
+	local name="$1" tries=0 paused
+	while :; do
+		paused="$(guest_docker inspect --format '{{.State.Paused}}' "${name}" 2>/dev/null </dev/null)" || paused=""
+		[[ ${paused} != false ]] || return 0
+		# Only "false" means it can run: no answer, or another one, is not "not frozen".
+		if [[ ${paused} != true ]]; then
+			echo "cannot tell whether ${name} is paused: docker inspect answered neither true nor false" >&2
+			return 1
+		fi
 		if ((tries++ >= 24)); then
 			echo "${name} is still paused after two minutes" >&2
 			return 1
