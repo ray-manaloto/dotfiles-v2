@@ -68,6 +68,22 @@ class StuckCase(BaseModel):
     """
 
 
+class StuckCopy(BaseModel):
+    """
+    Where work that main lacks was last seen, for the time its machine does not answer.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    project: StrictStr
+    place: StrictStr
+    branch: StrictStr | None
+    head: Annotated[StrictStr, Field(pattern="^[0-9a-f]{40}$")]
+
+
 class StuckCard(BaseModel):
     """
     One case on its way to the board and to the lead's alarm.
@@ -113,6 +129,7 @@ class StuckRun(BaseModel):
     Epoch nanoseconds from time.time_ns().
     """
     cards: Annotated[list[StuckCard], Field(validate_default=True)] = []
+    copies: Annotated[list[StuckCopy], Field(validate_default=True)] = []
     unknown: list[StrictStr] = []
     alarm_unix_ns: Annotated[StrictInt | None, Field(ge=0)] = None
     """
@@ -143,6 +160,10 @@ class StuckReport(BaseModel):
     Epoch nanoseconds from time.time_ns().
     """
     cases: list[StuckCase]
+    copies: list[StuckCopy]
+    """
+    Input for the next scheduled run; the printed report leaves it out.
+    """
     unknown: list[StrictStr]
     """
     Machines, checkouts and projects that could not be read. Never evidence that they are fine.

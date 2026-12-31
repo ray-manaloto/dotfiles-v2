@@ -5,7 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from dotfiles_py.generated.fleet_stuck_schema import StuckCase, StuckReport
+from dotfiles_py.generated.fleet_stuck_schema import (
+    StuckCase,
+    StuckReport,
+    StuckRun,
+)
 from fleet import stuck_deliver as deliver
 
 HOUR = 3600 * 10**9
@@ -24,6 +28,19 @@ def case(head="a", **changes):
         "waiting": None,
     }
     return StuckCase.model_validate(fields | changes)
+
+
+def report(**changes):
+    fields = {
+        "timestamp": "20261230T120000.000000000+0000",
+        "timestamp_unix_ns": START,
+        "cases": [],
+        "copies": [],
+        "unknown": [],
+        "errors": [],
+        "returns": [],
+    }
+    return StuckReport.model_validate(fields | changes)
 
 
 @dataclass
@@ -50,15 +67,8 @@ class World:
         """Load and save like the job does. Return the calls of this run."""
         before = len(self.calls)
         now = START + hours * HOUR
-        report = StuckReport(
-            timestamp="20261230T120000.000000000+0000",
-            timestamp_unix_ns=now,
-            cases=list(cases),
-            unknown=list(unknown),
-            errors=[],
-            returns=[],
-        )
-        deliver.deliver(deliver.load(self.path), report, self.path)
+        result = report(timestamp_unix_ns=now, cases=list(cases), unknown=list(unknown))
+        deliver.deliver(deliver.load(self.path), result, self.path)
         return self.calls[before:]
 
 
@@ -131,7 +141,7 @@ def test_a_corrected_clock_does_not_stop_the_reminder(world):
 
 def test_a_damaged_file_stops_the_job_without_quoting_it(world, monkeypatch, capsys):
     monkeypatch.setattr(deliver, "STATE", world.path)
-    monkeypatch.setattr(deliver.stuck, "report", lambda: pytest.fail("ran anyway"))
+    monkeypatch.setattr(deliver.stuck, "report", lambda _: pytest.fail("ran anyway"))
     world.path.write_text('{"cards": [{"case": {"project": "secret-project"}}]}')
     assert deliver.scheduled() == 1
     output = "".join(capsys.readouterr())
@@ -139,16 +149,14 @@ def test_a_damaged_file_stops_the_job_without_quoting_it(world, monkeypatch, cap
     assert "secret" not in output
 
 
-def test_the_job_tells_the_report_which_cases_are_open(world, monkeypatch):
-    world.run(case(), case("b"))
-    world.fail = {"cancel": "network_error"}
-    world.run(case(), hours=1)
-    asked = []
+def test_the_job_keeps_the_copies_for_the_next_report(world, monkeypatch):
+    copy = {"project": "demo", "place": "vm:/demo", "branch": None, "head": "a" * 40}
+    first = StuckRun.model_validate({"timestamp_unix_ns": 0, "copies": [copy]})
+    world.path.write_text(first.model_dump_json())
     monkeypatch.setattr(deliver, "STATE", world.path)
-    monkeypatch.setattr(deliver, "deliver", lambda *_: True)
-    monkeypatch.setattr(deliver.stuck, "report", asked.extend)
+    monkeypatch.setattr(deliver.stuck, "report", lambda known: report(copies=known))
     assert deliver.scheduled() == 0
-    assert asked == [case()]
+    assert deliver.load(world.path).copies == first.copies
 
 
 def test_a_failed_board_is_made_up_for(world):

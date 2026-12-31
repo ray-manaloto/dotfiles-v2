@@ -38,8 +38,9 @@ The Mac's `global/fleet-stuck` pitchfork job runs `mise run fleet:stuck --schedu
 
 - **Board:** each flagged case gets one task in `work/<project>`, assigned to `lead`. The task is canceled, with
   the reason, once somebody recorded a decision or the case is gone. While a machine does not answer, the job
-  counts the copies that its open cases had there, so a decision or a merge still settles them. A project that
-  GitHub did not answer for keeps its tasks. A new commit makes a new case.
+  counts the copies that it last saw there, so a merge or a decision still settles them, and they are flagged
+  again when the decision runs out. A project that GitHub did not answer for keeps its tasks. A new commit makes
+  a new case.
 - **Alarm:** the lead's listener of [fleet:watch](fleet-watch.md#receiving-stalled-session-alarms) gets one line
   when there is a new case, and once a day while any is open. It names the new cases first, as many as fit.
 

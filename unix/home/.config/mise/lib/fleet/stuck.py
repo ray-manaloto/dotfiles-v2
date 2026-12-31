@@ -16,6 +16,7 @@ from pydantic import TypeAdapter
 from dotfiles_py.generated.common.envelope_schema import CommonReturnCode, ReturnEntry
 from dotfiles_py.generated.fleet_stuck_schema import (
     StuckCase,
+    StuckCopy,
     StuckKind,
     StuckRecord,
     StuckReport,
@@ -244,8 +245,8 @@ def load_records(directory: Path) -> dict[tuple[str, str], StuckRecord]:
     }
 
 
-def report(known: Iterable[StuckCase] = ()) -> StuckReport:
-    """A copy of a *known* case still counts while its machine does not answer."""
+def report(known: Iterable[StuckCopy] = ()) -> StuckReport:
+    """A *known* copy still counts while its machine does not answer."""
     unknown: list[str] = []
     active = [
         row["guest"].removeprefix("proj-") for row in json.loads(REGISTRY.read_bytes())
@@ -266,13 +267,11 @@ def report(known: Iterable[StuckCase] = ()) -> StuckReport:
                     copies[repo["project"]] += [
                         (place, entry) for entry in candidates(repo["entries"])
                     ]
-    for case in known:
-        entry = {"branch": case.branch, "head": case.head}
-        copies.get(case.project, []).extend(
-            (place, entry | {"local_only": 0, "age_days": None})
-            for place in case.places
-            if silent(place, unknown)
-        )
+    for copy in known:
+        if silent(copy.place, unknown) and copy.project in copies:
+            entry = {"local_only": 0, "age_days": None}
+            entry = {"branch": copy.branch, "head": copy.head, **entry}
+            copies[copy.project].append((copy.place, entry))
     stamp, now_ns = now_ns_pair()
 
     def judge(project: str) -> list[StuckCase] | None:
@@ -294,6 +293,11 @@ def report(known: Iterable[StuckCase] = ()) -> StuckReport:
         timestamp=stamp,
         timestamp_unix_ns=now_ns,
         cases=cases,
+        copies=[
+            StuckCopy(project=project, place=place, branch=e["branch"], head=e["head"])
+            for project, found in copies.items()
+            for place, e in found
+        ],
         unknown=unknown,
         errors=[],
         returns=[ReturnEntry(code=code)],
@@ -310,7 +314,7 @@ def main(scheduled: bool = False, check: bool = False) -> int:
 
         return stuck_deliver.check() if check else stuck_deliver.scheduled()
     result = report()
-    sys.stdout.write(result.model_dump_json() + "\n")
+    sys.stdout.write(result.model_dump_json(exclude={"copies"}) + "\n")
     if any(case.waiting is None for case in result.cases):
         return 1
     return 2 if result.unknown else 0

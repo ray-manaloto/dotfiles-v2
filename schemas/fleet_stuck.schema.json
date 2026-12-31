@@ -48,6 +48,18 @@
         }
       }
     },
+    "StuckCopy": {
+      "type": "object",
+      "description": "Where work that main lacks was last seen, for the time its machine does not answer.",
+      "additionalProperties": false,
+      "required": ["project", "place", "branch", "head"],
+      "properties": {
+        "project": { "type": "string" },
+        "place": { "type": "string" },
+        "branch": { "type": ["string", "null"] },
+        "head": { "type": "string", "pattern": "^[0-9a-f]{40}$" }
+      }
+    },
     "StuckCard": {
       "type": "object",
       "description": "One case on its way to the board and to the lead's alarm.",
@@ -81,6 +93,7 @@
       "properties": {
         "timestamp_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
         "cards": { "type": "array", "items": { "$ref": "#/$defs/StuckCard" }, "default": [] },
+        "copies": { "type": "array", "items": { "$ref": "#/$defs/StuckCopy" }, "default": [] },
         "unknown": { "type": "array", "items": { "type": "string" }, "default": [] },
         "alarm_unix_ns": {
           "type": ["integer", "null"],
@@ -93,11 +106,24 @@
     "StuckReport": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["timestamp", "timestamp_unix_ns", "cases", "unknown", "errors", "returns"],
+      "required": [
+        "timestamp",
+        "timestamp_unix_ns",
+        "cases",
+        "copies",
+        "unknown",
+        "errors",
+        "returns"
+      ],
       "properties": {
         "timestamp": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
         "timestamp_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
         "cases": { "type": "array", "items": { "$ref": "#/$defs/StuckCase" } },
+        "copies": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/StuckCopy" },
+          "description": "Input for the next scheduled run; the printed report leaves it out."
+        },
         "unknown": {
           "type": "array",
           "items": { "type": "string" },

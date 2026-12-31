@@ -178,10 +178,10 @@ def test_which_unknown_source_covers_a_copy(source, is_silent):
     assert stuck.silent("pc/proj-demo:/workspace/demo", [source]) is is_silent
 
 
-def test_known_copies_on_a_silent_machine_still_count(monkeypatch, tmp_path):
-    mac = {"path": "/repo", "project": "demo", "entries": []}
-    answers = {"mac": [mac], "guest": None}
-    present = {}
+def test_copies_on_a_silent_machine_still_count(monkeypatch, tmp_path):
+    empty = {"path": "/repo", "project": "demo", "entries": []}
+    answers = {"mac": [empty], "guest": [empty | {"entries": [entry()]}]}
+    present, memory = {}, []
     monkeypatch.setattr(stuck, "machines", lambda unknown: list(answers))
     monkeypatch.setattr(
         stuck, "read_machine", lambda name, active: (name, answers[name])
@@ -190,24 +190,35 @@ def test_known_copies_on_a_silent_machine_still_count(monkeypatch, tmp_path):
     monkeypatch.setattr(stuck, "RECORDS", tmp_path)
     monkeypatch.setattr(stuck, "REGISTRY", tmp_path / "guests")
     stuck.REGISTRY.write_text('[{"guest": "proj-demo"}]')
-    before = classify([("mac:/repo", entry()), ("guest:/repo", entry())], [pull()])
 
     def found():
-        cases = stuck.report(before).cases
-        return [(c.kind, c.places, c.waiting) for c in cases]
+        """Each run knows only what the one before has kept."""
+        result = stuck.report(memory)
+        memory[:] = result.copies
+        return [(c.kind, c.places, c.waiting) for c in result.cases]
 
+    behind = [("PR-BEHIND", ["guest:/repo"], None)]
+    idle = [("PR-IDLE", [], None)]
+    assert found() == behind
+    answers["guest"] = None
     # The old version on GitHub must not look ready to merge.
-    assert found() == [("PR-BEHIND", ["guest:/repo"], None)]
-    # What GitHub says and what somebody decided counts for this copy as well.
-    present[MAC_HEAD] = known((1031, "MERGED"))
-    assert found() == [("PR-IDLE", [], None)]
+    assert found() == found() == behind
+    # GitHub's answer counts for this copy too, but only while it holds.
+    present[MAC_HEAD] = known((1031, "OPEN"))
+    assert found() == idle
     present.clear()
+    assert found() == behind
+    # So does a decision, until its time is over.
     record = {"project": "demo", "head": MAC_HEAD, "reason": "dropped"}
     (tmp_path / "a.json").write_text(json.dumps([record]))
     assert found()[0] == ("PR-BEHIND", ["guest:/repo"], "dropped")
-    # The machine answers, and the copy is gone.
-    answers["guest"] = [mac]
-    assert found() == [("PR-IDLE", [], None)]
+    (tmp_path / "a.json").write_text(json.dumps([record | {"until_unix_ns": 1}]))
+    assert found() == behind
+    # The machine answers and the copy is gone, also for the next silence.
+    answers["guest"] = [empty]
+    assert found() == idle
+    answers["guest"] = None
+    assert found() == idle
 
 
 def test_reader_audits_only_our_main_checkouts(tmp_path, monkeypatch):

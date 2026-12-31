@@ -101,7 +101,7 @@ def merge(old: list[StuckCard], report: StuckReport) -> list[StuckCard]:
         if case := cases.pop(key(card.case), None):
             changes = {"case": case, "settled": case.waiting}
         elif f"GitHub {card.case.project}" not in report.unknown:
-            # The report counts known copies on silent machines, so the case is over.
+            # The report counts the copies on silent machines, so the case is over.
             changes = {"settled": "no longer found: merged, uploaded or removed"}
         cards.append(card.model_copy(update=changes))
     cards += [
@@ -136,6 +136,7 @@ def deliver(old: StuckRun, report: StuckReport, path: Path) -> bool:
         run = StuckRun(
             timestamp_unix_ns=now,
             cards=list(cards.values()),
+            copies=report.copies,
             unknown=report.unknown,
             alarm_unix_ns=alarmed_at,
         )
@@ -190,7 +191,7 @@ def scheduled() -> int:
     with FileLock(STATE.with_suffix(".lock"), timeout=0):
         try:
             run = load(STATE)
-            report = stuck.report(c.case for c in run.cards if not c.settled)
+            report = stuck.report(run.copies)
         except ValueError as error:
             # The error quotes the file, which can name private projects.
             kind = type(error).__name__
