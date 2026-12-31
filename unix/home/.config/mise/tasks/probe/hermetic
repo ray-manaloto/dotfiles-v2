@@ -26,6 +26,7 @@
 # running in the background is stopped when its command ends.
 # stdin is /dev/null unless it is a pipe or a file.
 # Known limits: `zsh -f` in a guest reads /etc/zsh/zshenv but no file of the scratch HOME, so it sees the live values;
+# so does every zsh there once the probe replaces the scratch .zshenv, for example with the link of our own dotfiles;
 # and where the system's files set PATH, a PATH that the command itself extends is lost in the shells that read them.
 # A direct `ssh` takes the home folder from the user database, so it uses the live ~/.ssh. A process that starts a
 # session of its own (setsid) is not stopped.
@@ -87,8 +88,8 @@ case "${1-}" in *=*)
 	exit 2
 	;;
 esac
-# The harness rules judge these by name and do not look behind a task. One that gets here behind another word finds no
-# login, unless a token is passed.
+# The harness rules refuse these behind this task too. One that gets here behind another word finds no login, unless a
+# token is passed.
 first=${1-}
 case "${first##*/}" in gh | fnox | doppler)
 	echo "probe:hermetic: run ${first##*/} itself, not in a probe" >&2
@@ -346,15 +347,38 @@ for m in "${measured[@]}"; do
 		exit 2
 	}
 done
+# A dotfiles tool appends to .profile, and in a guest the line it adds reads the system's files again (#1192). So .profile
+# first runs itself to the end and then undoes that. A state variable or a folder that points into scratch stays.
+{
+	# shellcheck disable=SC2016 # all of it expands in the shell file
+	{
+		printf 'if [ -z "${probe_again-}" ]; then\nprobe_again=1; . %q; unset probe_again\n' "${h}/.profile"
+		for kv in "${envv[@]}"; do
+			case "${kv#*=}" in "${scratch}"/*)
+				printf 'case "${%s-}" in "%s"/*) ;; *) export %s=%q ;; esac\n' "${kv%%=*}" "${scratch}" "${kv%%=*}" "${kv#*=}"
+				;;
+			esac
+		done
+		grep -vF -e "=${scratch}/" -e 'export PATH=' "${rc_files}/.profile"
+		printf 'probe_rest=$PATH: PATH=\nwhile [ -n "$probe_rest" ]; do\nprobe_dir=${probe_rest%%%%:*} probe_rest=${probe_rest#*:}\n'
+		printf 'case "$probe_dir" in *"%s"/*) ;; "" | */shims | */agent-secrets/bin) continue ;; esac\n' "${scratch}"
+		printf 'PATH=$PATH${PATH:+:}$probe_dir\ndone\nunset probe_rest probe_dir\nreturn\nfi\n'
+	}
+	cat "${rc_files}/.profile"
+} >"${h}/.profile"
+rm "${rc_files}/.profile"
 find "${rc_files}" -type f -size +0 -exec mv {} "${h}/" \;
 
 if [ "${self_test}" = true ]; then
+	# What a dotfiles tool may append; the login shells below must not see it.
+	# shellcheck disable=SC2016 # expands in the login shells
+	echo 'export CLAUDE_CONFIG_DIR=/live MISE_DATA_DIR=/live PATH="/live/shims:$PATH"' >>"${h}/.profile"
 	nonce="probe-canary-$$-${RANDOM}${RANDOM}"
 	# The names are listed here and not read from envv: a variable that envv drops or points elsewhere must fail (#1192).
 	state_vars="HOME TMPDIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME CLAUDE_CONFIG_DIR CODEX_HOME MISE_CONFIG_DIR MISE_DATA_DIR MISE_STATE_DIR MISE_CACHE_DIR MISE_SYSTEM_CONFIG_DIR MISE_SYSTEM_DATA_DIR NPM_CONFIG_PREFIX"
 	# In the probe: each variable must be set and inside scratch before its marker file is written, so a broken table never
 	# writes to live state; then no name outside the table may be exported, and PATH must be the one built here. The same
-	# again in a login bash and a login zsh, which read the system's own files first.
+	# again in login shells, which read the system's own files first.
 	# shellcheck disable=SC2016 # expands in the probe shell
 	canary='bad=0; root=$(cd "$4" && pwd -P) || exit 1
 for n in $3; do
@@ -374,7 +398,7 @@ done
 exit $bad'
 	# shellcheck disable=SC2016 # expands in the probe shell
 	set -- /bin/sh -c 's=$1; shift; bad=0; /bin/sh -c "$s" canary "$@" || bad=1
-for shell in bash zsh; do
+for shell in sh bash zsh; do
 	command -v "$shell" >/dev/null || continue
 	"$shell" -l -c "exec /bin/sh \"\$@\"" login -c "$s" canary "$@" || { echo "probe:hermetic: the lines above come from a login $shell" >&2; bad=1; }
 done

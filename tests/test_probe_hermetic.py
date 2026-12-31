@@ -164,6 +164,22 @@ def test_a_login_shell_has_the_same_variables(tmp_path: Path) -> None:
     assert login.stdout == plain.stdout
 
 
+@pytest.mark.parametrize("shell", ["sh", "bash"])
+def test_a_line_appended_to_the_profile_brings_no_live_value_back(
+    tmp_path: Path, shell: str
+) -> None:
+    script = """
+echo 'export CODEX_HOME=/live PATH="/live/agent-secrets/bin:/live/shims:$HOME/bin:$PATH"' >>"$HOME/.profile"
+echo 'export CLAUDE_CONFIG_DIR=$HOME/other OWN=kept' >>"$HOME/.profile"
+"$0" -l -c 'echo "$CODEX_HOME:$PATH"; echo "$CLAUDE_CONFIG_DIR $OWN"'
+echo "$HOME/.codex:$HOME/bin:$PATH"; echo "$HOME/other kept"
+"""
+    done = probe(tmp_path, "--", "/bin/sh", "-c", script, shell)
+    seen = done.stdout.splitlines()
+    assert len(seen) == 4, done.stderr
+    assert seen[:2] == seen[2:]
+
+
 def test_a_passed_token_is_not_in_the_process_list(tmp_path: Path) -> None:
     value = "seen-in" + "-the-list"
     args = ("--pass", "SOME_TOKEN", "--", "/bin/sh", "-c")

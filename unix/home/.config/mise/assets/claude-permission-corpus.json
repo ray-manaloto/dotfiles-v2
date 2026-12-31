@@ -581,6 +581,46 @@
       "verdict": "deny"
     },
     {
+      "command": "mise run probe:hermetic -- git push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "MISE_YES=1 mise run probe:hermetic --timeout 60 -- git -C /x push",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise run probe:hermetic -- bash -c 'cd /x && git push'",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise run probe:hermetic -- /usr/bin/git push",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise run probe:hermetic --pass GH_TOKEN -- gh secret set N",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise run probe:hermetic -- timeout 5 gh secret set N",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise run probe:hermetic --keep -- fnox get TOKEN",
+      "verdict": "deny"
+    },
+    {
+      "command": "MISE_YES=1 mise run probe:hermetic --pass X --keep -- doppler secrets get TOKEN",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise run probe:hermetic -- bash install.sh",
+      "verdict": "free"
+    },
+    {
+      "command": "mise run probe:hermetic --timeout 60 -- sh -c 'mise dot apply'",
+      "verdict": "free"
+    },
+    {
       "command": "git -c alias.p=push p",
       "verdict": "deny"
     },
