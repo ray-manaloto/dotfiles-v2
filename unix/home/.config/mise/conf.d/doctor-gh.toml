@@ -108,11 +108,35 @@ description = "Warn-only, always passes (doctor:matrix and doctor:explain print 
 run = '''
 set -eu
 [ -d .github/workflows ] || exit 0
-root=$(jq -nr --arg dir "$(pwd -P)" '$dir | split("/") | map(@uri) | join("/")')
-pkl eval --no-project -p "root=$root" - <<'PKL' | jq -e '
+unknown() { echo "WARN: cannot tell whether hosted CI is restarted (reason above, #1827)"; exit 0; }
+root=$(jq -nr --arg dir "$(pwd -P)" '$dir | split("/") | map(@uri) | join("/")') || unknown
+workflows=$(pkl eval --no-project -p "root=$root" - <<'PKL'
+import "pkl:yaml"
+local parser = new yaml.Parser { mode = "1.2"; useMapping = true }
+local root = read("prop:root")
+output {
+  renderer = new JsonRenderer { omitNullProperties = false }
+  value = new Mapping {
+    for (ext in List("yml", "yaml")) {
+      for (path, file in read*("file:\(root)/.github/workflows/*.\(ext)")) {
+        [path.split("/").last] = parser.parse(file.text)
+      }
+    }
+  }
+}
+PKL
+) || unknown
+missing=$(printf '%s' "$workflows" | jq -r '
 def events: .on | if type == "object" then . else [.] | flatten | map({key:., value:null}) | from_entries end;
 def hosted: any(.jobs[]."runs-on" | select(. != null);
   [.. | strings | ascii_downcase] | index("self-hosted") == null);
+def checking: map(select(.value | events | has("workflow_run") | not)) |
+  map(select(.value | events | has("merge_group") or
+    (has("pull_request") and .pull_request.paths == null and .pull_request."paths-ignore" == null))) as $pr |
+  if ($pr | length) > 0 then $pr else
+    map(select(.value | events | has("pull_request") or
+      (has("push") and .push.tags == null) or keys == ["workflow_dispatch"]))
+  end;
 def array: if type == "array" then . else [.] end;
 def known_jobs($check):
   ($check.value.jobs | to_entries | map(.value.name // .key)) as $names |
@@ -135,30 +159,17 @@ def listens($check; $local):
     .permissions.actions == "write" and .permissions.issues == "write" and known_jobs($check));
 (.["retry-unassigned.yml"] | . != null and (events | has("workflow_call"))) as $local |
 to_entries as $all |
-[$all[] | select(.value | hosted and (events | has("workflow_run") | not))] as $jobs |
-[$jobs[] | select(.value | events | has("merge_group") or
-  (has("pull_request") and .pull_request.paths == null and .pull_request."paths-ignore" == null))] as $pr |
-(if ($pr | length) > 0 then $pr else
-  [$jobs[] | select(.value | events | has("pull_request") or
-    (has("push") and .push.tags == null) or keys == ["workflow_dispatch"])]
- end) as $checks |
+# A called workflow hides its machine. It counts only when no checking workflow names one itself.
+(if any($all | map(select(any(.value.jobs[]; has("runs-on")))) | checking[]; true)
+ then $all | map(select(.value | hosted)) | checking else $all | checking end) as $checks |
 [$checks[] as $c | select(any($all[].value; listens($c; $local)) | not) | $c.key] |
-if length == 0 then true else error("missing hosted retry caller for " + join(", ")) end
-' || echo "WARN: hosted CI is not restarted when GitHub finds no runner for a job (reason above, #1827)"
-import "pkl:yaml"
-local parser = new yaml.Parser { mode = "1.2"; useMapping = true }
-local root = read("prop:root")
-output {
-  renderer = new JsonRenderer { omitNullProperties = false }
-  value = new Mapping {
-    for (ext in List("yml", "yaml")) {
-      for (path, file in read*("file:\(root)/.github/workflows/*.\(ext)")) {
-        [path.split("/").last] = parser.parse(file.text)
-      }
-    }
-  }
-}
-PKL
+if ($checks | length) == 0 then "-" else join(", ") end
+') || unknown
+case "$missing" in
+  "") echo "ok: hosted CI is restarted when GitHub finds no runner" ;;
+  -) echo "ok: no checking workflow runs on GitHub's machines" ;;
+  *) echo "WARN: hosted CI is not restarted when GitHub finds no runner: $missing (#1827)" ;;
+esac
 '''
 hint = "Add a workflow_run caller for the listed workflow. Use shipkit's retry-ci.yml example, match the workflow name and filename, and pin the reusable workflow to a commit on main."
 timeout = "15s"
