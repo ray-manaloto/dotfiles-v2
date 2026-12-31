@@ -161,6 +161,7 @@ echo "gh $*" >> '{calls}'
 case "$*" in
   "repo view"*) cat "$FX/repo.json" ;;
   "pr view"*)
+    if [ -e "$FX/hang-next" ]; then : > "$FX/listening"; exec sleep 5; fi
     if [ -e "$FX/merged" ]; then cat "$FX/view_merged.json"
     elif [ "$(cat "$FX/unknown")" -gt 0 ]; then
       echo $(( $(cat "$FX/unknown") - 1 )) > "$FX/unknown"; cat "$FX/view_unknown.json"
@@ -171,8 +172,13 @@ case "$*" in
   "pr ready"*|"pr comment"*) exit 0 ;;
   "event listen"*)
     if [ -e "$FX/hang" ]; then : > "$FX/listening"; exec sleep 5; fi
+    if [ -e "$FX/graphql-next.json" ]; then
+      mv "$FX/graphql-next.json" "$FX/graphql.json"; : > "$FX/hang-next"; exit 0
+    fi
     exit 8 ;;
-  "run list"*) cat "$FX/runs.json" ;;
+  "run list"*)
+    if [ -e "$FX/hang-next" ]; then : > "$FX/listening"; exec sleep 5; fi
+    cat "$FX/runs.json" ;;
   "pr checks"*)
     if [ -e "$FX/hang-checks" ]; then : > "$FX/listening"; exec sleep 5; fi
     cat "$FX/checks.json" ;;
@@ -1481,6 +1487,9 @@ def test_unreadable_github_after_the_request_claims_nothing(tmp_path):
     "where, result, code, why",
     [
         ("hang", "queued", pf.EXIT_QUEUED, "SIGTERM"),
+        # the wait saw the end, and the stop comes during the next call to GitHub
+        ("next-merged", "unknown", pf.EXIT_UNKNOWN, "SIGTERM"),
+        ("next-closed", "left-queue", pf.EXIT_NOT_MERGED, "SIGTERM"),
         # before the queue was read: the PR may be in it, so this is no `refused`
         ("hang-checks", "unknown", pf.EXIT_UNKNOWN, "SIGTERM"),
         (
@@ -1500,6 +1509,10 @@ def test_a_stopped_run_still_says_what_github_confirmed(
         f.put("graphql.json", queue_facts(headRefOid=f.sha))
         queued = queue_facts(headRefOid=f.sha, mergeQueueEntry={"state": "QUEUED"})
         f.put("graphql-after.json", queued)
+    if where.startswith("next-"):
+        state = where.removeprefix("next-").upper()
+        end = queue_facts(headRefOid=f.sha, state=state, merged=state == "MERGED")
+        f.put("graphql-next.json", end)
     (f.fx / where).write_text("")
     argv = [sys.executable, "-I", "-B", str(SCRIPT), "--pr", "9", "--sha", f.sha]
     with subprocess.Popen(

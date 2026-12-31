@@ -524,6 +524,8 @@ def wait_for_queue_merge(args, repo: str, url: str) -> None:
                 ) from None
             continue
         if q["merged"] or q["state"] == "MERGED":
+            # no wait any more, and the merge commit is not read yet: a stop here knows neither
+            args.merge.queued = args.merge.read = False
             if q["head"] != args.sha:
                 raise Fail(
                     f"#{args.pr} merged at {q['head']}, not {args.sha}; learn and land are pending"
@@ -531,8 +533,8 @@ def wait_for_queue_merge(args, repo: str, url: str) -> None:
             say(f"#{args.pr} merged by the queue")
             return  # the caller reads the merge commit
         if q["state"] != "OPEN":
-            hint, args.merge.run = merge_group_hint(repo, args.pr)
             args.merge.left = True
+            hint, args.merge.run = merge_group_hint(repo, args.pr)
             raise Fail(f"#{args.pr} is {q['state']} after queueing; {hint}")
         if q["head"] != args.sha:
             raise Fail(
