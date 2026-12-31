@@ -67,7 +67,10 @@ start `start-tailscaled` runs `guest-daemons` in the background: it waits (bound
 registers each daemon config with `pitchfork config add` and runs `pitchfork start <daemon>`; the supervisor it starts
 inherits the container env. A missing daemon config is skipped, so the guest can land before the project's daemon does.
 The user-global doctor checks `guest-state-binds`, `guest-state-dirs`, `guest-state-ignored` and `guest-state-port`
-verify it from inside the guest (they skip elsewhere).
+verify it from inside the guest (they skip elsewhere). `guest-state-dirs`, `guest-state-ignored` and `guest-state-port`
+read the variables of the live session, which the push hook does not have (`dotfiles-sanctioned` passes on only an
+allowlist), so they also skip under `DOTFILES_DOCTOR_SCOPE=repo`. A full `mise doctor project` in the guest and the
+health check after a rollout still judge them.
 
 proj-knowledge-base-v2 (owner, 2026-12-19: "KB owns all; hub runs in its container"): the store `~/dev/kb.noindex`;
 `KB_STATE`, `OPENWIKI_CONFIG_DIR`, `CBM_CACHE_DIR`, `QMD_CONFIG_DIR` and qmd's `INDEX_PATH` (its `-wal` and `-shm`
