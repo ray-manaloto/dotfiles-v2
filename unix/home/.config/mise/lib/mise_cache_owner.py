@@ -82,13 +82,19 @@ def make_pass(root: Path) -> str:
     if found:
         first = str(found[0]).replace("\n", "?")
         faults.append(
-            f"{len(found)} entries in {root} are owned by another user (first: {first}); fix (needs your password): "
-            f'sudo chown -R "$(id -un)" {shlex.quote(str(root))} && {PASS}'
+            f"{len(found)} entries in {root} are owned by another user (first: {first})"
         )
     if errors:
         faults.append(
-            f"could not read all of {root} ({errors[0]}), so ownership is unproven; after the fix run {PASS}"
+            f"could not read all of {root} ({errors[0]}), so ownership is unproven"
         )
+    # The command ends the line, so that it can be copied to the end.
+    if found:
+        faults.append(
+            f'fix (needs your password): sudo chown -R "$(id -un)" {shlex.quote(str(root))} && {PASS}'
+        )
+    elif errors:
+        faults.append(f"after the fix run {PASS}")
     record.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=record.parent) as scratch:
         pending = Path(scratch) / "record"
@@ -108,7 +114,7 @@ def doctor_row(root: Path) -> tuple[str, str]:
         return level, f"no pass over {root} is recorded; run {PASS}"
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(began))
     if fault:
-        return "FAIL", f"{fault} (as of {when})"
+        return "FAIL", f"as of {when}, {fault}"
     # A failed maintenance:daily runs again 6 to 7 hours later.
     if not 0 <= time.time() - began < 36 * HOUR:
         return (
@@ -229,8 +235,11 @@ def main() -> int:
     ]
     roots = dict.fromkeys(Path(d).expanduser().resolve() for d in named if d)
     failed = False
-    for root in filter(Path.is_dir, roots):
+    for root in roots:
         try:
+            # A pass records a missing folder as clean: in a new container mise creates ~/.cache/mise only after it.
+            if args.check and not root.is_dir():
+                continue
             _, last, fault = last_pass(root)
             began = time.time()
             if args.check:

@@ -183,7 +183,8 @@ def test_the_row_shows_what_the_last_pass_found(
     assert ("sudo chown -R" in fault) is ("root-" in made)
     level, line = owner.doctor_row(cache)
     assert level == ("FAIL" if message else "OK") and fault in line
-    assert not message or line.count(owner.PASS) == 1
+    # The command stands once and last, so a copy to the end of the line runs.
+    assert not message or (line.count(owner.PASS) == 1 and line.endswith(owner.PASS))
     # The row does not look by itself: it changes with the next pass.
     path.rmdir() if made.endswith("/") else path.unlink()
     assert owner.doctor_row(cache) == (level, line)
@@ -259,6 +260,23 @@ def test_a_pass_runs_when_it_is_due(
 
 
 @pytest.mark.skipif(os.getuid() == 0, reason="root writes and reads every folder")
+def test_a_folder_that_appears_after_the_pass_is_no_fault_in_a_guest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("MISE_CACHE_DIR", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(os.path, "exists", lambda path: path == "/.dockerenv")
+    assert _main(monkeypatch, "--check") == 0  # no folder, nothing to say
+    assert capsys.readouterr().out == ""
+    assert _main(monkeypatch) == 0
+    capsys.readouterr()
+    late = tmp_path / ".cache/mise"
+    late.mkdir(parents=True)
+    assert _main(monkeypatch, "--check") == 0
+    assert f"{late.resolve()} was clean" in capsys.readouterr().out
+
+
 def test_the_command_looks_at_every_cache_folder(tmp_path: Path) -> None:
     home, state = tmp_path / "home", tmp_path / "state"
     # The Mac has a second default folder: shells use the first, the daily pass under pitchfork the other.

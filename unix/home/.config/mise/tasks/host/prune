@@ -405,7 +405,7 @@ if apply:
         else:
             print(
                 "HINT  mise cache prune: a 'Permission denied' above means entries in the mise cache are not yours "
-                "(doctor row mise-cache-writable prints the one-line `sudo chown -R` fix)"
+                "(`mise -C ~ run host:harden-bins --full` looks for them and prints the one-line `sudo chown -R` fix)"
             )
     run_step("mise reshim", ["mise", "-C", str(home), "reshim", "--force"])
 
