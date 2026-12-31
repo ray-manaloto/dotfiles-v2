@@ -10259,33 +10259,35 @@ def _pc_update_declared(repo_root: Path) -> list[str]:
     return errors
 
 
-# All that an apply without a person may reload, restart or run on pc. Never a runner, the fence's unit, Docker or cooling.
+# All that an apply without a person may reload, restart or run on pc, and how many files declare it. Never a runner, the
+# fence's unit, Docker or cooling. One that is no longer declared leaves its file without effect until pc starts again.
 PC_APPLY_EFFECTS = {
     "notify": {
-        "cpupower.service",
-        "hw-heartbeat.timer",
-        "hw-watch.timer",
-        "pc-silent.timer",
-        "scrutiny.service",
-        "smartd.service",
+        "cpupower.service": 1,
+        "hw-heartbeat.timer": 1,
+        "hw-watch.timer": 1,
+        "pc-silent.timer": 1,
+        "scrutiny.service": 2,
+        "smartd.service": 1,
     },
     "on_change": {
-        "sudo -n iptables-restore --noflush /etc/gha-runner/fence.rules",
-        "sudo -n ip6tables-restore --noflush /etc/gha-runner/fence6.rules",
-        "sudo -n iptables-restore --test --noflush /etc/ufw/before.rules",
-        "sudo -n iptables-restore --test --noflush /etc/ufw/after.rules",
-        "sudo -n ufw reload",
-        "sudo -n modprobe br_netfilter",
-        "sudo -n sysctl -p /etc/sysctl.d/90-dotfiles-dev.conf",
+        "sudo -n iptables-restore --noflush /etc/gha-runner/fence.rules": 2,
+        "sudo -n ip6tables-restore --noflush /etc/gha-runner/fence6.rules": 2,
+        "sudo -n iptables-restore --test --noflush /etc/ufw/before.rules": 2,
+        "sudo -n iptables-restore --test --noflush /etc/ufw/after.rules": 2,
+        "sudo -n ufw reload": 2,
+        "sudo -n modprobe br_netfilter": 1,
+        "sudo -n sysctl -p /etc/sysctl.d/90-dotfiles-dev.conf": 2,
     },
 }
 
 
 def _pc_apply_effects(repo_root: Path) -> list[str]:
-    """Every `notify` and `on_change` in a config that pc loads is on the list above."""
+    """The `notify` and `on_change` entries in the configs that pc loads are those of the list above."""
     base = repo_root / "unix/home/.config/mise"
     names = ("config.toml", "config.linux.toml", "config.pc.toml")
     errors: list[str] = []
+    seen: list[object] = []
     for path in [*(base / n for n in names), *sorted((base / "conf.d").glob("*.toml"))]:
         if not path.is_file():
             continue
@@ -10303,11 +10305,20 @@ def _pc_apply_effects(repo_root: Path) -> list[str]:
             todo.extend(node.values())
             for key, allowed in PC_APPLY_EFFECTS.items():
                 value = node.get(key, [])
+                items = value if isinstance(value, list) else [value]
+                seen.extend(items)
                 errors.extend(
                     f"pc-updates-current: {path.name}: {key} {item!r} is not in PC_APPLY_EFFECTS; an apply runs without a person"
-                    for item in (value if isinstance(value, list) else [value])
+                    for item in items
                     if not (isinstance(item, str) and item in allowed)
                 )
+    errors.extend(
+        f"pc-updates-current: {key} {item!r} is declared {seen.count(item)} times, PC_APPLY_EFFECTS says {times}; "
+        "a changed file without its reload does not take effect"
+        for key, allowed in PC_APPLY_EFFECTS.items()
+        for item, times in allowed.items()
+        if seen.count(item) != times
+    )
     return errors
 
 

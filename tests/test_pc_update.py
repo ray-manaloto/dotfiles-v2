@@ -1254,7 +1254,32 @@ def test_an_apply_only_reloads_what_is_listed(tmp_path, name, text, bad):
     path = tmp_path / "unix/home/.config/mise" / name
     path.parent.mkdir(parents=True)
     path.write_text(text + "\n")
-    assert len(load_module("doctor_checks")._pc_apply_effects(tmp_path)) == bad
+    found = load_module("doctor_checks")._pc_apply_effects(tmp_path)
+    assert len([line for line in found if " times, " not in line]) == bad
+
+
+@pytest.mark.parametrize(
+    ("text", "missing"),
+    [
+        ('[a]\nnotify = ["x"]\non_change = ["y", "z"]\n[b]\nnotify = ["x"]', []),
+        ('[a]\nnotify = ["x"]\non_change = ["y", "z"]', ["x"]),
+        ('[a]\nnotify = ["x"]\non_change = "z"\n[b]\nnotify = "x"', ["y"]),
+        ("", ["x", "y", "z"]),
+    ],
+)
+def test_a_reload_that_is_no_longer_declared_is_named(
+    tmp_path, monkeypatch, text, missing
+):
+    from tasks_py_loader import load_module
+
+    dc = load_module("doctor_checks")
+    effects = {"notify": {"x": 2}, "on_change": {"y": 1, "z": 1}}
+    monkeypatch.setattr(dc, "PC_APPLY_EFFECTS", effects)
+    path = tmp_path / "unix/home/.config/mise/config.pc.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(text + "\n")
+    found = dc._pc_apply_effects(tmp_path)
+    assert [line.split("'")[1] for line in found] == missing
 
 
 def test_report_transport_failure_after_a_good_detector(monkeypatch, tmp_path):

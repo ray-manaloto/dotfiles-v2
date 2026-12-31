@@ -53,7 +53,7 @@ fail() {
 	# Written before the send, which a shutdown can cut off.
 	printf '%s\n' "pc could not apply a merged update: $1." >"$state/unsent"
 	printf '%s\n' "$head" >"$state/failed"
-	notify high "$(<"$state/unsent")" " Applied: "
+	notify high "$(<"$state/unsent")" " Applied or tried: "
 	exit 1
 }
 # "Next time" is no success while a failure is open, whatever version it was, and it does not go on for ever.
@@ -85,7 +85,7 @@ fi
 
 if [[ -f $state/failed && $(<"$state/failed") == "$head" && -z $(find "$state/failed" -mmin +360) ]]; then
 	echo "pc:apply-merged: this version failed less than 6 hours ago; see $state/log" >&2
-	[[ ! -s $state/unsent ]] || notify high "$(<"$state/unsent")" " Applied: "
+	[[ ! -s $state/unsent ]] || notify high "$(<"$state/unsent")" " Applied or tried: "
 	exit 1
 fi
 # The time limit of the unit ends the run with TERM, and so does a shutdown, which is no failure.
@@ -118,8 +118,8 @@ if [[ $last != "$head" ]]; then
 	rc=0
 	mise run pc:apply-system --apply --allow-runner-change --checked "$head:${sum%% *}" </dev/null >"$state/log" 2>&1 || rc=$?
 	cat "$state/log"
-	# 7 to 9: it failed after files were written.
-	if ((rc == 0 || (rc >= 7 && rc <= 9))) || grep -q 'only the user units wait' "$state/log"; then
+	# The log names the changes before the runners are stopped, and that can still fail.
+	if grep -q '^WRITING ' "$state/log"; then
 		if grep -q '^MANUAL ' "$state/log"; then add "cooling files (restart the cooling units by hand)"; fi
 		if grep -q '^CHANGE .* file:/etc/docker/daemon.json$' "$state/log"; then
 			add "Docker settings (they start with the next: sudo systemctl restart docker)"
@@ -127,16 +127,18 @@ if [[ $last != "$head" ]]; then
 		if grep -q '^CHANGE .* file:/etc/gha-runner/Dockerfile$' "$state/log"; then
 			add "the runner image's Dockerfile (build the image by hand: sudo gha-slot build)"
 		fi
+		if grep -qE '^CHANGE update file:.*/(nvidia-cdi-refresh\.env|zen_workaround\.py|(rr-zen|gha-fence|acu-trial)\.service|nct6775\.conf)$' "$state/log"; then
+			add "start-up files (they work from pc's next start; sooner by hand: docs/pc-machine-bootstrap.md)"
+		fi
 		if ((rc < 7)) && grep -q '^CHANGE ' "$state/log"; then add "system files"; fi
-		if grep -q '^RETIRED ' "$state/log"; then add "a removed runner slot is switched off"; fi
 	fi
+	if grep -q '^RETIRED ' "$state/log"; then add "a removed runner slot is switched off"; fi
 	case $rc in
 	0) ;;
-	7 | 8 | 9) fail "the system files (exit $rc)" ;;
 	4 | 5 | 75)
 		later "GitHub did not answer, a runner or a changed job is busy, or something moved meanwhile"
 		;;
-	*) fail "the system files (exit $rc), nothing was changed" ;;
+	*) fail "the system files (exit $rc)" ;;
 	esac
 	printf '%s\n' "$head" >"$state/applied"
 	rm -f "$state/tried" "$state/waiting"

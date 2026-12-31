@@ -478,6 +478,7 @@ def test_a_slot_that_stays_down_is_a_failure_not_a_busy_runner(
     result, calls = run_apply(tmp_path, allow="true", plans=(RUNNER_PLAN, CLEAN_PLAN))
     assert result.returncode == 7 and "start it by hand" in result.stderr
     assert not [c for c in calls if c.startswith("mise")]
+    assert "\nCHANGE " in result.stdout and "\nWRITING " not in result.stdout
 
 
 UNITS = "mise bootstrap --only linux-systemd-units --yes"
@@ -820,6 +821,7 @@ def test_slots_are_restored_when_the_files_stage_fails(
     )
     assert result.returncode == 9
     assert sum(c.startswith("systemctl start ") for c in calls) == 2
+    assert "\nWRITING " in result.stdout
 
 
 def test_non_runner_apply_never_stops_slots(tmp_path: Path, host: Path) -> None:

@@ -377,6 +377,7 @@ done < <(sed -n 's/^CHANGE [^ ]* service:\(gha-slot@[^ ]*\)$/\1/p' "$lock_dir/ap
 apply_rc=0
 units_wait=0
 applying=1
+echo "WRITING the changes above" # pc:apply-merged reports nothing as applied without this line
 mise bootstrap --only files,services,firewall --yes </dev/null || apply_rc=$?
 # mise reloads systemd only before a service change; a changed oneshot unit needs it too.
 sudo -n systemctl daemon-reload </dev/null || apply_rc=$?

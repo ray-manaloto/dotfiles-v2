@@ -43,7 +43,7 @@ class Pc:
         self.set("uptime", "700.12 9000.00")
         for name in ("live", "declared-commit-1", "declared-commit-2"):
             self.set(name, '{"slots": {"a": {}, "b": {}}}')
-        self.set("apply", "0\nCHANGE update file:/etc/smartd.conf")
+        self.set("apply", "0\nCHANGE update file:/etc/smartd.conf\nWRITING it")
 
     def set(self, name: str, text: str) -> None:
         (self.home / name).write_text(text + "\n")
@@ -166,16 +166,29 @@ def test_an_unreadable_slot_list_is_reported_and_a_missing_one_is_not(pc: Pc) ->
 
 BY_HAND = (
     "CHANGE update file:/etc/docker/daemon.json\nMANUAL file:/etc/h1\n"
-    "CHANGE update file:/etc/gha-runner/Dockerfile"
+    "CHANGE update file:/etc/gha-runner/Dockerfile\n"
+    "CHANGE update file:/etc/systemd/system/rr-zen.service"
 )
+WRITING = "\nWRITING the changes above"
 
 
-@pytest.mark.parametrize("code", [0, 9])
+@pytest.mark.parametrize("code", [0, 1, 7, 9])
 def test_what_needs_a_hand_is_told_although_a_step_failed(pc: Pc, code: int) -> None:
-    pc.set("apply", f"{code}\n{BY_HAND}")
+    pc.set("apply", f"{code}\n{BY_HAND}{WRITING}")
     rc, _, sent = pc.run()
     assert rc == (1 if code else 0) and "restart docker" in sent
     assert "cooling units by hand" in sent and "sudo gha-slot build" in sent
+    assert "start-up files" in sent
+
+
+# 7 also means that the runners could not be stopped or started, before the first write (D632).
+@pytest.mark.parametrize("code", [1, 5, 7])
+def test_what_was_only_planned_is_never_reported_as_applied(pc: Pc, code: int) -> None:
+    pc.set("apply", f"{code}\n{BY_HAND}")
+    rc, _, sent = pc.run()
+    assert rc == (0 if code == 5 else 1) and bool(sent) == bool(rc)
+    assert "pplied:" not in sent and "tried:" not in sent and "by hand" not in sent
+    assert not (pc.home / STATE / "message").exists()
 
 
 # hw-notify exits 0 when the send failed or no topic exists.
@@ -189,7 +202,7 @@ def test_a_message_that_was_not_sent_goes_out_later(
     assert pc.run()[2] == "default pc applied merged updates: system files\n"
     assert pc.run()[2] == ""
     pc.set("head", "commit-2")
-    pc.set("apply", "9\n" + BY_HAND)
+    pc.set("apply", "9\n" + BY_HAND + WRITING)
     first = pc.run(**why)[2]
     assert first.startswith("high ") and "restart docker" in first
     assert pc.run() == (1, [], first)  # told again, without a second try
@@ -206,7 +219,9 @@ def test_a_failure_nobody_heard_of_is_told_when_it_is_over(pc: Pc) -> None:
 
 
 def test_files_applied_while_a_job_holds_the_user_units_are_reported(pc: Pc) -> None:
-    pc.set("apply", "5\nCHANGE update file:/etc/x\nonly the user units wait")
+    pc.set(
+        "apply", "5\nCHANGE update file:/etc/x\nWRITING it\nonly the user units wait"
+    )
     assert pc.run() == (0, ["apply"], "")
     pc.set("apply", "0\nnothing to apply")
     assert pc.run()[2] == "default pc applied merged updates: system files\n"

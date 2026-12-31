@@ -702,7 +702,7 @@ the checkout after a merge; the next run applies what that commit declares, once
    declared `runner.json` would delete it. pc's first 10 minutes after a start belong to `pc:update --resume`.
    Waiting for a day counts as a failure. A slot that `runner.json` no longer lists is stopped and disabled, because
    mise leaves a service alone that is no longer declared. What an apply may reload or restart is the list
-   `PC_APPLY_EFFECTS` in `tasks/py/doctor_checks.py`.
+   `PC_APPLY_EFFECTS` in `tasks/py/doctor_checks.py`; `pc-updates-current` is red when a declared reload is missing.
 2. **Report:** a phone message only when something changed or failed, or when the time limit (85 minutes) ended the run.
    One that was not sent goes out with the next run. A failed version is tried again after 6 hours, a
    new merge at once. Until a run succeeds the unit stays failed, also while it waits, and `pc:doctor` is red (`timer-health`,
@@ -713,8 +713,10 @@ the checkout after a merge; the next run applies what that commit declares, once
 The work runs in a unit of its own (`systemd-run`): mise stops a oneshot service whose unit changed, and a merge can
 change this one.
 
-Three things wait for a hand, and the message says so: a changed cooling unit; Docker's own settings, because a
-restart of dockerd would stop every container; and the runner image. A merge only installs a changed
+Four things wait for a hand, and the message says so: a changed cooling unit; Docker's own settings, because a
+restart of dockerd would stop every container; files that only work from pc's next start (`nvidia-cdi-refresh.env`,
+`rr-zen.service`, `zen_workaround.py`, `gha-fence.service`, `acu-trial.service`: sooner with `sudo systemctl restart` of
+their unit; `nct6775.conf`: `sudo modprobe nct6775`); and the runner image. A merge only installs a changed
 `/etc/gha-runner/Dockerfile`: the runners keep the old image until somebody runs `sudo gha-slot build`, and no check
 compares the image with that file. To go back, revert the merge.
 
