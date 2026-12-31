@@ -27,7 +27,6 @@ SIGN_IN = "sign-in or cookie file"
 NOT_TEXT = "not plain text"
 CUT = "lines with a possible key, password or cookie removed"
 # What the filter saw in a file. It can be wrong, so the original must stay (#1855).
-# Lists of earlier runs hold these words: a changed one must keep its old form here.
 REFUSED = (SECRET, SIGN_IN, NOT_TEXT, CUT)
 RECORD = "NOT-SAVED.txt"
 RECORDS = re.compile(r"NOT-SAVED(\.[0-9]+)?\.txt")
