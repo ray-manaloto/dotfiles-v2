@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import select
 import socket
 import sys
 from contextlib import contextmanager, suppress
@@ -71,7 +72,14 @@ def forward(server: socket.socket) -> None:
 
 
 def listen(directory: Path) -> None:
-    """Run in the lead's session. Block on incoming findings without polling."""
+    """Run in the lead's session until nobody reads the output any more.
+
+    A Monitor on another host ends only its ssh. The listener there gets no signal, and
+    would keep the lock from the next one.
+    """
     with receiver(directory) as server:
-        while True:
+        events = select.poll()
+        events.register(server, select.POLLIN)
+        events.register(sys.stdout, select.POLLHUP)
+        while {fd for fd, _ in events.poll()} == {server.fileno()}:
             forward(server)

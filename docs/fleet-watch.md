@@ -82,7 +82,8 @@ mise run -q fleet:watch --listen
 ssh -T -o BatchMode=yes pc 'cd "$(git -C "$(dirname "$(realpath "$HOME/.local/bin/dotfiles-sanctioned")")" rev-parse --show-toplevel)" && exec /usr/local/bin/mise run -q fleet:watch --listen'
 ```
 
-Each listener holds a private local socket until the command exits. It
+Each listener holds a private local socket until nobody reads its output
+any more, also when only the ssh connection ends. It
 acknowledges a line after flushing it to Monitor. This confirms the handoff
 to the output stream. It cannot confirm that a human read it. Typing into
 the focused Herdr view could send the alarm to the wrong conversation.

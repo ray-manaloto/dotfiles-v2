@@ -1,6 +1,7 @@
 """Exercise the local Monitor transport without touching any real session."""
 
 import io
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -42,6 +43,26 @@ def test_closed_output_is_not_a_receipt(tmp_path, monkeypatch):
             with pytest.raises(BrokenPipeError):
                 watch_alarm.forward(server)
         assert not future.result()
+
+
+def test_listener_ends_with_its_reader(tmp_path, monkeypatch):
+    """ssh leaves the listener on pc behind when its Monitor ends (#1695)."""
+    monkeypatch.chdir(tmp_path)
+    reader, writer = os.pipe()
+    with os.fdopen(writer, "w") as output, ThreadPoolExecutor(1) as pool:
+        monkeypatch.setattr(watch_alarm.sys, "stdout", output)
+        listener = pool.submit(watch_alarm.listen, Path("."))
+        while not watch_alarm.send(Path("."), "alarm"):
+            assert not listener.done()
+        assert os.read(reader, 99) == b"alarm\n"
+        assert not listener.done()
+        os.close(reader)
+        try:
+            listener.result(5)
+        finally:
+            watch_alarm.send(Path("."), "stop a listener that did not notice")
+    with watch_alarm.receiver(Path(".")):
+        pass  # The next Monitor can start at once.
 
 
 def test_listen_uses_state_directory_without_collecting(tmp_path, monkeypatch):
