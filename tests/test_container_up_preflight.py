@@ -1334,7 +1334,7 @@ def test_mac_build_disk_guard_refuses_at_39_gib_and_leaves_pc_unchanged(
             1,
             True,
             False,
-            "fix what the error above names, then run: mise run",
+            "check that the guest is not left paused, then run: mise run",
         ),
         ("a" * 40, "", 0, False, False, "cannot tell whether main moved"),
         ("", "a" * 40, 0, True, True, "syncing proj-alpha"),  # a postponed recreate
@@ -1388,7 +1388,7 @@ def test_a_finished_project_guest_catches_up_with_main(
 
 @pytest.mark.parametrize(
     ("drift", "built"),
-    # A postponed recreate, an edited policy file, and both at once: one text is true in all of them.
+    # One text whatever led there: a postponed recreate, --allow-drift, or both.
     [("false", ""), ("true", "b" * 40), ("true", "")],
 )
 def test_a_refused_catch_up_names_a_step_that_works(
@@ -1412,10 +1412,11 @@ def test_a_refused_catch_up_names_a_step_that_works(
     )
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert (
-        "is up, but the sync with main was refused; fix what the error above names, "
-        "then run: mise run container:sync" in proc.stderr
+        "the sync of proj-alpha with main failed; fix what the errors above name, "
+        "check that the guest is not left paused, then run: mise run container:sync"
+        in proc.stderr
     )
-    # The sync alone, without that fix, would be refused the same way.
+    # The sync alone, without that fix, would fail the same way.
     assert "behind main" not in proc.stderr
 
 
