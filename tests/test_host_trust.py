@@ -231,6 +231,37 @@ def test_container_up_phase2_runs_host_trust_after_bootstrap(tmp_path: Path) -> 
     assert boot < trust
 
 
+def test_container_up_makes_the_first_pass_over_the_mise_cache(tmp_path: Path) -> None:
+    """The doctor of a guest without a pass is red, and container:up runs no container:sync (#1861)."""
+    source = CONTAINER_UP.read_text(encoding="utf-8")
+    finish = _function_body(source, "finish_guest_setup")
+    tools, lib = tmp_path / "bin", tmp_path / ".config/mise/lib"
+    for folder in (tools, lib.parent, tmp_path / "cache"):
+        folder.mkdir(parents=True)
+    for name, text in (("docker", 'shift 4; exec "$@"'), ("mise", "exit 0")):
+        (tools / name).write_text(f"#!/bin/sh\n{text}\n", encoding="utf-8")
+        (tools / name).chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{tools}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "MISE_CACHE_DIR": str(tmp_path / "cache"),
+        "XDG_STATE_HOME": str(tmp_path / "state"),
+    }
+
+    def up() -> str:
+        script = f"set -euo pipefail\nguest_id=g\n{finish}\nfinish_guest_setup docker\n"
+        argv = ["/bin/bash", "-c", script]
+        proc = subprocess.run(argv, env=env, text=True, capture_output=True, check=True)
+        return proc.stderr
+
+    # A ref without the module still comes up.
+    assert "WARN no pass over the owners in the mise cache" in up()
+    lib.symlink_to(REPO_ROOT / "unix/home/.config/mise/lib")
+    assert "WARN no pass" not in up()
+    assert list((tmp_path / "state/dotfiles-v2").glob("cache-owners-*cache"))
+
+
 def test_container_up_phase2_links_private_patterns(tmp_path: Path) -> None:
     """A fresh container:up guest gets the leak-gate link without waiting for a login shell."""
     secrets = tmp_path / "secrets"

@@ -170,8 +170,8 @@ STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
 )
 
 RECLAIM_FIX = (
-    "run `mise run host:reclaim --apply` and read its FAILED line; mise cache entries another user owns skip "
-    "mise_cache (not a failure), and that line has their sudo chown fix"
+    "run `mise run host:reclaim --apply` and read its FAILED line; mise cache entries another user owns are a "
+    "SKIPPED mise_cache line with their sudo chown fix, not a failure"
 )
 
 

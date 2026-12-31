@@ -5,8 +5,8 @@ the user's mise cache, and `mise cache prune` then stops on the first one with E
 `foreign_note` after such a failure: when a foreign entry explains the entry mise failed to remove, it names the
 entries and the one-line fix instead of failing the whole run.
 The doctor row mise-cache-writable (`--check`) only reads what the last pass recorded, because opening every cache folder
-took up to two minutes under load (#1861). `host:harden-bins --full` makes a pass daily, container:sync before a guest's
-doctor when the last one is over 12 hours old.
+took up to two minutes under load (#1861). `host:harden-bins --full` makes a pass daily, container:up and container:sync
+before a guest's doctor when the last one is over 12 hours old.
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ def last_pass(root: Path) -> tuple[Path, float, str]:
     name = "cache-owners-" + urllib.parse.quote(str(root), safe="")
     record = state / "dotfiles-v2" / name
     try:
-        return record, record.stat().st_mtime, record.read_text()
+        return record, record.stat().st_mtime, record.read_text(encoding="utf-8")
     except FileNotFoundError:
         return record, 0, ""
 
@@ -80,7 +80,9 @@ def make_pass(root: Path) -> str:
     found, errors = foreign_entries(root, os.getuid())
     faults = []
     if found:
-        first = str(found[0]).replace("\n", "?")
+        # A name need not be UTF-8, and then neither the record nor a terminal takes it as it is.
+        first = os.fsencode(found[0]).decode("utf-8", "backslashreplace")
+        first = first.replace("\n", "?")
         faults.append(
             f"{len(found)} entries in {root} are owned by another user (first: {first})"
         )
@@ -98,7 +100,7 @@ def make_pass(root: Path) -> str:
     record.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=record.parent) as scratch:
         pending = Path(scratch) / "record"
-        pending.write_text("; ".join(faults))
+        pending.write_text("; ".join(faults), encoding="utf-8")
         os.utime(pending, (began, began))
         pending.replace(record)
     return "; ".join(faults)
@@ -108,8 +110,8 @@ def doctor_row(root: Path) -> tuple[str, str]:
     """The level (OK, WARN or FAIL) and the line of the doctor row for *root*, from the record alone."""
     _, began, fault = last_pass(root)
     if not began:
-        # container:sync makes a pass before a guest's doctor. A host waits for maintenance:daily, and the row
-        # maintenance-last-run fails when that does not run.
+        # container:up and container:sync make a pass before a guest's doctor. A host waits for maintenance:daily, and
+        # the row maintenance-last-run fails when that does not run.
         level = "FAIL" if os.path.exists("/.dockerenv") else "WARN"
         return level, f"no pass over {root} is recorded; run {PASS}"
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(began))

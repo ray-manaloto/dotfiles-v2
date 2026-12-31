@@ -192,6 +192,16 @@ def test_the_row_shows_what_the_last_pass_found(
     assert owner.doctor_row(cache)[0] == "OK"
 
 
+def test_a_name_that_is_not_utf8_is_recorded(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # macOS refuses to create such a file, so the scan only reports one.
+    name = Path(os.fsdecode(b"/c/\xff\xc3\xa9"))
+    monkeypatch.setattr(owner, "foreign_entries", lambda root, uid: ([name], []))
+    assert "(first: /c/\\xff\u00e9)" in owner.make_pass(cache)
+    assert "(first: /c/\\xff\u00e9)" in owner.doctor_row(cache)[1]
+
+
 @pytest.mark.parametrize(
     ("hours", "level"), [(0.1, "OK"), (35.9, "OK"), (36.1, "FAIL"), (-1, "FAIL")]
 )
