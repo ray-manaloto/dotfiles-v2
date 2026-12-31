@@ -113,16 +113,14 @@ LAUNCHER_ENV_CHECK = (
     "print('ok' if not bad else 'fail:' + ','.join(bad))"
 )
 
-# Runs inside `mise exec` in the project checkout (see PROBE). The `for n in` list is shipkit 0.1.10's landing
-# allowlist (src/lib/process.cpp build_env): the only names a child of `pr land` keeps. Every command below gets
-# exactly that environment.
+# Runs inside `mise exec` in the project checkout (see PROBE). The `for n in` list is shipkit 0.2.0's landing
+# allowlist. Compare it with `shipkit pr land --print-helper-env` when changing the pin.
 # land_fetch: the network and credential half of the land's `git pull --ff-only origin <base>`; never moves a checkout.
 # git_credential: the helper answers even for a public origin, where a fetch never asks it. No credential is printed.
-# land_names: a command the land or its hooks resolve by name (git, sh, python3, mise, the gh helper, a bare credential helper) is not a mise
-# command-wrapper, which cannot start without MISE_DATA_DIR.
+# land_names: commands the land or its hooks resolve by name must exist outside mise's command-wrappers.
 LAND_ROUTE = r"""
 set --
-for n in MISE_ENV container HOME USER LOGNAME PATH TMPDIR LANG LC_ALL XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME HC_SESSION HC_SOCKET HC_TERMINAL_ID HERDR_TERMINAL SHIPKIT_LAND_PARENT SHIPKIT_LAND_WORKTREE PLAN_ID GH_HOST GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_SSH SSH_AUTH_SOCK SSL_CERT_FILE NODE_EXTRA_CA_CERTS; do
+for n in MISE_ENV MISE_DATA_DIR MISE_CONFIG_DIR MISE_CACHE_DIR MISE_STATE_DIR container HOME USER LOGNAME PATH TMPDIR LANG LC_ALL XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME HC_SESSION HC_SOCKET HC_TERMINAL_ID HERDR_TERMINAL SHIPKIT_LAND_PARENT SHIPKIT_LAND_WORKTREE SHIPKIT_LOG PLAN_ID GH_HOST GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_SSH SSH_AUTH_SOCK SSL_CERT_FILE NODE_EXTRA_CA_CERTS; do
     v="$(printenv "$n")" && test -n "$v" && set -- "$@" "$n=$v"
 done
 if env -i "$@" GIT_TERMINAL_PROMPT=0 timeout -k 3 30 git -c core.hooksPath=/dev/null ls-remote --exit-code origin HEAD >/dev/null 2>&1 </dev/null; then
@@ -224,7 +222,7 @@ if test -z "$land_bad"; then
 else echo "land=fail:$land_bad"; fi
 
 # The land's real path. `mise run pr:land` activates mise, which puts $MISE_DATA_DIR/command-wrappers/bin first on
-# PATH; shipkit then runs git under its landing allowlist, which keeps that PATH and drops MISE_DATA_DIR. So
+# PATH. Shipkit passes through both PATH and MISE_DATA_DIR when set, so
 # LAND_ROUTE runs through `mise exec` from the project checkout, never on this login shell's PATH (a login-shell
 # probe passed while the real land was refused on 2026-12-19). GIT_CONFIG_OVERLAY (--git-config) stands in for an
 # unmerged ~/.config/git/config through GIT_CONFIG_GLOBAL, a name shipkit keeps.
@@ -316,15 +314,15 @@ def judge(report: str, agents: dict, reg_repo: str | None = None) -> list[str]:
         ("land", "shipkit-land-gh check failed ({val})"),
         (
             "land_fetch",
-            "inside a mise task, under shipkit pr land's environment (PATH kept, MISE_DATA_DIR dropped), git cannot reach origin: the land's `git pull --ff-only` would be refused ({val})",
+            "inside a mise task, under shipkit pr land's environment (PATH and MISE_DATA_DIR kept when set), git cannot reach origin: the land's `git pull --ff-only` would be refused ({val})",
         ),
         (
             "git_credential",
-            "inside a mise task, `git credential fill` returns no password under shipkit pr land's environment without MISE_DATA_DIR ({val})",
+            "inside a mise task, `git credential fill` returns no password under shipkit pr land's environment (MISE_DATA_DIR kept when set) ({val})",
         ),
         (
             "land_names",
-            "inside a mise task, a command the land resolves by name is a mise command-wrapper or missing, and cannot start without MISE_DATA_DIR ({val}): name it by path in its caller",
+            "inside a mise task, a command the land resolves by name is missing or resolves to a mise command-wrapper under $MISE_DATA_DIR ({val}): name it by path in its caller",
         ),
         ("lease_sidecar", "mounted lease permissions sidecar invalid ({val})"),
     ):
