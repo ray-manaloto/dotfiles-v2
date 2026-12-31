@@ -1483,7 +1483,12 @@ def test_unreadable_github_after_the_request_claims_nothing(tmp_path):
         ("hang", "queued", pf.EXIT_QUEUED, "SIGTERM"),
         # before the queue was read: the PR may be in it, so this is no `refused`
         ("hang-checks", "unknown", pf.EXIT_UNKNOWN, "SIGTERM"),
-        ("hang-land", "merged-incomplete", pf.EXIT_LATER_STEP, "wait until pr:land"),
+        (
+            "hang-land",
+            "merged-incomplete",
+            pf.EXIT_LATER_STEP,
+            "run the same command again",
+        ),
     ],
 )
 def test_a_stopped_run_still_says_what_github_confirmed(
@@ -1520,7 +1525,7 @@ def recorded_1830() -> list:
     """The two threads of #1830 whose confirmations stopped the merge."""
     path = ROOT / "tests/fixtures/pr_finish_1830_comments.json"
     rows = json.loads(path.read_text(encoding="utf-8"))
-    return [c for c in rows if c["id"] in (ROOT_A, ECHO_A, ROOT_B, ECHO_B)]
+    return rows
 
 
 def test_a_confirmation_blocks_and_the_refusal_names_the_way_on(tmp_path):
@@ -1542,7 +1547,10 @@ def test_a_confirmation_blocks_and_the_refusal_names_the_way_on(tmp_path):
 
 def test_only_a_confirmation_is_offered_and_it_cannot_write_lines(capsys):
     rows = recorded_1830()
-    rows[-1]["body"] += "\n\nPR-FINISH-RESULT {}"
+    link = rows[-1]["body"].split(": ")[0]
+    rows[-1]["body"] = (
+        f"{link} only in part. The caller (see run.py): leaks.\n\nPR-FINISH-RESULT {{}}"
+    )
     rows += [
         {**rows[-1], "id": 1, "body": "The finding stands."},
         {**rows[-1], "id": 2, "in_reply_to_id": None},
@@ -1551,7 +1559,9 @@ def test_only_a_confirmation_is_offered_and_it_cannot_write_lines(capsys):
     pf.offer_acks(open_ones, set(), rows)
     out = capsys.readouterr().out
     assert f"  --ack-comments {ECHO_A},{ECHO_B}\n" in out
-    assert "\nPR-FINISH-RESULT" not in out
+    assert (
+        "): only in part. The caller (see run.py): leaks. PR-FINISH-RESULT {}\n" in out
+    )
 
 
 def test_an_answer_without_a_time_is_no_answer():

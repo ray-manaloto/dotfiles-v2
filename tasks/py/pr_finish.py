@@ -976,7 +976,7 @@ def parse_ack_ids(values: list) -> set:
 
 
 # How Graphify says in a thread that its own finding is fixed.
-CONFIRMS = re.compile(r"Addressed in \[[0-9a-f]{7,40}\]\(")
+CONFIRMS = re.compile(r"Addressed in \[[0-9a-f]{7,40}\]\([^)\s]*\)")
 
 
 def offer_acks(open_ones: list, acked: set, review_comments: list) -> None:
@@ -995,7 +995,9 @@ def offer_acks(open_ones: list, acked: set, review_comments: list) -> None:
         f"{len(replies)} open comment(s) are a bot's reply that its own finding is fixed. Read each one:"
     )
     for cid, finding, text in replies:
-        sys.stdout.write(f"  {cid} (finding {finding}): {text.split('): ', 1)[-1]}\n")
+        sys.stdout.write(
+            f"  {cid} (finding {finding}): {CONFIRMS.sub('', text, count=1).removeprefix(': ').strip() or '(only the link)'}\n"
+        )
     names = ",".join(str(i) for i in sorted(acked | {r[0] for r in replies}))
     sys.stdout.write(
         f"If each only confirms the fix, run the same command with:\n  --ack-comments {names}\n"
@@ -1545,7 +1547,10 @@ def stopped(args, number: int) -> None:
         result, code = "refused", EXIT_NOT_MERGED
     reason = f"stopped by {signal.Signals(number).name}; this is the last state read from GitHub"
     if merge.commit:
-        reason += ". A landing that was under way goes on: wait until pr:land has ended. Run this again only if the worktree is still there"
+        reason += (
+            ". The landing may be cut off halfway: when pr:land has ended, run the same command again; "
+            "if this machine's worktree is already gone, run `mise run sync:all` from the main checkout"
+        )
     with contextlib.suppress(OSError):
         os.write(1, ("\n" + result_line(args, result, code, reason)).encode())
     os._exit(code)
