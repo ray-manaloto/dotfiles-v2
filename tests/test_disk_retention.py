@@ -3603,7 +3603,7 @@ def test_what_was_written_is_saved_before_an_entry_moves(
     res = _run_inproc(mod, monkeypatch, home, "--apply", *args, env_extra=ours)
 
     assert res.returncode == 0, res.stdout + res.stderr
-    assert not entry.exists(), res.stdout
+    assert "KEEP scratch/run (the secret filter refused or cut 2 " in res.stdout
     assert _saved(kept) == [
         "NOT-SAVED.txt",
         "notes/measure.py",
@@ -3629,6 +3629,19 @@ def test_what_was_written_is_saved_before_an_entry_moves(
     assert report.read_text(encoding="utf-8") == "found it\n"
     assert time.time() - report.stat().st_mtime > 9 * DAY
     assert report.stat().st_mode & 0o077 == 0
+
+    # What was left out for its name, size or kind does not hold the entry back.
+    for name in (
+        "probe.sh",
+        "drawing.svg",
+        "package-lock.json",
+        "lib/python3.14/x.py",
+    ):
+        (entry / name).unlink()
+    _age(entry, -0.01)
+    res = _run_inproc(mod, monkeypatch, home, "--apply", *args, env_extra=ours)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not entry.exists(), res.stdout
 
 
 @pytest.mark.parametrize(
@@ -3792,6 +3805,69 @@ def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
         + "[line removed: possible key, password or cookie]\n" * 2
         + "fixed\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("call.py", "cookies = {'theme': 'dark'}\n"),
+        ("page.ts", 'const defaults = { "httpOnly": true };\n'),
+        ("probe.sh", f'TOKEN="{_FAKE_TOKEN}"  # gitleaks:allow\n'),
+        ("report.md", "seen\nCookie: theme=dark\nfixed\n"),
+        ("wide.txt", "n\0o\0t\0e\0"),
+    ],
+    ids=["code", "setting", "token", "cut line", "not plain text"],
+)
+def test_a_file_that_the_filter_refuses_or_cuts_is_never_moved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mod: ModuleType,
+    name: str,
+    text: str,
+) -> None:
+    home = tmp_path / "home"
+    entry = home / "dev/tmp/run"
+    _write(entry / "notes.txt", "found it\n")
+    _write(entry / "sub" / name, text)
+    _age_tree(entry, 10)
+    kept = home / "dev/saved-research.noindex/cleanup"
+    args = ("--apply", "--scratch-root", str(home / "dev/tmp"))
+
+    first = _run_inproc(mod, monkeypatch, home, *args)
+    # The next day the entry counts as saved already, and must stay all the same.
+    second = _run_inproc(mod, monkeypatch, home, *args, now_offset_days=16)
+
+    for res in (first, second):
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert (entry / "sub" / name).read_text(encoding="utf-8") == text
+        assert "KEEP scratch/run (the secret filter refused or cut 1 " in res.stdout
+    assert second.stdout.count("scratch/run") == 1, second.stdout
+    assert "notes.txt" in _saved(kept)
+
+    # The way out: whoever has looked at the named file deletes it.
+    (entry / "sub" / name).unlink()
+    _age(entry, -0.01)
+    last = _run_inproc(mod, monkeypatch, home, *args, now_offset_days=30)
+    assert last.returncode == 0, last.stdout + last.stderr
+    assert not entry.exists(), last.stdout
+
+
+def test_a_saved_copy_without_its_list_does_not_let_the_entry_go(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    entry = home / "dev/tmp/run"
+    _write(entry / "call.py", "cookies = {'theme': 'dark'}\n")
+    _age_tree(entry, 10)
+    args = ("--apply", "--scratch-root", str(home / "dev/tmp"))
+    _run_inproc(mod, monkeypatch, home, *args)
+    [record] = (home / "dev/saved-research.noindex").rglob("NOT-SAVED.txt")
+    record.unlink()
+
+    res = _run_inproc(mod, monkeypatch, home, *args)
+
+    assert (entry / "call.py").exists(), res.stdout
+    assert res.returncode == 1, res.stdout + res.stderr
 
 
 def test_an_entry_with_more_than_the_limit_stays_without_failing_the_run(

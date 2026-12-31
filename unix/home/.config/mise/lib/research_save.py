@@ -23,7 +23,14 @@ LIMIT = 5_000_000
 MOST_BYTES = 500_000_000
 MOST_FILES = 100_000
 SECRET = "possible key, password or cookie"
+SIGN_IN = "sign-in or cookie file"
+NOT_TEXT = "not plain text"
+CUT = "lines with a possible key, password or cookie removed"
+# What the filter saw in a file. It can be wrong, so the original must stay (#1855).
+# Lists of earlier runs hold these words: a changed one must keep its old form here.
+REFUSED = (SECRET, SIGN_IN, NOT_TEXT, CUT)
 RECORD = "NOT-SAVED.txt"
+RECORDS = re.compile(r"NOT-SAVED(\.[0-9]+)?\.txt")
 TWIN = "same content as "
 SUFFIXES = frozenset(
     [
@@ -456,9 +463,9 @@ def _drop_secrets(copies: list[str], parent: str) -> dict[str, str]:
         if (
             suffix != ".pdf" and b"\0" in data
         ):  # UTF-16 without a mark hides from the scanner
-            done[copy] = "not plain text"
+            done[copy] = NOT_TEXT
         elif suffix not in PROSE and sign_in(data, suffix):
-            done[copy] = "sign-in or cookie file"
+            done[copy] = SIGN_IN
         else:
             rest.append(copy)
             continue
@@ -479,7 +486,7 @@ def _drop_secrets(copies: list[str], parent: str) -> dict[str, str]:
         with open(copy, "wb") as stream:
             stream.writelines(kept)
         os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
-        done[copy] = "lines with a possible key, password or cookie removed"
+        done[copy] = CUT
         cut.append(copy)
     for copy in _scanned(cut, parent) if cut else []:
         done[copy] = SECRET
@@ -521,6 +528,27 @@ def _record(
     raise SaveError("the list of what was left out still holds a key or password")
 
 
+def _refused_before(folder: str) -> int:
+    """How many files the list in the finished copy *folder* names as refused or cut.
+
+    The entry may have brought lists of its own; counting those too only keeps more.
+    """
+    lists = [
+        entry.path
+        for entry in os.scandir(folder)
+        if RECORDS.fullmatch(entry.name) and entry.is_file(follow_symlinks=False)
+    ]
+    if not lists:
+        raise SaveError(f"the saved copy has no {RECORD}")
+    count = 0
+    for path in lists:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            count += sum(
+                line.startswith(tuple(f"{r}: " for r in REFUSED)) for line in stream
+            )
+    return count
+
+
 def _folder_name(entry: str) -> str:
     """The entry's name, short enough to take the stamp; a changed one gets a hash of the whole."""
     whole = os.path.basename(entry).encode("utf-8", "surrogateescape")
@@ -533,9 +561,10 @@ def _folder_name(entry: str) -> str:
 
 def save(
     entry: str, root: str, label: str, stamp: str, held: set[str]
-) -> tuple[int, list[tuple[str, str]]]:
-    """Save *entry* under *root*. Returns how many files were copied, and (reason, path) of
-    every file or folder that was not copied whole."""
+) -> tuple[int, list[tuple[str, str]], int]:
+    """Save *entry* under *root*. Returns how many files were copied, (reason, path) of
+    every file or folder that was not copied whole, and how many the filter refused or cut:
+    with any of those the entry holds the only whole original and must stay."""
     try:
         files, left = collect(entry)
         files, more = new_content(files, held)
@@ -544,11 +573,14 @@ def save(
         if len(files) > MOST_FILES or size > MOST_BYTES:
             raise TooMuch(f"{len(files)} files, {size // 1_000_000} MB to save")
         if not files and not left:
-            return 0, left
+            return 0, left, 0
         parent = os.path.join(root, label)
         final = os.path.join(parent, f"{_folder_name(entry)}.{stamp}")
         if os.path.isdir(final):  # saved by an earlier run; nothing changed since
-            return 0, [("saved by an earlier run", "see NOT-SAVED.txt beside the copy")]
+            if refused := _refused_before(final):
+                return 0, [], refused
+            left = [("saved by an earlier run", "see NOT-SAVED.txt beside the copy")]
+            return 0, left, 0
         os.makedirs(root, mode=0o700, exist_ok=True)
         os.makedirs(parent, mode=0o700, exist_ok=True)
         _sweep(parent)
@@ -562,6 +594,7 @@ def save(
             for copy, done in _drop_secrets(copies, parent).items() if copies else []:
                 left.append((done, os.path.relpath(copy, partial)))
                 saved -= not os.path.exists(copy)
+            refused = sum(reason in REFUSED for reason, _ in left)
             left = _record(partial, left, parent)
             os.rename(partial, final)
         finally:
@@ -573,4 +606,4 @@ def save(
         raise SaveError(
             f"{reason}: {where}" if where and ".." not in where else reason
         ) from exc
-    return saved, left
+    return saved, left, refused
