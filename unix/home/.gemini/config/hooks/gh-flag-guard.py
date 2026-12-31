@@ -962,10 +962,20 @@ def _is_merge(words: list[Word]) -> bool:
             return _next_noun(words, texts.index("pr", k)) == "merge"
     if "pr:finish" in texts:
         before = names[: texts.index("pr:finish")]
-        return "dotfiles-sanctioned" in before or (
-            "mise" in before and bool({"run", "r"} & set(before))
+        if "dotfiles-sanctioned" in before:
+            return True
+        if "mise" not in before:
+            return False
+        # `mise run pr:finish`, or its short form `mise pr:finish` with only flags in between
+        between = before[before.index("mise") + 1 :]
+        return bool({"run", "r"} & set(between)) or all(
+            w.startswith("-") or (k and between[k - 1] in ("-C", "--cd", "-E", "--env"))
+            for k, w in enumerate(between)
         )
-    return "pr_finish.py" in names[1:] and "--pr" in texts
+    script = "pr_finish.py" in names[1:] or any(
+        t.endswith("tasks/pr/finish") for t in texts
+    )
+    return script and "--pr" in texts
 
 
 def _inner_scripts(words: list[Word], targets: list[Word]) -> list[str]:
@@ -981,18 +991,30 @@ def _inner_scripts(words: list[Word], targets: list[Word]) -> list[str]:
                 return [script.text] if script is not None else []
             return [t.text for t in targets if t.quoted]
         if name in STRING_RUNNERS:
-            return [" ".join(w.text for w in rest), *(w.text for w in rest)]
+            # `ssh host 'one string'` is that string; joined with the host it would read as another command
+            joined = [" ".join(w.text for w in rest)] if len(rest) > 2 else []
+            stdin = [t.text for t in targets if t.quoted]  # a heredoc body
+            return [*joined, *(w.text for w in rest), *stdin]
     return []
 
 
 def check_merge_result(command: str, depth: int = 0) -> bool:
     """Whether `command` merges. Refuses when something on the line can hide the exit code of the merge. This guards
     against a mistake, not against a disguise, and it cannot see into a script file."""
-    if depth > MAX_DEPTH or not re.search(r"merge|pr:finish|pr_finish", command):
+    if depth > MAX_DEPTH or not re.search(
+        r"merge|pr:finish|pr_finish|pr/finish", command
+    ):
         return False
     try:
         items = lex(command)
-    except LexError:  # check() has already judged it
+    except LexError:  # check() has already judged a line that names gh
+        if re.search(
+            r"\b(?:dotfiles-sanctioned|mise)\b[^\n]*\bpr:finish\b[^\n]*\s--pr\b",
+            command,
+        ):
+            raise Refuse(
+                "this merge command could not be read; write it as one plain line"
+            ) from None
         return False
     merged = False
     argv: list[Word] = []
@@ -1006,6 +1028,15 @@ def check_merge_result(command: str, depth: int = 0) -> bool:
             if redirect:
                 targets.append(item)
                 redirect = False
+                continue
+            if (
+                merged
+                and gap
+                and not argv
+                and item.text in ("}", "fi")
+                and set(gap) <= {";", "\n"}
+            ):  # closes the group around the merge and keeps its exit code
+                gap = []
                 continue
             if merged and gap and (gap[0] != "&&" or set(gap) - {"&&", "\n"}):
                 raise Refuse(HIDDEN_MERGE)

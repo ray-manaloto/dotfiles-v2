@@ -114,6 +114,10 @@ def test_transport_names_follow_the_lockstep_targets():
 # ------------------------------------------------------------------ the flow against a fake transport
 
 
+def red_doctor(check: str) -> str:
+    return f"echo 'FAIL {check}: x'; echo '{pf.LAND_ONLY_DOCTOR_RED}' >&2; exit 1;"
+
+
 def guest_fx(tmp_path: Path):
     f = make_fx(tmp_path)
     guest_main = f.main
@@ -124,6 +128,7 @@ def guest_fx(tmp_path: Path):
     (mac / "tasks/pr").mkdir(parents=True)
     (mac / "tasks/pr/land-after").write_text(
         f'#!/bin/sh\necho "land-after $*" >> "{f.calls}"\n'
+        f'[ ! -e "{f.fx}/red-host" ] || {{ {red_doctor("host-red")} }}\n'
     )
     (mac / "tasks/pr/land-dotfiles").write_text(
         f'#!/bin/sh\necho "land-dotfiles $*" >> "{f.calls}"\n'
@@ -167,7 +172,8 @@ case "$*" in
     mkdir -p "$XDG_STATE_HOME/agy-learn"
     echo '{{"plan_id": "PID", "worktree_slug": "fixture", "outcome": "no_new_proposals", "timestamp_unix_ns": 4102444800000000000}}' >> "$XDG_STATE_HOME/agy-learn/reviews.jsonl" ;;
   *pr:land*)
-    git -C '{guest_main}' worktree remove --force "$PWD" && git -C '{guest_main}' branch -D wt/fixture >/dev/null ;;
+    git -C '{guest_main}' worktree remove --force "$PWD" && git -C '{guest_main}' branch -D wt/fixture >/dev/null
+    [ ! -e '{f.fx}/red-guest' ] || {{ {red_doctor("guest-red")} }} ;;
 esac
 """
     )
@@ -353,6 +359,20 @@ def test_guest_real_run_merges_then_records_and_lands_in_the_guest_then_the_main
     )
     assert not f.wt.exists(), "the guest worktree is removed by the guest land"
     assert f"main checkout on main at {f.sha}" in r.stdout
+
+
+def test_a_red_doctor_in_the_guest_and_on_the_host_are_both_listed(tmp_path):
+    f, mac = guest_fx(tmp_path)
+    for name in ("red-guest", "red-host"):
+        (f.fx / name).write_text("")
+    r = guest_finish(f, mac, *NO_NEW)
+    assert r.returncode == pf.EXIT_CHECKS_RED, r.stdout + r.stderr
+    row = json.loads(r.stdout.splitlines()[-1].removeprefix(pf.RESULT_PREFIX))
+    assert [(c["check"], c["where"]) for c in row["live_checks"]] == [
+        ("guest-red", "vm"),
+        ("host-red", "host"),
+    ]
+    assert not f.wt.exists() and f"main checkout on main at {f.sha}" in r.stdout
 
 
 @pytest.mark.parametrize(

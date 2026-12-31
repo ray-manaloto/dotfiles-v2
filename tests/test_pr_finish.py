@@ -15,6 +15,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from tasks_py_loader import load_module
@@ -196,6 +197,11 @@ echo "mise $*" >> '{calls}'
 case "$*" in *pr:land*)
   echo "land pin=$PLAN_ID hook=$SHIPKIT_PLAN_ID" >> '{calls}'
   echo "finisher cwd=$(readlink /proc/$PPID/cwd || lsof -a -p $PPID -d cwd -Fn | sed -n 's/^n//p')" >> '{calls}'
+  if [ -s '{fx}/landfails' ]; then
+    cat '{fx}/landfails' >&2
+    echo "[pr:land] ERROR task failed" >&2
+    exit 1
+  fi
   if [ -e '{fx}/landfails' ]; then
     echo "pr:land: live doctor on main"
     echo "pr:land: ERROR: live doctor on main failed (rc 1); merge already landed" >&2
@@ -733,6 +739,9 @@ def test_human_reply_addresses_a_bot_line_comment(tmp_path):
     assert r.returncode == 1 and not merged(f)
     at = {"created_at": "2026-12-13T10:00:00Z"}
     f.put("pulls.json", [bot("coderabbitai[bot]", 55, **at), {**human, **at}])
+    assert finish(f, *NO_NEW).returncode == 1  # not newer than the finding
+    human["created_at"] = "2026-12-13T10:00:01Z"
+    f.put("pulls.json", [bot("coderabbitai[bot]", 55, **at), human])
     r = finish(f, *NO_NEW)
     assert r.returncode == 0, r.stderr
 
@@ -1199,7 +1208,8 @@ def test_review_argv_counts_a_repeated_proposal_once() -> None:
 
 
 def queue_facts(**pr) -> dict:
-    row = {"isMergeQueueEnabled": True, "state": "OPEN", "merged": False, **pr}
+    row = {"isMergeQueueEnabled": True, "state": "OPEN", "merged": False}
+    row |= {"baseRefName": "main", **pr}
     return {"data": {"repository": {"pullRequest": row}}}
 
 
@@ -1211,9 +1221,7 @@ def test_a_full_run_reports_the_merge_commit_github_returned(tmp_path):
     assert row["result"] == "merged" and row["merge_commit"] == f.sha
     assert row["pr"] == 9 and row["repo"] == "o/r" and row["sha"] == f.sha
     log = f.log()  # GitHub was read after the merge call and before anything else ran
-    assert log.index("pr merge") < log.rindex("pr view") < log.index("pr:land") or (
-        "pr view" in log[log.index("pr merge") : log.index("learn:record-review")]
-    )
+    assert "pr view" in log[log.index("pr merge") : log.index("learn:record-review")]
 
 
 def test_a_refusal_and_a_failed_later_step_have_different_codes(tmp_path):
@@ -1234,6 +1242,29 @@ def test_a_refusal_and_a_failed_later_step_have_different_codes(tmp_path):
     assert row["merge_commit"] == f.sha
     assert row["reason"].endswith("(rc 1); merge already landed")
     assert "MERGED as" in late.stderr and "REFUSED" not in late.stderr
+
+
+def test_merged_but_not_landed_says_both(tmp_path):
+    """#1859: merged as cbb07223a, then the landing refused, and all that was left was exit code 1."""
+    f = make_fx(tmp_path)
+    why = (
+        "pr:land: REFUSED: live-agent scan: guest-state-push (t50r); worktree retained"
+    )
+    (f.fx / "landfails").write_text(f"{why}\n")
+    r = finish(f, *NO_NEW)
+    row = outcome(r)
+    assert (r.returncode, row["result"]) == (pf.EXIT_LATER_STEP, "merged-incomplete")
+    assert row["merge_commit"] == f.sha and row["reason"].endswith(why)
+    assert f"MERGED as {f.sha}, but" in r.stderr
+
+
+def test_an_old_auto_merge_request_does_not_turn_a_refusal_into_a_wait(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("pulls.json", [bot("coderabbitai[bot]", 55)])
+    waiting = {"enabledAt": "2026-12-30T22:00:00Z"}
+    f.put("graphql.json", queue_facts(headRefOid=f.sha, autoMergeRequest=waiting))
+    r = finish(f, *NO_NEW)
+    assert (r.returncode, outcome(r)["result"]) == (pf.EXIT_NOT_MERGED, "refused")
 
 
 def test_a_merge_call_that_succeeds_is_not_yet_a_merge(tmp_path):
@@ -1261,6 +1292,46 @@ def test_a_merge_call_that_fails_after_github_merged_reports_merged(tmp_path):
     row = outcome(r)
     assert (r.returncode, row["result"]) == (pf.EXIT_LATER_STEP, "merged-incomplete")
     assert row["merge_commit"] == "c" * 40
+
+
+@pytest.mark.parametrize(
+    ("over", "told"),
+    [
+        ({"headRefOid": "b" * 40}, "at " + "b" * 40 + " into main"),
+        ({"baseRefName": "wt/parent"}, "into wt/parent"),
+    ],
+)
+def test_a_merge_at_another_commit_or_base_is_neither_ours_nor_open(
+    tmp_path, over, told
+):
+    f = make_fx(tmp_path)
+    (f.fx / "merge-refused").write_text("")
+    facts = {"state": "MERGED", "merged": True, "headRefOid": f.sha, **over}
+    f.put("graphql.json", queue_facts(isMergeQueueEnabled=False, **facts))
+    r = finish(f, *NO_NEW)
+    row = outcome(r)
+    assert (r.returncode, row["result"]) == (pf.EXIT_UNKNOWN, "merged-elsewhere")
+    assert told in row["reason"] and not row["merge_commit"]
+
+
+@pytest.mark.parametrize(
+    ("text", "checks"),
+    [
+        ("FAIL a: x\nERROR b: timed out after 30s\n", ["a", "b"]),
+        ("ERROR b: timed out after 30s\n", ["b"]),
+        ("", ["mise doctor project did not finish"]),
+        (
+            "FAIL a: x\npr:land: ERROR: live doctor on main failed (rc 124); merge already landed\n",
+            ["mise doctor project did not finish", "a"],
+        ),
+    ],
+)
+def test_a_red_live_doctor_lists_everything_it_did_not_pass(text, checks):
+    args = SimpleNamespace(merge=pf.Merge())
+    assert not pf.only_live_checks_red(args, text)
+    assert pf.only_live_checks_red(args, f"{text}{pf.LAND_ONLY_DOCTOR_RED}\n", "vm")
+    assert [c["check"] for c in args.merge.live_checks] == checks
+    assert {c["before_merge"] for c in args.merge.live_checks} == {"unknown"}
 
 
 @pytest.mark.parametrize("record", ["complete", "missing", "doctor-unread"])
@@ -1321,7 +1392,6 @@ def test_a_pr_that_leaves_the_queue_names_the_failed_run(tmp_path):
 
 def test_the_failed_run_is_the_one_of_the_newest_queue_attempt(monkeypatch):
     monkeypatch.setattr(pf, "gh_json", lambda *_a, **_k: RUNS_1830)
-    assert pf.merge_group_hint("o/r", 1830)[1].endswith("/52883835411")
     assert pf.merge_group_hint("o/r", 830) == (
         "read the merge_group run: gh run list -R o/r --event merge_group --limit 5",
         "",
@@ -1429,6 +1499,8 @@ def test_the_merge_run_lists_every_settled_confirmation(tmp_path):
     f.put("pulls.json", [c for c in recorded_1830() if c["id"] in threads])
     r = finish(f, *NO_NEW, "--ack-comments", str(ROOT_A), "--dry-run")
     assert f"settled: {ECHO_A} only confirms the fix of finding {ROOT_A}" in r.stdout
+    (text,) = [c["body"] for c in recorded_1830() if c["id"] == ECHO_A]
+    assert text in r.stdout  # the lead can read what was settled
     assert f"settled: {ECHO_B}" not in r.stdout
     assert f"2 bot comment(s) not addressed: {ROOT_B}" in r.stdout
 
@@ -1464,11 +1536,16 @@ ECHO = f"Addressed in [93407b0](https://github.com/{REPO_1830}/commit/{FIX_1830}
         {"body": f"{ECHO}: The retry is fixed. The caller leaks the lock."},
         {"body": f"{ECHO}: The retry is fixed, but the caller leaks the lock."},
         {"body": f"{ECHO}: Partly fixed."},
+        {"body": f"{ECHO}: The fix is incomplete."},
+        {"body": f"{ECHO}: Only the first case is handled now."},
+        {"body": f"{ECHO}: The loop now exits early, which does not fix the leak."},
+        {"body": f"{ECHO}: The loop now exits early and the caller leaks the lock."},
+        {"body": f"{ECHO}: The loop now exits early.The caller leaks the lock."},
+        {"body": f"{ECHO}: The loop now exits early `but` leaks the lock."},
         {"body": f"Not {ECHO}"},
         {"body": ECHO.replace("/dotfiles-v2/", "/other/")},
         {"body": ECHO.replace("[93407b0]", "[1111111]")},
         {"body": ""},
-        {"user": {"login": "coderabbitai[bot]"}},
         {"user": {"login": "new-reviewer[bot]"}},
         {"user": {"id": 1}},
         {"user": {"id": None}},

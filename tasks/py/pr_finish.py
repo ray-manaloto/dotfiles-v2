@@ -142,6 +142,9 @@ class Merge:
         self.left = False  # the PR was in the queue and left it unmerged
         self.run = ""  # the failed merge_group run of a PR that left the queue
         self.commit = ""
+        self.elsewhere = (
+            ""  # GitHub merged the PR, but at another commit or into another base
+        )
         self.before: dict | None = (
             None  # check -> "red" or "flaky" before the merge; None when not known
         )
@@ -182,14 +185,14 @@ def run(
             and argv[0] == "bash"
             and argv[1].endswith("/tasks/pr/land-after")
         ):
-            detail = (proc.stdout + proc.stderr).strip()
+            detail = "\n" + (proc.stdout + proc.stderr).strip()
         raise Fail(f"`{' '.join(argv[:4])}` exited {proc.returncode}: {detail}")
     if echo_stderr and proc.stderr.strip():
         sys.stderr.write(proc.stderr)
     return proc.stdout
 
 
-def gh_json(argv: list, timeout: float | None = None):
+def gh_json(argv: list, timeout: float = 120):
     out = run(["gh", *argv], timeout=timeout)
     try:
         return json.loads(out)
@@ -363,13 +366,13 @@ def merge_argv(pr: int, repo: str, sha: str, queue: bool = False) -> list:
 
 QUEUE_QUERY = (
     "query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n)"
-    "{pullRequest(number:$p){isMergeQueueEnabled state merged headRefOid autoMergeRequest{enabledAt} mergeQueueEntry{state} mergeCommit{oid}}}}"
+    "{pullRequest(number:$p){isMergeQueueEnabled state merged headRefOid baseRefName autoMergeRequest{enabledAt} mergeQueueEntry{state} mergeCommit{oid}}}}"
 )
 
 
 def queue_state(repo: str, pr: int) -> dict:
     """One read of the PR's queue facts (`gh pr view --json` has no such field): `enabled`, queue `entry` state,
-    PR `state`, `merged` and `head`. One query keeps the state and the entry consistent with each other."""
+    PR `state`, `merged`, `head` and `base`. One query keeps the state and the entry consistent with each other."""
     owner, _, name = repo.partition("/")
     data = gh_json(
         [
@@ -397,6 +400,7 @@ def queue_state(repo: str, pr: int) -> dict:
         "state": node.get("state"),
         "merged": bool(node.get("merged")),
         "head": node.get("headRefOid"),
+        "base": node.get("baseRefName"),
         "commit": (node.get("mergeCommit") or {}).get("oid") or "",
     }
 
@@ -917,7 +921,7 @@ def _stamp(comment: dict, key: str) -> int | None:
 
 def our_answers(review_comments: list) -> dict:
     """Root comment id -> time of the last reply to it by a human or our agent App. A reply counts only when both
-    timestamps are readable and it is not older than the root (#907: a missing one used to count as an answer)."""
+    timestamps are readable and it is newer than the root (#907: a missing one used to count as an answer)."""
     by_id = {c.get("id"): c for c in review_comments}
     answers: dict = {}
     for c in review_comments:
@@ -928,7 +932,7 @@ def our_answers(review_comments: list) -> dict:
             continue
         posted = _stamp(c, "created_at")
         asked = _stamp(by_id.get(root, {}), "created_at")
-        if posted is not None and asked is not None and posted >= asked:
+        if posted is not None and asked is not None and posted > asked:
             answers[root] = max(posted, answers.get(root, posted))
     return answers
 
@@ -942,10 +946,16 @@ CONFIRMATION_FORMS = {
         r"(?:: ([^\r\n]{1,240}\.))?"
     )
 }
-# Reasons to doubt the sentence. They only ever block: a match never makes a reply a confirmation.
+# The sentence must say what the code does now, as 55 of the 56 recorded ones do ("The loop now exits if ...").
+CONFIRMATION_SHAPE = re.compile(r"\b(?:now|no longer)\b", re.IGNORECASE)
+# Reasons to doubt it all the same: more than one statement, a link, or a word that hints at an open point. No rule can
+# prove a sentence, so the run also prints the text of every reply it settles.
+CONFIRMATION_MARKS = re.compile(r"[.!?;](?:\s|[A-Z])|https?:|[\[\]<>]")
 CONFIRMATION_DOUBT = re.compile(
-    r"[.!?;]\s|https?:|[\[\]<>]|\b(?:but|however|although|though|still|remain\w*|yet|except|unless|partly|partially"
-    r"|not (?:fixed|addressed|resolved)|please|should|must|new (?:finding|issue|bug|problem))\b",
+    r"^only\b|\b(?:but|however|although|though|still|remain\w*|yet|except|unless|partly|partially|incomplete\w*"
+    r"|introduc\w*|regress\w*|please|should|must|new (?:finding|issue|bug|problem|fault)"
+    r"|and (?:the|a|an|it|its|this|that|there|now)"
+    r"|(?:not|never|cannot|\w+n['\u2019]t)\s+(?:\w+\s+){0,3}(?:fix|address|resolv|handl|cover|work)\w*)\b",
     re.IGNORECASE,
 )
 
@@ -963,7 +973,7 @@ def is_confirmation(reply: dict, root: dict, repo: str, commits: set) -> bool:
         return False
     posted, edited = _stamp(reply, "created_at"), _stamp(reply, "updated_at")
     finding = _stamp(root, "updated_at")
-    if posted is None or posted != edited or finding is None or finding > posted:
+    if posted is None or posted != edited or finding is None or finding >= posted:
         return False  # edited afterwards, or the finding changed after it was confirmed
     match = form.fullmatch((reply.get("body") or "").strip())
     if match is None:
@@ -975,14 +985,20 @@ def is_confirmation(reply: dict, root: dict, repo: str, commits: set) -> bool:
         or commit not in commits
     ):
         return False
-    prose = re.sub(r"`[^`]*`", "code", sentence or "")
-    return CONFIRMATION_DOUBT.search(prose) is None
+    if sentence is None:
+        return True
+    prose = re.sub(r"`[^`]*`", "code", sentence)
+    return (
+        CONFIRMATION_SHAPE.search(prose) is not None
+        and CONFIRMATION_MARKS.search(prose) is None
+        and CONFIRMATION_DOUBT.search(sentence.replace("`", "")) is None
+    )
 
 
 def answered_since_last_edit(root: dict, answers: dict) -> bool:
     """Whether a human or our agent App answered this finding as it reads now."""
     changed, answered = _stamp(root, "updated_at"), answers.get(root["id"])
-    return answered is not None and changed is not None and changed <= answered
+    return answered is not None and changed is not None and changed < answered
 
 
 def settled_confirmations(
@@ -1051,11 +1067,14 @@ def bot_comment_gate(
         for p in pending_bot_comments(issue_comments, review_comments)
         if p["id"] not in settled
     ]
+    texts = {c.get("id"): c.get("body") or "" for c in review_comments}
     for reply, finding in settled.items():
         how = (
             "named in --ack-comments" if finding in acked else "answered in its thread"
         )
-        say(f"settled: {reply} only confirms the fix of finding {finding} ({how})")
+        say(
+            f"settled: {reply} only confirms the fix of finding {finding} ({how}): {texts[reply].strip()}"
+        )
     who = (
         " (" + ", ".join(sorted({p["login"] for p in pending})) + ")" if pending else ""
     )
@@ -1255,18 +1274,26 @@ def checks_before_merge() -> dict | None:
 
 
 def only_live_checks_red(args, text: str, where: str = "") -> bool:
-    """Record the red checks of a land whose only fault is its live doctor. False when anything else failed, or when the
-    doctor named no check (it ran out of time): then the land counts as unfinished."""
+    """Record the red checks of a land whose only fault is its live doctor. False when anything else failed. A doctor that
+    ran out of time, or named no check, is listed itself: its other checks are not known."""
     if LAND_ONLY_DOCTOR_RED not in [ln.strip() for ln in text.splitlines()]:
         return False
-    names = re.findall(r"^FAIL ([\w.-]+):", text, re.MULTILINE)
+    names = re.findall(r"^(?:FAIL|ERROR) ([\w.-]+):", text, re.MULTILINE)
+    if not names or "live doctor on main failed (rc 124)" in text:
+        args.merge.live_checks.append(
+            {
+                "check": "mise doctor project did not finish",
+                "where": where or "host",
+                "before_merge": "unknown",
+            }
+        )
     before = None if where else args.merge.before
     for name in dict.fromkeys(names):
         state = "unknown" if before is None else before.get(name, "not red")
         args.merge.live_checks.append(
             {"check": name, "where": where or "host", "before_merge": state}
         )
-    return bool(names)
+    return True
 
 
 def main_root_of_cwd() -> str:
@@ -1482,6 +1509,8 @@ def main(argv: list, signals: tuple = ()) -> int:
         traceback.print_exc()
         failure = f"internal error: {type(exc).__name__}: {exc}"
     result, code = read_result(args, failure)
+    if args.merge.elsewhere:
+        failure = f"{args.merge.elsewhere}; {failure}"
     for number in signals:  # exactly one result line from here on
         signal.signal(number, signal.SIG_IGN)
     if failure:
@@ -1490,6 +1519,7 @@ def main(argv: list, signals: tuple = ()) -> int:
             "merged-checks-red": f"MERGED as {args.merge.commit} and landed, but the live doctor is red",
             "queued": "NOT MERGED YET, still in the merge queue",
             "unknown": "UNKNOWN whether it merged",
+            "merged-elsewhere": "MERGED, but not as this run expected",
         }.get(result, "REFUSED")
         sys.stderr.write(f"pr:finish: {label}: {failure}\n")
         sys.stderr.flush()
@@ -1511,11 +1541,23 @@ def read_result(args, failure: str) -> tuple:
         except Fail as exc:
             say(f"cannot read #{args.pr} again: {exc}")
             return "unknown", EXIT_UNKNOWN
-        if q["merged"] and q["head"] == args.sha and FULL_SHA.match(q["commit"]):
+        if q["merged"] and (q["head"], q["base"]) != (args.sha, args.base):
+            merge.elsewhere = (
+                f"GitHub merged #{args.pr} at {q['head']} into {q['base']}, "
+                f"not {args.sha} into {args.base}"
+            )
+            return "merged-elsewhere", EXIT_UNKNOWN
+        if q["merged"]:
+            if not FULL_SHA.match(q["commit"]):
+                return "unknown", EXIT_UNKNOWN
             merge.commit = q["commit"]
-        elif q["merged"] and q["head"] == args.sha:
-            return "unknown", EXIT_UNKNOWN
-        elif q["head"] == args.sha and q["entry" if merge.left else "queued"]:
+        elif (
+            q["head"] == args.sha
+            and q[
+                # an auto-merge request that this run did not send, or that outlived the queue entry, is no wait of ours
+                "queued" if merge.requested and not merge.left else "entry"
+            ]
+        ):
             return "queued", EXIT_QUEUED
     if merge.commit and merge.landed:
         return "merged-checks-red", EXIT_CHECKS_RED
@@ -1915,6 +1957,7 @@ def _finish(args, proposals: list, local: str = "") -> int:
         if guest_module().repo_from_url(origin) != repo["name"].lower():
             raise Fail("origin mismatch; run pr:finish from the PR's checkout")
         view = pr_view(args, repo["name"])
+        args.merge.read = True
     if view.get("headRefName") != branch or view.get("baseRefName") != args.base:
         msg = (
             f"PR #{args.pr} is {view.get('headRefName')} -> {view.get('baseRefName')}, "

@@ -210,16 +210,17 @@ mise pass the exit code on unchanged.
 |---|---|---|---|
 | 0 | `merged` | GitHub confirms the merge and every step ended well (`dry-run` for a dry run without a hard refusal) | nothing |
 | 1 | `refused`, `left-queue` | not merged (after bad input, which is refused before GitHub is read: this run merged nothing); `run` names the failed `merge_group` run of a PR that left the queue | fix the `reason`, then run it again |
-| 10 | `merged-incomplete` | merged, but a later step failed | never merge again; the same command skips the merge and finishes the rest |
+| 10 | `merged-incomplete` | merged, but not landed: the learning record or the landing failed; `merge_commit` names the merge and `reason` the failure | never merge again; fix the `reason`, then the same command skips the merge and finishes the rest |
 | 11 | `queued` | the wait ended or was stopped while the PR was in the merge queue | the same command waits again |
-| 12 | `unknown` | GitHub could not be read, or another finisher or a landing worker holds this PR, so nothing is claimed | read the PR, then run it again |
+| 12 | `unknown`, `merged-elsewhere` | GitHub could not be read, or another finisher or a landing worker holds this PR, so nothing is claimed; or GitHub merged the PR at another commit or into another base | read the PR on GitHub before anything else |
 | 13 | `merged-checks-red` | merged and landed; only live doctor checks are red | fix the checks in `live_checks`; the merge is done |
 
 Any other code comes from the launcher (2) or [`gate:slot`](gate-slots.md) (64, 70, 73, 75, 126, 127): `pr:finish` did not run and there is no result line.
 Without a result line nothing is known about the merge.
 
 `merge_commit` is set only from a read of GitHub. `live_checks` lists each red check, where it ran, and its state `before_merge`: `red`, `flaky`
-(green on a second run), `not red`, or `unknown`. That state comes from this host's last lock-step sync record, read before the merge request. It is
+(green on a second run), `not red`, or `unknown`. That state comes from this host's last lock-step sync record, read before the merge request. A check that timed out counts as red. A doctor
+that ran out of time is listed as `mise doctor project did not finish`: its other checks are not known. The state is
 `unknown` when there is no complete record, for the doctor of a guest, and when the PR was already merged at the start. `unknown` never means that the check was red before.
 
 **Never hide the exit code.** The refused merge of #1830 looked finished because another command followed it on the line (#1847). `gh-flag-guard.py`
@@ -230,12 +231,14 @@ end with its exit code and must read the result line of this run only (a log tha
 ### A bot's own confirmation
 
 Graphify answers its own finding with `Addressed in [<sha>](<commit link>): <one sentence>` when a commit fixed it. That reply is newer than ours, so it used to need an ack of its own.
-It now counts as settled, and `pr:finish` prints its ID and the finding's ID, when all of this holds:
+It now counts as settled, and `pr:finish` prints its ID, the finding's ID and its text, when all of this holds:
 
 - the lead named the **finding** in `--ack-comments`, or we answered the finding in its thread after its last edit;
 - the reply comes from the same bot account (ID, login and type `Bot`) and stands in the finding's own thread;
 - the whole reply has that one form, was never edited, and its commit belongs to this PR;
-- the sentence has nothing that hints at more: no second sentence, link, or word such as `but`, `still` or `partly`.
+- the sentence, if there is one, says what the code does `now` or `no longer` does, and has no second statement, link, or word such as `but`, `only` or `not fixed`.
+
+No rule can prove a sentence. Read the printed text in the dry run before the merge.
 
 Everything else stays unaddressed: free text (CodeRabbit and Greptile always write free text), a new finding, an unknown bot, a missing timestamp or finding, a comment page that could not be read. The finding itself is still judged on its own,
 and naming the confirmation does not settle the finding.
