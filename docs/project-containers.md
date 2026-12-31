@@ -457,7 +457,9 @@ the `~/.claude.json/*` entries in `config.toml` (checked in a throwaway guest co
 So a probe that overrides only `HOME` still writes the live volume in a guest, and on any target where the caller set
 `XDG_*`, `CODEX_HOME` or a `MISE_*` dir. Run probes with `mise run probe:hermetic -- <cmd>`: it starts the command under
 `env -i` with HOME, every XDG base dir, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `TMPDIR` and the mise dirs in one scratch
-dir, and exits 70 when a listed live file changed. The guest's `/etc` login files and `/etc/zsh/zshenv` export the live
+dir, and exits 70 when a listed live file changed.
+`--pass GH_TOKEN` hands the probed command that token, and it can use it as freely as any command in the calling shell;
+pass a token only to a command you would trust with it. The guest's `/etc` login files and `/etc/zsh/zshenv` export the live
 values in every login shell and every zsh, so the scratch home has shell files that restore the scratch ones. The
 `probe-hermetic` doctor row runs its canary on every target, and
 the dcg pack `custom.probe_hermetic` refuses a bare `HOME=` override in Claude, Codex and agy.

@@ -613,6 +613,46 @@
       "verdict": "deny"
     },
     {
+      "command": "mise run probe:hermetic --pass GH_TOKEN -- /usr/bin/gh secret set N",
+      "verdict": "deny"
+    },
+    {
+      "command": "MISE_YES=1 mise run probe:hermetic -- /usr/bin/fnox get TOKEN",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise run probe:hermetic -- mise x -- /usr/bin/gh secret set N",
+      "verdict": "deny"
+    },
+    {
+      "command": "MISE_YES=1 mise run probe:hermetic --keep -- mise exec -- /usr/bin/fnox get TOKEN",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise -C /x run probe:hermetic -- git push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "MISE_YES=1 mise -C /x run probe:hermetic -- gh secret set N",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise run -q probe:hermetic -- git push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise r probe:hermetic -- git push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise probe:hermetic -- git push origin topic",
+      "verdict": "deny"
+    },
+    {
+      "command": "mise run probe:hermetic --self-test",
+      "verdict": "free"
+    },
+    {
       "command": "mise run probe:hermetic -- bash install.sh",
       "verdict": "free"
     },
