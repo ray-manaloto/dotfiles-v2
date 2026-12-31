@@ -8,7 +8,8 @@ description: Refuses a "throwaway HOME" probe that overrides HOME without env -i
 # guest image), CODEX_HOME, XDG_*_HOME and MISE_*_DIR kept pointing at live state. It wrote about 69 skills into a
 # guest's live ~/.claude (2026-12-20), deleted ~/.local/bin/mise (2026-12-19) and orphaned 60 mise dotfiles entries
 # (2026-12-20). The rule matches HOME= as a command's environment prefix (at the start of a segment, or after other
-# NAME=value words, shell keywords such as `do` and `then`, `export`, `declare`, the wrappers `sudo`, `command`, `nohup`, `time`, `nice`, `xargs` and `timeout <n>`, or `env`
+# NAME=value words, shell keywords such as `do` and `then`, `export`, `declare`, the wrappers `sudo`, `command`, `nohup`, `time`, `nice`, `xargs`, `setsid`, `stdbuf`,
+# `mise x|exec ... --` and `timeout <n>`, or `env`
 # with options other than -i) and stays quiet when an `env -i` /
 # `env --ignore-environment` earlier in the same command clears the environment. `mise run probe:hermetic` needs no HOME= at all. Claude and Codex call dcg directly and agy goes
 # through agy-dcg-guard.py, so this one pack covers all three. Not matched: other wrappers and remote forms (`ssh pc HOME=x cmd`), `-e HOME=` (docker), XDG_CONFIG_HOME= and
@@ -20,7 +21,7 @@ keywords:
 
 destructive_patterns:
   - name: home-override-without-env-i
-    pattern: (?:\A|[;&|()]|(?<!\\)\n)(?:\s|\\\n)*(?:(?:do|exec|builtin|then|else|elif|if|while|until|\{|!|export|(?:declare|typeset|local|readonly)(?:\s+-\S+)*|sudo(?:\s+-\S+(?:\s+[^\s=-][^\s=]*)?)*|command|nohup|time|nice(?:\s+-n)?(?:\s+-?[0-9]+)?|xargs(?:\s+-\S+)*|timeout(?:\s+-\S+(?:\s+[A-Z0-9]\S*)?)*\s+[0-9]\S*|(?:/[A-Za-z0-9_./-]*/)?env(?:(?:\s|\\\n)+(?:-(?![A-Za-z]*i)[A-Za-z]+|--(?!ignore-e)[A-Za-z][A-Za-z-]*)(?:=\S*)?(?:\s+[^\s=-][^\s=]*)?)*|[A-Za-z_][A-Za-z0-9_]*=(?:\$\((?:[^()]|\([^()]*\))*\)|"[^"]*"|'[^']*'|[^\s"'])*)(?:\s|\\\n)+)*HOME=
+    pattern: (?:\A|[;&|()]|(?<!\\)\n)(?:\s|\\\n)*(?:(?:do|exec|builtin|then|else|elif|if|while|until|\{|!|export|(?:declare|typeset|local|readonly)(?:\s+-\S+)*|sudo(?:\s+-\S+(?:\s+[^\s=-][^\s=]*)?)*|command|nohup|time|nice(?:\s+-n)?(?:\s+-?[0-9]+)?|xargs(?:\s+-\S+)*|(?:setsid|stdbuf)(?:\s+-\S+)*|mise\s+(?:x|exec)(?:\s+(?!--\s)\S+)*\s+--|timeout(?:\s+-\S+(?:\s+[A-Z0-9]\S*)?)*\s+[0-9]\S*|(?:/[A-Za-z0-9_./-]*/)?env(?:(?:\s|\\\n)+(?:-(?![A-Za-z]*i)[A-Za-z]+|--(?!ignore-e)[A-Za-z][A-Za-z-]*)(?:=\S*)?(?:\s+[^\s=-][^\s=]*)?)*|[A-Za-z_][A-Za-z0-9_]*=(?:\$\((?:[^()]|\([^()]*\))*\)|"[^"]*"|'[^']*'|[^\s"'])*)(?:\s|\\\n)+)*HOME=
     severity: high
     description: Blocking a HOME= override without env -i; absolute state variables would still reach live harness and mise state.
     explanation: >-

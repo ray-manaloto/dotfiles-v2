@@ -177,11 +177,13 @@ def test_git_refuses_a_push(tmp_path: Path) -> None:
 git init -q --bare "$TMPDIR/remote" && git init -q "$TMPDIR/repo" && cd "$TMPDIR/repo" || exit 9
 git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m t || exit 9
 git push -q "$TMPDIR/remote" HEAD:refs/heads/main && exit 8
+git push -q --no-verify ssh://git@localhost/x HEAD:refs/heads/main && exit 7
 git ls-remote "$TMPDIR/remote"
 """
     done = probe(tmp_path, "--", "/bin/sh", "-c", script)
     assert (done.returncode, done.stdout) == (0, ""), done.stderr
     assert "no push from a probe" in done.stderr
+    assert "no git over ssh from a probe" in done.stderr
 
 
 def test_a_relative_state_path_is_refused(tmp_path: Path) -> None:
@@ -229,3 +231,32 @@ def test_the_probe_can_be_interrupted(tmp_path: Path) -> None:
     script = "trap 'echo interrupted' INT; kill -INT $$; echo end"
     done = probe(tmp_path, "--", "/bin/sh", "-c", script)
     assert done.stdout == "interrupted\nend\n", done.stderr
+
+
+def test_a_background_process_ends_with_the_probe(tmp_path: Path) -> None:
+    seen = tmp_path / "seen"
+    script = f'(trap "" TERM; while :; do echo x >>"{seen}"; sleep 0.1; done) & sleep 0.5; exit 3'
+    done = probe(tmp_path, "--", "/bin/sh", "-c", script)
+    assert done.returncode == 3, done.stderr
+    size = seen.stat().st_size
+    assert size
+    time.sleep(0.5)
+    assert seen.stat().st_size == size
+
+
+def test_a_new_ssh_host_key_is_noticed(tmp_path: Path) -> None:
+    (tmp_path / ".ssh").mkdir()
+    done = probe(
+        tmp_path, "--", "/bin/sh", "-c", f"echo k >{tmp_path}/.ssh/known_hosts"
+    )
+    assert done.returncode == 70
+
+
+def test_the_token_wrappers_of_a_guest_are_not_in_the_path(tmp_path: Path) -> None:
+    wrapper = tmp_path / ".config/agent-secrets/bin/some-agent"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text("#!/bin/sh\necho live token\n")
+    wrapper.chmod(0o755)
+    path = f"{wrapper.parent}:{os.environ['PATH']}"
+    done = probe(tmp_path, "--", "/bin/sh", "-c", "some-agent; echo end", PATH=path)
+    assert done.stdout == "end\n", done.stderr

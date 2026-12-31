@@ -55,3 +55,8 @@ deny	exec env HOME=/tmp/h apm install	home-override-without-env-i
 deny	case $x in a) HOME=/tmp/h apm install ;; esac	home-override-without-env-i
 deny	f() { HOME=/tmp/h apm install; }	home-override-without-env-i
 allow	/usr/bin/env -i PATH=/usr/bin HOME=/tmp/h apm install
+deny	mise x -- env HOME=/tmp/h apm install	home-override-without-env-i
+deny	mise exec node@22 -- env HOME=/tmp/h apm install	home-override-without-env-i
+deny	setsid -w env HOME=/tmp/h apm install	home-override-without-env-i
+deny	stdbuf -oL env HOME=/tmp/h apm install	home-override-without-env-i
+allow	mise x -- env -i PATH=/usr/bin HOME=/tmp/h apm install
