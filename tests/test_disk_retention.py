@@ -1075,6 +1075,7 @@ case " $* " in
   *" ps --filter status=running "*)
     printf 'dotfiles-v2|\\nproj-demo|demo\\nproj-demo-candidate-1|demo\\nproj-demo-failed-1|demo\\n'
     ;;
+  *".State.Paused"*) echo false ;;
   *" inspect "*) echo true ;;
   *) exit 0 ;;
 esac
