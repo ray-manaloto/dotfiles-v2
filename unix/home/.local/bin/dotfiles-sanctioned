@@ -71,8 +71,9 @@ TAB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 SPACE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 PROJECT_TASKS = frozenset({"container:project-up", "container:project-lead-tab"})
 SLOT_TASKS = frozenset({"pr:ship", "pr:finish"})
-# Everything else talks to GitHub as the guest's App lease. release:tag mints its own token; the rest start agents.
-LEASE_FREE_TASKS = PROJECT_TASKS | {"release:tag", "agents:launch"}
+# Everything else talks to GitHub as the guest's App lease (agents:launch lists pull requests). release:tag mints its
+# own token; the project tasks only start a guest or a tab.
+LEASE_FREE_TASKS = PROJECT_TASKS | {"release:tag"}
 EX_REFUSED = 2
 KEEP_EXPORTS = 3
 PRUNE_MIN_AGE = 24 * 3600
@@ -582,6 +583,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         caller = caller_dir(git)
         export, _sha = trusted_export(home=home, hold=True)
         env = build_env(export, real_mise, caller, home)
+        # Again: the fetch can take minutes, and build_env leaves a lost wrapper out.
+        require_guest_lease(task, home)
         command = build_argv(real_mise, export, task, rest, slot)
     except Refused as exc:
         sys.stderr.write(f"dotfiles-sanctioned: refused: {exc}\n")

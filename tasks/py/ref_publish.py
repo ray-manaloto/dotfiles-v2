@@ -172,6 +172,24 @@ _TRUSTED_ROOTS = (".local/share/mise", "/opt/mise")
 _resolved: dict[str, str] = {}
 
 
+def _guest_gh(home: str) -> str | None:
+    """The gh lease wrapper the sanctioned launcher names in a guest with a lease mount; None anywhere else.
+
+    Only that exact account path is accepted, so a forged variable cannot name another program. An unusable one is
+    refused, never swapped for the real gh and its stored login (#990).
+    """
+    guest_gh = os.environ.get("DOTFILES_GUEST_GH")
+    if guest_gh is None:
+        return None
+    if (
+        guest_gh != f"{home}/.config/agent-secrets/bin/gh"
+        or not os.path.isfile(guest_gh)
+        or not os.access(guest_gh, os.X_OK)
+    ):
+        raise Refused("the guest gh lease wrapper is not usable")
+    return guest_gh
+
+
 def _resolve_tool(name: str, *, guest_lease: bool = False, run=None) -> str:
     """Absolute path of a credential-bearing tool, from the mise install tree, never from the inherited PATH.
 
@@ -180,16 +198,7 @@ def _resolve_tool(name: str, *, guest_lease: bool = False, run=None) -> str:
     """
     home = _sanitized_env()["HOME"]
     # A guest with a lease mount: the sanctioned launcher names the lease shim; the real gh has no token there.
-    # Only that exact account path is accepted, so a forged variable cannot name another program. An unusable
-    # one is refused, never swapped for the real gh and its stored login (#990).
-    guest_gh = os.environ.get("DOTFILES_GUEST_GH")
-    if name == "gh" and guest_lease and guest_gh is not None:
-        if (
-            guest_gh != f"{home}/.config/agent-secrets/bin/gh"
-            or not os.path.isfile(guest_gh)
-            or not os.access(guest_gh, os.X_OK)
-        ):
-            raise Refused("the guest gh lease wrapper is not usable")
+    if name == "gh" and guest_lease and (guest_gh := _guest_gh(home)):
         return guest_gh  # never cached: a later plain call must not inherit the shim
     if name in _resolved:
         return _resolved[name]
@@ -384,8 +393,10 @@ def publish(
     worktree: str, branch: str, *, run: Runner = _run, dry_run: bool = False
 ) -> str:
     env = _sanitized_env()
-    if "DOTFILES_GUEST_GH" in os.environ:
-        # As in _tool_env: without it the gh wrapper would fall back to the stored login after a lost mount.
+    if guest_gh := _guest_gh(env["HOME"]):
+        # The wrapper comes first for gh here and in git's credential helper. As in _tool_env, it must have the
+        # lease: without this it would fall back to the stored login after a lost mount.
+        env["PATH"] = f"{os.path.dirname(guest_gh)}:{env.get('PATH', os.defpath)}"
         env["DOTFILES_GH_REQUIRE_LEASE"] = "1"
     runner = run
 

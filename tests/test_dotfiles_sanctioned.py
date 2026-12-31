@@ -406,7 +406,7 @@ def test_a_guest_without_a_usable_lease_is_refused_before_anything_runs(
 
     mount.mkdir()
     needs_lease = ds.TASKS - ds.LEASE_FREE_TASKS
-    assert {"pr:ship", "pr:finish", "proof:publish", "gh:dispatch"} <= needs_lease
+    assert {"pr:ship", "pr:finish", "proof:publish", "agents:launch"} <= needs_lease
     for task in needs_lease:
         with pytest.raises(ds.Refused, match="wrapper"):
             ds.require_guest_lease(task, home)
@@ -424,6 +424,17 @@ def test_a_guest_without_a_usable_lease_is_refused_before_anything_runs(
     gh.chmod(0o700)
     for task in needs_lease:
         ds.require_guest_lease(task, home)
+
+    # The wrapper goes away while the export is fetched: the task must not start without it.
+    def fetch_and_lose_the_wrapper(**_) -> tuple[Path, str]:
+        gh.unlink()
+        return tmp_path / "export", "0" * 40
+
+    monkeypatch.setattr(ds, "trusted_export", fetch_and_lose_the_wrapper)
+    monkeypatch.setattr(ds, "_first_executable", lambda *_: "/usr/bin/true")
+    monkeypatch.setattr(ds.os, "execve", lambda *_: pytest.fail("started"))
+    assert ds.main(["pr:ship"]) == ds.EX_REFUSED
+    assert "lease wrapper" in capsys.readouterr().err
 
 
 def test_environment_keeps_the_herdr_terminal_ids_for_the_self_land_handoff(
