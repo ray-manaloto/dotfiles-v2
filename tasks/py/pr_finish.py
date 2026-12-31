@@ -157,6 +157,16 @@ def say(msg: str) -> None:
     sys.stdout.flush()
 
 
+def last_words(stream, text: str) -> None:
+    """Write the end of the output. When nobody can read it any more, the exit code must still say what happened, so
+    nothing may stay in the buffer either (Python exits 120 when its last flush fails)."""
+    try:
+        stream.write(text)
+        stream.flush()
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
+
+
 def run(
     argv: list,
     cwd: str | None = None,
@@ -946,13 +956,26 @@ CONFIRMATION_FORMS = {
         r"(?:: ([^\r\n]{1,240}\.))?"
     )
 }
-# The sentence must say what the code does now, as 55 of the 56 recorded ones do ("The loop now exits if ...").
-CONFIRMATION_SHAPE = re.compile(r"\b(?:now|no longer)\b", re.IGNORECASE)
+# The sentence must say what the code does now, with a verb that recorded confirmations use ("The loop now exits if ...").
+# Any other verb blocks: "now crashes", "now covers only", "now documents".
+CONFIRMATION_SHAPE = re.compile(
+    r"\b(?:now (?:accepts|catches|checks|creates|depends|exits|expands|extracts|filters|gives|handles|honors|includes"
+    r"|matches|mocks|parses|reads|rechecks|refuses|rejects|removes|reports|requires|resolves|retries|returns|runs|skips"
+    r"|tells|treats|uses|validates|warns|yields)|no longer (?:excludes|passes))\b",
+    re.IGNORECASE,
+)
 # Reasons to doubt it all the same: more than one statement, a link, or a word that hints at an open point. No rule can
 # prove a sentence, so the run also prints the text of every reply it settles.
 CONFIRMATION_MARKS = re.compile(r"[.!?;](?:\s|[A-Z])|https?:|[\[\]<>]")
+# After "now" a comma may only lead to one of these; anything else can be a second statement ("..., the second does not.").
+CONFIRMATION_COMMA = re.compile(
+    r",(?!\s*(?:(?:so|then|including|allowing|preventing|preserving|rather than|not how)\b"
+    r"|(?:and )?(?:exits|keeps|lets|raises|records|refuses|rejects|reports|returns|skips|stops)\b))",
+    re.IGNORECASE,
+)
 CONFIRMATION_DOUBT = re.compile(
     r"^only\b|\b(?:but|however|although|though|still|remain\w*|yet|except|unless|partly|partially|incomplete\w*"
+    r"|(?:cover|handl|fix|address|resolv|work)\w* only|only (?:the first|one|some|part)|also"
     r"|introduc\w*|regress\w*|please|should|must|new (?:finding|issue|bug|problem|fault)"
     r"|and (?:the|a|an|it|its|this|that|there|now)"
     r"|(?:not|never|cannot|\w+n['\u2019]t)\s+(?:\w+\s+){0,3}(?:fix|address|resolv|handl|cover|work)\w*)\b",
@@ -988,8 +1011,10 @@ def is_confirmation(reply: dict, root: dict, repo: str, commits: set) -> bool:
     if sentence is None:
         return True
     prose = re.sub(r"`[^`]*`", "code", sentence)
+    shape = CONFIRMATION_SHAPE.search(prose)
     return (
-        CONFIRMATION_SHAPE.search(prose) is not None
+        shape is not None
+        and CONFIRMATION_COMMA.search(prose, shape.end()) is None
         and CONFIRMATION_MARKS.search(prose) is None
         and CONFIRMATION_DOUBT.search(sentence.replace("`", "")) is None
     )
@@ -1506,7 +1531,7 @@ def main(argv: list, signals: tuple = ()) -> int:
         args.merge.claimed = isinstance(exc, LandClaimed)
         failure = str(exc) or "refused without a reason"
     except Exception as exc:  # a defect here must not leave the caller without a result
-        traceback.print_exc()
+        last_words(sys.stderr, traceback.format_exc())
         failure = f"internal error: {type(exc).__name__}: {exc}"
     result, code = read_result(args, failure)
     if args.merge.elsewhere:
@@ -1521,10 +1546,8 @@ def main(argv: list, signals: tuple = ()) -> int:
             "unknown": "UNKNOWN whether it merged",
             "merged-elsewhere": "MERGED, but not as this run expected",
         }.get(result, "REFUSED")
-        sys.stderr.write(f"pr:finish: {label}: {failure}\n")
-        sys.stderr.flush()
-    sys.stdout.write(result_line(args, result, code, failure))
-    sys.stdout.flush()
+        last_words(sys.stderr, f"pr:finish: {label}: {failure}\n")
+    last_words(sys.stdout, result_line(args, result, code, failure))
     return code
 
 
@@ -1538,8 +1561,11 @@ def read_result(args, failure: str) -> tuple:
     if not merge.commit and merge.repo:
         try:
             q = queue_state(merge.repo, args.pr)
-        except Fail as exc:
-            say(f"cannot read #{args.pr} again: {exc}")
+        except Exception as exc:  # whatever it is, this run cannot say what happened
+            last_words(
+                sys.stderr,
+                f"pr:finish: cannot read #{args.pr} again: {type(exc).__name__}: {exc}\n",
+            )
             return "unknown", EXIT_UNKNOWN
         if q["merged"] and (q["head"], q["base"]) != (args.sha, args.base):
             merge.elsewhere = (
@@ -1555,7 +1581,9 @@ def read_result(args, failure: str) -> tuple:
             q["head"] == args.sha
             and q[
                 # an auto-merge request that this run did not send, or that outlived the queue entry, is no wait of ours
-                "queued" if merge.requested and not merge.left else "entry"
+                "queued"
+                if (merge.requested or merge.queued) and not merge.left
+                else "entry"
             ]
         ):
             return "queued", EXIT_QUEUED

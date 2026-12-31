@@ -6,6 +6,8 @@ directory where the guard is installed, so this proves the deployed wiring as we
 
 from __future__ import annotations
 
+import importlib.util
+import io
 import json
 import os
 import shlex
@@ -363,6 +365,13 @@ HIDDEN_MERGE = [
     "mise run pr:finish --pr 5 --sha abc1234; echo $?",
     "python3 -I -B tasks/py/pr_finish.py --pr 5 --sha abc1234; echo done",
     "mise pr:finish --pr 5 --sha abc1234; echo done",
+    "mise run gate:slot -- mise run pr:finish --pr 5 --sha abc1234; echo done",
+    "{ ! gh pr merge 1; }",
+    "if true; then ! gh pr merge 1; fi",
+    "time ! gh pr merge 1",
+    "gh pr merge 1; > out.log",
+    "tmux new-session -d 'gh pr merge 1'",
+    "screen -dm mise run pr:finish --pr 5 --sha abc1234",
     "mise -C /tmp pr:finish --pr 5 --sha abc1234 | tail",
     "bash tasks/pr/finish --pr 5 --sha abc1234 | tail -3",
     "ssh host bash -s <<'EOF'\ngh pr merge 1 --merge\ndate\nEOF",
@@ -398,6 +407,9 @@ VISIBLE_MERGE = [
     "git merge --ff-only origin/main; echo done",
     "~/.local/bin/dotfiles-sanctioned pr:finish --pr 5 --sha abc1234",
     "ssh host 'echo gh pr merge 1'; date",
+    "mise run doctor:explain pr:finish | head",
+    "git commit -m \"$(cat <<'EOF'\ndocs: the lead doesn't wrap it\n\n"
+    'mise run pr:finish --pr 5 --sha abc1234\nEOF\n)"',
     "mise x -- rg pr:finish docs | head",
     "rg pr:finish docs | head",
     "sed -n 1,20p tasks/py/pr_finish.py; ruff check tasks/py/pr_finish.py | tail -3",
@@ -442,6 +454,30 @@ def test_unclosed_brace_run_answers_fast(env: dict) -> None:
     result = run(env, 'gh pr close 5 "-d" -c {' + "," * 4000)
     assert denied(result), result
     assert time.monotonic() - start < 5
+
+
+def test_a_failed_guard_refuses_the_merge_command(env: dict, tmp_path: Path) -> None:
+    line = "mise run pr:finish --pr 5 --sha abc1234; echo done"
+    env = {**env, "HOME": str(tmp_path)}  # no hook file there
+    assert denied(run(env, line))
+    assert run(env, "echo done") == {}
+
+
+def test_a_crashed_guard_refuses_the_merge_command(monkeypatch, capsys) -> None:
+    spec = importlib.util.spec_from_file_location("gh_flag_guard_crash", GUARD)
+    assert spec is not None and spec.loader is not None
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+
+    def crash(*_args):
+        raise RuntimeError("defect")
+
+    monkeypatch.setattr(guard, "decide", crash)
+    for line, refused in (("mise run pr:finish --pr 5; date", True), ("date", False)):
+        raw = json.dumps({"tool_name": "Bash", "tool_input": {"command": line}})
+        monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(raw.encode())))
+        assert guard.main([]) == 0
+        assert denied(json.loads(capsys.readouterr().out)) is refused
 
 
 def test_oversized_gh_command_is_refused(env: dict) -> None:

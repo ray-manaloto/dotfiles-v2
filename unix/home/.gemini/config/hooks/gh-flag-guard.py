@@ -945,7 +945,7 @@ def check(command: str, cwd: str, depth: int = 0) -> None:
 MENTIONS = {"echo", "printf", "grep", "rg", "git", "man", "which"}
 HIDDEN_MERGE = (
     "this line hides whether the merge worked: its exit code must be the exit code of the line. Run the merge as the last "
-    "command, or join what follows with `&&` only. For a log use `> file 2>&1`, for a long wait the tool's own background "
+    "command, or join single commands with `&&` only (no group, no `else`). For a log use `> file 2>&1`, for a long wait the tool's own background "
     "option, never `;`, a new line, `|`, `||`, `&`, `!` or `$(...)` around it"
 )
 
@@ -966,10 +966,12 @@ def _is_merge(words: list[Word]) -> bool:
             return True
         if "mise" not in before:
             return False
-        # `mise run pr:finish`, or its short form `mise pr:finish` with only flags in between
-        between = before[before.index("mise") + 1 :]
-        return bool({"run", "r"} & set(between)) or all(
-            w.startswith("-") or (k and between[k - 1] in ("-C", "--cd", "-E", "--env"))
+        # `mise run pr:finish` or `mise pr:finish`, with only flags in between; `run other-task pr:finish` names a word
+        between = before[len(before) - before[::-1].index("mise") :]
+        return before[-1] == ":::" or all(
+            w.startswith("-")
+            or w in ("run", "r")
+            or (k and between[k - 1] in ("-C", "--cd", "-E", "--env"))
             for k, w in enumerate(between)
         )
     script = "pr_finish.py" in names[1:] or any(
@@ -1008,10 +1010,12 @@ def check_merge_result(command: str, depth: int = 0) -> bool:
     try:
         items = lex(command)
     except LexError:  # check() has already judged a line that names gh
+        # only a line that starts with the merge: a commit message or a document may quote one
         if re.search(
-            r"\b(?:dotfiles-sanctioned|mise)\b[^\n]*\bpr:finish\b[^\n]*\s--pr\b",
+            r"(?m)^\s*(?:env\s|timeout\s|nohup\s|cd\s[^\n]*&&|\w+=\S*\s)?[^\n`'\"]*\b(?:dotfiles-sanctioned|mise)\s"
+            r"[^\n`]*\bpr:finish\b[^\n]*\s--pr\b",
             command,
-        ):
+        ) and not re.match(r"\s*(?:git|cat)\s", command):
             raise Refuse(
                 "this merge command could not be read; write it as one plain line"
             ) from None
@@ -1021,11 +1025,17 @@ def check_merge_result(command: str, depth: int = 0) -> bool:
     targets: list[Word] = []
     gap: list[str] = []  # the operators since the last command
     redirect = False
+
+    def nothing_hides_it() -> None:
+        if merged and gap and (gap[0] != "&&" or set(gap) - {"&&", "\n"}):
+            raise Refuse(HIDDEN_MERGE)
+
     for item in [*items, ""]:
         if isinstance(item, Word):
             if any(check_merge_result(sub, depth + 1) for sub in item.subs):
                 raise Refuse(HIDDEN_MERGE)
             if redirect:
+                nothing_hides_it()  # `merge; > file` ends with the exit code of the redirect
                 targets.append(item)
                 redirect = False
                 continue
@@ -1038,8 +1048,7 @@ def check_merge_result(command: str, depth: int = 0) -> bool:
             ):  # closes the group around the merge and keeps its exit code
                 gap = []
                 continue
-            if merged and gap and (gap[0] != "&&" or set(gap) - {"&&", "\n"}):
-                raise Refuse(HIDDEN_MERGE)
+            nothing_hides_it()
             gap = []
             argv.append(item)
             continue
@@ -1048,14 +1057,19 @@ def check_merge_result(command: str, depth: int = 0) -> bool:
             redirect = True
             continue
         words = list(argv)
-        while words and ASSIGN.match(words[0].text):
+        while words and (
+            ASSIGN.match(words[0].text)
+            or words[0].text in ("{", "then", "do", "else", "time")
+        ):
             words = words[1:]
         if words and os.path.basename(words[0].text) not in MENTIONS:
             inner = [
                 check_merge_result(s, depth + 1) for s in _inner_scripts(words, targets)
             ]
             if any(inner) or _is_merge(words):
-                if words[0].text in ("!", "if", "elif", "while", "until"):
+                if words[0].text in ("!", "if", "elif", "while", "until") or any(
+                    os.path.basename(w.text) in ("tmux", "screen") for w in words
+                ):  # inverted, a condition, or detached
                     raise Refuse(HIDDEN_MERGE)
                 merged = True
         argv, targets = [], []
@@ -1255,6 +1269,7 @@ def main(argv: list[str] | None = None) -> int:
                     and isinstance(exc, (json.JSONDecodeError, OutOfTime))
                 )
                 or GH_WORD.search(_squash(raw))
+                or re.search(r"pr[:_/]finish", _squash(raw))
                 or _raw_mentions_gh(raw)
             )
             else _allow(harness)

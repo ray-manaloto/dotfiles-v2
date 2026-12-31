@@ -210,7 +210,7 @@ mise pass the exit code on unchanged.
 |---|---|---|---|
 | 0 | `merged` | GitHub confirms the merge and every step ended well (`dry-run` for a dry run without a hard refusal) | nothing |
 | 1 | `refused`, `left-queue` | not merged (after bad input, which is refused before GitHub is read: this run merged nothing); `run` names the failed `merge_group` run of a PR that left the queue | fix the `reason`, then run it again |
-| 10 | `merged-incomplete` | merged, but not landed: the learning record or the landing failed; `merge_commit` names the merge and `reason` the failure | never merge again; fix the `reason`, then the same command skips the merge and finishes the rest |
+| 10 | `merged-incomplete` | merged, but not landed: the learning record or the landing failed; `merge_commit` names the merge and `reason` the failure | never merge again; fix the `reason`, then the same command skips the merge and finishes the rest. After a hand-over to the Herdr worker, run `mise run pr:land --resume <pr>` from the main checkout instead |
 | 11 | `queued` | the wait ended or was stopped while the PR was in the merge queue | the same command waits again |
 | 12 | `unknown`, `merged-elsewhere` | GitHub could not be read, or another finisher or a landing worker holds this PR, so nothing is claimed; or GitHub merged the PR at another commit or into another base | read the PR on GitHub before anything else |
 | 13 | `merged-checks-red` | merged and landed; only live doctor checks are red | fix the checks in `live_checks`; the merge is done |
@@ -224,7 +224,7 @@ that ran out of time is listed as `mise doctor project did not finish`: its othe
 `unknown` when there is no complete record, for the doctor of a guest, and when the PR was already merged at the start. `unknown` never means that the check was red before.
 
 **Never hide the exit code.** The refused merge of #1830 looked finished because another command followed it on the line (#1847). `gh-flag-guard.py`
-refuses `gh pr merge` and `pr:finish` followed by `;`, a new line, `|`, `||` or `&`, or placed inside `$(...)` or behind `!` or `if`. Use `&&`, or `> file 2>&1`
+refuses `gh pr merge` and `pr:finish` followed by `;`, a new line, `|`, `||` or `&`, or placed inside `$(...)`, `tmux` or `screen`, or behind `!` or `if`. Use `&&` with single commands, or `> file 2>&1`
 and read the file in the next call. The guard runs for Claude and Antigravity. Codex has no such hook, and no hook can see into a script file, so a script that calls `pr:finish` must
 end with its exit code and must read the result line of this run only (a log that is appended to can hold an older one).
 
@@ -236,7 +236,9 @@ It now counts as settled, and `pr:finish` prints its ID, the finding's ID and it
 - the lead named the **finding** in `--ack-comments`, or we answered the finding in its thread after its last edit;
 - the reply comes from the same bot account (ID, login and type `Bot`) and stands in the finding's own thread;
 - the whole reply has that one form, was never edited, and its commit belongs to this PR;
-- the sentence, if there is one, says what the code does `now` or `no longer` does, and has no second statement, link, or word such as `but`, `only` or `not fixed`.
+- the sentence, if there is one, says what the code does `now` or `no longer` does, with a verb from the closed list `CONFIRMATION_SHAPE`
+  (`returns`, `rejects`, `handles`; not `crashes`, `covers` or `documents`), and a comma after it leads to a listed word. Signs of an open point
+  (`but`, `also`, `still`, `and the ...`, a second sentence, a link) block as well. The rule reads words, not meaning: read the text the run prints.
 
 No rule can prove a sentence. Read the printed text in the dry run before the merge.
 

@@ -6,6 +6,7 @@ PLAN_ID lookup and the post-land main-checkout check all run for real; only `gh`
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -1411,6 +1412,60 @@ def test_still_queued_when_the_wait_ends_has_its_own_code(tmp_path):
     assert (r.returncode, outcome(r)["result"]) == (pf.EXIT_QUEUED, "queued")
 
 
+def last_read(monkeypatch, answer, **known):
+    merge = pf.Merge()
+    vars(merge).update(repo="o/r", read=True, **known)
+    args = argparse.Namespace(
+        pr=9, sha="a" * 40, base="main", dry_run=False, merge=merge
+    )
+
+    def queue_state(*_args):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(pf, "queue_state", queue_state)
+    return pf.read_result(args, "stopped waiting")
+
+
+def test_a_pr_found_enrolled_is_queued_after_a_failed_wait(monkeypatch):
+    enrolled = {
+        "merged": False,
+        "head": "a" * 40,
+        "base": "main",
+        "commit": "",
+        "queued": True,
+        "entry": False,
+    }
+    assert last_read(monkeypatch, enrolled, queued=True) == ("queued", pf.EXIT_QUEUED)
+    assert last_read(monkeypatch, enrolled) == ("refused", pf.EXIT_NOT_MERGED)
+
+
+def test_a_defect_in_the_last_read_is_unknown(monkeypatch):
+    assert last_read(monkeypatch, AttributeError("x"), requested=True) == (
+        "unknown",
+        pf.EXIT_UNKNOWN,
+    )
+
+
+def test_a_closed_output_keeps_the_exit_code():
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import pr_finish as pf\n"
+        "pf.last_words(sys.stdout, 'result' * 9999); pf.last_words(sys.stderr, 'why'); sys.exit(11)"
+    )
+    read, write = os.pipe()
+    os.close(read)
+    try:
+        done = subprocess.run(
+            [sys.executable, "-B", "-c", code, str(SCRIPT.parent)],
+            stdout=write,
+            stderr=write,
+        )
+    finally:
+        os.close(write)
+    assert done.returncode == pf.EXIT_QUEUED
+
+
 def test_unreadable_github_after_the_request_claims_nothing(tmp_path):
     f = make_fx(tmp_path)
     f.put("graphql.json", queue_facts(headRefOid=f.sha))
@@ -1538,6 +1593,10 @@ ECHO = f"Addressed in [93407b0](https://github.com/{REPO_1830}/commit/{FIX_1830}
         {"body": f"{ECHO}: Partly fixed."},
         {"body": f"{ECHO}: The fix is incomplete."},
         {"body": f"{ECHO}: Only the first case is handled now."},
+        {"body": f"{ECHO}: The guard now covers only the first path."},
+        {"body": f"{ECHO}: The retry now crashes on empty input."},
+        {"body": f"{ECHO}: The README now documents this limit."},
+        {"body": f"{ECHO}: The first case now returns early, the second does not."},
         {"body": f"{ECHO}: The loop now exits early, which does not fix the leak."},
         {"body": f"{ECHO}: The loop now exits early and the caller leaks the lock."},
         {"body": f"{ECHO}: The loop now exits early.The caller leaks the lock."},
