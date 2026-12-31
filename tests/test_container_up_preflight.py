@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -1384,6 +1385,69 @@ def test_a_finished_project_guest_catches_up_with_main(
             "container:sync --project ray-manaloto/alpha --target pc --host otherhost --ref main"
             in calls.read_text(encoding="utf-8")
         )
+
+
+@pytest.mark.parametrize(
+    ("status", "said"),
+    [(0, "syncing proj-alpha with main"), (75, "another run has proj-alpha's lock")],
+)
+def test_the_catch_up_runs_our_own_sync_and_waits_for_no_other(
+    tmp_path: Path, status: int, said: str
+) -> None:
+    """Real mise, with MISE_YES=1: the sync task is the one of the script's tree, never one of the built clone."""
+    mise = shutil.which("mise")
+    if mise is None:
+        pytest.skip("needs mise")
+    tree, clone, calls = tmp_path / "tree", tmp_path / "clone", tmp_path / "calls"
+    for root, who, rc in ((tree, "ours", status), (clone, "clone", 0)):
+        root.mkdir()
+        (root / "mise.toml").write_text(
+            '[tasks."container:sync"]\n'
+            f"run = '''sh -c 'echo \"{who} $DOTFILES_PROJECT_LOCK_TASK\" >>\"$CALLS\"; exit {rc}' '''\n",
+            encoding="utf-8",
+        )
+    script = tree / "tasks/container/up"
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        "\n".join(
+            [
+                "set -euo pipefail",
+                'git() { printf "%s\\trefs/heads/main\\n" ' + "a" * 40 + "; }",
+                'timeout() { shift; "$@"; }',
+                "project_repo=ray-manaloto/alpha built_sha= ref=main catch_up_due=true host=pc",
+                f"name=proj-alpha root={clone} repo_url=unused",
+                _function_source("catch_up_project"),
+                "catch_up_project",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    dirs = {
+        f"XDG_{n}": str(tmp_path / "xdg" / n)
+        for n in ("CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME")
+    }
+    proc = subprocess.run(
+        ["/bin/bash", str(script)],
+        cwd=clone,
+        env={
+            **dirs,
+            "HOME": str(tmp_path),
+            "PATH": f"{Path(mise).parent}:/usr/bin:/bin",
+            "MISE_CONFIG_DIR": str(tmp_path / "xdg/CONFIG_HOME/mise"),
+            "MISE_CEILING_PATHS": str(tmp_path),
+            "MISE_TRUSTED_CONFIG_PATHS": str(tree),
+            "MISE_AUTO_INSTALL": "0",
+            "MISE_YES": "1",
+            "CALLS": str(calls),
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert said in proc.stdout + proc.stderr
+    # The lock is taken in container:up's name, so a rollout that meets it holds the guest.
+    assert calls.read_text(encoding="utf-8").split() == ["ours", "container:up"]
 
 
 @pytest.mark.parametrize(

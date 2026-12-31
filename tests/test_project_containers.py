@@ -316,6 +316,31 @@ def test_project_sync_refuses_foreign_guest_before_workspace_access(
     assert " exec " not in log.read_text()
 
 
+def test_a_sync_started_by_a_rebuild_locks_in_the_rebuilds_name(tmp_path: Path) -> None:
+    env, _log = _harness(tmp_path)
+    ssh_log = _with_ssh_log(env, tmp_path)
+    tools = Path(env["PATH"].split(":", 1)[0])
+    _write_executable(
+        tools / "docker",
+        '#!/bin/sh\ncase "$*" in "info --format "*) echo daemon ;; *) exit 99 ;; esac\n',
+    )
+    for task, extra in (
+        ("container:sync", {}),
+        ("container:up", {"DOTFILES_PROJECT_LOCK_TASK": "container:up"}),
+    ):
+        ssh_log.write_text("")
+        subprocess.run(
+            ["bash", str(REPO_ROOT / "tasks/container/sync")],
+            cwd=REPO_ROOT,
+            env={**env, **extra, "usage_project": "ray-manaloto/Cpp-Core"},
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+        assert f"{task} pid " in ssh_log.read_text()
+
+
 def _with_ssh_log(env: dict[str, str], tmp_path: Path) -> Path:
     ssh_log = tmp_path / "ssh.log"
     tools = Path(env["PATH"].split(":", 1)[0])

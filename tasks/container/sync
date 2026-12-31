@@ -330,7 +330,7 @@ checkout_workspace() {
 
 # Point the container's agentsview and board clients at the pc Hub (host-hygiene vb check).
 sync_clients() {
-	if ! mise -C "${root}" run -q hub:sync-clients --target "$1" --host "${host}" </dev/null; then
+	if ! mise -C "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" run -q hub:sync-clients --target "$1" --host "${host}" </dev/null; then
 		echo "WARN  container:sync: hub:sync-clients --target $1 failed; run it by hand" >&2
 	fi
 }
@@ -475,7 +475,7 @@ sync_project() {
 	source "${root}/tasks/lib/pc-docker.sh"
 	# shellcheck source=tasks/lib/project-lock.sh
 	source "${root}/tasks/lib/project-lock.sh"
-	local project_lock_task=container:sync
+	local project_lock_task="${DOTFILES_PROJECT_LOCK_TASK:-container:sync}" # container:up, when its catch-up
 	local -a read_docker=(sync_retry read "${project_workspace_control[@]}" "${pc_docker[@]}")
 	take_project_lock_with_docker "${read_docker[@]}"
 	sync_step_log lock
@@ -622,7 +622,7 @@ sync_project() {
 	printf 'container:sync: %s %s /workspace %s\n' "${name}" "${guest_id}" "${workspace_sha}"
 	# Deliver the pc Hub client env (agentsview, board) to this project guest too;
 	# best effort like the /project refresh below.
-	if ! mise -C "${root}" run -q hub:sync-clients --target project --project "${usage_project}" --host "${host}" </dev/null; then
+	if ! mise -C "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" run -q hub:sync-clients --target project --project "${usage_project}" --host "${host}" </dev/null; then
 		echo "WARN  container:sync: hub:sync-clients --target project failed; run it by hand" >&2
 	fi
 	sync_step_log sync-clients
