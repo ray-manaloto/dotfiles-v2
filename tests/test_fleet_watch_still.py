@@ -176,6 +176,20 @@ def test_only_all_fresh_groups_below_five_excuse_implicit_and_explicit_waits(
     assert calls == [("mise", "run", "-q", "env:quota", "--json", "--harness", "agy")]
 
 
+def test_unread_allowance_fails_the_scan_only_for_a_wait_that_needs_it(inspect_stops):
+    """The bare pc is not signed in to Antigravity, only its guests are."""
+
+    def command(*_):
+        raise subprocess.CalledProcessError(1, "env:quota")
+
+    tabs, errors = [tab(agent="antigravity")], []
+    assert inspect_stops(tabs, command=command, errors=errors) == ["t1"]
+    assert errors == []
+    wait = {"parked": [{"quota": "agy"}]}
+    assert inspect_stops(tabs, **wait, command=command, errors=errors) == ["t1"]
+    assert errors
+
+
 def test_claude_wait_uses_statusline_only_before_expiry(inspect_stops):
     path = tab_health.claude_usage_path()
     path.parent.mkdir(exist_ok=True)

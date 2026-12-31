@@ -64,7 +64,8 @@ def findings(tabs, host, now, command, emit, error) -> None:
         reasons[entry.tab].append(entry.reason)
 
     @cache
-    def exhausted(tool: str) -> bool:
+    def exhausted(tool: str) -> bool | None:
+        """None when this host cannot read the allowance."""
         try:
             if tool == "claude":
                 return claude_exhausted(now)
@@ -85,8 +86,7 @@ def findings(tabs, host, now, command, emit, error) -> None:
                 for row in report.readings
             )
         except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
-            error("Could not verify the parked session allowance")
-            return False
+            return None
 
     @cache
     def is_open(pr: str) -> bool:
@@ -115,7 +115,10 @@ def findings(tabs, host, now, command, emit, error) -> None:
         if isinstance(reason, WaitForPR):
             return is_open(reason.pr)
         if isinstance(reason, WaitForQuota):
-            return exhausted(reason.quota.value)
+            used_up = exhausted(reason.quota.value)
+            if used_up is None:
+                error("Could not verify the parked session allowance")
+            return bool(used_up)
         if isinstance(reason, WaitForOwner):
             return (
                 reason.owner.strip().casefold().rstrip(".!") != "finished"

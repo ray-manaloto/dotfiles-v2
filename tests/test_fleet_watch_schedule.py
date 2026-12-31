@@ -214,7 +214,10 @@ def test_missed_delivery_survives_restart_and_recovery(
     )
     assert ("unavailable" in scan.lines[0]) == unavailable
     assert scan.run(check=False) == 0
-    assert len(scan.lines) == 1
+    # A notice without a status is not the alarm for a stop that goes on.
+    assert [line.split()[0] for line in scan.lines[1:]] == (
+        ["STANDS-STILL"] if unavailable else []
+    )
     assert "private" not in scan.state.read_text()
 
 
