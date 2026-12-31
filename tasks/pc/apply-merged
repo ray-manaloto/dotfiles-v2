@@ -131,12 +131,14 @@ if [[ $last != "$head" ]]; then
 fi
 
 # Runners start a new container per job, so moving the image needs no idle runner.
-image_log=$(sudo -n /usr/local/sbin/gha-slot build --if-changed </dev/null 2>&1) || {
-	printf '%s\n' "$image_log" | tee -a "$state/log" >&2
-	fail "the runner image, the old one stays in use"
-}
-printf '%s\n' "$image_log" | tee -a "$state/log"
-if [[ $image_log == *"gha-slot: built "* ]]; then add "the runner image"; fi
+# In the background: the time limit cannot end a root process, and bash runs the trap above only while it waits itself.
+# shellcheck disable=SC2024 # the log is the user's own file
+sudo -n /usr/local/sbin/gha-slot build --if-changed </dev/null >"$state/image-log" 2>&1 &
+rc=0
+wait $! || rc=$?
+tee -a "$state/log" <"$state/image-log"
+((rc == 0)) || fail "the runner image, the old one stays in use"
+if grep -q 'gha-slot: built ' "$state/image-log"; then add "the runner image"; fi
 
 rm -f "$state/failed"
 [[ ! -e $state/unsent ]] || add "an earlier failure is over"

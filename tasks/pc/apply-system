@@ -246,6 +246,14 @@ check_rules() { # a broken rule file is refused before it replaces the good one
 		}
 	done
 }
+still_as_checked() { # right before the first write: `gha-slot slot add` takes no part in the lock above
+	local sum
+	[[ $checked != any ]] || return 0
+	sum=$(sudo -n sha256sum /etc/gha-runner/runner.json 2>/dev/null) || sum=none
+	[[ ${sum%% *} != "${checked#*:}" ]] || return 0
+	echo "pc:apply-system: runner.json has changed since the caller looked at it, nothing applied" >&2
+	exit 75
+}
 # Set while a runner or firewall change is being applied. After a stopped run the plan can be clean although mise still
 # owes a reload; the slots are closed for that one too.
 owed="$lock_dir/apply-system.runner-owed"
@@ -282,8 +290,10 @@ fi
 if ((decision == 0)); then
 	if [[ $mode == apply ]]; then
 		[[ ! -e $owed ]] || close_slots
-		# The plan does not show an `on_change` command that a stopped run still owes; mise runs it here.
+		still_as_checked
+		# The plan does not show an `on_change` command or a daemon-reload that a stopped run still owes.
 		mise bootstrap --only files --yes </dev/null || exit 9
+		sudo -n systemctl daemon-reload </dev/null || exit 9
 		rm -f "$owed"
 	fi
 	echo "pc:apply-system: nothing to apply"
@@ -316,14 +326,7 @@ if [[ -e $owed ]] || grep -q '^RUNNER ' "$lock_dir/apply-system.decision"; then
 	close_slots
 	owes=1
 fi
-# Right before the first write: `gha-slot slot add` takes no part in the lock above.
-if [[ $checked != any ]]; then
-	sum=$(sudo -n sha256sum /etc/gha-runner/runner.json 2>/dev/null) || sum=none
-	if [[ ${sum%% *} != "${checked#*:}" ]]; then
-		echo "pc:apply-system: runner.json has changed since the caller looked at it, nothing applied" >&2
-		exit 75
-	fi
-fi
+still_as_checked
 if ((owes)); then touch "$owed"; fi
 
 slots_before=$(slot_stamps)

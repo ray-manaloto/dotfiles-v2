@@ -377,10 +377,13 @@ def test_apply_leaves_files_services_and_reloads_to_one_mise_run(
     assert "applied; plan is clean" in result.stdout
 
 
+REPEAT = ["mise bootstrap --only files --yes", "systemctl daemon-reload"]
+
+
 def test_a_clean_plan_only_repeats_a_missed_command(tmp_path: Path, host: Path) -> None:
     result, calls = run_apply(tmp_path, plans=(CLEAN_PLAN,))
     assert result.returncode == 0 and "nothing to apply" in result.stdout
-    assert calls == ["mise bootstrap --only files --yes"]
+    assert calls == REPEAT
     assert run_apply(tmp_path, mode="preview", plans=(CLEAN_PLAN,))[1] == []
 
 
@@ -442,11 +445,11 @@ def test_a_reload_owed_after_a_failed_runner_change_waits_for_idle_slots(
     assert result.returncode == 0, result.stderr
     assert calls == [
         "systemctl stop gha-slot@glaze.service gha-slot@dotfiles.service",
-        "mise bootstrap --only files --yes",
+        *REPEAT,
         "systemctl start gha-slot@glaze.service",
         "systemctl start gha-slot@dotfiles.service",
     ]
-    assert run_apply(tmp_path, plans=clean)[1] == ["mise bootstrap --only files --yes"]
+    assert run_apply(tmp_path, plans=clean)[1] == REPEAT
 
 
 @pytest.mark.parametrize("name", ["ufw-after", "fence6"])
@@ -507,9 +510,10 @@ def test_nothing_is_applied_when_the_checked_state_has_moved(
     tmp_path: Path, host: Path
 ) -> None:
     head = git(host, "rev-parse", "HEAD").strip()
-    for checked in ("0" * 40 + ":none", f"{head}:{'0' * 64}"):
-        result, calls = run_apply(tmp_path, checked=checked)
-        assert (result.returncode, calls) == (75, []), result.stderr
+    for plans in ((DIRTY_PLAN, CLEAN_PLAN), (CLEAN_PLAN,)):
+        for checked in ("0" * 40 + ":none", f"{head}:{'0' * 64}"):
+            result, calls = run_apply(tmp_path, checked=checked, plans=plans)
+            assert (result.returncode, calls) == (75, []), result.stderr
     result, calls = run_apply(tmp_path, checked=f"{head}:none")
     assert result.returncode == 0 and calls, result.stderr
 

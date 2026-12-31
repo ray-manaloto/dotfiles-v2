@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,9 @@ STUBS = {
     'echo "$2 $3" >>"${HOME}/sent"; echo "${SAID:-}"; exit "${UNSENT:-0}" ;; '
     'jq) jq -r "$3" "${HOME}/live" ;; sha256sum) echo "sum-of-live $2" ;; '
     'test) [[ $3 != *topic ]] || exit "${NO_TOPIC:-0}"; [[ -z ${NO_SUDO:-} ]] || exit 1; if [[ $2 == ! ]]; then [[ ! -e ${HOME}/live ]]; else [[ -e ${HOME}/live ]]; fi ;; '
-    '*) echo build >>"${HOME}/calls"; ' + SAY % ("build", "build") + " ;; esac",
+    '*) echo build >>"${HOME}/calls"; while [[ -e ${HOME}/builds ]]; do sleep 0.1; done; '
+    + SAY % ("build", "build")
+    + " ;; esac",
     "git": 'if [[ $3 == show ]]; then cat "${HOME}/declared-${4%%:*}"; else cat "${HOME}/head"; fi',
     "flock": 'exit "${UPDATING:-0}"',
 }
@@ -56,7 +59,15 @@ class Pc:
     def run(self, **env: str) -> tuple[int, list[str], str]:
         for name in ("calls", "sent"):
             (self.home / name).write_text("")
-        base = {
+        done = subprocess.run(
+            ["bash", str(TASK)], env=self.env | env, capture_output=True, check=False
+        )
+        calls = (self.home / "calls").read_text().split()
+        return done.returncode, calls, (self.home / "sent").read_text()
+
+    @property
+    def env(self) -> dict[str, str]:
+        return {
             "HOME": str(self.home),
             "PATH": f"{self.home}/bin:{os.environ['PATH']}",
             "MISE_ENV": "linux,pc",
@@ -65,11 +76,6 @@ class Pc:
             "OMARCHY_UPDATE_LOCK_FD": "9",
             "PC_APPLY_MERGED_UPTIME": str(self.home / "uptime"),
         }
-        done = subprocess.run(
-            ["bash", str(TASK)], env=base | env, capture_output=True, check=False
-        )
-        calls = (self.home / "calls").read_text().split()
-        return done.returncode, calls, (self.home / "sent").read_text()
 
 
 @pytest.fixture
@@ -225,6 +231,22 @@ def test_a_run_that_was_ended_is_reported_unless_pc_shuts_down(pc: Pc) -> None:
     rc, calls, sent = pc.run()
     assert (rc, calls) == (1, ["apply"]) and "may have taken too long" in sent
     assert pc.run() == (1, [], "")
+
+
+def test_the_time_limit_is_reported_while_the_image_still_builds(pc: Pc) -> None:
+    pc.run()
+    (pc.home / "builds").touch()
+    (pc.home / "calls").write_text("")
+    task = subprocess.Popen(["bash", str(TASK)], env=pc.env, stdout=subprocess.DEVNULL)
+    try:
+        while "build" not in (pc.home / "calls").read_text():
+            assert task.poll() is None
+            time.sleep(0.05)
+        task.terminate()
+        assert task.wait(timeout=20) == 1
+        assert "may have taken too long" in (pc.home / "sent").read_text()
+    finally:
+        (pc.home / "builds").unlink()
 
 
 def test_it_stays_away_during_an_update_and_off_pc(pc: Pc) -> None:
