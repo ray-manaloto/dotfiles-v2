@@ -51,6 +51,7 @@ run_host_check() {
 	fi
 }
 
+# shellcheck disable=SC2329 # run_container_checks calls it by name, through past_a_freeze
 run_guest_check() {
 	local cname="$1" exec_limit=$((10#$2 + 600))
 	run_local_docker "${exec_limit}" exec -e "DOTFILES_CODEX_REMOTE_LIST_TIMEOUT_S=${timeout_s}" "${cname}" \

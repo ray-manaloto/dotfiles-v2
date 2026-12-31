@@ -53,6 +53,44 @@ run_local_docker() {
 		docker --context "${ctx}" "$@"
 }
 
+# A lock-step sync freezes a guest for some seconds while it changes its checkout, and Docker refuses `exec` meanwhile.
+# The caller supplies guest_docker <docker arguments...>.
+wait_for_thaw() {
+	local name="$1" tries=0 paused
+	while :; do
+		paused="$(guest_docker inspect --format '{{.State.Paused}}' "${name}" 2>/dev/null </dev/null)" || paused=""
+		[[ ${paused} != false ]] || return 0
+		# Only "false" means it can run: no answer, or another one, is not "not frozen".
+		if [[ ${paused} != true ]]; then
+			echo "cannot tell whether ${name} is paused: docker inspect answered neither true nor false" >&2
+			return 1
+		fi
+		if ((tries++ >= 24)); then
+			echo "${name} is still paused after two minutes" >&2
+			return 1
+		fi
+		sleep 5
+	done
+}
+
+# Run a command against a guest once it is not frozen, and once more when Docker refused it for a freeze.
+# The caller sets pipefail.
+past_a_freeze() {
+	local name="$1" errors rc=0 refused=false
+	shift
+	wait_for_thaw "${name}" || return 1
+	errors="$(mktemp)" || return 1
+	{ "$@" 2>&1 1>&3 3>&- | tee "${errors}" >&2; } 3>&1 || rc=$?
+	# Only Docker's refusal means the command never ran. Any other failure stands.
+	if ((rc == 1)) && grep -q "Error response from daemon: .* is paused, unpause the container before exec" "${errors}"; then
+		refused=true
+	fi
+	rm -f "${errors}"
+	[[ ${refused} == true ]] || return "${rc}"
+	wait_for_thaw "${name}" || return 1
+	"$@"
+}
+
 # The calling task supplies run_guest_check <name> <timeout>.
 run_container_checks() {
 	local task="$1" description="$2" timeout_s="$3" role="$4" failed=0
@@ -66,8 +104,11 @@ run_container_checks() {
 		fi
 		return 0
 	fi
+	# shellcheck disable=SC2329 # wait_for_thaw calls it
+	guest_docker() { run_local_docker 60 "$@"; }
 	local list_out
-	if ! list_out="$(run_local_docker 60 ps --filter status=running --format '{{.Names}}|{{.Label "io.dotfiles-v2.project"}}' </dev/null 2>&1)"; then
+	# A frozen guest is not "running" to Docker: list it too, or its step is left out without a word.
+	if ! list_out="$(run_local_docker 60 ps --filter status=running --filter status=paused --format '{{.Names}}|{{.Label "io.dotfiles-v2.project"}}' </dev/null 2>&1)"; then
 		if [[ ${role} == "mac" ]]; then
 			echo "SKIP: ${task}: Docker Desktop not reachable on mac (${list_out})"
 		else
@@ -100,7 +141,7 @@ run_container_checks() {
 		fi
 		echo "=== ${task} [container:${cname}] (timeout ${timeout_s}s) ==="
 		local rc=0
-		run_guest_check "${cname}" "${timeout_s}" || rc=$?
+		past_a_freeze "${cname}" run_guest_check "${cname}" "${timeout_s}" || rc=$?
 		if ((rc != 0)); then
 			local inspect_out inspect_rc=0
 			inspect_out="$(run_local_docker 60 inspect --format '{{.State.Running}}' "${cname}" </dev/null 2>&1)" || inspect_rc=$?

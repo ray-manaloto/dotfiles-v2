@@ -148,6 +148,7 @@ if [[ -f "${home_dir}/.config/mise/config.toml" ]]; then
 		((trash_rc)) || trash_rc=1
 	}
 	if [[ ${prune_role} == "pc" || ${prune_role} == "mac" ]]; then
+		# shellcheck disable=SC2329 # run_container_checks calls it by name, through past_a_freeze
 		run_guest_check() {
 			local cname="$1" timeout_s="$2"
 			local -a env_args=()
