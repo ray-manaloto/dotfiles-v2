@@ -460,19 +460,23 @@ So a probe that overrides only `HOME` still writes the live volume in a guest, a
 dir, and exits 70 when a listed live file changed. The `probe-hermetic` doctor row runs its canary on every target, and
 the dcg pack `custom.probe_hermetic` refuses a bare `HOME=` override in Claude, Codex and agy.
 
-- **Call it exactly like that**, from any folder. Claude's rules refuse the other spellings (`mise -C <dir> run`,
-  `mise run -q`, `mise r`, `mise probe:hermetic`), even around a harmless command, and a command given with its full
-  path. To run in a certain folder: `mise run probe:hermetic --cwd <dir> -- <cmd>`.
-- **It is no sandbox.** The command runs as the same user. It finds no ssh agent and no `gh` login, but it can read any
-  file whose full path it knows, real sign-in files included. It guards against accidents, not against hostile code.
+- **Call it exactly like that**, from any folder. Claude's rules refuse `mise -C <dir> run`, `mise run -q`, `mise r` and
+  `mise probe:hermetic`, even around a harmless command. To run in a certain folder:
+  `mise run probe:hermetic --cwd <dir> -- <cmd>`.
+- **Right after `--`** Claude's rules refuse a full path, `mise x`, `mise exec`, `git`, `gh`, `fnox`, `doppler` and
+  wrappers such as `env`, `timeout`, `nice` or `sudo`. Run a script by its path with `-- bash <path>`, use the task's own
+  `--timeout <seconds>`, and set a variable inside: `-- sh -c 'NAME=value <cmd>'`.
+- **It is no sandbox.** The command runs as the same user and can read any file whose full path it knows, real sign-in
+  files included. It gets no ssh agent and no `gh` login, but a direct `ssh` still uses the live `~/.ssh`. It guards
+  against accidents, not against hostile code.
 - `--pass GH_TOKEN` hands the command that token, and it can use it as freely as any command in the calling shell. Pass a
   token only to a command you would trust with it.
 - **Exit 0 does not prove that an installer left live state alone.** The guest's `/etc` login files and `/etc/zsh/zshenv`
   export the live values again, so the scratch home has a `.profile`, `.bashrc`, `.zshenv` and `.zprofile` that restore
-  the scratch ones. That holds only while a shell reads those files. A login bash sees the live folders again once the
-  command has created `.bash_profile` or `.bash_login`, and every zsh does once it has replaced `.zshenv`. A new skill or
-  mise tool written that way ends with exit 70, but a write to a live file that is not listed ends with exit 0 and goes
-  unnoticed (#1187).
+  the scratch ones. That holds only while a shell reads those files; one that skips them gets the live folders and the
+  guest's sign-ins back. A login bash does so once the command has created `.bash_profile` or `.bash_login`, and every
+  zsh once it has replaced `.zshenv`. A new skill or mise tool written that way ends with exit 70, but a write to a live
+  file that is not listed ends with exit 0 and goes unnoticed (#1187).
 
 Every sync path (`container:up`, `container:sync`, `pc:sync`, `vm:up`, `vm:sync` and `pr:land` on the Mac host) runs
 `host:trust` and then `codex:hook-trust --repair --managed-plugins-only` (D37, D103). The repair trusts managed

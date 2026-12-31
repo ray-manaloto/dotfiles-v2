@@ -621,11 +621,11 @@
       "verdict": "deny"
     },
     {
-      "command": "mise run probe:hermetic -- mise x -- /usr/bin/gh secret set N",
+      "command": "mise run probe:hermetic -- mise x -- sh -c 'gh secret set N'",
       "verdict": "deny"
     },
     {
-      "command": "MISE_YES=1 mise run probe:hermetic --keep -- mise exec -- /usr/bin/fnox get TOKEN",
+      "command": "MISE_YES=1 mise run probe:hermetic --keep -- mise exec -- sh -c 'gh secret set N'",
       "verdict": "deny"
     },
     {

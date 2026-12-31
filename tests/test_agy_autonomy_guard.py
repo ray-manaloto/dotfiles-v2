@@ -105,6 +105,7 @@ FREE_RUNS = {
     "echo push",
     'echo "a; git push origin topic"',
     "pushd /tmp",
+    "mise run probe:hermetic --self-test",
     "mise run probe:hermetic -- bash install.sh",
     "mise run probe:hermetic --timeout 60 -- sh -c 'mise dot apply'",
 }
