@@ -119,9 +119,10 @@ def test_mac_confirms_a_line_and_ends_with_its_reader(tmp_path, monkeypatch, cap
                 assert not monitor.done()
             assert os.read(reader, 99) == b"alarm\n"
             os.close(reader)
-            assert monitor.result(5) == 1  # Without waiting for the next alarm.
-            with watch_alarm.receiver(Path(".")):
-                pass
+            ended = monitor.result(5)  # Without waiting for the next alarm.
+    assert ended == 1
+    with watch_alarm.receiver(Path(".")):
+        pass
     monkeypatch.setattr(watch_alarm, "_SSH", ("false",))
     assert watch_alarm.listen_pc() == 1
     assert capfd.readouterr().out == (
