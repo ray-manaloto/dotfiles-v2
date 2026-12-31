@@ -30,7 +30,7 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   and a `proj-*` container that fits neither still fails discovery. While `container:up` holds the project lock the
   guest is recorded `held`, never synced; any other holder, or a `container:up` older than three hours, is a failure
   that names the holder. After it releases the lock, `container:up --project` runs `container:sync` itself if `main`
-  moved meanwhile, and fails if that fails.
+  moved meanwhile, and also after a postponed recreate; it fails if that sync is refused.
   Container sync also checks the live development container against the runtime settings for the selected revision. Drift triggers one guarded
   `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
   for a container with active work before landing a policy change that requires recreation.

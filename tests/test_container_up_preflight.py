@@ -1328,7 +1328,14 @@ def test_mac_build_disk_guard_refuses_at_39_gib_and_leaves_pc_unchanged(
     [
         ("a" * 40, "a" * 40, 0, False, True, ""),
         ("a" * 40, "b" * 40, 0, True, True, "syncing proj-alpha"),
-        ("a" * 40, "b" * 40, 1, True, False, "still behind main"),
+        (
+            "a" * 40,
+            "b" * 40,
+            1,
+            True,
+            False,
+            "fix what the error above names, then run: mise run",
+        ),
         ("a" * 40, "", 0, False, False, "cannot tell whether main moved"),
         ("", "a" * 40, 0, True, True, "syncing proj-alpha"),  # a postponed recreate
     ],
@@ -1377,6 +1384,39 @@ def test_a_finished_project_guest_catches_up_with_main(
             "container:sync --project ray-manaloto/alpha --target pc --host otherhost --ref main"
             in calls.read_text(encoding="utf-8")
         )
+
+
+@pytest.mark.parametrize(
+    ("drift", "built"),
+    # A postponed recreate, an edited policy file, and both at once: one text is true in all of them.
+    [("false", ""), ("true", "b" * 40), ("true", "")],
+)
+def test_a_refused_catch_up_names_a_step_that_works(
+    tmp_path: Path, drift: str, built: str
+) -> None:
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            'git() { printf "%s\\trefs/heads/main\\n" ' + "a" * 40 + "; }",
+            'timeout() { shift; "$@"; }',
+            "mise() { return 5; }",
+            f"project_repo=ray-manaloto/alpha built_sha={built} ref=main",
+            f"catch_up_due=true host=pc usage_allow_drift={drift}",
+            f"name=proj-alpha root={tmp_path} repo_url=unused",
+            _function_source("catch_up_project"),
+            "catch_up_project",
+        ]
+    )
+    proc = subprocess.run(
+        ["/bin/bash", "-c", script], text=True, capture_output=True, check=False
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert (
+        "is up, but the sync with main was refused; fix what the error above names, "
+        "then run: mise run container:sync" in proc.stderr
+    )
+    # The sync alone, without that fix, would be refused the same way.
+    assert "behind main" not in proc.stderr
 
 
 @pytest.mark.parametrize(("failed", "expected"), [(False, 0), (True, 1)])
