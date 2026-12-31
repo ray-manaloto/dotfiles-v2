@@ -163,6 +163,11 @@ CODEX_CATALOGS = (
     ".claude-plugin/marketplace.json",
     ".cursor-plugin/marketplace.json",
 )
+CODEX_MANIFESTS = (
+    ".codex-plugin/plugin.json",
+    ".claude-plugin/plugin.json",
+    ".cursor-plugin/plugin.json",
+)
 
 
 def _codex_clone(home: Path, marketplace: str) -> Path:
@@ -176,6 +181,14 @@ def codex_clone_commit(clone: Path) -> str:
     except (OSError, ValueError):  # fmt: skip
         return ""
     return head if COMMIT_REF.fullmatch(head) else ""
+
+
+def _codex_clone_off_pin(clone: Path, want: str) -> str:
+    """The commit of a clone that isn't proven to be at *want* ("unknown" when unreadable), else ""."""
+    if not want or not clone.is_dir():
+        return ""  # a missing clone is reported with the plugin that needs it
+    at = codex_clone_commit(clone)
+    return "" if at == want else at[:12] or "unknown"
 
 
 def _codex_plugin_files(root: Path) -> dict[str, tuple[bool, str]]:
@@ -262,6 +275,9 @@ def codex_install_drift(pid: str, src: str, home: Path) -> str:
             if source is None:
                 continue  # the pin covers the catalog, not a plugin from another repository
             ours, theirs = _codex_plugin_files(copy), _codex_plugin_files(source)
+            if not theirs.keys() & set(CODEX_MANIFESTS):
+                # Codex generates a manifest in the copy when the plugin brings none.
+                ours.pop(CODEX_MANIFESTS[0], None)
             differ = sorted(
                 f for f in ours.keys() | theirs.keys() if ours.get(f) != theirs.get(f)
             )
@@ -1226,12 +1242,11 @@ def _sync_codex(
                 f"{FAIL}codex marketplace {name}: no source in codex config.toml; left untouched"
             )
             continue
-        # A clone behind its own registration would install the old commit again at every `plugin add`.
-        clone_at = codex_clone_commit(_codex_clone(home, name)) if want else ""
-        behind = clone_at not in ("", want)
+        # A clone that isn't at its registered pin would install its old commit again at every `plugin add`.
+        off_pin = _codex_clone_off_pin(_codex_clone(home, name), want)
         if (
             name in mps
-            and not behind
+            and not off_pin
             and not codex_marketplace_differs(src, folders, live)
         ):
             continue
@@ -1242,7 +1257,7 @@ def _sync_codex(
             log.append(
                 _result(
                     f"codex marketplace remove {name} "
-                    f"(ref {(clone_at if behind else old) or 'unpinned'} -> {want or 'unpinned'}, "
+                    f"(ref {off_pin or old or 'unpinned'} -> {want or 'unpinned'}, "
                     f"folders {old_folders or 'all'} -> {folders or 'all'})",
                     rc,
                     out,
@@ -1570,7 +1585,7 @@ def check(
                 folders = sparse.get(m, [])
                 want = split_ref(src_of[m])[1]
                 clone = _codex_clone(home, m)
-                clone_at = codex_clone_commit(clone) if want else ""
+                off_pin = _codex_clone_off_pin(clone, want)
                 if codex_marketplace_differs(src_of[m], folders, live):
                     behind.add(m)
                     errors.append(
@@ -1579,10 +1594,10 @@ def check(
                         "(run `mise run bootstrap:reviewer-plugins`)"
                     )
                     continue
-                if clone_at not in ("", want):
+                if off_pin:
                     behind.add(m)
                     errors.append(
-                        f"codex marketplace {m}: clone at {clone_at[:12]}, pinned {want[:12]} "
+                        f"codex marketplace {m}: clone at {off_pin}, pinned {want[:12]} "
                         "(run `mise run bootstrap:reviewer-plugins`)"
                     )
                     continue

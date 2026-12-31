@@ -1074,16 +1074,30 @@ def test_codex_copies_that_cannot_be_proven_are_not_at_the_pin(
     assert want in errs[0]
 
 
-def test_a_codex_clone_behind_its_registered_pin_is_cloned_again(
-    monkeypatch, tmp_path
-) -> None:
-    """Without this, every `plugin add` would install the old commit again."""
+def test_a_manifest_that_codex_generated_is_not_drift(monkeypatch, tmp_path) -> None:
+    """Codex writes one into the copy only when the source has none, so it would never match."""
     lib = _lib()
-    _codex_home_with_plugin(tmp_path, receipt=OLD, installed="old", clone_at=OLD)
+    clone, copy = _codex_home_with_plugin(tmp_path, receipt=None, installed="new")
+    _, check, _ = _codex_runs(lib, monkeypatch, tmp_path, [])
+    (copy / ".codex-plugin").mkdir()
+    (copy / ".codex-plugin/plugin.json").write_text("{}", encoding="utf-8")
+    assert check() == []
+    (clone / ".claude-plugin/plugin.json").write_text("{}", encoding="utf-8")
+    (copy / ".claude-plugin/plugin.json").write_text("{}", encoding="utf-8")
+    assert len(check()) == 1
+
+
+@pytest.mark.parametrize("clone_at", [OLD, "ref: refs/heads/main", ""])
+def test_a_codex_clone_not_proven_at_its_registered_pin_is_cloned_again(
+    monkeypatch, tmp_path, clone_at
+) -> None:
+    """Without this, every `plugin add` would install the old commit again, and an old copy would match an old clone."""
+    lib = _lib()
+    _codex_home_with_plugin(tmp_path, receipt=None, installed="new", clone_at=clone_at)
     sync, check, calls = _codex_runs(lib, monkeypatch, tmp_path, [0])
     errs = check()
     assert len(errs) == 1, errs
-    assert OLD[:12] in errs[0]
+    assert (OLD[:12] if clone_at == OLD else "unknown") in errs[0]
     sync()
     assert calls == ["remove m", f"add o/r@{SHA}", "add p@m"]
     assert check() == []
@@ -1107,6 +1121,8 @@ def test_check_compares_codex_marketplace_folders(
     monkeypatch.delenv("CODEX_HOME", raising=False)
     for folder in on_disk:
         (tmp_path / ".codex/.tmp/marketplaces/m" / folder).mkdir(parents=True)
+    (tmp_path / ".codex/.tmp/marketplaces/m/.git").mkdir()
+    (tmp_path / ".codex/.tmp/marketplaces/m/.git/HEAD").write_text(SHA)
     (tmp_path / ".codex/config.toml").write_text(
         f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\n{live}',
         encoding="utf-8",
