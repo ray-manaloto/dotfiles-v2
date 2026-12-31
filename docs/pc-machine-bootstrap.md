@@ -703,25 +703,20 @@ the checkout after a merge; the next run applies what that commit declares, once
    Waiting for a day counts as a failure. A slot that `runner.json` no longer lists is stopped and disabled, because
    mise leaves a service alone that is no longer declared. What an apply may reload or restart is the list
    `PC_APPLY_EFFECTS` in `tasks/py/doctor_checks.py`.
-2. **Runner image:** `gha-slot build --if-changed` compares the label `gha-slot.dockerfile` on the image with the hash of
-   `/etc/gha-runner/Dockerfile`, digests included. It builds beside the image in use, starts the new one once with a
-   job's rights and no network, and only then moves the name. Running jobs keep their image, the next job of each slot
-   gets the new one, so no slot has to be idle. The replaced image stays as `local/gha-runner:previous` until a job
-   has succeeded on the new one.
-3. **Report:** a phone message only when something changed or failed, or when the time limit (85 minutes) ended the run.
+2. **Report:** a phone message only when something changed or failed, or when the time limit (85 minutes) ended the run.
    One that was not sent goes out with the next run. A failed version is tried again after 6 hours, a
-   new merge at once. Until a run succeeds the unit stays failed, also while it waits, and `pc:doctor` is red (`timer-health`, `bootstrap-plan`,
-   `runner-image-fresh`). The last output is in `~/.local/state/dotfiles-v2/pc-apply-merged/log`,
+   new merge at once. Until a run succeeds the unit stays failed, also while it waits, and `pc:doctor` is red (`timer-health`,
+   `bootstrap-plan`). The last output is in `~/.local/state/dotfiles-v2/pc-apply-merged/log`,
    and `journalctl --user | grep pc:apply-merged` says why a run waited (`-u` can miss such a line, because journald
    cannot name the unit of a process that has already ended).
 
 The work runs in a unit of its own (`systemd-run`): mise stops a oneshot service whose unit changed, and a merge can
 change this one.
 
-Two things wait for a hand, and the message says so: a changed cooling unit, and Docker's own settings, because a
-restart of dockerd would stop every container. To go back, revert the merge. If jobs fail on a new image and the old
-one still exists: `systemctl --user stop dev.mise.pc-apply-merged-timer.timer && sudo docker tag local/gha-runner:previous
-local/gha-runner:latest`, then revert and start the timer again.
+Three things wait for a hand, and the message says so: a changed cooling unit; Docker's own settings, because a
+restart of dockerd would stop every container; and the runner image. A merge only installs a changed
+`/etc/gha-runner/Dockerfile`: the runners keep the old image until somebody runs `sudo gha-slot build`, and no check
+compares the image with that file. To go back, revert the merge.
 
 ## pc updates
 

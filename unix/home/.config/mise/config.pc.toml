@@ -658,9 +658,9 @@ description = "Try the pc update every 30 minutes between 02:00 and 05:30"
 on_calendar = "*-*-* 02..05:00/30:00"
 unit = "pc-update-window"
 
-# Merged system files and the runner image apply themselves (#1821, docs/pc-machine-bootstrap.md).
+# Merged system files apply themselves (#1821, docs/pc-machine-bootstrap.md).
 [bootstrap.linux.systemd.units.pc-apply-merged]
-description = "Apply merged system files and the runner image while the runners are idle (pc:apply-merged)"
+description = "Apply merged system files while the runners are idle (pc:apply-merged)"
 type = "oneshot"
 exec_start = "/usr/local/bin/mise run pc:apply-merged"
 working_directory = "{{ vars.dev_root }}/dotfiles-v2"

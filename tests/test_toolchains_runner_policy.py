@@ -325,7 +325,6 @@ cfg() {{ printf 'https://api.example.test'; }}
 stat() {{ printf '0:555'; }}
 flock() {{ :; }}
 wait_for_runner() {{ :; }}
-drop_previous_image() {{ :; }}
 mapfile() {{ local line; args=(); while IFS= read -r line; do args[${{#args[@]}}]=$line; done; }}
 job_args() {{ printf '%s\\n' run -d --name "$1"; }}
 docker() {{ case "$1" in run) printf '%s\\n' "$@" > "$DOCKER_ARGS"; printf 'cid-123\\n' ;; rm) printf 'docker-rm\\n' >> "$EVENTS"; [[ "$CLEANUP_FAILURE" == container ]] && return 1 || return 0 ;; inspect) printf 'unused\\n' ;; *) return 2 ;; esac; }}

@@ -6,8 +6,7 @@
 #                                  add a slot to the config (backup first, atomic replace), then dry-run it;
 #                                  enabling it stays separate: systemctl enable --now gha-slot@<name>.service;
 #                                  removing a slot is a manual step (README: "Retire a slot")
-#   gha-slot build [--if-changed]  build the runner image (Dockerfile next to the config), test it and only then use it;
-#                                  the replaced image stays as <image>:previous until the new one has run a job
+#   gha-slot build                 build the runner image (Dockerfile next to the config)
 #   gha-slot smoke <slot>          start a job container with the slot's limits and run local checks (no GitHub)
 #   gha-slot exec <slot> <cmd...>  run a command in a fresh job container with the slot's limits (no GitHub)
 #   gha-slot warm <slot> [dir]     trusted step: install the repo's mise tools (default branch, or a local
@@ -851,7 +850,6 @@ once() {
   ROUND_CLEANUP_CID=$cid
   unset jit
   wait_for_runner "$cid"
-  drop_previous_image "$cid"
   cleanup || die "runner/container cleanup was incomplete; inspect the round and remove leftovers before retrying"
   trap - EXIT INT TERM
   TOKEN=""
@@ -867,64 +865,6 @@ test_run() { # $1 = name suffix, rest = bash script; a job-shaped container with
   owner_args
   args+=("${OWNER_ARGS[@]}")
   docker "${args[@]}" --entrypoint bash "$IMAGE" -c "$SEED $*"
-}
-
-has_image() { # $1 = image; "Docker does not answer" is not "no such image"
-  local rc=0
-  timeout --kill-after=5s 30 docker image inspect "$1" >/dev/null 2>&1 || rc=$?
-  ((rc < 124)) || die "Docker does not answer"
-  return "$rc"
-}
-
-# Build beside the image in use, start it once, and only then move the tag. Running containers keep their image; the
-# next round of every slot starts the new one. The label lets the pc doctor compare the image with the Dockerfile.
-build_image() { # $1 = --if-changed: do nothing when the image was built from this Dockerfile
-  # No call may hang: the build holds the lock, and as root it outlives the time limit of the user's unit.
-  local image file sum have='' new docker=(timeout --kill-after=5s 30 docker)
-  image=$(cfg .image); file="$DIR/Dockerfile"; new="${image%:*}:candidate"
-  install -d -m 700 "$STATE" || die "cannot prepare runner state directory"
-  exec 8>"$STATE/build.lock"
-  # A finished job holds the lock for at most 2 minutes (drop_previous_image).
-  flock -w 150 8 || die "another image build is running"
-  sum=$(sha256sum "$file") || die "cannot read $file; $image stays"
-  sum=${sum%% *}
-  if has_image "$image"; then
-    have=$("${docker[@]}" image inspect -f '{{index .Config.Labels "gha-slot.dockerfile"}}' "$image") || die "cannot read the label of $image"
-  fi
-  if [[ "${1:-}" == --if-changed && "$have" == "$sum" ]]; then
-    echo "gha-slot: $image is current"
-    return 0
-  fi
-  timeout --kill-after=30s 3000 docker build --label "gha-slot.dockerfile=$sum" -t "$new" -f "$file" "$DIR" || die "the image build failed; $image stays"
-  [[ "$(sha256sum "$file")" == "$sum "* ]] || die "the Dockerfile changed during the build; $image stays"
-  # The rights of a job, no network and no runner registration.
-  timeout --kill-after=5s 120 docker run --rm -e container=docker --network none --cap-drop ALL \
-    --security-opt no-new-privileges -u 1001:1001 --memory 2g --pids-limit 512 --entrypoint bash "$new" -ec '
-      ./bin/Runner.Listener --version; mise --version; sccache --version; uv --version
-      ! sudo -n true 2>/dev/null' || die "the new image failed its start test; $image stays"
-  # An image that never ran a job does not push out the one that did.
-  if has_image "$image" && ! has_image "${image%:*}:previous"; then
-    "${docker[@]}" tag "$image" "${image%:*}:previous" || die "cannot keep the old image; $image stays"
-  fi
-  "${docker[@]}" tag "$new" "$image" || die "cannot name the new image"
-  "${docker[@]}" rmi "$new" >/dev/null || echo "gha-slot: the name $new is left over" >&2
-  echo "gha-slot: built $image"
-}
-
-drop_previous_image() { # $1 = container that just ended
-  # The round's cleanup comes after this, so no call may hang.
-  local previous="${IMAGE%:*}:previous" docker=(timeout --kill-after=5s 30 docker)
-  "${docker[@]}" image inspect "$previous" >/dev/null 2>&1 || return 0
-  (
-    # The build's lock: a build that moves the name now still needs the kept image. Taken: the next job tries again.
-    flock -n 8 || exit 0
-    ran=$("${docker[@]}" inspect -f '{{.Image}}' "$1" 2>/dev/null) || exit 0
-    [[ "$("${docker[@]}" image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" == "$ran" ]] || exit 0
-    # The runner also exits 0 when it could not listen at all; only its own line proves a job.
-    "${docker[@]}" logs "$1" 2>&1 | grep 'completed with result: Succeeded' >/dev/null || exit 0
-    # Refused while another slot still runs it.
-    "${docker[@]}" rmi "$previous" >/dev/null 2>&1
-  ) 8>"$STATE/build.lock" || true
 }
 
 dry_run() {
@@ -1102,7 +1042,7 @@ case "${1:-}" in
       *) die "usage: gha-slot slot add <repo> [options]  (removing a slot is a manual step: see the README)" ;;
     esac ;;
   build)
-    build_image "${2:-}" ;;
+    docker build -t "$(cfg .image)" -f "$DIR/Dockerfile" "$DIR" ;;
   dry-run)
     dry_run "${2:-}" ;;
   smoke)

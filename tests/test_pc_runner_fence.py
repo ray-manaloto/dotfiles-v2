@@ -271,7 +271,6 @@ mapfile() {{ args=(run -d --name runner); }}
 job_args() {{ printf '%s\\n' run -d --name "$1"; }}
 docker() {{ case "$1" in run) printf 'cid-123\\n' ;; rm) : ;; *) return 2 ;; esac; }}
 wait_for_runner() {{ :; }}
-drop_previous_image() {{ :; }}
 curl() {{ printf 204; }}
 api() {{
   if [[ "$1" == POST ]]; then
