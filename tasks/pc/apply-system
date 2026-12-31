@@ -8,7 +8,7 @@
 # pc:sync applies only `dotfiles,tools,task`; pc:up only installs mise and runs pc:sync. This is the one
 # path that applies the `files`, `services` and `firewall` parts, from the checkout pc:sync maintains
 # (same lock, clean tree, on main, HEAD contained in origin/main; the checkout is never advanced here).
-# Exit codes: 3 refused by the clean-tree or monotonic guard, 4 target offline, 5 a runner slot is busy
+# Exit codes: 3 refused by the clean-tree or monotonic guard, 4 target offline or origin/main not fetched, 5 a runner slot is busy
 # or its state unknown, 6 refused, nothing applied (runner content without --allow-runner-change, an
 # unknown resource, or a firewall file that does not load), 7 a gha-slot ActiveEnterTimestamp moved, 8 drift remains after apply, 9 a bootstrap stage failed, 75 another
 # pc:sync/pc:apply-system holds the lock. 5 also means that a user job runs whose changed unit would stop it. Reloads are mise's own (`notify` and `on_change` in config.pc.toml),
@@ -55,7 +55,10 @@ target="$checkout/unix/home/.config/mise"
 	echo "pc:apply-system: no checkout at $checkout (run pc:sync first)" >&2
 	exit 3
 }
-git -c core.hooksPath=/dev/null -C "$checkout" fetch -q origin main </dev/null
+timeout -k 10 120 git -c core.hooksPath=/dev/null -C "$checkout" fetch -q origin main </dev/null || {
+	echo "pc:apply-system: could not fetch origin/main, nothing applied" >&2
+	exit 4
+}
 dirty=$(git -C "$checkout" status --porcelain --untracked-files=normal </dev/null)
 if [[ -n $dirty ]]; then
 	echo "pc:apply-system: refusing, $checkout has uncommitted changes" >&2

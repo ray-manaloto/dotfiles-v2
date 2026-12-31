@@ -581,6 +581,12 @@ def test_checkout_must_be_main_and_in_origin_main(tmp_path: Path, host: Path) ->
     assert result.returncode == 3 and "not an ancestor" in result.stderr and calls == []
 
 
+def test_an_unreachable_github_is_rc4(tmp_path: Path, host: Path) -> None:
+    git(host, "remote", "set-url", "origin", str(tmp_path / "gone"))
+    result, calls = run_apply(tmp_path)
+    assert result.returncode == 4 and "could not fetch" in result.stderr and calls == []
+
+
 def test_unlinked_config_is_rc3(tmp_path: Path, host: Path) -> None:
     (tmp_path / ".config/mise").unlink()
     result, _ = run_apply(tmp_path)

@@ -48,21 +48,19 @@ fi
 state="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2/pc-apply-merged"
 mkdir -p "$state"
 head=$(git -C "$taskdir" rev-parse HEAD)
-if [[ -f $state/failed && $(<"$state/failed") == "$head" && -z $(find "$state/failed" -mmin +360) ]]; then
-	echo "pc:apply-merged: this version failed less than 6 hours ago; see $state/log" >&2
-	exit 1
-fi
-
 # What the next message has to say. It stays until a message went out, so a failed or stopped run loses nothing.
 add() { grep -qxF -- "$1" "$state/message" 2>/dev/null || printf '%s\n' "$1" >>"$state/message"; }
 # The phone message passes through a public service: only our own words, never log text.
 notify() { # $1 = priority, $2 = text, $3 = text before the list of what was applied
-	local text=$2
+	local text=$2 said
 	[[ ! -s $state/message ]] || text+="$3$(sed '$!s/$/,/' "$state/message" | tr '\n' ' ')"
-	if sudo -n /usr/local/sbin/hw-notify "$1" "${text% }"; then
-		rm -f "$state/message"
+	# hw-notify also exits 0 when the send failed (it says so) or when no topic exists.
+	if said=$(sudo -n /usr/local/sbin/hw-notify "$1" "${text% }" 2>&1) && [[ $said != *hw-notify:* ]] &&
+		sudo -n test -s /etc/hw-watch/ntfy-topic; then
+		rm -f "$state/message" "$state/unsent"
 	else
-		echo "pc:apply-merged: the message was not sent" >&2
+		printf '%s\n' "$2" >"$state/unsent"
+		echo "pc:apply-merged: the message was not sent; next time" >&2
 	fi
 }
 fail() {
@@ -70,6 +68,13 @@ fail() {
 	notify high "pc could not apply a merged update: $1." " Applied: "
 	exit 1
 }
+if [[ -f $state/failed && $(<"$state/failed") == "$head" && -z $(find "$state/failed" -mmin +360) ]]; then
+	echo "pc:apply-merged: this version failed less than 6 hours ago; see $state/log" >&2
+	[[ ! -s $state/unsent ]] || notify high "$(<"$state/unsent")" " Applied: "
+	exit 1
+fi
+# The time limit of the unit ends the run with TERM, and so does a shutdown, which is no failure.
+trap '[[ $(systemctl is-system-running) == stopping ]] || fail "the run was stopped, it may have taken too long"; exit 1' TERM
 slots_at() { git -C "$taskdir" show "$1:./../../unix/home/.config/mise/assets/pc/runner.json" | jq -r '.slots | keys[]'; }
 
 : >"$state/log"
@@ -100,8 +105,8 @@ if [[ $last != "$head" ]]; then
 		((rc == 0)) || fail "the system files (exit $rc)"
 		if grep -q '^CHANGE ' "$state/log"; then add "system files"; fi
 		;;
-	5 | 75)
-		echo "pc:apply-merged: a runner is busy or a sync is running; next time"
+	4 | 5 | 75)
+		echo "pc:apply-merged: GitHub did not answer, a runner is busy or a sync is running; next time"
 		exit 0
 		;;
 	*) fail "the system files (exit $rc), nothing was changed" ;;
@@ -117,5 +122,5 @@ image_log=$(sudo -n /usr/local/sbin/gha-slot build --if-changed </dev/null 2>&1)
 printf '%s\n' "$image_log" | tee -a "$state/log"
 if [[ $image_log == *"gha-slot: built "* ]]; then add "the runner image"; fi
 
-rm -f "$state/failed"
+rm -f "$state/failed" "$state/unsent"
 [[ ! -s $state/message ]] || notify default "pc applied merged updates:" " "

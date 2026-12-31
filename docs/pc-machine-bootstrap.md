@@ -695,7 +695,7 @@ The user timer `pc-apply-merged-timer` runs `mise run pc:apply-merged` every 15 
 the checkout after a merge; the next run applies what that commit declares, once:
 
 1. **System files:** `pc:apply-system --apply --allow-runner-change`, with its checks above. A busy runner or a
-   running user job whose own unit changed (exit 5), a running sync (exit 75) or a running `pc:update` (Omarchy's update lock) means: next time. So does a slot that somebody added on pc with `gha-slot slot add` to qualify
+   running user job whose own unit changed (exit 5), a running sync (exit 75), a GitHub that does not answer (exit 4) or a running `pc:update` (Omarchy's update lock) means: next time. So does a slot that somebody added on pc with `gha-slot slot add` to qualify
    it, until a commit declares it: the declared `runner.json` would delete it. pc's first 10 minutes after a start
    belong to `pc:update --resume`.
 2. **Runner image:** `gha-slot build --if-changed` compares the label `gha-slot.dockerfile` on the image with the hash of
@@ -703,7 +703,8 @@ the checkout after a merge; the next run applies what that commit declares, once
    job's rights and no network, and only then moves the name. Running jobs keep their image, the next job of each slot
    gets the new one, so no slot has to be idle. The replaced image stays as `local/gha-runner:previous` until a job
    has succeeded on the new one.
-3. **Report:** a phone message only when something changed or failed. A failed version is tried again after 6 hours, a
+3. **Report:** a phone message only when something changed or failed, or when the time limit (85 minutes) ended the run.
+   One that was not sent goes out with the next run. A failed version is tried again after 6 hours, a
    new merge at once. Until then the unit stays failed and `pc:doctor` is red (`timer-health`, `bootstrap-plan`,
    `runner-image-fresh`). The last output is in `~/.local/state/dotfiles-v2/pc-apply-merged/log`,
    and `journalctl --user -u pc-apply-merged-work` has every run, also why one waited.
@@ -729,7 +730,7 @@ This replaces the earlier rule that upgrading pc needs owner approval each time.
 | `mise run pc:update --plan` | Runs the detector (refreshing `detect.json`) and prints what a run would do. Stops and restarts nothing. |
 | `mise run pc:update --dry-run` | The same preflight and a report of what would be drained and stopped. Takes Omarchy's lock and refreshes `detect.json`, but stops nothing, writes no run state and sends no notice. |
 | `mise run pc:update` | The update: take Omarchy's lock, drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly after naming the busy guests (a run by hand stops them anyway), run `omarchy update -y` (never `pacman`), reboot only when it is needed and pc can start alone (see below), then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
-| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active or a guest is busy: an exec session, a Tailscale SSH login, an agent process, or a guest it cannot read. A container's own health check does not count. It checks the guests again right before the first container stops. A failed run is tried again after 20 hours; a failed or cut-off update pauses the timer (see below). |
+| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active, Omarchy's update lock is held (`pc:apply-merged`) or a guest is busy: an exec session, a Tailscale SSH login, an agent process, or a guest it cannot read. A container's own health check does not count. It checks the guests again right before the first container stops. A failed run is tried again after 20 hours; a failed or cut-off update pauses the timer (see below). |
 | `/usr/local/sbin/hw-notify` | Carries the report to the owner (via `sudo -n`). |
 | doctor `pc-updates-current` | Red while nightly updates are paused. Also red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours (`restart needed, held: <reason>` while the start is unproven). While red, it also names what the last nightly run deferred for: the guest, the kind of session or process, and its age. Skipped in repo scope and when pc is unreachable. |
 | doctor `pc-snapshot-limit` | On pc: red when snapper's live limit differs from the declared one, when more snapshots exist than that, or when snapper cannot be read. |

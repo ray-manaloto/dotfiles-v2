@@ -18,8 +18,10 @@ STATE = ".local/state/dotfiles-v2/pc-apply-merged"
 # `apply` holds what pc:apply-system prints and its exit code, `build` the same for gha-slot.
 SAY = 'sed 1d "${HOME}/%s"; exit "$(head -1 "${HOME}/%s")"'
 STUBS = {
-    "mise": 'echo apply >>"${HOME}/calls"; ' + SAY % ("apply", "apply"),
-    "sudo": 'shift; case "$1" in *hw-notify) echo "$2 $3" >>"${HOME}/sent"; exit "${UNSENT:-0}" ;; jq) jq -r "$3" "${HOME}/live" ;; test) [[ -e ${HOME}/live ]] ;; '
+    "systemctl": 'echo "${SYSTEM:-running}"',
+    "mise": 'echo apply >>"${HOME}/calls"; [[ ! -e ${HOME}/hangs ]] || { kill -TERM "$PPID"; exit 143; }; '
+    + SAY % ("apply", "apply"),
+    "sudo": 'shift; case "$1" in *hw-notify) echo "$2 $3" >>"${HOME}/sent"; echo "${SAID:-}"; exit "${UNSENT:-0}" ;; jq) jq -r "$3" "${HOME}/live" ;; test) [[ $3 != *topic ]] || exit "${NO_TOPIC:-0}"; [[ -e ${HOME}/live ]] ;; '
     '*) echo build >>"${HOME}/calls"; ' + SAY % ("build", "build") + " ;; esac",
     "git": 'if [[ $3 == show ]]; then cat "${HOME}/declared-${4%%:*}"; else cat "${HOME}/head"; fi',
     "flock": 'exit "${UPDATING:-0}"',
@@ -83,7 +85,7 @@ def test_a_merge_is_applied_once_and_reported_once(pc: Pc) -> None:
     assert sent == "default pc applied merged updates: the runner image\n"
 
 
-@pytest.mark.parametrize("code", [5, 75])
+@pytest.mark.parametrize("code", [4, 5, 75])
 def test_a_busy_runner_means_next_time_without_a_message(pc: Pc, code: int) -> None:
     pc.set("apply", f"{code}\nslot busy")
     assert pc.run() == (0, ["apply"], "")
@@ -150,10 +152,30 @@ def test_what_needs_a_hand_is_told_although_a_step_failed(pc: Pc, part: str) -> 
     assert rc == 1 and "restart docker" in sent and "cooling units by hand" in sent
 
 
-def test_a_message_that_was_not_sent_goes_out_later(pc: Pc) -> None:
-    pc.run(UNSENT="1")
+# hw-notify exits 0 when the send failed or no topic exists.
+@pytest.mark.parametrize(
+    "why", [{"SAID": "hw-notify: ntfy send failed"}, {"NO_TOPIC": "1"}, {"UNSENT": "1"}]
+)
+def test_a_message_that_was_not_sent_goes_out_later(
+    pc: Pc, why: dict[str, str]
+) -> None:
+    pc.run(**why)
     assert pc.run()[2] == "default pc applied merged updates: system files\n"
     assert pc.run()[2] == ""
+    pc.set("head", "commit-2")
+    pc.set("apply", "9\n" + BY_HAND)
+    first = pc.run(**why)[2]
+    assert first.startswith("high ") and "restart docker" in first
+    assert pc.run() == (1, [], first)  # told again, without a second try
+    assert pc.run() == (1, [], "")
+
+
+def test_a_run_that_was_ended_is_reported_unless_pc_shuts_down(pc: Pc) -> None:
+    (pc.home / "hangs").touch()
+    assert pc.run(SYSTEM="stopping") == (1, ["apply"], "")
+    rc, calls, sent = pc.run()
+    assert (rc, calls) == (1, ["apply"]) and "may have taken too long" in sent
+    assert pc.run() == (1, [], "")
 
 
 def test_it_stays_away_during_an_update_and_off_pc(pc: Pc) -> None:

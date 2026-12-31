@@ -1125,6 +1125,25 @@ def test_the_command_in_the_notice_starts_an_unscheduled_run(tmp_path):
     assert call.endswith(" - run --drain-cap-minutes 30")
 
 
+@pytest.mark.parametrize(("lock", "runs"), [(75, False), (0, True), (1, True)])
+def test_the_window_waits_for_a_held_update_lock(tmp_path, lock, runs):
+    stubs = {"flock": f"exit {lock}"}
+    stubs["ssh"] = (
+        'while [ "$1" != pc ]; do shift; done; shift\n'
+        f'case "$1" in */env) echo "$@" >>{tmp_path}/calls;; *) exec "$@";; esac'
+    )
+    for name, body in stubs.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tmp_path / name).chmod(0o755)
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path)}
+    env |= {"usage_scheduled": "true", "XDG_RUNTIME_DIR": str(tmp_path)}
+    done = subprocess.run(
+        ["bash", str(ROOT / "tasks/pc/update")], env=env, stdin=subprocess.DEVNULL
+    )
+    assert done.returncode == 0
+    assert (tmp_path / "calls").exists() is runs
+
+
 def test_a_restart_whose_effect_is_unknown_also_waits(pc):
     pc.reboot.update(required=True, marker=True)
     pc.night()
