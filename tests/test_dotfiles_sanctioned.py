@@ -405,8 +405,12 @@ def test_a_guest_without_a_usable_lease_is_refused_before_anything_runs(
         ds.require_guest_lease("gh:reply", home)
 
     mount.mkdir()
+    assert sorted(ds.LEASE_FREE_TASKS) == [
+        "container:project-lead-tab",
+        "container:project-up",
+        "release:tag",
+    ]
     needs_lease = ds.TASKS - ds.LEASE_FREE_TASKS
-    assert {"pr:ship", "pr:finish", "proof:publish", "agents:launch"} <= needs_lease
     for task in needs_lease:
         with pytest.raises(ds.Refused, match="wrapper"):
             ds.require_guest_lease(task, home)
@@ -425,16 +429,37 @@ def test_a_guest_without_a_usable_lease_is_refused_before_anything_runs(
     for task in needs_lease:
         ds.require_guest_lease(task, home)
 
-    # The wrapper goes away while the export is fetched: the task must not start without it.
-    def fetch_and_lose_the_wrapper(**_) -> tuple[Path, str]:
-        gh.unlink()
-        return tmp_path / "export", "0" * 40
+    # The wrapper is gone only while the task's environment is built: the task must not start without it.
+    build_env = ds.build_env
 
-    monkeypatch.setattr(ds, "trusted_export", fetch_and_lose_the_wrapper)
+    def build_without_the_wrapper(*args) -> dict[str, str]:
+        gh.chmod(0o600)
+        env = build_env(*args)
+        gh.chmod(0o700)
+        return env
+
+    started: list[dict[str, str]] = []
+    monkeypatch.setattr(
+        ds, "trusted_export", lambda **_: (tmp_path / "export", "0" * 40)
+    )
     monkeypatch.setattr(ds, "_first_executable", lambda *_: "/usr/bin/true")
-    monkeypatch.setattr(ds.os, "execve", lambda *_: pytest.fail("started"))
+    monkeypatch.setattr(ds.os, "chdir", lambda _: None)
+    monkeypatch.setattr(ds.os, "execve", lambda *args: started.append(args[2]))
+    monkeypatch.setattr(ds, "build_env", build_without_the_wrapper)
     assert ds.main(["pr:ship"]) == ds.EX_REFUSED
     assert "lease wrapper" in capsys.readouterr().err
+    assert started == []
+    ds.main(["release:tag"])  # exempt: starts without the wrapper
+    assert "DOTFILES_GUEST_GH" not in started.pop()
+    monkeypatch.setattr(ds, "build_env", build_env)
+    ds.main(["pr:ship"])
+    assert started.pop()["DOTFILES_GUEST_GH"] == str(gh)
+
+    # A host has no lease and starts without one.
+    monkeypatch.setattr(ds, "GUEST_MISE_DATA", str(tmp_path / "none"))
+    monkeypatch.setattr(ds, "GUEST_LEASE_MOUNTS", ())
+    ds.main(["pr:ship"])
+    assert "DOTFILES_GUEST_GH" not in started.pop()
 
 
 def test_environment_keeps_the_herdr_terminal_ids_for_the_self_land_handoff(

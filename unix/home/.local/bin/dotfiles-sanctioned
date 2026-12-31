@@ -435,17 +435,17 @@ def _guest_layout() -> tuple[str | None, bool, bool]:
     return None, False, False
 
 
-def require_guest_lease(task: str, home: Path) -> None:
+def require_guest_lease(task: str, home: Path) -> bool:
     """In a guest, refuse a GitHub task unless the App lease is mounted and its gh wrapper runs (#990).
 
     Without this the task would go on with whatever login the real gh has stored. The guest is recognised by its
-    layout; a VM whose share is gone still has its managed vm-env.sh.
+    layout; a VM whose share is gone still has its managed vm-env.sh. True when the task needs the lease here.
     """
     guest, has_lease_mount, _ = _guest_layout()
     if task in LEASE_FREE_TASKS or not (
         guest or Path(home, ".config/dotfiles-v2/vm-env.sh").is_file()
     ):
-        return
+        return False
     if not has_lease_mount:
         raise Refused(
             f"{task} in a guest needs the GitHub App lease, and its folder is not mounted (docs/secrets.md)"
@@ -456,6 +456,7 @@ def require_guest_lease(task: str, home: Path) -> None:
             f"{task} in a guest needs the lease wrapper ~/.config/agent-secrets/bin/gh, which is missing or not "
             "executable; run `mise dot apply`"
         )
+    return True
 
 
 def build_env(export: Path, real_mise: str, caller: Path, home: Path) -> dict[str, str]:
@@ -577,14 +578,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         task, rest, slot = parse(sys.argv[1:] if argv is None else argv)
         home = home_dir()
-        require_guest_lease(task, home)
+        needs_lease = require_guest_lease(task, home)
         real_mise = _first_executable(MISE_CANDIDATES, home, "standalone mise")
         git = _first_executable(GIT_CANDIDATES, home, "git")
         caller = caller_dir(git)
         export, _sha = trusted_export(home=home, hold=True)
         env = build_env(export, real_mise, caller, home)
-        # Again: the fetch can take minutes, and build_env leaves a lost wrapper out.
-        require_guest_lease(task, home)
+        # The fetch can take minutes, and build_env leaves a lost mount or wrapper out: judge what the task gets.
+        if needs_lease and "DOTFILES_GUEST_GH" not in env:
+            raise Refused(
+                f"{task} in a guest lost its GitHub App lease wrapper while it was being prepared; run it again"
+            )
         command = build_argv(real_mise, export, task, rest, slot)
     except Refused as exc:
         sys.stderr.write(f"dotfiles-sanctioned: refused: {exc}\n")

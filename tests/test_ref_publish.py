@@ -376,11 +376,13 @@ def test_a_guest_publishes_through_the_lease_wrapper_or_not_at_all(
     monkeypatch.setenv("DOTFILES_GUEST_GH", str(shim))
     run = FakeRun(_publish_answers())
     rp.publish("/w", "g17-proof", run=run)
-    assert run.envs
+    # By its path, so a wrapper lost on the way fails instead of a gh further down PATH answering. Its folder is the
+    # guest agent's, so it stays off PATH, where it could also replace git.
+    assert {c[0] for c in run.calls} == {"git", str(shim)}
     for env in run.envs:
         assert env is not None
         assert env["DOTFILES_GH_REQUIRE_LEASE"] == "1"
-        assert env["PATH"].split(":")[0] == str(shim.parent)
+        assert "PATH" not in env  # as _sanitized_env gave it
     shim.chmod(0o600)
     run = FakeRun(_publish_answers())
     with pytest.raises(rp.Refused, match="lease wrapper"):

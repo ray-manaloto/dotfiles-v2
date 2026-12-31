@@ -393,16 +393,19 @@ def publish(
     worktree: str, branch: str, *, run: Runner = _run, dry_run: bool = False
 ) -> str:
     env = _sanitized_env()
-    if guest_gh := _guest_gh(env["HOME"]):
-        # The wrapper comes first for gh here and in git's credential helper. As in _tool_env, it must have the
-        # lease: without this it would fall back to the stored login after a lost mount.
-        env["PATH"] = f"{os.path.dirname(guest_gh)}:{env.get('PATH', os.defpath)}"
+    guest_gh = _guest_gh(env["HOME"])
+    if guest_gh:
+        # As in _tool_env: without it the wrapper, here and as git's credential helper, would fall back to the stored
+        # login after a lost mount.
         env["DOTFILES_GH_REQUIRE_LEASE"] = "1"
     runner = run
 
     def run(cmd: Sequence[str], **kw):
         kw.setdefault("env", env)
-        return runner(_pin_host(cmd), **kw)
+        cmd = _pin_host(cmd)
+        if guest_gh and cmd[0] == "gh":
+            cmd[0] = guest_gh  # by path: a lost wrapper fails, no other gh answers
+        return runner(cmd, **kw)
 
     top = run(["git", "-C", worktree, "rev-parse", "--show-toplevel"]).stdout.strip()
     repo = repository_of(run(["git", "-C", top, "remote", "get-url", "origin"]).stdout)
