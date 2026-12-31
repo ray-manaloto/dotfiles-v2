@@ -16,6 +16,17 @@ class ScreenAge(BaseModel):
     since: Annotated[StrictInt, Field(ge=0)]
 
 
+class AlarmReceipt(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    tab: Annotated[StrictStr, Field(pattern="^t[a-z0-9]+$")]
+    status_ms: Annotated[StrictInt, Field(ge=1)]
+    sent_at: Annotated[StrictInt | None, Field(ge=0)]
+
+
 class FleetWatchRun(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -24,4 +35,5 @@ class FleetWatchRun(BaseModel):
     )
     timestamp_unix_ns: Annotated[StrictInt, Field(ge=1)]
     complete: StrictBool
+    alarms: Annotated[list[AlarmReceipt], Field(validate_default=True)] = []
     screens: list[ScreenAge]
