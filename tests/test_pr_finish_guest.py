@@ -16,7 +16,15 @@ from pathlib import Path
 
 import pytest
 from tasks_py_loader import load_module
-from test_pr_finish import NO_NEW, env_for, git, make_fx, pf, seed_review_receipt
+from test_pr_finish import (
+    NO_NEW,
+    env_for,
+    git,
+    make_fx,
+    pf,
+    queue_facts,
+    seed_review_receipt,
+)
 
 gm = load_module("pr_finish_guest")
 
@@ -439,6 +447,8 @@ def test_guest_refusals_happen_before_the_merge(tmp_path, setup, needle):
         (f.wt / ".planning/PID/task_plan.md").chmod(0)
     elif setup == "foreign-mac-checkout":
         git(mac, "config", "remote.origin.url", "https://github.com/o/elsewhere.git")
+        merged = {"state": "MERGED", "merged": True, "mergeCommit": {"oid": "c" * 40}}
+        f.put("graphql.json", queue_facts(headRefOid=sha, **merged))
     if setup == "dirty":
         subprocess.run(["git", "-C", str(f.wt), "add", "-N", "tracked"], check=True)
     r = guest_finish(f, mac, *NO_NEW, sha=sha)

@@ -667,7 +667,6 @@ def detect_repo(args) -> dict:
     name = info.get("nameWithOwner")
     if not isinstance(name, str) or "/" not in name:
         raise Fail(f"gh repo view returned no nameWithOwner: {info}")
-    args.merge.repo = name
     return {"name": name}
 
 
@@ -1490,11 +1489,11 @@ def read_result(args, failure: str) -> tuple:
             merge.commit = q["commit"]
         elif (
             q["head"] == args.sha
+            # a run that a check refused never waited: that stays a refusal, also for a PR that is in the queue
+            and (merge.requested or merge.queued or merge.left)
             and q[
                 # an auto-merge request that this run did not send, or that outlived the queue entry, is no wait of ours
-                "queued"
-                if (merge.requested or merge.queued) and not merge.left
-                else "entry"
+                "queued" if not merge.left else "entry"
             ]
         ):
             return "queued", EXIT_QUEUED
@@ -1616,10 +1615,6 @@ def read_guest(args, proposals: list, local_root: Path | None = None):
     if project:
         args.repo = project  # the guest name designates the repository; the cwd is not consulted
     repo = detect_repo(args)
-    view = pr_view(args, repo["name"])
-    branch = view.get("headRefName") or ""
-    if not branch.startswith("wt/"):
-        raise Fail(f"PR #{args.pr} head {branch!r} is not a wt/* task branch")
     main_root = ""
     if not project:
         main_root = main_root_of_cwd()
@@ -1628,8 +1623,13 @@ def read_guest(args, proposals: list, local_root: Path | None = None):
             raise Fail(
                 f"the main checkout {main_root} is not a checkout of {repo['name']}; run pr:finish --guest from that repository"
             )
-        if args.base == "main":
-            main_checkout_preflight(args, main_root)
+    args.merge.repo = repo["name"]
+    view = pr_view(args, repo["name"])
+    branch = view.get("headRefName") or ""
+    if not branch.startswith("wt/"):
+        raise Fail(f"PR #{args.pr} head {branch!r} is not a wt/* task branch")
+    if main_root and args.base == "main":
+        main_checkout_preflight(args, main_root)
     guest = guest_call(
         mod.Guest, args.guest, TRUSTED_ROOT, repo["name"], local_root=local_root
     )
@@ -1899,6 +1899,7 @@ def _finish(args, proposals: list, local: str = "") -> int:
         origin = run(["git", "-C", root, "remote", "get-url", "origin"])
         if guest_module().repo_from_url(origin) != repo["name"].lower():
             raise Fail("origin mismatch; run pr:finish from the PR's checkout")
+        args.merge.repo = repo["name"]
         view = pr_view(args, repo["name"])
     if view.get("headRefName") != branch or view.get("baseRefName") != args.base:
         msg = (

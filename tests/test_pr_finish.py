@@ -1421,6 +1421,15 @@ def test_still_queued_when_the_wait_ends_has_its_own_code(tmp_path):
     assert (r.returncode, outcome(r)["result"]) == (pf.EXIT_QUEUED, "queued")
 
 
+def test_a_check_that_refuses_a_queued_pr_is_a_refusal(tmp_path):
+    f = make_fx(tmp_path)
+    queued = queue_facts(headRefOid=f.sha, mergeQueueEntry={"state": "QUEUED"})
+    f.put("graphql.json", queued)
+    f.put("pulls.json", [bot("coderabbitai[bot]", 55)])
+    r = finish(f, *NO_NEW)
+    assert (r.returncode, outcome(r)["result"]) == (pf.EXIT_NOT_MERGED, "refused")
+
+
 def last_read(monkeypatch, answer, **known):
     merge = pf.Merge()
     vars(merge).update(repo="o/r", read=True, **known)
@@ -1448,6 +1457,20 @@ def test_a_pr_found_enrolled_is_queued_after_a_failed_wait(monkeypatch):
     }
     assert last_read(monkeypatch, enrolled, queued=True) == ("queued", pf.EXIT_QUEUED)
     assert last_read(monkeypatch, enrolled) == ("refused", pf.EXIT_NOT_MERGED)
+
+
+@pytest.mark.parametrize("origin", ["other", "unreadable"])
+def test_another_repository_says_nothing_about_this_pr(tmp_path, origin):
+    f = make_fx(tmp_path)
+    if origin == "unreadable":
+        git(f.main, "remote", "remove", "origin")
+    f.put("repo.json", {"nameWithOwner": "x/y"})
+    there = {"state": "MERGED", "merged": True, "mergeCommit": {"oid": "c" * 40}}
+    f.put("graphql.json", queue_facts(headRefOid=f.sha, **there))
+    r = finish(f, *NO_NEW, "--repo", "x/y")
+    row = outcome(r)
+    assert (r.returncode, row["result"]) == (pf.EXIT_NOT_MERGED, "refused")
+    assert not row["merge_commit"] and "origin" in row["reason"]
 
 
 def test_a_defect_in_the_last_read_is_unknown(monkeypatch):
