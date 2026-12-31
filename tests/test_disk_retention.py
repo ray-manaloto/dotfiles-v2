@@ -3808,6 +3808,12 @@ def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
     )
 
 
+# What an entry holds that brings the list of an older saved copy: the mark is not that of its own copy.
+_OLDER_LIST = (
+    "Left out or cut by the cleanup (0123456789ab):\nnot plain text: old.txt\n"
+)
+
+
 @pytest.mark.parametrize(
     ("beside", "name", "text"),
     [
@@ -3831,7 +3837,7 @@ def test_a_file_that_the_filter_refuses_or_cuts_is_never_moved(
 ) -> None:
     home = tmp_path / "home"
     entry = home / "dev/tmp/run"
-    _write(entry / beside, "found it\n")
+    _write(entry / beside, _OLDER_LIST)
     _write(entry / "sub" / name, text)
     _age_tree(entry, 10)
     kept = home / "dev/saved-research.noindex/cleanup"
@@ -3864,22 +3870,53 @@ def test_a_file_that_the_filter_refuses_or_cuts_is_never_moved(
     assert not entry.exists(), last.stdout
 
 
-def test_a_saved_copy_without_its_list_does_not_let_the_entry_go(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+@pytest.mark.parametrize(
+    ("own", "unmarked"),
+    [
+        (None, False),
+        (None, True),
+        ("my notes\n", False),
+        (_OLDER_LIST.replace("not plain text", "other kind of file"), False),
+    ],
+    ids=["no list", "list without a mark", "own notes", "an older copy's list"],
+)
+def test_a_saved_copy_without_our_list_does_not_let_the_entry_go(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mod: ModuleType,
+    own: str | None,
+    unmarked: bool,
 ) -> None:
     home = tmp_path / "home"
     entry = home / "dev/tmp/run"
     _write(entry / "call.py", "cookies = {'theme': 'dark'}\n")
+    if own:
+        _write(entry / "NOT-SAVED.txt", own)
     _age_tree(entry, 10)
     args = ("--apply", "--scratch-root", str(home / "dev/tmp"))
     _run_inproc(mod, monkeypatch, home, *args)
-    [record] = (home / "dev/saved-research.noindex").rglob("NOT-SAVED.txt")
+    [record] = (home / "dev/saved-research.noindex").rglob(
+        "NOT-SAVED.1.txt" if own else "NOT-SAVED.txt"
+    )
+    old = record.read_text(encoding="utf-8").split("\n", 1)[1]
     record.unlink()
+    if unmarked:  # as every copy made before the mark existed
+        record.write_text(old, encoding="utf-8")
 
     res = _run_inproc(mod, monkeypatch, home, *args)
 
     assert (entry / "call.py").exists(), res.stdout
     assert res.returncode == 1, res.stdout + res.stderr
+    aside = record.parents[2] / "aside"
+    assert f"move that copy into {aside}," in res.stdout + res.stderr
+
+    # What the warning says helps: the entry is saved again, and the copy put aside stays.
+    aside.mkdir()
+    record.parent.rename(aside / record.parent.name)
+    again = _run_inproc(mod, monkeypatch, home, *args)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (entry / "call.py").exists() and record.exists(), again.stdout
+    assert (aside / record.parent.name).is_dir()
 
 
 def test_an_entry_with_more_than_the_limit_stays_without_failing_the_run(
