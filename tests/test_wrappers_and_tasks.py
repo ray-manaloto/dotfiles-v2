@@ -2110,6 +2110,11 @@ esac
         ("error: no such object: dotfiles-v2", True),
         ("Error: No such object: dotfiles-v2", True),
         ("Cannot connect to the Docker daemon", False),
+        # 29.10.2 with its socket gone: "no such" of something else is no removed guest.
+        (
+            "failed to connect to the docker API: dial unix: no such file or directory",
+            False,
+        ),
     ],
 )
 def test_a_guest_whose_state_cannot_be_read_gets_no_step(
