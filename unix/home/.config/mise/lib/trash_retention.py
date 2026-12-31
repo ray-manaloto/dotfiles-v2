@@ -2491,9 +2491,6 @@ class ScratchRetention:
     def run_builds(self, which: str) -> int:
         """Clean the build folders of merged worktrees; "unused" adds those unchanged for 48 hours."""
         self._load_context()
-        # An unreadable repository is warned about and hides only its own worktrees. Every other
-        # question is asked again before a clean (`_user_of`), and failing it fails the run.
-        self.failed = False
         linked = {
             os.path.realpath(w)
             for w in self._worktrees
@@ -2543,6 +2540,9 @@ class ScratchRetention:
                 count, freed = count + 1, freed + size
         verb = "cleaned" if self.mode == "apply" else "would clean"
         sys.stdout.write(f"build folders: {verb} {count}, {freed / 1e9:.1f} GB\n")
+        # A question that failed kept its folder and warned; the daily scratch cleanup asks the same
+        # ones and fails on them. Red here is only a failed clean, or Docker silent for too long.
+        self.failed = False
         self._judge_engines()  # a silent engine fails the run only after ENGINE_GRACE_DAYS
         return int(uncleaned or self.failed)
 

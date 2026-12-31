@@ -4401,15 +4401,58 @@ def test_an_unanswered_merge_question_is_named(
     assert "cannot ask whether its pull request merged" in proc.stdout
 
 
-def test_a_build_cleanup_that_cannot_ask_fails(
-    mod: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _break_check(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, home: Path, check: str
+) -> str:
+    """Make one of the two "who uses this folder" checks fail; return what its warning names."""
+    if check == "lease":
+        record = home / ".local/state/dotfiles-v2/leases/broken.json"
+        record.parent.mkdir(parents=True)
+        record.write_text("{", encoding="utf-8")
+        return "lease probe failed"
+    slow = "ps failed: command timed out after 10.0s"
+    for name in ("_collect_mac_proc_paths", "_collect_linux_proc_paths"):
+        monkeypatch.setattr(mod, name, lambda: ([], [slow]))
+    return "process probe failed: ps failed"
+
+
+@pytest.mark.parametrize("check", ["process", "lease"])
+def test_a_build_cleanup_that_cannot_ask_keeps_the_folder_and_warns(
+    check: str, mod: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home, _, build = _build_setup(tmp_path, monkeypatch, "yes")
-    for name in ("_collect_mac_proc_paths", "_collect_linux_proc_paths"):
-        monkeypatch.setattr(mod, name, lambda: ([], ["probe broke"]))
+    warning = _break_check(mod, monkeypatch, home, check)
     res = _run_inproc(mod, monkeypatch, home, "--builds", "merged", "--apply")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert warning in res.stderr
+    assert set(_RESULTS) <= _files_below(build)
+
+
+@pytest.mark.parametrize("check", ["process", "lease"])
+def test_the_daily_scratch_cleanup_fails_on_the_same_check(
+    check: str, mod: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, _, _ = _build_setup(tmp_path, monkeypatch, "yes")
+    (home / "dev/tmp").mkdir()
+    warning = _break_check(mod, monkeypatch, home, check)
+    res = _run_inproc(mod, monkeypatch, home, "--apply")
     assert res.returncode == 1, res.stdout + res.stderr
-    assert "probe broke" in res.stderr
+    assert warning in res.stderr
+
+
+def test_a_build_folder_that_ninja_cannot_clean_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = shutil.which("ninja")
+    home, _, build = _build_setup(tmp_path, monkeypatch, "yes")
+    # Reads and lists like Ninja; only the clean itself fails.
+    _fake_ninja(
+        tmp_path / "gh-bin/ninja",
+        f'case " $* " in *" -n "*) ;; *" clean "*) exit 1 ;; esac; exec "{real}" "$@"',
+    )
+    res = _run_cli(home, "--builds", "merged", "--apply")
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "ninja could not clean it" in res.stderr
     assert set(_RESULTS) <= _files_below(build)
 
 
