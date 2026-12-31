@@ -515,6 +515,8 @@ def test_sccache_check_runs_on_a_good_sync(tmp_path: Path) -> None:
     assert "would create /etc/mise/miserc.toml" in proc.stdout
     limits = (tmp_path / "fake/timeouts").read_text().splitlines()
     assert any("60 mise" in c and "--dry-run" in c for c in limits), limits
+    # The fake guest has no lib folder: a pass over the cache owners that fails warns and never stops the sync (#1861).
+    assert "WARN no pass over the owners in the mise cache" in proc.stderr
 
 
 def test_older_ref_without_the_sccache_task_still_syncs(tmp_path: Path) -> None:
