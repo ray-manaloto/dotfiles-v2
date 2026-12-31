@@ -1127,7 +1127,9 @@ def test_the_command_in_the_notice_starts_an_unscheduled_run(tmp_path):
 
 @pytest.mark.parametrize(("lock", "runs"), [(75, False), (0, True), (1, True)])
 def test_the_window_waits_for_a_held_update_lock(tmp_path, lock, runs):
-    stubs = {"flock": f"exit {lock}"}
+    # The real flock answers 1 for a held lock when -E is missing.
+    held = f"-n -E 75 {tmp_path}/omarchy-update.lock"
+    stubs = {"flock": f'[ "$1 $2 $3 $4" = "{held}" ] || exit 1; exit {lock}'}
     stubs["ssh"] = (
         'while [ "$1" != pc ]; do shift; done; shift\n'
         f'case "$1" in */env) echo "$@" >>{tmp_path}/calls;; *) exec "$@";; esac'

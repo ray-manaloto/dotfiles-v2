@@ -874,6 +874,7 @@ test_run() { # $1 = name suffix, rest = bash script; a job-shaped container with
 build_image() { # $1 = --if-changed: do nothing when the image was built from this Dockerfile
   local image file sum have new
   image=$(cfg .image); file="$DIR/Dockerfile"; new="${image%:*}:candidate"
+  install -d -m 700 "$STATE" || die "cannot prepare runner state directory"
   exec 8>"$STATE/build.lock"
   # A finished job holds the lock for at most 2 minutes (drop_previous_image).
   flock -w 150 8 || die "another image build is running"
