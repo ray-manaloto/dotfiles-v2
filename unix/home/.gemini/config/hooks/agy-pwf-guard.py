@@ -96,6 +96,13 @@ ISSUE_DENY_REASON = (
 )
 
 
+# #1292: the check that a plan compares existing solutions. It is a program of its own, so a refusal (valid JSON)
+# and a broken check (anything else) can't be confused, and a project can bring its own.
+EXISTING_SOLUTIONS = (
+    Path(__file__).resolve().parents[3] / ".config/mise/lib/existing_solutions.py"
+)
+
+
 def _allow() -> dict[str, Any]:
     return {"decision": "allow"}
 
@@ -1264,7 +1271,79 @@ def _check_worktree_rm(
     return _allow()
 
 
-def _run_hook(payload: dict[str, Any]) -> dict[str, Any]:
+def _existing_solutions(
+    repo_root: Path, plan: Path | None, *args: str, env: dict[str, str] | None = None
+) -> dict[str, Any] | None:
+    """The check's verdict with `ok` added, or None when the check itself is broken."""
+    command = ["/usr/bin/python3", "-I", "-B", str(EXISTING_SOLUTIONS)]
+    command += ["--repo", str(repo_root), *(["--plan", str(plan)] if plan else [])]
+    try:
+        done = subprocess.run(
+            [*command, *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=6,
+            env=env,
+            check=False,
+        )
+        verdict = json.loads(done.stdout)
+        if not isinstance(verdict["version"], int):
+            return None
+        return {**verdict, "ok": done.returncode == 0}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _check_edit(repo_root: Path, plan: Path, targets: list[Path]) -> dict[str, Any]:
+    """Refuse a first edit of code before the plan compares existing solutions."""
+    args: list[str] = []
+    for target in targets:
+        args += ["--target", target.relative_to(repo_root.resolve()).as_posix()]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    verdict = _existing_solutions(repo_root, plan, *args, env=env)
+    if verdict is None:
+        # One bug here would otherwise stop every edit on every machine, its own repair included.
+        return {
+            "decision": "allow",
+            "reason": "PWF guard: the check for existing solutions is broken, so this edit was NOT checked. "
+            "The commit will be refused until it works. Tell your lead.",
+        }
+    if verdict["ok"]:
+        return _allow()
+    message = f"PWF guard: {verdict.get('message') or verdict.get('why')}"
+    if verdict.get("configured"):
+        return _deny(message)
+    # The project has not switched this on (no existing-solutions.json on its main branch): say it once, at the start.
+    # Nor is a hint any use where git finds no main branch at all; the commit step refuses that case.
+    if verdict.get("started") or verdict.get("needed") == "none":
+        return _allow()
+    return {"decision": "allow", "reason": f"Only a hint here. {message}"}
+
+
+def _check_commit(repo_root: Path) -> int:
+    """hk pre-commit step: the same question about what is staged, however it was written."""
+    if not _check_linked_worktree(repo_root)[0]:
+        return 0
+    plan = _resolve_active_plan(repo_root)
+    # Git's own variables stay: a partial commit names its index in them.
+    verdict = _existing_solutions(repo_root, plan, "--staged", env=dict(os.environ))
+    if verdict is None:
+        sys.stderr.write(
+            f"The check for existing solutions is broken: run python3 -I -B {EXISTING_SOLUTIONS.name} --staged by hand. "
+            "This step runs the copy in your worktree, so repairing it there lets the commit through.\n"
+        )
+        return 1
+    if verdict["ok"]:
+        return 0
+    sys.stderr.write(f"{verdict.get('message') or verdict.get('why')}\n")
+    return 1
+
+
+def _run_hook(
+    payload: dict[str, Any], collect: list[tuple[Path, Path, Path]] | None = None
+) -> dict[str, Any]:
+    """`collect` takes the checked (repo, plan, target) of a patch with many files, for one check of them all."""
     if os.environ.get("AGY_DISABLE_PWF_GUARD") == "1":
         return _allow()
 
@@ -1347,7 +1426,10 @@ def _run_hook(payload: dict[str, Any]) -> dict[str, Any]:
         )
     if not local_issue and not plan_issue:
         return _deny(ISSUE_DENY_REASON)
-    return _allow()
+    if collect is not None:
+        collect.append((repo_root, plan_path, target_path))
+        return _allow()
+    return _check_edit(repo_root, plan_path, [target_path])
 
 
 def _harness_deny_output(reason: str) -> dict[str, Any]:
@@ -1409,6 +1491,7 @@ def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, 
             "may have changed or the patch could not be parsed. Refusing the "
             "edit instead of skipping plan enforcement."
         )
+    collected: list[tuple[Path, Path, Path]] = []
     for target in targets:
         res = _run_hook(
             {
@@ -1417,10 +1500,27 @@ def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, 
                     "name": "edit_file",
                     "args": {"Path": target},
                 },
-            }
+            },
+            collected,
         )
         if res.get("decision") == "deny":
             return _harness_deny_output(str(res.get("reason", DENY_REASON)))
+    hints: list[str] = []
+    for repo_root, plan in dict.fromkeys(entry[:2] for entry in collected):
+        paths = [entry[2] for entry in collected if entry[:2] == (repo_root, plan)]
+        res = _check_edit(repo_root, plan, paths)
+        if res.get("decision") == "deny":
+            return _harness_deny_output(str(res.get("reason", DENY_REASON)))
+        hints += [str(res["reason"])] if res.get("reason") else []
+    # A launcher turns every answer it doesn't know into a deny. Claude's asks for hints. Codex's does not: Codex would
+    # have to trust the changed hook again, and that restarts each idle Codex tab on the Mac.
+    if hints and os.environ.get("PWF_GUARD_HINTS") == "1":
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "additionalContext": "\n".join(hints),
+            }
+        }
     return {}
 
 
@@ -2668,7 +2768,15 @@ def main() -> int:
         default="agy",
         help="Payload/output dialect; agy is the native hooks.json format.",
     )
+    parser.add_argument(
+        "--check-commit",
+        action="store_true",
+        help="hk pre-commit: refuse a commit whose plan compares no existing solutions.",
+    )
     args = parser.parse_args()
+
+    if args.check_commit:
+        return _check_commit(Path.cwd())
 
     if args.harness != "agy" and not args.self_check:
         try:

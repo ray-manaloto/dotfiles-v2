@@ -1,0 +1,6 @@
+diff --git a/tasks/py/example.py b/tasks/py/example.py
+index 000000000..111111111 100644
+--- a/tasks/py/example.py
++++ b/tasks/py/example.py
+@@ -9,0 +10,2 @@
++a = 1

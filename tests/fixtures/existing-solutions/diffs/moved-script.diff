@@ -1,0 +1,4 @@
+diff --git a/tasks/py/a.py b/tasks/py/b.py
+similarity index 100%
+rename from tasks/py/a.py
+rename to tasks/py/b.py

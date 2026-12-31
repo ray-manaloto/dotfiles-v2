@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/existing_solutions.schema.json",
+  "title": "ExistingSolutions",
+  "description": "Per-repository limits of the check that a plan compares existing solutions before code is written (#1292). Read from the merge base. A missing key keeps the built-in value. Patterns are fnmatch patterns in which `*` also matches `/`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "version"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "const": 1
+    },
+    "line_limit": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Added tooling lines up to which the short form is enough.",
+      "default": 25
+    },
+    "plans_since": {
+      "type": "string",
+      "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$",
+      "description": "Plans whose id starts with an earlier date are not checked. Empty: all are.",
+      "default": ""
+    },
+    "excluded": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Files that never count: docs, tests, generated and lock files.",
+      "default": [
+        "*.md",
+        "*.txt",
+        "*.lock",
+        "docs/*",
+        "*/docs/*",
+        "tests/*",
+        "*/tests/*",
+        "*/fixtures/*",
+        "*/generated/*"
+      ]
+    },
+    "scripts": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Scripts, tasks and hooks. A new one always needs the full form.",
+      "default": ["*.py", "*.sh", "*.bash", "*.js", "*.mjs", "*.ts", "scripts/*"]
+    },
+    "tooling": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Other tooling whose added lines count.",
+      "default": [".github/workflows/*", "*Dockerfile*", "*mise*.toml", "*hk.pkl"]
+    }
+  }
+}

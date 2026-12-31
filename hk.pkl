@@ -1393,7 +1393,14 @@ hooks {
   ["pre-commit"] {
     fix = true
     stash = "git"
-    steps = (fastSteps) { ["plugin-load-health"] = pluginLoadHealthOnChange }
+    steps = (fastSteps) {
+      ["plugin-load-health"] = pluginLoadHealthOnChange
+      // #1292: the edit guard sees edit tools only; this sees every staged change. Not at push or in CI: the plan is
+      // not in git. It runs the worktree's own copy, so a check that is broken on main can be repaired and committed.
+      ["existing-solutions"] = new Step {
+        check = "python3 -I -B unix/home/.gemini/config/hooks/agy-pwf-guard.py --check-commit"
+      }
+    }
   }
   ["commit-msg"] {
     steps {
