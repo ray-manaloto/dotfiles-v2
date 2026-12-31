@@ -14,6 +14,16 @@
         "since": { "type": "integer", "minimum": 0 }
       }
     },
+    "AlarmReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tab", "status_ms", "sent_at"],
+      "properties": {
+        "tab": { "type": "string", "pattern": "^t[a-z0-9]+$" },
+        "status_ms": { "type": "integer", "minimum": 1 },
+        "sent_at": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
     "FleetWatchRun": {
       "type": "object",
       "additionalProperties": false,
@@ -21,6 +31,11 @@
       "properties": {
         "timestamp_unix_ns": { "type": "integer", "minimum": 1 },
         "complete": { "type": "boolean" },
+        "alarms": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AlarmReceipt" },
+          "default": []
+        },
         "screens": { "type": "array", "items": { "$ref": "#/$defs/ScreenAge" } }
       }
     }

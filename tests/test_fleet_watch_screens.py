@@ -187,6 +187,14 @@ def test_conversation_or_stale_dialog(agent, screen):
     assert not findings(screen, agent)
 
 
+@pytest.mark.parametrize("marker", ["●", "○", ">"])
+@pytest.mark.parametrize("panel", [APPROVAL, APPROVAL.rsplit("\n", 1)[0]])
+def test_resumed_activity_closes_approval(panel, marker):
+    assert not rules.dialogs(
+        "antigravity", "working", f"{panel}\n{marker} resumed\noutput"
+    )
+
+
 def test_old_limit_never_hides_a_live_approval():
     ask = "Would you like to run the following command?"
     screen = f"{CODEX_LIMIT}\n› continue\n{ask}\n› 1. Yes\n  2. No"
