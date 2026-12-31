@@ -248,6 +248,7 @@ def run_apply(
     job: str = "inactive",
     job_starts: bool = False,
     unit_failures: int = 0,
+    job_after_failure: str = "inactive",
     checked: str = "any",
     bad_rules: str = "none",
     docker_ps: str = (
@@ -302,7 +303,7 @@ def run_apply(
 "bootstrap linux systemd-units status --json") echo "$*" >> "{tmp_path}/status-argv"; if [ -f "{tmp_path}/units-applied" ]; then cat "{tmp_path}/units1.json"; else cat "{tmp_path}/units0.json"; fi;;
 "bootstrap plan -J") n=$(cat "{tmp_path}/n" 2>/dev/null || echo 0); f="{tmp_path}/plan$n.json"
   [ -f "$f" ] || f="{tmp_path}/plan$((n-1)).json"; echo $((n+1)) > "{tmp_path}/n"; cat "$f";;
-"bootstrap --only linux-systemd-units --yes") n=$(cat "{tmp_path}/unit-failures"); if [ "$n" -gt 0 ]; then echo $((n-1)) > "{tmp_path}/unit-failures"; exit 1; fi; touch "{tmp_path}/units-applied"; echo "mise $*" >> "{calls}";;
+"bootstrap --only linux-systemd-units --yes") n=$(cat "{tmp_path}/unit-failures"); if [ "$n" -gt 0 ]; then echo $((n-1)) > "{tmp_path}/unit-failures"; echo "units failed" >> "{calls}"; echo {job_after_failure} > "{tmp_path}/job"; exit 1; fi; touch "{tmp_path}/units-applied"; echo "mise $*" >> "{calls}";;
 *--dry-run*) echo "would write file /etc/smartd.conf";;
 *"--only files,services"*) {"echo activating > '" + str(tmp_path) + "/job'" if job_starts else ":"}; {"echo failing >&2; exit 1" if fail_files else ":"}; {"touch '" + str(tmp_path) + "/slot-changed'" if move_slots else ":"}; {"touch '" + str(tmp_path) + "/toolchains-active'; echo 200 > '" + str(tmp_path) + "/toolchains-stamp'" if first_enable else ":"}; {"touch '" + str(tmp_path) + "/unexpected-active'; echo 200 > '" + str(tmp_path) + "/unexpected-stamp'" if unexpected_slot_start else ":"}; {"echo failing >&2; exit 1" if fail_services else ":"}; echo "mise $*" >> "{calls}";;
 *) echo "mise $*" >> "{calls}";;
@@ -490,6 +491,16 @@ def test_user_units_are_tried_twice(
     result, calls = run_apply(tmp_path, unit_drift=True, unit_failures=failures)
     assert result.returncode == code, result.stderr
     assert calls.count(UNITS) == (code == 0)
+
+
+def test_the_second_try_spares_the_job_that_cancelled_the_first(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(
+        tmp_path, unit_drift=True, unit_failures=1, job_after_failure="activating"
+    )
+    assert result.returncode == 5 and "only the user units wait" in result.stderr
+    assert "units failed" in calls and UNITS not in calls
 
 
 def test_nothing_is_applied_when_the_checked_state_has_moved(

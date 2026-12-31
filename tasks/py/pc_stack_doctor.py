@@ -981,7 +981,7 @@ def runner_image_fresh() -> str:
     if have != want:
         raise ValueError(
             f"{image} was not built from the installed Dockerfile; pc:apply-merged builds it, and "
-            "`journalctl --user -u pc-apply-merged-work` says why it did not"
+            "`journalctl --user | grep pc:apply-merged` says why it did not"
         )
     return f"{image} matches its Dockerfile"
 
