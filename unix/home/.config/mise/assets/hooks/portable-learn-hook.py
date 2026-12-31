@@ -433,7 +433,8 @@ def _capture(root, *cmd, timeout=2, env=None):
 
 def _decision_ids(cells):
     for lo, hi in re.findall(r"\bD(\d{1,4})(?:-D?(\d{1,4}))?\b", "\n".join(cells)):
-        yield from range(int(lo), int(hi or lo) + 1)
+        # D402-5 is part 5 of D402, not a range.
+        yield from range(int(lo), max(int(lo), int(hi or lo)) + 1)
 
 
 def _missing_requests(folder, text):

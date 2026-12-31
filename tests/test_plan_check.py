@@ -428,7 +428,7 @@ def test_finished_rows_moved_to_requests_done_still_count(lane):
     done.write_text("| D203-204 | done, see D205 |\n")
     red = repo.gate()
     assert red.returncode == 1 and "1 missing decisions" in red.stderr
-    done.write_text("| D203-205 | done |\n")
+    done.write_text("| D203-204 | done |\n| D205-2 | part 2 |\n")
     assert repo.gate().returncode == 0
     done.unlink()
     done.symlink_to(folder / "gone.md")

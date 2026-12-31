@@ -50,7 +50,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
      Record results or file pointers in `findings.md` and checkpoints in `progress.md`. Add a row to `## Errors Encountered` in `task_plan.md` when the progress error table or a worker ledger records a failure.
      Keep the plan within the plugin's prompt preview. Update the current phase with `- **Status:** in_progress`. A plan last edited over a day before the latest commit counts as stale.
      After verifying intentional edits run `sh ~/.local/share/agy-pwf/current/.agents/skills/planning-with-files/scripts/attest-plan.sh --target "$PLAN_ID"` at the checkout root.
-     In plan folders with `requests.md`, name a decision list from the checkout or `DOTFILES_SCRATCH_ROOT` in the plan or request file. Include each ID in the first column of a request row. Several IDs or a range can share a row. Rows moved to `requests-done.md` in the same folder still count.
+     In plan folders with `requests.md`, name a decision list from the checkout or `DOTFILES_SCRATCH_ROOT` in the plan or request file. Include each ID in the first column of a request row. Several IDs or a range can share a row, and a part such as `D402-5` counts for D402. Rows moved to `requests-done.md` in the same folder still count.
      Claude, Codex and Antigravity ask once after changed files, a new commit or five new progress lines. Set `PLANNING_DISABLED=1` for one-shot jobs.
      Claude and Codex show gaps before compaction. Codex restores them afterwards. Antigravity has no compaction event, so it shows changed gaps before a model call.
      Hook errors log a warning and let the session continue. Shipping requires a successful check.
