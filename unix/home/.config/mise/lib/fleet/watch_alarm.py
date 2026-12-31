@@ -117,9 +117,14 @@ def listen(directory: Path, confirm: bool = False) -> bool:
 def listen_pc() -> int:
     """Run in the lead's session on the Mac. Confirm each line of pc after printing it."""
     pipe = subprocess.PIPE
-    with subprocess.Popen(_SSH, stdin=pipe, stdout=pipe) as pc:
+    with subprocess.Popen(_SSH, stdin=pipe, stdout=pipe, bufsize=0) as pc:
         assert pc.stdin and pc.stdout
-        for line in pc.stdout:
+        events = select.poll()
+        events.register(pc.stdout, select.POLLIN)
+        events.register(sys.stdout, select.POLLHUP)
+        while {fd for fd, _ in events.poll()} == {pc.stdout.fileno()}:
+            if not (line := pc.stdout.readline()):
+                break
             sys.stdout.write(line.decode("ascii", "replace"))
             sys.stdout.flush()
             with suppress(BrokenPipeError):  # The loop ends when pc's listener is gone.

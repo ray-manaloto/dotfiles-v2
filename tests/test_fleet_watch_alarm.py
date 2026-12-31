@@ -101,7 +101,7 @@ def test_only_a_confirmed_line_is_a_receipt(tmp_path, monkeypatch):
     assert heard == [b"alarm\n"] * 3  # A lost answer repeats the alarm.
 
 
-def test_mac_confirms_only_what_it_printed(tmp_path, monkeypatch, capsys):
+def test_mac_confirms_a_line_and_ends_with_its_reader(tmp_path, monkeypatch, capfd):
     monkeypatch.chdir(tmp_path)
     lib = str(Path(watch_alarm.__file__).parents[1])
     code = (
@@ -111,7 +111,7 @@ def test_mac_confirms_only_what_it_printed(tmp_path, monkeypatch, capsys):
     with monkeypatch.context() as mp, ThreadPoolExecutor(1) as pool:
         mp.setattr(watch_alarm, "_SSH", (sys.executable, "-c", code))
         reader, writer = os.pipe()
-        # The refused line is still in the buffer when the file is closed.
+        # The last line is still in the buffer when the file is closed.
         with suppress(BrokenPipeError), os.fdopen(writer, "w") as output:
             mp.setattr(watch_alarm.sys, "stdout", output)
             monitor = pool.submit(watch_alarm.listen_pc)
@@ -119,14 +119,12 @@ def test_mac_confirms_only_what_it_printed(tmp_path, monkeypatch, capsys):
                 assert not monitor.done()
             assert os.read(reader, 99) == b"alarm\n"
             os.close(reader)
-            assert not watch_alarm.send(Path("."), "nobody reads this")
-            with pytest.raises(BrokenPipeError):
-                monitor.result(5)
+            assert monitor.result(5) == 1  # Without waiting for the next alarm.
             with watch_alarm.receiver(Path(".")):
                 pass
     monkeypatch.setattr(watch_alarm, "_SSH", ("false",))
     assert watch_alarm.listen_pc() == 1
-    assert capsys.readouterr().out == (
+    assert capfd.readouterr().out == (
         "ERROR the listener on pc ended with exit code 1\n"
     )
 

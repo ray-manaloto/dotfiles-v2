@@ -134,8 +134,7 @@ must have gone to the owner less than 24 hours ago. A timed wait must
 end within the next six hours. "Finished" never counts as a reason.
 An allowance wait requires every group to have a fresh reading below 5%
 remaining from `env:quota`. Antigravity tabs get this check automatically.
-Where it cannot run, as on pc, whose guests alone are signed in, they get
-their alarm.
+When their allowance cannot be read, they get their alarm.
 Claude uses an unexpired limiting window from the fresh statusline cache
 to respect the [Claude probe interval](allowance-watch.md). A missing, stale
 or invalid cache counts as a failed probe. An unreadable reason cannot silence
