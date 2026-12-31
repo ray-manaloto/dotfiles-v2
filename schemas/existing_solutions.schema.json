@@ -18,7 +18,7 @@
       "type": "integer",
       "minimum": 0,
       "description": "Added tooling lines up to which the short form is enough.",
-      "default": 25
+      "default": 50
     },
     "plans_since": {
       "type": "string",

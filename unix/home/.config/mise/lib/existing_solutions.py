@@ -28,7 +28,7 @@ SETTINGS_FILE = "existing-solutions.json"
 # Used when the base commit has no settings file, and for a key the file leaves out. In a pattern `*` also matches `/`.
 BUILT_IN: dict[str, Any] = {
     "version": VERSION,
-    "line_limit": 25,
+    "line_limit": 50,
     "plans_since": "",
     "excluded": [
         "*.md",

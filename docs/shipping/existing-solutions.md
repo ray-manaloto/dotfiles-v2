@@ -12,8 +12,8 @@ first edit; that is part of the rule, not a courtesy.
 | Change on the branch | Section |
 |---|---|
 | Docs, tests, fixtures, generated files, lock files, anything that isn't tooling | none |
-| Up to 25 added lines of tooling | short form |
-| More than 25 added lines of tooling | full form |
+| Up to 50 added lines of tooling (D641) | short form |
+| More than 50 added lines of tooling | full form |
 | A new script, task, hook, workflow job, hk step or service, whatever its size | full form |
 
 All lines since the merge base count together, new and unstaged files included. A moved file isn't a new one,

@@ -34,35 +34,35 @@
     "needed": "none",
     "missing": []
   },
-  "25 lines with the short form": {
+  "50 lines with the short form": {
     "plan": "plans/short.txt",
     "diff": "diffs/small.diff",
     "exit": 0,
     "needed": "short",
     "missing": []
   },
-  "25 lines with the full form": {
+  "50 lines with the full form": {
     "plan": "plans/full.txt",
     "diff": "diffs/small.diff",
     "exit": 0,
     "needed": "short",
     "missing": []
   },
-  "25 lines without the section": {
+  "50 lines without the section": {
     "plan": "plans/no-section.txt",
     "diff": "diffs/small.diff",
     "exit": 1,
     "needed": "short",
     "missing": ["Existing solutions"]
   },
-  "26 lines with the short form": {
+  "51 lines with the short form": {
     "plan": "plans/short.txt",
     "diff": "diffs/over-limit.diff",
     "exit": 1,
     "needed": "full",
     "missing": ["Existing solutions"]
   },
-  "26 lines where the project allows 100": {
+  "51 lines where the project allows 100": {
     "plan": "plans/short.txt",
     "diff": "diffs/over-limit.diff",
     "exit": 0,
@@ -344,7 +344,7 @@
     "needed": "full",
     "missing": ["Existing solutions"]
   },
-  "26 more lines in an executable without a known name": {
+  "51 more lines in an executable without a known name": {
     "plan": "plans/short.txt",
     "diff": "diffs/grown-executable.diff",
     "exit": 1,

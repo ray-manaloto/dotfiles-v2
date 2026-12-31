@@ -1,7 +1,7 @@
 {
   "$schema": "./schemas/existing_solutions.schema.json",
   "version": 1,
-  "line_limit": 25,
+  "line_limit": 50,
   "plans_since": "2027-01-01",
   "excluded": [
     "*.md",

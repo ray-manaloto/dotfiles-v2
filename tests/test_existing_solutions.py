@@ -18,7 +18,7 @@ GUARD = REPO / "unix/home/.gemini/config/hooks/agy-pwf-guard.py"
 ASSETS = REPO / "unix/home/.config/mise/assets"
 FIXTURES = REPO / "tests/fixtures/existing-solutions"
 CASES = json.loads((FIXTURES / "cases.json").read_text())
-SETTINGS = '{"version": 1, "line_limit": 25}'
+SETTINGS = '{"version": 1, "line_limit": 50}'
 BROKEN = "raise RuntimeError('broken')\n"
 ISSUE_LINE = "# Task Plan: #1 Example\n"
 
@@ -186,9 +186,9 @@ def test_patch_with_one_new_script_is_refused(linked: Path) -> None:
 
 def test_lines_written_through_the_shell_count(linked: Path) -> None:
     _plan(linked, "short")
-    (linked / "app.py").write_text("x = 1\n" * 26)
+    (linked / "app.py").write_text("x = 1\n" * 51)
     assert (
-        "26 added lines" in _edit(linked, "app.py")["permissionDecisionReason"]
+        "51 added lines" in _edit(linked, "app.py")["permissionDecisionReason"]
     )  # tracked, not staged
     _git(linked, "checkout", "--", "app.py", env=_clean_git_env())
     (linked / "other.py").write_text("x = 1\n")
@@ -354,8 +354,8 @@ def test_settings_that_cannot_be_read_are_refused(linked: Path) -> None:
 
 def test_lines_of_a_binary_file_count(linked: Path) -> None:
     _plan(linked, "short")
-    _stage(linked, "app.py", "x = 1\0\n" + "x = 1\n" * 26)
-    assert "the limit is 25" in _commit_check(linked).stderr
+    _stage(linked, "app.py", "x = 1\0\n" + "x = 1\n" * 51)
+    assert "the limit is 50" in _commit_check(linked).stderr
 
 
 def test_script_written_again_is_not_a_new_one(linked: Path) -> None:
@@ -432,8 +432,8 @@ def test_plan_from_before_the_start_date_is_left_alone(linked: Path) -> None:
 def test_branch_cannot_loosen_its_own_limit(linked: Path) -> None:
     _plan(linked, "short")
     _stage(linked, "existing-solutions.json", '{"version": 1, "line_limit": 999}')
-    _stage(linked, "app.py", "x = 1\n" * 26)
-    assert "the limit is 25" in _commit_check(linked).stderr
+    _stage(linked, "app.py", "x = 1\n" * 51)
+    assert "the limit is 50" in _commit_check(linked).stderr
 
 
 def test_commit_sees_what_is_staged(linked: Path) -> None:
@@ -545,7 +545,7 @@ def test_broken_settings_stop_everybody_but_the_repair(linked: Path) -> None:
         _stage(linked, "app.py", "x = 1\n")
         assert _edit(linked, "app.py") == {}
         assert _commit_check(linked).returncode == 0
-        _stage(linked, "app.py", "x = 1\n" * 26)
+        _stage(linked, "app.py", "x = 1\n" * 51)
         refused = _commit_check(linked).stderr
-        assert "the limit is 25" in refused
+        assert "the limit is 50" in refused
         assert "broken on main, so the built-in limits apply" in refused

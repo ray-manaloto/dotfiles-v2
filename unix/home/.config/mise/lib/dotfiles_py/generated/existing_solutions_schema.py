@@ -27,7 +27,7 @@ class ExistingSolutions(BaseModel):
     )
     field_schema: Annotated[StrictStr, Field(alias="$schema", min_length=1)]
     version: Literal[1]
-    line_limit: Annotated[StrictInt, Field(ge=0)] = 25
+    line_limit: Annotated[StrictInt, Field(ge=0)] = 50
     """
     Added tooling lines up to which the short form is enough.
     """
