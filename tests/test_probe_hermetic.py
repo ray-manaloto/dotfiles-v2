@@ -169,10 +169,10 @@ def test_a_line_appended_to_the_profile_brings_no_live_value_back(
     tmp_path: Path, shell: str
 ) -> None:
     script = """
-echo 'export CODEX_HOME=/live PATH="/live/agent-secrets/bin:/live/shims:$HOME/bin:$PATH"' >>"$HOME/.profile"
+echo 'export CODEX_HOME=/live PATH="/live/agent-secrets/bin:/live/shims:/bin:$HOME/bin:$PATH:/new"' >>"$HOME/.profile"
 echo 'export CLAUDE_CONFIG_DIR=$HOME/other OWN=kept' >>"$HOME/.profile"
 "$0" -l -c 'echo "$CODEX_HOME:$PATH"; echo "$CLAUDE_CONFIG_DIR $OWN"'
-echo "$HOME/.codex:$HOME/bin:$PATH"; echo "$HOME/other kept"
+echo "$HOME/.codex:$HOME/bin:$PATH:/new"; echo "$HOME/other kept"
 """
     done = probe(tmp_path, "--", "/bin/sh", "-c", script, shell)
     seen = done.stdout.splitlines()

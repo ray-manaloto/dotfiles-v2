@@ -360,9 +360,11 @@ done
 			esac
 		done
 		grep -vF -e "=${scratch}/" -e 'export PATH=' "${rc_files}/.profile"
-		printf 'probe_rest=$PATH: PATH=\nwhile [ -n "$probe_rest" ]; do\nprobe_dir=${probe_rest%%%%:*} probe_rest=${probe_rest#*:}\n'
-		printf 'case "$probe_dir" in *"%s"/*) ;; "" | */shims | */agent-secrets/bin) continue ;; esac\n' "${scratch}"
-		printf 'PATH=$PATH${PATH:+:}$probe_dir\ndone\nunset probe_rest probe_dir\nreturn\nfi\n'
+		# PATH: new folders in scratch, then the probe's own PATH in its order, then other new folders.
+		printf 'probe_rest=$PATH: PATH= probe_last=\nwhile [ -n "$probe_rest" ]; do\nprobe_dir=${probe_rest%%%%:*} probe_rest=${probe_rest#*:}\n'
+		printf 'case "$probe_dir" in *"%s"/*) PATH=$PATH$probe_dir: ;; "" | */shims | */agent-secrets/bin) ;;\n' "${scratch}"
+		printf '*) case :%q: in *":$probe_dir:"*) ;; *) probe_last=$probe_last:$probe_dir ;; esac ;; esac\ndone\n' "${probe_path}"
+		printf 'PATH=$PATH%q$probe_last\nunset probe_rest probe_dir probe_last\nreturn\nfi\n' "${probe_path}"
 	}
 	cat "${rc_files}/.profile"
 } >"${h}/.profile"
@@ -372,7 +374,7 @@ find "${rc_files}" -type f -size +0 -exec mv {} "${h}/" \;
 if [ "${self_test}" = true ]; then
 	# What a dotfiles tool may append; the login shells below must not see it.
 	# shellcheck disable=SC2016 # expands in the login shells
-	echo 'export CLAUDE_CONFIG_DIR=/live MISE_DATA_DIR=/live PATH="/live/shims:$PATH"' >>"${h}/.profile"
+	echo 'export CLAUDE_CONFIG_DIR=/live MISE_DATA_DIR=/live PATH="/live/shims:/bin:$PATH"' >>"${h}/.profile"
 	nonce="probe-canary-$$-${RANDOM}${RANDOM}"
 	# The names are listed here and not read from envv: a variable that envv drops or points elsewhere must fail (#1192).
 	state_vars="HOME TMPDIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME CLAUDE_CONFIG_DIR CODEX_HOME MISE_CONFIG_DIR MISE_DATA_DIR MISE_STATE_DIR MISE_CACHE_DIR MISE_SYSTEM_CONFIG_DIR MISE_SYSTEM_DATA_DIR NPM_CONFIG_PREFIX"
