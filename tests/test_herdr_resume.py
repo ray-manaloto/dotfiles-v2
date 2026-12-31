@@ -73,6 +73,24 @@ def resume():
         ("claude", ["--remote-control=project"], ["--remote-control=project"]),
         ("agy", ["--mode", "plan", "-i", "hello"], ["--mode", "plan"]),
         ("opencode", ["--standalone", "-s", "previous"], ["--standalone"]),
+        # "--" ends the options: what follows is the opening prompt, however it looks
+        ("claude", ["--add-dir", "d", "--", "--settings x"], ["--add-dir", "d"]),
+        # claude's --add-dir takes a list
+        ("claude", ["--add-dir", "a", "b", "--", "task"], ["--add-dir", "a", "b"]),
+        (
+            "claude",
+            ["--add-dir", "a", "b", "--model", "m"],
+            ["--add-dir", "a", "b", "--model", "m"],
+        ),
+        ("claude", ["--add-dir=a", "task"], ["--add-dir", "a"]),
+        ("codex", ["--add-dir", "a", "task"], ["--no-daemon", "--add-dir", "a"]),
+        (
+            "codex",
+            ["-s", "read-only", "--", "--enable"],
+            ["--no-daemon", "-s", "read-only"],
+        ),
+        ("agy", ["--mode", "plan", "--", "--sandbox"], ["--mode", "plan"]),
+        ("opencode", ["--standalone", "--", "--model"], ["--standalone"]),
     ],
 )
 def test_keep_launch_choices_without_replaying_prompt_or_config(
@@ -93,6 +111,9 @@ def test_keep_launch_choices_without_replaying_prompt_or_config(
         ("claude", ["--resume", "--disallowedTools", "Write"]),
         ("claude", ["--resume=prior", "--settings=restricted"]),
         ("claude", ["--name", "--settings", "restricted"]),
+        # agy takes "--" as the value of these, and reads the options after it
+        ("agy", ["-i", "--", "--sandbox"]),
+        ("agy", ["--conversation", "--", "--mode", "plan"]),
     ],
 )
 def test_unrepresentable_launch_is_rejected_in_full(resume, tool, args):
@@ -693,3 +714,44 @@ def test_wrong_or_departed_owner_has_no_coverage(resume):
     assert not resume.covered(row, "claude")
     record["gone_since"] = 1
     assert not resume.covered(row, "codex")
+
+
+@pytest.mark.parametrize("launched", ["directly", "from-a-shell"])
+def test_check_says_why_a_launch_is_not_kept(resume, capsys, launched):
+    item = {"address": "t1", "state": "live", "agent": "claude-code"}
+    argv = ["/opt/bin/claude", "--settings=private-value", "--", "task"]
+    answers = {"ls": {"terminals": [item]}, "get": {"foreground": {"argv": argv}}}
+    resume.capture = Mock(side_effect=lambda *a, **k: json.dumps(answers[a[1]]))
+    row = {"keep": True, "argv": argv if launched == "directly" else ["zsh", "-il"]}
+    resume.registry = Mock(return_value={"t1": row})
+
+    assert resume.check() == 1
+    assert capsys.readouterr().err == (
+        "t1 claude has no kept resume command: unsupported launch option --settings\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"argv": []},
+        {"argv": None},
+        {"argv": [None]},
+        {"argv": ["/opt/bin/claude", None]},
+        [],
+    ],
+    ids=repr,
+)
+def test_check_survives_an_odd_reply_about_a_tab(resume, capsys, reply):
+    item = {"address": "t1", "state": "live", "agent": "claude-code"}
+    answers = {"ls": {"terminals": [item]}, "get": reply}
+    resume.capture = Mock(side_effect=lambda *a, **k: json.dumps(answers[a[1]]))
+    resume.registry = Mock(return_value={"t1": {"keep": True, "argv": ["zsh"]}})
+
+    assert resume.check() == 1
+    assert capsys.readouterr().err == "t1 claude has no kept resume command\n"
+
+
+def test_a_value_joined_to_a_short_flag_is_not_printed(resume):
+    with pytest.raises(ValueError, match=r"unsupported launch option \?$"):
+        list(resume.options("claude", ["-psecretword"]))

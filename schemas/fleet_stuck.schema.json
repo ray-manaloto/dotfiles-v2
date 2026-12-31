@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dotfiles-v2.local/schemas/fleet_stuck.schema.json",
+  "title": "FleetStuckDefs",
+  "description": "Work that is on no GitHub branch or does not move, from fleet:stuck (docs/fleet-stuck.md).",
+  "$defs": {
+    "StuckKind": {
+      "type": "string",
+      "description": "PR-BEHIND: a machine has commits its open pull request lacks. UNPUBLISHED: commits GitHub lacks and no open pull request. NO-PR: GitHub has the commits, but no open pull request contains them. PR-IDLE: an open pull request is green and nobody merges it.",
+      "enum": ["PR-BEHIND", "UNPUBLISHED", "NO-PR", "PR-IDLE"]
+    },
+    "StuckRecord": {
+      "type": "object",
+      "description": "Somebody decided about this exact commit. A newer commit needs a new decision.",
+      "additionalProperties": false,
+      "required": ["project", "head", "reason"],
+      "properties": {
+        "project": { "type": "string", "minLength": 1 },
+        "head": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "reason": { "type": "string", "minLength": 1 },
+        "until_unix_ns": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": null,
+          "description": "The case is flagged again from this time on; null for a final decision."
+        }
+      }
+    },
+    "StuckCase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "project", "branch", "head", "detail", "places", "pr", "waiting"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/StuckKind" },
+        "project": { "type": "string" },
+        "branch": { "type": ["string", "null"], "description": "null for a detached head." },
+        "head": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "detail": { "type": "string" },
+        "places": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "machine:path of every copy; empty when only GitHub has it."
+        },
+        "pr": { "type": ["integer", "null"] },
+        "waiting": {
+          "type": ["string", "null"],
+          "description": "The recorded reason, or null when the case is flagged."
+        }
+      }
+    },
+    "StuckReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timestamp", "timestamp_unix_ns", "cases", "unknown", "errors", "returns"],
+      "properties": {
+        "timestamp": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
+        "timestamp_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
+        "cases": { "type": "array", "items": { "$ref": "#/$defs/StuckCase" } },
+        "unknown": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Machines, checkouts and projects that could not be read. Never evidence that they are fine."
+        },
+        "errors": {
+          "type": "array",
+          "items": { "$ref": "common/envelope.schema.json#/$defs/ErrorEntry" }
+        },
+        "returns": {
+          "type": "array",
+          "items": { "$ref": "common/envelope.schema.json#/$defs/ReturnEntry" }
+        }
+      }
+    }
+  }
+}

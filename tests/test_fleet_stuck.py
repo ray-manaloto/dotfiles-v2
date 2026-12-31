@@ -1,0 +1,190 @@
+"""Stuck work: what is flagged, what waits, and what stays unknown (#1825)."""
+
+import json
+import os
+import subprocess
+from datetime import UTC, datetime
+
+from dotfiles_py.generated.fleet_stuck_schema import StuckRecord
+from fleet import stuck, stuck_read
+
+NOW = int(datetime(2026, 12, 30, 18, tzinfo=UTC).timestamp()) * 10**9
+PR_HEAD, MAC_HEAD, OTHER = "a" * 40, "b" * 40, "c" * 40
+
+
+def entry(**changes):
+    return {
+        "branch": "wt/nightly",
+        "head": MAC_HEAD,
+        "status": "local-only",
+        "local_only": 5,
+        "age_days": 9.8,
+    } | changes
+
+
+def pull(**changes):
+    commit = {
+        "committedDate": "2026-12-19T14:39:49Z",
+        "statusCheckRollup": {"state": "SUCCESS"},
+    }
+    return {
+        "number": 1031,
+        "headRefName": "wt/nightly",
+        "headRefOid": PR_HEAD,
+        "isDraft": False,
+        "isCrossRepository": False,
+        "commits": {"nodes": [{"commit": commit}]},
+    } | changes
+
+
+def inside(number=1031, state="OPEN"):
+    return [{"number": number, "state": state}]
+
+
+def classify(copies, prs=(), present=(), records=()):
+    known = {(r.project, r.head): r for r in records}
+    return stuck.classify("demo", copies, list(prs), dict(present), known, NOW)
+
+
+def test_newer_copy_of_an_open_pull_request_is_flagged():
+    """#1031 on 30 December: green on GitHub since the 19th, five commits only on the Mac."""
+    copies = [("mac:/repo", e) for e in stuck.candidates([entry()])]
+    (case,) = classify(copies, [pull()])
+    assert (case.kind, case.pr, case.head) == ("PR-BEHIND", 1031, MAC_HEAD)
+    assert case.waiting is None
+    assert "5 commit(s)" in case.detail
+
+
+def test_newer_commit_that_only_another_pull_request_has():
+    """The lower pull request of a stack still shows its old version as green."""
+    copies = [("mac:/repo", entry())]
+    (case,) = classify(copies, [pull()], present={MAC_HEAD: inside(1032)})
+    assert (case.kind, case.pr) == ("PR-BEHIND", 1031)
+    assert "#1032" in case.detail
+    for settled in (inside(1032) + inside(), inside(1032, "MERGED")):
+        (case,) = classify(copies, [pull()], present={MAC_HEAD: settled})
+        assert case.kind == "PR-IDLE"
+
+
+def test_finished_or_fresh_branches_are_no_candidates():
+    behind = entry(branch="main", status="behind", local_only=0)
+    rows = [entry(status="squash-merged"), entry(age_days=0.5), behind]
+    assert stuck.candidates(rows) == []
+
+
+def test_unpublished_work_is_one_case_per_commit():
+    copies = [("mac:/repo", entry()), ("pc:/repo", entry())]
+    (case,) = classify(copies)
+    assert (case.kind, case.places) == ("UNPUBLISHED", ["mac:/repo", "pc:/repo"])
+    # A pull request has the commit although this checkout never fetched it.
+    assert classify(copies, present={MAC_HEAD: inside()}) == []
+    # A stranger's fork can use the same branch name.
+    (case,) = classify(copies, [pull(isCrossRepository=True, isDraft=True)])
+    assert (case.kind, case.pr) == ("UNPUBLISHED", None)
+
+
+def test_a_pushed_commit_without_a_pull_request_is_flagged():
+    """An old fetch still says "pushed" after GitHub deleted the branch."""
+    copies = [
+        ("mac:/repo", e)
+        for e in stuck.candidates([entry(status="pushed", local_only=0)])
+    ]
+    assert classify(copies, present={MAC_HEAD: []})[0].kind == "NO-PR"
+    # After a force-push the machine has the old version, not a newer one.
+    cases = classify(copies, [pull()], present={MAC_HEAD: []})
+    assert [(c.kind, c.pr) for c in cases] == [("NO-PR", None), ("PR-IDLE", 1031)]
+    (case,) = classify(copies)
+    assert (case.kind, case.detail[:4]) == ("UNPUBLISHED", "some")
+
+
+def test_green_pull_request_that_nobody_merges():
+    (case,) = classify([], [pull()])
+    assert (case.kind, case.places) == ("PR-IDLE", [])
+    red = {"committedDate": "2026-12-19T14:39:49Z", "statusCheckRollup": None}
+    assert classify([], [pull(isDraft=True)]) == []
+    assert classify([], [pull(isCrossRepository=True)]) == []
+    copies = [(p, entry(head=PR_HEAD)) for p in ("mac:/repo", "pc:/repo")]
+    (case,) = classify(copies, [pull()], present={PR_HEAD: inside()})
+    assert (case.kind, case.places) == ("PR-IDLE", ["mac:/repo", "pc:/repo"])
+    assert classify([], [pull(commits={"nodes": [{"commit": red}]})]) == []
+
+
+def test_a_record_covers_one_commit_until_its_time():
+    def waiting(**changes):
+        fields = {"project": "demo", "head": MAC_HEAD, "reason": "stopped"} | changes
+        copies = [("mac:/repo", entry())]
+        return classify(copies, records=[StuckRecord(**fields)])[0].waiting
+
+    assert waiting() == waiting(until_unix_ns=NOW + 1) == "stopped"
+    assert waiting(until_unix_ns=NOW) is None
+    assert waiting(head=OTHER) is None
+    # The settled copy does not settle the pull request on GitHub.
+    record = StuckRecord(project="demo", head=MAC_HEAD, reason="dropped")
+    cases = classify([("mac:/repo", entry())], [pull()], records=[record])
+    assert [(c.kind, c.waiting) for c in cases] == [
+        ("PR-BEHIND", "dropped"),
+        ("PR-IDLE", None),
+    ]
+
+
+def test_unreadable_sources_are_unknown(monkeypatch, tmp_path):
+    rows = [{"path": "/broken", "project": "shipkit", "entries": None}]
+    answers = {"mac": rows, "vm": None, "pc": []}
+    monkeypatch.setattr(stuck, "machines", lambda unknown: list(answers))
+    monkeypatch.setattr(
+        stuck, "read_machine", lambda name, active: (name, answers[name])
+    )
+    monkeypatch.setattr(stuck, "RECORDS", tmp_path / "none")
+    monkeypatch.setattr(stuck, "REGISTRY", tmp_path / "guests.json")
+    stuck.REGISTRY.write_text('[{"guest": "proj-shipkit"}, {"guest": "proj-skills"}]')
+
+    def github(project, heads):
+        if project == "skills":
+            raise OSError
+        return [], {}
+
+    monkeypatch.setattr(stuck, "github", github)
+    result = stuck.report()
+    assert result.unknown == ["mac:/broken", "vm", "pc", "GitHub skills"]
+    assert result.returns[0].code == "RET_PARTIAL"
+
+
+def test_reader_audits_only_our_main_checkouts(tmp_path, monkeypatch):
+    def git(*args):
+        subprocess.run(["git", *args], check=True, capture_output=True)
+
+    ours, foreign = tmp_path / "group/ours", tmp_path / "foreign"
+    for path, owner in ((ours, "ray-manaloto"), (foreign, "someone")):
+        git("init", "-q", str(path))
+        git("-C", str(path), "remote", "add", "origin", f"git@github.com:{owner}/x.git")
+    (tmp_path / "linked").mkdir()
+    (tmp_path / "linked/.git").write_text("gitdir: elsewhere\n")
+    (tmp_path / "leftover/.git").mkdir(parents=True)
+    closed = tmp_path / "closed"
+    closed.mkdir(mode=0)
+    found = set(stuck_read.checkouts(str(tmp_path)))
+    assert found == {str(ours), str(foreign), str(closed)}
+    assert stuck_read.audit(str(closed), ["x"])["entries"] is None
+    closed.rmdir()
+
+    tool = tmp_path / "bin/shipkit"
+    tool.parent.mkdir()
+    payload = json.dumps({"ok": True, "data": {"entries": [entry(dirty=True)]}})
+    tool.write_text(f"#!/bin/sh\necho '{payload}'\n")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tool.parent}:/usr/bin:/bin")
+    assert stuck_read.audit(str(foreign), ["x"]) is None
+    assert stuck_read.audit(str(ours), ["y"]) is None
+    with monkeypatch.context() as other_user:
+        other_user.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        # A CI runner trusts every folder in its own git settings.
+        other_user.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        other_user.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        assert stuck_read.audit(str(ours), ["x"])["entries"] is None
+    assert stuck_read.audit(str(ours), ["x"])["entries"] == [entry()]
+    tool.write_text(
+        "#!/bin/sh\necho '" + payload.replace("local_only", "renamed") + "'\n"
+    )
+    assert stuck_read.audit(str(ours), ["x"])["entries"] is None
+    tool.write_text("#!/bin/sh\nexit 1\n")
+    assert stuck_read.audit(str(ours), ["x"])["entries"] is None

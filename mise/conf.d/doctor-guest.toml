@@ -30,7 +30,7 @@ hint = "Fix the entry jq names on stderr: a guest needs its guest-ports.json res
 timeout = "30s"
 
 [doctor.checks.guest-ship-gh-preflight]
-description = "In a guest with a lease mount, the sanctioned pr:ship resolves the GitHub App lease shim, authenticates, and serves git credentials (wrapper, task, gh auth, credential helper; no push)"
+description = "In a guest (lease mount, or the launcher in a guest layout without one), the sanctioned pr:ship resolves the GitHub App lease shim, authenticates, and serves git credentials (wrapper, task, gh auth, credential helper; no push)"
 timeout = "200s"
-run = "if test -d /run/agent-secrets || test -d '/Volumes/My Shared Files/agent-secrets'; then ~/.local/bin/dotfiles-sanctioned pr:ship --preflight </dev/null; else echo 'SKIP guest-ship-gh-preflight: no guest lease mount on this host (nothing to prove here)'; fi"
+run = "if test -d /run/agent-secrets || test -d '/Volumes/My Shared Files/agent-secrets' || { test -x ~/.local/bin/dotfiles-sanctioned && { test -d /opt/mise/installs || test -f ~/.config/dotfiles-v2/vm-env.sh; }; }; then ~/.local/bin/dotfiles-sanctioned pr:ship --preflight </dev/null; else echo 'SKIP guest-ship-gh-preflight: not a guest that ships (nothing to prove here)'; fi"
 hint = "pr:ship must use ~/.config/agent-secrets/bin/gh (DOTFILES_GUEST_GH from the launcher build_env), never the real mise gh, which has no token in a guest. See tasks/pr/ship (--preflight) and issue 895."
