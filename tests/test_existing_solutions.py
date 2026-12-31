@@ -262,6 +262,11 @@ def test_upper_layer_answers_only_for_its_own_work(linked: Path) -> None:
     follow("wt/change")
     assert _edit(linked, "data.json") == {}
     commit("docs/guide.md", "text\n")
+    _plan(linked, "short")
+    _stage(linked, "lower.py", "x = 9\n")  # as many lines as the layer below added
+    assert _commit_check(linked).returncode == 0
+    _git(linked, "reset", "-q", "--hard", env=env)
+    _plan(linked, "no-section")
 
     # The layer below moves on, then main does, and each is merged here.
     _git(linked, "checkout", "-q", "wt/change", env=env)
@@ -340,6 +345,17 @@ def test_limits_come_from_main_not_from_the_layer_below(linked: Path) -> None:
     _git(linked, "config", "remote.origin.fetch", fetch, env=env)
     _git(linked, "branch", "--set-upstream-to=origin/wt/lower", env=env)
     assert _edit(linked, "upper.py")["permissionDecision"] == "deny"
+
+
+def test_settings_that_cannot_be_read_are_refused(linked: Path) -> None:
+    (linked / "existing-solutions.json").chmod(0)
+    assert _edit(linked, "app.py")["permissionDecision"] == "deny"
+
+
+def test_lines_of_a_binary_file_count(linked: Path) -> None:
+    _plan(linked, "short")
+    _stage(linked, "app.py", "x = 1\0\n" + "x = 1\n" * 26)
+    assert "the limit is 25" in _commit_check(linked).stderr
 
 
 def test_script_written_again_is_not_a_new_one(linked: Path) -> None:

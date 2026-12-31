@@ -94,6 +94,7 @@ DEFINITIONS = (
         re.compile(
             r"\s*\[+(tasks|hooks|daemons|bootstrap\.[\w.]*(services|units|agents|hooks|compose))"
             r'\.("[^"]*"|[^.\]"]+)\]'
+            r'|\s*(\[hook "|(enter|leave|cd|preinstall|postinstall)\s*=)'
         ),
     ),
     (
@@ -168,7 +169,9 @@ def read_settings(text: str) -> dict[str, Any]:
         ):
             raise Unjudgeable(f"{SETTINGS_FILE}: wrong type for {key}")
     since = data.get("plans_since", "")
-    if data.get("line_limit", 0) < 0 or not re.fullmatch(r"(\d{4}-\d\d-\d\d)?", since):
+    if data.get("line_limit", 0) < 0 or not re.fullmatch(
+        r"(\d{4}-(0\d|1[0-2])-[0-3]\d)?", since
+    ):
         raise Unjudgeable(f"{SETTINGS_FILE}: bad line_limit or plans_since")
     return {**BUILT_IN, **data}
 
@@ -276,7 +279,7 @@ def branch_changes(
         # Own work differs from main and from the layer below. The smaller difference is this branch's part.
         layer = {c["path"]: c for c in changes_since(repo, below, staged, names)}
         changes = [
-            min(change, layer[change["path"]], key=lambda c: len(c["added"]))
+            min(layer[change["path"]], change, key=lambda c: len(c["added"]))
             for change in changes
             if change["path"] in layer
         ]
@@ -285,7 +288,7 @@ def branch_changes(
 
 def changes_since(repo: Path, base: str, staged: bool, names: list[str]) -> list[dict]:
     """What differs from `base`, with the untracked files in `names`."""
-    diff = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U0"]
+    diff = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-aU0"]
     diff += ["--src-prefix=a/", "--dst-prefix=b/", *(["--cached"] if staged else [])]
     with index_with(repo, names) as env:
         text = git(repo, *diff, "-M", base, "--", env=env)
@@ -402,14 +405,14 @@ def section_of(plan: str) -> str | None:
 def labelled(text: str, name: str) -> str | None:
     """What follows `name:` up to the next bullet or label."""
     found = re.search(
-        rf"^[ \t]*(?:[-*]\s+)?\**{name}\**:\**[ \t]*(.*(?:\n(?![ \t]*(?:[-*]\s|\**[A-Z][\w ]+:)).+)*)",
+        rf"^[ \t]*(?:[-*]\s+)?\**{name}\**:\**[ \t]*(.*(?:\n(?![ \t]*(?:[-*]\s|\**(?:{'|'.join(SHORT)})\**:)).+)*)",
         text,
         re.MULTILINE | re.IGNORECASE,
     )
     return found[1].strip() if found else None
 
 
-def common_problem(text: str) -> str:
+def common_problem(text: str, name: str = "") -> str:
     """What makes any answer invalid, whichever point it stands under."""
     if not re.search(r"\w", text):
         return "is empty, the answer goes on the same line"
@@ -422,7 +425,9 @@ def common_problem(text: str) -> str:
             reason = line[: skipped.start()] + line[skipped.end() :]
             if len(re.findall(r"\w{2,}", reason.split(":", 1)[-1])) < 3:
                 return "says 'not applicable' without a reason"
-    if len(text) < 100 and OWN_SCRIPT.search(text):
+    # These two only describe the change; elsewhere it stands for research that was left out.
+    describes = name in ("Small change", "Verdict")
+    if not describes and len(text) < 100 and OWN_SCRIPT.search(text):
         return "names our own script as the reason to skip it"
     return ""
 
@@ -462,7 +467,7 @@ def full_problems(points: dict[int, str], new_thing: bool) -> list[dict[str, Any
             filled = re.search(r"\w", text) and not PLACEHOLDER.search(text)
             add(5, name, "" if filled else "is empty")
             continue
-        if problem := common_problem(text):
+        if problem := common_problem(text, name):
             add(number, name, problem)
             continue
         links = {link.rstrip(".,;:") for link in LINK.findall(text)}
@@ -518,7 +523,7 @@ def judge_plan(plan: str, need: str, why: str, new_thing: bool) -> list[dict[str
             if name in ("Owner requests", "Earlier work")
             else "is missing"
             if text is None
-            else common_problem(text)
+            else common_problem(text, name)
         )
         if problem:
             missing.append({"point": 0, "name": name, "problem": problem})
@@ -670,7 +675,7 @@ def main() -> int:
     try:
         judge(args, result)
         code = 1 if result["missing"] else 0
-    except Unjudgeable as exc:
+    except (OSError, Unjudgeable) as exc:
         code = 2
         result["why"] = "the check cannot judge this"
         result["missing"] = [{"point": 0, "name": "input", "problem": str(exc)}]

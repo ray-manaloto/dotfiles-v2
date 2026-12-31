@@ -1352,7 +1352,7 @@ def _check_commit(repo_root: Path) -> int:
     )
     if isinstance(verdict, str):
         sys.stderr.write(
-            f"{verdict[0].upper()}{verdict[1:]}: run python3 -I -B {EXISTING_SOLUTIONS.name} --staged by hand. "
+            f"{verdict[0].upper()}{verdict[1:]}: run python3 -I -B {EXISTING_SOLUTIONS} --plan {plan} --staged by hand. "
             "This step runs the copy in your worktree, so repairing it there lets the commit through.\n"
         )
         return 1

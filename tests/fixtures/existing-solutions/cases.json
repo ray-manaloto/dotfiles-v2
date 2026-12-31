@@ -483,5 +483,48 @@
     "exit": 1,
     "needed": "full",
     "missing": ["Own tools", "Own tools", "Own tools"]
+  },
+  "answers that wrap before a link or a search, about our own check": {
+    "plan": "plans/short-wrapped.txt",
+    "diff": "diffs/small.diff",
+    "exit": 0,
+    "needed": "short",
+    "missing": []
+  },
+  "a verdict that names our own tool": {
+    "plan": "plans/verdict-own-tool.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 0,
+    "needed": "full",
+    "missing": []
+  },
+  "our own script as the reason for no release notes": {
+    "plan": "plans/short-own-script.txt",
+    "diff": "diffs/small.diff",
+    "exit": 1,
+    "needed": "short",
+    "missing": ["Release notes"]
+  },
+  "a new key in the mise hooks table": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-hook-key.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new git hook": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-git-hook.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "settings with a month that doesn't exist": {
+    "plan": "plans/full.txt",
+    "diff": "diffs/small.diff",
+    "exit": 2,
+    "needed": "none",
+    "missing": ["input"],
+    "settings": "settings/no-such-month.json"
   }
 }
