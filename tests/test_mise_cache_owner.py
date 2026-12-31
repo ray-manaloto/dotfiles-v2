@@ -259,7 +259,6 @@ def test_a_pass_runs_when_it_is_due(
     assert made().startswith("OK  ") and made() == ""
 
 
-@pytest.mark.skipif(os.getuid() == 0, reason="root writes and reads every folder")
 def test_a_folder_that_appears_after_the_pass_is_no_fault_in_a_guest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -277,6 +276,25 @@ def test_a_folder_that_appears_after_the_pass_is_no_fault_in_a_guest(
     assert f"{late.resolve()} was clean" in capsys.readouterr().out
 
 
+@pytest.mark.skipif(os.getuid() == 0, reason="root writes and reads every folder")
+def test_a_folder_that_cannot_be_reached_is_no_green_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("MISE_CACHE_DIR", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".cache/mise").mkdir(parents=True)
+    (tmp_path / ".cache").chmod(0)
+    try:
+        assert _main(monkeypatch) == 0
+        assert "ownership is unproven" in capsys.readouterr().out
+        assert _main(monkeypatch, "--check") == 1
+        assert "Permission denied" in capsys.readouterr().err
+    finally:
+        (tmp_path / ".cache").chmod(0o700)
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root writes and reads every folder")
 def test_the_command_looks_at_every_cache_folder(tmp_path: Path) -> None:
     home, state = tmp_path / "home", tmp_path / "state"
     # The Mac has a second default folder: shells use the first, the daily pass under pitchfork the other.
@@ -313,6 +331,6 @@ def test_the_command_looks_at_every_cache_folder(tmp_path: Path) -> None:
     (state / "dotfiles-v2").chmod(0o500)
     try:
         broken = run("--full")
-        assert broken.returncode == 1 and "no usable record for" in broken.stderr
+        assert broken.returncode == 1 and "cannot check " in broken.stderr
     finally:
         (state / "dotfiles-v2").chmod(0o700)

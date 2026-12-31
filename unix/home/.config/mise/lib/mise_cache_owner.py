@@ -238,8 +238,11 @@ def main() -> int:
     for root in roots:
         try:
             # A pass records a missing folder as clean: in a new container mise creates ~/.cache/mise only after it.
-            if args.check and not root.is_dir():
-                continue
+            if args.check:
+                try:
+                    root.lstat()
+                except FileNotFoundError:
+                    continue
             _, last, fault = last_pass(root)
             began = time.time()
             if args.check:
@@ -250,8 +253,9 @@ def main() -> int:
                 line = f"{root} looked at in {time.time() - began:.1f} s; {fault}"
             else:
                 continue
-        except OSError as exc:  # the record cannot be read or written
-            level, line = "FAIL", f"no usable record for {root}: {exc}"
+        except OSError as exc:
+            # The folder cannot be reached, or the record cannot be read or written.
+            level, line = "FAIL", f"cannot check {root}: {exc}"
         failed = failed or level == "FAIL"
         # maintenance_daily takes a line for harmless only when it starts with WARN or OK.
         (sys.stderr if level == "FAIL" else sys.stdout).write(
