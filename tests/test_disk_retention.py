@@ -128,6 +128,8 @@ def _run_cli(
     home: Path,
     *args: str,
     env_extra: dict[str, str] | None = None,
+    prefix: tuple[str, ...] = (),
+    program: tuple[str, ...] = (str(SCRIPT),),
 ) -> subprocess.CompletedProcess[str]:
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -144,7 +146,7 @@ def _run_cli(
     if env_extra:
         env.update(env_extra)
     return subprocess.run(
-        [sys.executable, "-I", "-B", str(SCRIPT), *args],
+        [*prefix, sys.executable, "-I", "-B", *program, *args],
         env=env,
         capture_output=True,
         text=True,
@@ -2101,11 +2103,12 @@ def test_a_use_that_starts_during_the_move_puts_the_entry_back(
     moves: list[str] = []
 
     def use_then_move(sfd: int, sname: str, dfd: int, dname: str) -> None:
-        moves.append(dname)
+        entry = os.path.basename(dname)  # on macOS the move names it from HOME
+        moves.append(entry)
         if len(moves) == 1:
             later = _REAL_TIME() + 15 * DAY
             if use == "process":
-                procs.append(("4242", f"{trash}/{dname}/inner"))
+                procs.append(("4242", f"{trash}/{entry}/inner"))
             elif use == "mount":
                 binds.add(str(old))
             elif use == "write":
@@ -4140,3 +4143,198 @@ esac
     monkeypatch.setenv("DOCKER_HOST", "tcp://192.0.2.1:2376")
     monkeypatch.setenv(name, "" if name == "DOCKER_TLS_VERIFY" else str(tmp_path))
     assert mod._collect_docker_binds()[1] is None
+
+
+# The script with a clock 15 days ahead: a move changes the ctime, so nothing made now is old by the real clock.
+_LATER = (
+    "import runpy,sys,time; real=time.time; time.time=lambda: real()+15*86400; "
+    "runpy.run_path(sys.argv.pop(1), run_name='__main__')"
+)
+
+
+def _run_refused(
+    home: Path, *args: str, later: bool = False
+) -> subprocess.CompletedProcess[str]:
+    """As the nightly run: macOS lets it reach into ~/.Trash by path, but not open or list the folder."""
+    folder = os.path.realpath(home / ".Trash")
+    profile = (
+        f'(version 1)(allow default)(deny file-read-data (literal "{folder}"))'
+        '(allow process-exec (literal "/bin/ps") (with no-sandbox))'  # setuid: the process probe needs it
+    )
+    return _run_cli(
+        home,
+        *args,
+        prefix=("/usr/bin/sandbox-exec", "-p", profile),
+        program=("-c", _LATER, str(SCRIPT)) if later else (str(SCRIPT),),
+    )
+
+
+def _mac_home(tmp_path: Path) -> tuple[Path, Path]:
+    home = tmp_path / "home"
+    (home / ".Trash").mkdir(parents=True)
+    old = home / "dev/tmp/old-work"
+    old.mkdir(parents=True)
+    (old / "notes.txt").write_text("x", encoding="utf-8")
+    _age_tree(old, 30)
+    return home, home / ".local/state/dotfiles-v2"
+
+
+def mac_only(test):
+    """Needs a real macOS: skipped elsewhere, and in the subset the shipping Mac runs."""
+    skip = pytest.mark.skipif(sys.platform != "darwin", reason="macOS Trash")
+    return pytest.mark.macos_host(skip(test))
+
+
+@mac_only
+def test_a_run_that_may_not_list_the_mac_trash_still_moves_and_deletes_nothing(
+    tmp_path: Path,
+) -> None:
+    home, state = _mac_home(tmp_path)
+    kept = home / ".Trash/by-hand"
+    kept.write_text("x", encoding="utf-8")
+
+    done = _run_refused(home, "--apply", later=True)
+
+    assert done.returncode == 0, done.stderr
+    moved = [p for p in (home / ".Trash").iterdir() if p != kept]
+    assert len(moved) == 1 and (moved[0] / "notes.txt").is_file(), done.stdout
+    assert not (home / "dev/tmp/old-work").exists() and kept.is_file()
+    assert _recorded_source(state / "mac-trash-info", moved[0]).endswith("old-work")
+    assert "does not let this run list it" in done.stderr
+    assert "no purge run has finished" in done.stderr
+    assert (state / "trash-unlisted-since").is_file()
+
+
+@mac_only
+def test_the_mac_row_turns_red_only_after_three_days_without_a_purge(
+    tmp_path: Path,
+) -> None:
+    home, state = _mac_home(tmp_path)
+
+    assert _run_cli(home, "--apply", "--trash-only").returncode == 0
+    fresh = _run_refused(home, "--check")
+    assert fresh.returncode == 0, fresh.stderr
+    assert "last purge: " in fresh.stderr
+
+    (state / "trash-purged").write_text(f"{time.time() - 4 * DAY}\n", encoding="utf-8")
+    stale = _run_refused(home, "--check")
+    assert stale.returncode == 1
+    assert "no purge run has finished for 4 days" in stale.stderr
+
+    assert _run_cli(home, "--apply", "--trash-only").returncode == 0
+    assert _run_refused(home, "--check").returncode == 0
+
+
+@mac_only
+def test_only_that_one_refusal_counts_as_not_listable(tmp_path: Path) -> None:
+    home, _ = _mac_home(tmp_path)
+    (home / ".Trash").chmod(0o300)  # ordinary permissions, not macOS's refusal
+    try:
+        done = _run_cli(home, "--check")
+    finally:
+        (home / ".Trash").chmod(0o700)
+
+    assert done.returncode == 1
+    assert "cannot open .Trash" in done.stderr
+
+
+@mac_only
+def test_nothing_is_moved_through_a_linked_mac_trash(tmp_path: Path) -> None:
+    home, _ = _mac_home(tmp_path)
+    (home / ".Trash").rmdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (home / ".Trash").symlink_to(elsewhere)
+
+    done = _run_cli(home, "--apply")
+
+    assert done.returncode == 1, done.stdout
+    assert (home / "dev/tmp/old-work/notes.txt").is_file()
+    assert list(elsewhere.iterdir()) == []
+
+
+@mac_only
+def test_a_purge_out_of_time_keeps_the_entry_and_is_not_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home, state = _mac_home(tmp_path)
+    expired = home / ".Trash/by-hand"
+    expired.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(mod, "TRASH_PURGE_BUDGET_S", -1)
+
+    done = _run_inproc(mod, monkeypatch, home, "--apply", "--trash-only", "--if-due")
+
+    assert done.returncode == 0, done.stderr
+    assert "time is up" in done.stdout
+    assert expired.is_file() and not (state / "trash-purged").exists()
+
+
+@mac_only
+def test_a_purge_keeps_only_the_entry_whose_move_waits_for_its_second_look(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home, state = _mac_home(tmp_path)
+    waiting, other = home / ".Trash/waiting", home / ".Trash/other"
+    waiting.write_text("x", encoding="utf-8")
+    other.write_text("x", encoding="utf-8")
+    (state / "trash-unchecked").mkdir(parents=True)
+    # A note also stays behind when a move fails: one without an entry must hold nothing back.
+    for name in ("waiting", "never-moved"):
+        (state / f"trash-unchecked/{name}.json").write_text("{}", encoding="utf-8")
+
+    done = _run_inproc(mod, monkeypatch, home, "--apply", "--trash-only", "--if-due")
+
+    assert done.returncode == 0, done.stderr
+    assert waiting.is_file() and not other.exists()
+    assert "KEEP Trash/waiting" in done.stdout
+
+
+@mac_only
+def test_a_purge_runs_at_most_once_in_twenty_hours_and_skips_a_busy_trash(
+    tmp_path: Path,
+) -> None:
+    home, state = _mac_home(tmp_path)
+    due = ("--apply", "--trash-only", "--if-due")
+
+    assert "less than 20 hours" not in _run_cli(home, *due).stdout
+    assert "less than 20 hours" in _run_cli(home, *due).stdout
+    (state / "trash-purged").write_text(f"{time.time() - DAY}\n", encoding="utf-8")
+    fd = os.open(home / ".Trash", os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        busy = _run_cli(home, *due)
+    finally:
+        os.close(fd)
+    assert busy.returncode == 0, busy.stderr
+    assert "another purge is running" in busy.stdout
+    assert float((state / "trash-purged").read_text()) < time.time() - DAY / 2
+
+
+def test_a_mac_trash_record_is_still_ours_after_a_restart_changed_the_device_number(
+    tmp_path: Path, mod: ModuleType
+) -> None:
+    from contextlib import ExitStack
+
+    trash, info = tmp_path / ".Trash", tmp_path / "info"
+    trash.mkdir()
+    info.mkdir()
+    entry = trash / "moved"
+    entry.write_text("x", encoding="utf-8")
+    then = int(time.time() - 2 * DAY)
+    dev, inode, mtime = mod.identity(entry.stat()).split(":")
+
+    def recorded(identity: str, *, dated: bool = True) -> int | None:
+        record = {"name": "moved", "identity": identity, "deleted_epoch": then}
+        (info / "moved.json").write_text(json.dumps(record), encoding="utf-8")
+        with ExitStack() as stack:
+            fd = mod.directory(stack, str(trash))
+            assert fd is not None
+            purge = mod.MacTrash(stack, fd, str(trash), "dry-run", info_dir=str(info))
+            return purge._sidecar_epoch("moved", entry.stat(), dated=dated)
+
+    assert recorded(f"{int(dev) + 1}:{inode}:{mtime}") == then
+    # Without the file system date such a record does not stand alone: nothing new gets deletable.
+    assert recorded(f"{int(dev) + 1}:{inode}:{mtime}", dated=False) is None
+    assert recorded(f"{dev}:{inode}:{mtime}", dated=False) == then
+    assert recorded(f"{dev}:{int(inode) + 1}:{mtime}") is None
+    assert recorded(f"{dev}:{inode}:{int(mtime) + 1}") is None
