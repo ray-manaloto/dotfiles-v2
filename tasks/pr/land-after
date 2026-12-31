@@ -38,6 +38,9 @@ if [[ ${2:-} != --doctor-only ]]; then
 		# failure and had no Linux reason). The landed worktree's config is gone, so forget it and every other missing
 		# tracked config now: the daily `mise prune` can then drop versions only that worktree pinned.
 		mise -C "${main_root}" run host:prune --staging-only --apply </dev/null || echo "pr:land: WARNING: staging prune failed; checking live state" >&2
+		# Build folders go once their change is merged (D526); worktrees that were merged but never landed have them.
+		python3 -I -B "${main_root}/unix/home/.config/mise/lib/trash_retention.py" --builds merged --apply </dev/null ||
+			echo "pr:land: WARNING: build-folder cleanup failed; see the lines above" >&2
 		(cd "${HOME}" && mise prune --configs --yes </dev/null) || echo "pr:land: WARNING: 'mise prune --configs' failed; run it by hand" >&2
 	fi
 

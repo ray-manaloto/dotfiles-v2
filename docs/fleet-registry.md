@@ -91,6 +91,22 @@ which for mise is always its `Run with --verbose` footer, so the 04:41 `mise cac
 
 ## Schedule
 
+### Build folders in worktrees (D526)
+
+At `disk_warn_percent` or above, `host:reclaim` (the scheduled run too) also cleans build folders, on the host and in
+every running project container. A build folder is one in a linked worktree that holds `CMakeCache.txt` and
+`CMakeFiles/`. Only what Ninja itself lists as a compile, scan or link result goes, with `ninja -t clean -r <those
+rules>` (D597): objects, module files, libraries and programs. Sources, downloads and their stamps, installed packages,
+the CMake configuration and every other file stay, so the next build only compiles again. A file patched by hand in the
+place of a result goes.
+
+A folder stays whole when Ninja cannot read it, when one listed result lies outside it, when it holds tracked files or a
+`.keep` file, while a program uses the worktree (a queued gate check counts), a lease or a container mounts it, or a
+lock is held, and whenever a check cannot tell. It is cleaned when a merged pull request holds its worktree's HEAD, or
+when nothing in it changed for 48 hours. Main checkouts and scratch are not searched. Removal is direct, not through the
+Trash, so the space is free at once. Landing a change (`pr:land`) also cleans the build folders of other merged
+worktrees at any disk level. A run that freed under 0.1 GB while the disk is still above the limit prints a `WARN` line.
+
 `host:reclaim --scheduled` applies on the local host only and reclaims **caches only** (owner <!-- env-policy: ok reclaim acts on the local machine's caches, a mechanism -->
 decisions, 2026-12-01): BuildKit records past the age bound, Tart caches and the mise, uv and npm
 caches. The BuildKit size cap runs on an interactive `--apply`, because it can take recently

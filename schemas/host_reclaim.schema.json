@@ -16,7 +16,8 @@
         "tart_caches",
         "mise_cache",
         "uv_cache",
-        "npm_cache"
+        "npm_cache",
+        "build_folders"
       ]
     },
     "ReclaimStatus": {

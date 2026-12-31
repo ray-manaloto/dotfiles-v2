@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, suppress
 from datetime import datetime
 from functools import lru_cache
@@ -190,6 +190,7 @@ def _run_bounded(
     *,
     timeout: float,
     env: dict[str, str] | None = None,
+    cwd: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run *argv* in its own session and kill the entire process group on timeout."""
     proc = subprocess.Popen(
@@ -201,6 +202,7 @@ def _run_bounded(
         encoding="utf-8",
         errors="replace",
         env=env,
+        cwd=cwd,
         start_new_session=True,
     )
     try:
@@ -2087,6 +2089,152 @@ class MacTrash:
         return int(self.failed)
 
 
+# Build folders in worktrees (#1348, D526, D597). Only what Ninja itself lists as a compile, scan or link result
+# goes, with `ninja -t clean`; every question that cannot be answered keeps the folder.
+BUILD_UNUSED_SECONDS = 48 * 3600
+# CMake's rule names for those, such as CXX_COMPILER__app_Debug or ASM_NASM_COMPILER__x.
+RESULT_RULE = re.compile(r"[A-Za-z0-9]+(?:_[A-Z]+)*_(?:COMPILER|LINKER|SCAN|DYNDEP)__")
+
+
+def _answer(cwd: str, *argv: str, timeout: float = 60.0) -> str | None:
+    """What the command printed, or None when it failed."""
+    env = _clean_git_env() if argv[0] == "git" else None
+    try:
+        proc = _run_bounded(argv, timeout=timeout, env=env, cwd=cwd)
+    except (OSError, TimeoutError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _merged_by_pr(wt: str) -> bool | None:
+    """A merged pull request of this branch holds HEAD (None: GitHub did not answer).
+
+    Being an ancestor of main is not enough: a new branch is one too.
+    """
+    git = ("git", *SAFE_GIT_ARGS)
+    branch = _answer(wt, *git, "symbolic-ref", "--quiet", "--short", "HEAD")
+    if not branch:
+        return False
+    listing = ("--state", "merged", "--json", "headRefOid", "--jq", ".[].headRefOid")
+    heads = _answer(wt, "gh", "pr", "list", "--head", branch.strip(), *listing)
+    if heads is None:
+        return None
+    return any(
+        _answer(wt, *git, "merge-base", "--is-ancestor", "HEAD", head) is not None
+        for head in heads.split()
+    )
+
+
+def _build_folders(wt: str) -> Iterator[str]:
+    """CMake build trees below *wt*; other checkouts and plan folders are not searched."""
+    for top, dirs, files in os.walk(wt):
+        if top != wt and ".git" in (*dirs, *files):
+            dirs.clear()
+        elif top != wt and "CMakeCache.txt" in files and "CMakeFiles" in dirs:
+            dirs.clear()
+            yield top
+        else:
+            dirs[:] = [d for d in dirs if d not in (".git", ".planning")]
+
+
+def _locked(path: str) -> bool:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def _raise(error: OSError) -> None:
+    raise error
+
+
+def _inspect_build(wt: str, folder: str) -> tuple[str | None, float]:
+    """(why it stays, newest change) of a build tree."""
+    if os.path.lexists(os.path.join(folder, ".keep")):
+        return "holds a .keep file", 0.0
+    # Any letter case counts: on a Mac, Build/x in the index is build/x on disk.
+    listing = ("git", *SAFE_GIT_ARGS, "--icase-pathspecs", "ls-files", "-z", "--")
+    if _answer(wt, *listing, os.path.relpath(folder, wt)) != "":
+        return "holds tracked files, or Git cannot say", 0.0
+    above = folder
+    while above != wt:
+        if _locked(os.path.join(above, ".lock")) or _locked(above):
+            return "locked", 0.0
+        above = os.path.dirname(above)
+    try:
+        newest = os.lstat(folder).st_mtime
+        for top, dirs, files in os.walk(folder, onerror=_raise):
+            for name in (*dirs, *files):
+                newest = max(newest, os.lstat(os.path.join(top, name)).st_mtime)
+    except OSError as exc:
+        return f"cannot be read: {exc}", 0.0
+    return None, newest
+
+
+def _ninjas(folder: str, home: str) -> list[str]:
+    """The Ninja on PATH, then the one the build recorded: a container's plain shell may not find it."""
+    programs = ["ninja"]
+    # A file in a build folder must not choose what runs here: only an installed program.
+    installed = ("/usr/", "/opt/", os.path.realpath(f"{home}/.local/share/mise") + "/")
+    with suppress(OSError):
+        cache = os.path.join(folder, "CMakeCache.txt")
+        with open(cache, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                key, _, value = line.rstrip("\n").partition("=")
+                if key == "CMAKE_MAKE_PROGRAM:FILEPATH" and os.path.isabs(value):
+                    program = os.path.realpath(value)
+                    if os.path.basename(program) == "ninja" and program.startswith(
+                        installed
+                    ):
+                        programs.append(program)
+    return programs
+
+
+def _build_results(folder: str, home: str) -> tuple[list[str], list[str]] | str:
+    """(the command that removes them, the paths it removes), or why the folder stays."""
+    for program in _ninjas(folder, home):
+        told = _answer("/", program, "-C", folder, "-t", "rules", timeout=120)
+        if told is not None:
+            break
+    else:
+        return "Ninja cannot read it"
+    rules = [rule for rule in told.split() if RESULT_RULE.match(rule)]
+    if not rules:
+        return [], []
+    clean = [program, "-C", folder, "-t", "clean", "-r", *rules]
+    dry = [*clean[:3], "-n", "-v", *clean[3:]]
+    listed = _answer("/", *dry, timeout=300)
+    if listed is None:
+        return "Ninja cannot list what it would remove"
+    inside = os.path.realpath(folder) + os.sep
+    paths = []
+    for line in listed.splitlines():
+        if line.startswith("Remove "):
+            path = os.path.join(folder, line[len("Remove ") :])
+            parent = os.path.realpath(os.path.dirname(path))
+            if not os.path.join(parent, os.path.basename(path)).startswith(inside):
+                return f"a result of it lies outside it ({path})"
+            paths.append(path)
+    return clean, paths
+
+
+def _disk_bytes(paths: list[str]) -> int:
+    total = 0
+    for path in paths:
+        with suppress(OSError):
+            total += os.lstat(path).st_blocks * 512
+    return total
+
+
 class ScratchRetention:
     """Move unused scratch, ~/.cache/gate-remote.* and container /tmp entries into Trash."""
 
@@ -2101,6 +2249,7 @@ class ScratchRetention:
         tmp_dir: str | None,
         lease_dir: str,
         repos_root: str | None,
+        days: int | None = None,
     ):
         self.stack = stack
         self.home = home
@@ -2112,7 +2261,7 @@ class ScratchRetention:
         self.repos_root = repos_root
         self.failed = False
         self.now = _check_clock()
-        self.days = _retention_days(mode)
+        self.days = _retention_days(mode) if days is None else days
         self.cutoff = self.now - self.days * DAY
         self._trash_target: tuple[int, int | None] | None = None
         self._worktrees: set[str] = set()
@@ -2294,6 +2443,74 @@ class ScratchRetention:
                 if _cmdline_references_path(ref, tgt):
                     return f"in use by active lease {lease_id}"
         return None
+
+    def _user_of(self, wt: str) -> str | None:
+        """Who uses the worktree now, asked again: a container, a program anywhere in it, or a lease."""
+        self._refresh_docker()
+        self._refresh_runtime_context()
+        # A lease may know its worktree only as the identity of that worktree's `.git` file.
+        with suppress(OSError):
+            git = os.lstat(os.path.join(wt, ".git"))
+            if lease := self._lease_inodes.get(f"{git.st_dev}:{git.st_ino}"):
+                return f"in use by active lease {lease}"
+        real = os.path.realpath(wt)
+        return (
+            self._docker_reason(wt, real)
+            or self._active_proc_reason(wt, real)
+            or self._active_lease_reason(wt, real)
+        )
+
+    def run_builds(self, which: str) -> int:
+        """Clean the build folders of merged worktrees; "unused" adds those unchanged for 48 hours."""
+        self._load_context()
+        linked = {
+            os.path.realpath(w)
+            for w in self._worktrees
+            if os.path.isfile(os.path.join(w, ".git"))
+        }
+        count = freed = 0
+        uncleaned = False  # a question that fails keeps the folder; only a failed clean fails the run
+        for wt in sorted(linked):
+            folders = list(_build_folders(wt))
+            if not folders:
+                continue
+            merged = _merged_by_pr(wt)
+            for folder in folders:
+                reason, newest = _inspect_build(wt, folder)
+                old = newest < self.now - BUILD_UNUSED_SECONDS
+                if reason is None and not (merged or (which == "unused" and old)):
+                    reason = (
+                        "cannot ask whether its pull request merged"
+                        if merged is None
+                        else "no merged pull request holds HEAD"
+                    )
+                    if which == "unused":
+                        reason += ", and changed in the last 48 hours"
+                results = reason or _build_results(folder, self.home)
+                if isinstance(results, str):
+                    self._keep("build", folder, results)
+                    continue
+                clean, paths = results
+                if not paths:
+                    continue
+                if user := self._user_of(wt):  # right before: listing took a while
+                    self._keep("build", folder, user)
+                    continue
+                size = _disk_bytes(paths)
+                # Said before it happens: an interrupted clean is still on record.
+                would = "" if self.mode == "apply" else "WOULD "
+                sys.stdout.write(
+                    f"{would}CLEAN build/{folder} ({len(paths)} results, {size} bytes)\n"
+                )
+                sys.stdout.flush()
+                if self.mode == "apply" and _answer("/", *clean, timeout=600) is None:
+                    fail(f"build folder {folder}: ninja could not clean it")
+                    uncleaned = True
+                    continue
+                count, freed = count + 1, freed + size
+        verb = "cleaned" if self.mode == "apply" else "would clean"
+        sys.stdout.write(f"build folders: {verb} {count}, {freed / 1e9:.1f} GB\n")
+        return int(uncleaned)
 
     def _scan_dir_tree(
         self,
@@ -3004,6 +3221,7 @@ def main() -> int:
             "--" + action, action="store_const", dest="mode", const=action
         )
     parser.add_argument("--trash-only", action="store_true")
+    parser.add_argument("--builds", choices=("merged", "unused"))
     parser.add_argument("--scratch-root", default=None)
     parser.add_argument("--tmp-dir", default=None)
     parser.add_argument("--cache-dir", default=None)
@@ -3017,6 +3235,18 @@ def main() -> int:
     if not os.path.isabs(home):
         raise ValueError("an absolute HOME is required")
     with ExitStack() as stack:
+        if args.builds:  # only the build folders: no scratch, no Trash
+            return ScratchRetention(
+                stack,
+                home=home,
+                mode=mode,
+                scratch_root=None,
+                cache_dir=None,
+                tmp_dir=None,
+                lease_dir=args.lease_dir or _default_lease_dir(home),
+                repos_root=args.repos_root,
+                days=36500,  # no scratch here, and a landing passes no retention setting
+            ).run_builds(args.builds)
         rc = 0
         if sys.platform == "darwin":
             trash_path = os.path.join(home, ".Trash")

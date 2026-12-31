@@ -23,6 +23,7 @@ class ReclaimSource(StrEnum):
     MISE_CACHE = "mise_cache"
     UV_CACHE = "uv_cache"
     NPM_CACHE = "npm_cache"
+    BUILD_FOLDERS = "build_folders"
 
 
 class ReclaimStatus(StrEnum):

@@ -4139,3 +4139,291 @@ esac
     monkeypatch.setenv("DOCKER_HOST", "tcp://192.0.2.1:2376")
     monkeypatch.setenv(name, "" if name == "DOCKER_TLS_VERIFY" else str(tmp_path))
     assert mod._collect_docker_binds()[1] is None
+
+
+# Results by CMake's rule names, a download stamp from a custom command, and a "phony" that only names a path.
+_NINJA_FILE = """
+rule CXX_COMPILER__app_Debug
+  command = false
+  depfile = $out.d
+rule ASM_NASM_COMPILER__app_Debug
+  command = false
+rule CXX_STATIC_LIBRARY_LINKER__lib_Debug
+  command = false
+rule CXX_EXECUTABLE_LINKER__app_Debug
+  command = false
+rule CUSTOM_COMMAND
+  command = false
+build CMakeFiles/app.dir/a.cpp.o | CMakeFiles/app.dir/mod.gcm: CXX_COMPILER__app_Debug ../../f.txt
+build CMakeFiles/app.dir/b.asm.o: ASM_NASM_COMPILER__app_Debug ../../f.txt
+build lib/libx.a: CXX_STATIC_LIBRARY_LINKER__lib_Debug CMakeFiles/app.dir/a.cpp.o
+build bin/app: CXX_EXECUTABLE_LINKER__app_Debug lib/libx.a
+build x-stamp/x-download: CUSTOM_COMMAND
+build scratch.cpp: phony
+"""
+_RESULTS = (
+    "CMakeFiles/app.dir/a.cpp.o",
+    "CMakeFiles/app.dir/a.cpp.o.d",
+    "CMakeFiles/app.dir/mod.gcm",
+    "CMakeFiles/app.dir/b.asm.o",
+    "lib/libx.a",
+    "bin/app",
+)
+_NOT_RESULTS = (
+    "x-stamp/x-download",
+    "scratch.cpp",
+    "CMakeFiles/mine.cpp",
+    "exp/build.ninja",
+    "exp/CPackConfig.cmake",
+    "_deps/dep-src/d.c",
+    "vcpkg_installed/dep.hpp",
+    "not-named.o",
+)
+
+
+def _build_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merged: str
+) -> tuple[Path, Path, Path]:
+    """A home with one linked worktree holding a build folder; `gh` answers *merged* ("yes", "no", "fail")."""
+    home = tmp_path / "home"
+    repo = home / "dev/github/o/r"
+    _git_init(repo)
+    (repo / ".gitignore").write_text("build/\n.planning/\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", ".gitignore"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "ignore"], check=True)
+    wt = home / "dev/worktrees/r/slug"
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "-qb", "wt/slug", str(wt)],
+        check=True,
+    )
+    build = wt / "build/dev"
+    for name in ("CMakeCache.txt", *_RESULTS, *_NOT_RESULTS):
+        (build / name).parent.mkdir(parents=True, exist_ok=True)
+        (build / name).write_text("x" * 4096, encoding="utf-8")
+    (build / "build.ninja").write_text(_NINJA_FILE, encoding="utf-8")
+    head = subprocess.run(
+        ["git", "-C", str(wt), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    answer = {"yes": f"echo {head}", "no": "true", "fail": "exit 1"}[merged]
+    bindir = tmp_path / "gh-bin"
+    bindir.mkdir()
+    (bindir / "gh").write_text(f"#!/bin/sh\n{answer}\n", encoding="utf-8")
+    (bindir / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    return home, wt, build
+
+
+def _files_below(build: Path) -> set[str]:
+    return {str(p.relative_to(build)) for p in build.rglob("*") if p.is_file()}
+
+
+def _fake_ninja(path: Path, body: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+
+
+@pytest.mark.parametrize(
+    ("merged", "which", "age", "cleaned"),
+    [
+        ("yes", "merged", 0, True),
+        ("no", "merged", 9, False),
+        ("fail", "merged", 9, False),
+        ("no", "unused", 3, True),
+        ("no", "unused", 1, False),
+    ],
+)
+def test_build_results_go_when_merged_or_when_unused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    merged: str,
+    which: str,
+    age: int,
+    cleaned: bool,
+) -> None:
+    home, _, build = _build_setup(tmp_path, monkeypatch, merged)
+    _age_tree(build.parent, age)
+    before = _files_below(build)
+
+    preview = _run_cli(home, "--builds", which, "--dry-run")
+    assert preview.returncode == 0 and _files_below(build) == before, preview.stderr
+    assert ("WOULD CLEAN build/" in preview.stdout) == cleaned, preview.stdout
+    done = _run_cli(home, "--builds", which, "--apply")
+
+    assert done.returncode == 0, done.stderr
+    # Only what Ninja names as a compile or link result, whatever the other files are called.
+    assert before - _files_below(build) == (set(_RESULTS) if cleaned else set())
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        "tracked",
+        "keep marker",
+        "lock",
+        "process",
+        "lease by identity",
+        "lease taken while listing",
+        "result outside",
+        "result outside through a link",
+        "no build file",
+    ],
+)
+def test_a_build_folder_stays_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spoil: str
+) -> None:
+    home, wt, build = _build_setup(tmp_path, monkeypatch, "yes")
+    held = waiting = leased = None
+    reason = {
+        "tracked": "holds tracked files",
+        "keep marker": "holds a .keep file",
+        "lock": "locked",
+        "process": "in use by",
+        "lease by identity": "in use by active lease",
+        "lease taken while listing": "in use by active lease",
+        "result outside": "lies outside it",
+        "result outside through a link": "lies outside it",
+        "no build file": "Ninja cannot read it",
+    }[spoil]
+    if spoil == "tracked":
+        subprocess.run(
+            ["git", "-C", str(wt), "add", "-f", "build/dev/scratch.cpp"], check=True
+        )
+    elif spoil == "keep marker":
+        (build / ".keep").touch()
+    elif spoil == "lock":
+        held = (wt / "build/.lock").open("w")
+        fcntl.flock(held, fcntl.LOCK_EX)
+    elif spoil == "process":
+        # A check waiting for a gate slot has its folder somewhere in the worktree.
+        waiting = subprocess.Popen(["sleep", "60"], cwd=wt)
+    elif spoil.startswith("lease"):
+        # A lease names its worktree by the identity of the worktree's `.git` file.
+        leased = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        git = (wt / ".git").stat()
+        record = {
+            "id": "late",
+            "pgid": leased.pid,
+            "started": subprocess.check_output(
+                ["ps", "-o", "lstart=", "-p", str(leased.pid)], text=True
+            ).strip(),
+            "worktrees": [f"{git.st_dev}:{git.st_ino}"],
+        }
+        lease_dir = home / ".local/state/dotfiles-v2/leases"
+        lease_dir.mkdir(parents=True)
+        if spoil == "lease by identity":
+            (lease_dir / "late.json").write_text(json.dumps(record), encoding="utf-8")
+        else:
+            prepared = tmp_path / "late.json"
+            prepared.write_text(json.dumps(record), encoding="utf-8")
+            _fake_ninja(
+                tmp_path / "gh-bin/ninja",
+                f'case "$*" in *" -n "*) cp "{prepared}" "{lease_dir}/" ;; esac\n'
+                f'exec "{shutil.which("ninja")}" "$@"',
+            )
+    elif spoil.startswith("result outside"):
+        outside = "../../generated.o"
+        if spoil.endswith("link"):
+            (wt / "src").mkdir()
+            (build / "out").symlink_to(wt / "src")
+            outside = "out/generated.o"
+        (build / outside).write_text("mine\n", encoding="utf-8")
+        with (build / "build.ninja").open("a", encoding="utf-8") as fh:
+            fh.write(f"build {outside}: CXX_COMPILER__app_Debug ../../f.txt\n")
+    elif spoil == "no build file":
+        (build / "build.ninja").unlink()
+    before = _files_below(build)
+
+    try:
+        done = _run_cli(home, "--builds", "merged", "--apply")
+    finally:
+        for child in (waiting, leased):
+            if child:
+                child.kill()
+                child.wait()
+        if held:
+            held.close()
+
+    assert done.returncode == 0, done.stderr
+    assert _files_below(build) == before and reason in done.stdout, done.stdout
+    assert (
+        not spoil.startswith("result outside")
+        or (wt / "src").is_dir()
+        or (wt / "generated.o").is_file()
+    )
+
+
+@pytest.mark.parametrize("ninja", ["recorded", "planted"])
+def test_only_an_installed_ninja_named_by_the_build_is_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ninja: str
+) -> None:
+    home, wt, build = _build_setup(tmp_path, monkeypatch, "yes")
+    real = shutil.which("ninja")
+    _fake_ninja(tmp_path / "gh-bin/ninja", "exit 127")  # none that works on PATH
+    fake = (
+        home / ".local/share/mise/installs/ninja/1/ninja"
+        if ninja == "recorded"
+        else wt / "build/ninja"
+    )
+    _fake_ninja(fake, f'exec "{real}" "$@"')
+    (build / "CMakeCache.txt").write_text(
+        f"CMAKE_MAKE_PROGRAM:FILEPATH={fake}\n", encoding="utf-8"
+    )
+
+    done = _run_cli(home, "--builds", "merged", "--apply")
+
+    assert done.returncode == 0, done.stderr
+    assert (build / "bin/app").exists() == (ninja == "planted"), done.stdout
+
+
+def test_an_unanswered_merge_question_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, _, build = _build_setup(tmp_path, monkeypatch, "fail")
+
+    proc = _run_cli(home, "--builds", "merged", "--apply")
+
+    assert (build / "bin/app").is_file()
+    assert "cannot ask whether its pull request merged" in proc.stdout
+
+
+def test_the_landing_line_works_in_the_landing_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pr:land and pr:finish run land-after under `env -i` with LAND_ENV_KEYS only, and no retention setting."""
+    home, _, build = _build_setup(tmp_path, monkeypatch, "yes")
+    root = Path(__file__).resolve().parents[1]
+    keys = re.search(
+        r"^LAND_ENV_KEYS = \((.*?)^\)",
+        (root / "tasks/py/pr_finish.py").read_text(encoding="utf-8"),
+        re.M | re.S,
+    )
+    assert keys
+    here = {**os.environ, "HOME": str(home)}
+    env = {k: here[k] for k in re.findall(r'"([A-Z_]+)"', keys[1]) if here.get(k)}
+    lines = (root / "tasks/pr/land-after").read_text(encoding="utf-8").splitlines()
+    at = next(i for i, line in enumerate(lines) if "--builds merged --apply" in line)
+    script = f"set -euo pipefail\nmain_root={root}\n" + "\n".join(lines[at : at + 2])
+
+    proc = subprocess.run(
+        ["bash", "-c", script], env=env, capture_output=True, text=True, check=False
+    )
+
+    assert not (build / "bin/app").exists(), proc.stdout + proc.stderr
+    assert "WARNING" not in proc.stderr
+
+
+def test_another_repository_that_cannot_be_read_does_not_fail_the_build_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, _, build = _build_setup(tmp_path, monkeypatch, "yes")
+    (home / "dev/github/o/broken/.git").mkdir(parents=True)
+
+    proc = _run_cli(home, "--builds", "merged", "--apply")
+
+    assert not (build / "bin/app").exists(), proc.stdout
+    assert proc.returncode == 0, proc.stderr
+    assert "worktree probe incomplete" in proc.stderr

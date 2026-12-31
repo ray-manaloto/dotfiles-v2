@@ -471,9 +471,18 @@ def run_local_leaf(
                     target=target.host.value,
                 )
             )
-    return reclaim.report(
+    limit = registry.retention.disk_warn_percent
+    result = reclaim.report(
         target, actions, apply=apply, disk_before=before, disk_after=after
-    ), errors
+    )
+    # Free space moves by itself on a live disk, so "nothing" is anything under 0.1 GB.
+    freed = result.freed_bytes or 0
+    if after is not None and after.used_percent >= limit and freed < 10**8:
+        sys.stderr.write(
+            f"WARN host:reclaim: freed under 0.1 GB and {after.path} is still at {after.used_percent}% "
+            f"(limit {limit}%)\n"
+        )
+    return result, errors
 
 
 def run_remote_leaf(

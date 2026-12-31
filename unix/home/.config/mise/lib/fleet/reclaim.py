@@ -32,8 +32,10 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import orjson
 
@@ -540,6 +542,38 @@ def _build_cache_actions(
     return actions
 
 
+def _build_folder_actions(
+    registry: FleetRegistry, target: Target, runner: Runner, disk, *, docker: bool
+) -> list[ReclaimAction]:
+    """At the disk limit: build folders of merged worktrees, and those unused for 48 hours, here and in
+    every running project container (D526). The script itself decides what is safe."""
+    if disk is None or disk.used_percent < registry.retention.disk_warn_percent:
+        return []
+    flags = ["--builds", "unused", "--apply"]
+    local = str(Path(__file__).resolve().parents[1] / "trash_retention.py")
+    argvs = [["python3", "-I", "-B", local, *flags]]
+    skipped: list[ReclaimAction] = []
+    if docker:
+        guest = "/home/dev/.config/mise/lib/trash_retention.py"
+        try:
+            rows = docker_json(target, runner, ["ps", "-a"])
+        except RuntimeError as exc:  # the cache prunes must still run on a full disk
+            note = f"project containers not searched: {exc}"[:300]
+            skipped = [_action(ReclaimSource.BUILD_FOLDERS, [], note=note, skip=True)]
+            rows = []
+        for row in sorted(rows, key=lambda r: container_names(r)[0]):
+            name = container_names(row)[0]
+            project = "io.dotfiles-v2.project=" in str(row.get("Labels", ""))
+            unfinished = "-candidate-" in name or "-failed-" in name
+            if str(row.get("State", "")) == "running" and (
+                name == "dotfiles-v2"
+                or (name.startswith("proj-") and project and not unfinished)
+            ):
+                inside = ["exec", name, "python3", "-I", "-B", guest, *flags]
+                argvs.append(target.argv([*target.docker(), *inside]))
+    return [_action(ReclaimSource.BUILD_FOLDERS, argv) for argv in argvs] + skipped
+
+
 def _tool_actions(registry: FleetRegistry, target: Target) -> list[ReclaimAction]:
     r = registry.retention
     actions: list[ReclaimAction] = []
@@ -671,6 +705,15 @@ def plan(
             )
         )
     actions.extend(_tool_actions(registry, target))
+    actions.extend(
+        _build_folder_actions(
+            registry,
+            target,
+            runner,
+            disk,
+            docker=endpoint_error is None and docker_available(target, runner),
+        )
+    )
     return actions
 
 
@@ -941,6 +984,17 @@ def apply_actions(
             if lock_fd is not None:
                 os.close(lock_fd)
         freed = after - before if before is not None and after is not None else None
+        if action.source is ReclaimSource.BUILD_FOLDERS:
+            # Deleted outright, so these lines are the only record, whatever it returned; stdout is the report.
+            sys.stderr.write(f"{' '.join(action.argv)}\n{out}{err}")
+            if rc == 2 and "unrecognized arguments: --builds" in err:
+                note = "the container has not been synced with this change yet"
+                done.append(
+                    action.model_copy(
+                        update={"status": ReclaimStatus.SKIPPED, "rc": rc, "note": note}
+                    )
+                )
+                continue
         if rc == 0:
             done.append(
                 action.model_copy(
