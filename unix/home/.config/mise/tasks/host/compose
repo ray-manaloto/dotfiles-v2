@@ -58,10 +58,25 @@ if up "${next}"; then
 	rm -f "${bad}"
 	exit 0
 fi
+# Only a version that ran can be bad: Docker itself can fail before the start, or the port can be taken.
+ran() {
+	local containers hash
+	containers="$("${compose[@]}" -f "${next}" ps -a --status running --status restarting --status exited --status dead --format json)" || return 1
+	while read -r _ hash; do
+		[[ -z ${hash} || ${containers} != *"config-hash=${hash}"* ]] || return 0
+	done < <("${compose[@]}" -f "${next}" config --hash '*')
+	return 1
+}
+blame=0
+if ran; then blame=1; fi
 echo "host:compose: the update failed; putting the last good version back" >&2
 if up "${good}"; then
-	printf '%s\n' "${declared}" >"${bad}"
-	echo "FAIL: ${file##*/} was not healthy; the last good version runs again" >&2
+	if ((blame)); then
+		printf '%s\n' "${declared}" >"${bad}"
+		echo "FAIL: ${file##*/} was not healthy; the last good version runs again" >&2
+	else
+		echo "FAIL: ${file##*/} did not start; the last good version runs, the next run tries again" >&2
+	fi
 else
 	echo "FAIL: ${file##*/} could not be applied, and no earlier version became healthy" >&2
 fi

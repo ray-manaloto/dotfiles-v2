@@ -246,6 +246,9 @@ def run_apply(
     move_slots: bool = False,
     flock_rc: int = 0,
     job: str = "inactive",
+    job_starts: bool = False,
+    unit_failures: int = 0,
+    checked: str = "any",
     bad_rules: str = "none",
     docker_ps: str = (
         "echo pc-x86-glaze-20261130150017; echo pc-x86-dotfiles-20261130150018;"
@@ -281,6 +284,7 @@ def run_apply(
     (tmp_path / "stamp").write_text("100")
     (tmp_path / "n").unlink(missing_ok=True)
     (tmp_path / "job").write_text(job)
+    (tmp_path / "unit-failures").write_text(str(unit_failures))
     stub(bindir, "flock", f"exit {flock_rc}")
     stub(bindir, "sudo", 'shift; exec "$@"')
     stub(bindir, "sysctl", f'echo "sysctl $*" >> "{calls}"')
@@ -298,9 +302,9 @@ def run_apply(
 "bootstrap linux systemd-units status --json") echo "$*" >> "{tmp_path}/status-argv"; if [ -f "{tmp_path}/units-applied" ]; then cat "{tmp_path}/units1.json"; else cat "{tmp_path}/units0.json"; fi;;
 "bootstrap plan -J") n=$(cat "{tmp_path}/n" 2>/dev/null || echo 0); f="{tmp_path}/plan$n.json"
   [ -f "$f" ] || f="{tmp_path}/plan$((n-1)).json"; echo $((n+1)) > "{tmp_path}/n"; cat "$f";;
-"bootstrap --only linux-systemd-units --yes") touch "{tmp_path}/units-applied"; echo "mise $*" >> "{calls}";;
+"bootstrap --only linux-systemd-units --yes") n=$(cat "{tmp_path}/unit-failures"); if [ "$n" -gt 0 ]; then echo $((n-1)) > "{tmp_path}/unit-failures"; exit 1; fi; touch "{tmp_path}/units-applied"; echo "mise $*" >> "{calls}";;
 *--dry-run*) echo "would write file /etc/smartd.conf";;
-*"--only files,services"*) {"echo failing >&2; exit 1" if fail_files else ":"}; {"touch '" + str(tmp_path) + "/slot-changed'" if move_slots else ":"}; {"touch '" + str(tmp_path) + "/toolchains-active'; echo 200 > '" + str(tmp_path) + "/toolchains-stamp'" if first_enable else ":"}; {"touch '" + str(tmp_path) + "/unexpected-active'; echo 200 > '" + str(tmp_path) + "/unexpected-stamp'" if unexpected_slot_start else ":"}; {"echo failing >&2; exit 1" if fail_services else ":"}; echo "mise $*" >> "{calls}";;
+*"--only files,services"*) {"echo activating > '" + str(tmp_path) + "/job'" if job_starts else ":"}; {"echo failing >&2; exit 1" if fail_files else ":"}; {"touch '" + str(tmp_path) + "/slot-changed'" if move_slots else ":"}; {"touch '" + str(tmp_path) + "/toolchains-active'; echo 200 > '" + str(tmp_path) + "/toolchains-stamp'" if first_enable else ":"}; {"touch '" + str(tmp_path) + "/unexpected-active'; echo 200 > '" + str(tmp_path) + "/unexpected-stamp'" if unexpected_slot_start else ":"}; {"echo failing >&2; exit 1" if fail_services else ":"}; echo "mise $*" >> "{calls}";;
 *) echo "mise $*" >> "{calls}";;
 esac""",
     )
@@ -327,7 +331,7 @@ esac""",
     )
     b64 = base64.b64encode(HELPER.read_bytes()).decode()
     result = subprocess.run(
-        ["bash", "-euo", "pipefail", "-s", "--", mode, allow, b64],
+        ["bash", "-euo", "pipefail", "-s", "--", mode, allow, b64, checked],
         input=payload(),
         text=True,
         capture_output=True,
@@ -467,10 +471,43 @@ def test_a_slot_that_stays_down_is_a_failure_not_a_busy_runner(
     assert not [c for c in calls if c.startswith("mise")]
 
 
-def test_a_running_job_whose_unit_changed_is_not_stopped(
+UNITS = "mise bootstrap --only linux-systemd-units --yes"
+
+
+def test_a_job_that_starts_during_the_apply_is_not_stopped_either(
     tmp_path: Path, host: Path
 ) -> None:
-    result, calls = run_apply(tmp_path, unit_drift=True, job="activating")
+    result, calls = run_apply(tmp_path, unit_drift=True, job_starts=True)
+    assert result.returncode == 5 and "only the user units wait" in result.stderr
+    assert "mise bootstrap --only files,services,firewall --yes" in calls
+    assert UNITS not in calls
+
+
+@pytest.mark.parametrize(("failures", "code"), [(1, 0), (2, 9)])
+def test_user_units_are_tried_twice(
+    tmp_path: Path, host: Path, failures: int, code: int
+) -> None:
+    result, calls = run_apply(tmp_path, unit_drift=True, unit_failures=failures)
+    assert result.returncode == code, result.stderr
+    assert calls.count(UNITS) == (code == 0)
+
+
+def test_nothing_is_applied_when_the_checked_state_has_moved(
+    tmp_path: Path, host: Path
+) -> None:
+    head = git(host, "rev-parse", "HEAD").strip()
+    for checked in ("0" * 40 + ":none", f"{head}:{'0' * 64}"):
+        result, calls = run_apply(tmp_path, checked=checked)
+        assert (result.returncode, calls) == (75, []), result.stderr
+    result, calls = run_apply(tmp_path, checked=f"{head}:none")
+    assert result.returncode == 0 and calls, result.stderr
+
+
+@pytest.mark.parametrize("job", ["activating", "deactivating", ""])
+def test_a_running_job_whose_unit_changed_is_not_stopped(
+    tmp_path: Path, host: Path, job: str
+) -> None:
+    result, calls = run_apply(tmp_path, unit_drift=True, job=job)
     assert result.returncode == 5 and "agents-secrets-timer is running" in result.stderr
     assert calls == []
 

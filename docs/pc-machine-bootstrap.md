@@ -694,10 +694,12 @@ development values and the job fence's bridge value) and loads it at once. The p
 The user timer `pc-apply-merged-timer` runs `mise run pc:apply-merged` every 15 minutes (D156, D162, D589). `pc:sync` moves
 the checkout after a merge; the next run applies what that commit declares, once:
 
-1. **System files:** `pc:apply-system --apply --allow-runner-change`, with its checks above. A busy runner or a
-   running user job whose own unit changed (exit 5), a running sync (exit 75), a GitHub that does not answer (exit 4) or a running `pc:update` (Omarchy's update lock) means: next time. So does a slot that somebody added on pc with `gha-slot slot add` to qualify
-   it, until a commit declares it: the declared `runner.json` would delete it. pc's first 10 minutes after a start
-   belong to `pc:update --resume`.
+1. **System files:** `pc:apply-system --apply --allow-runner-change`, with its checks above. "Next time" is the answer to
+   a busy runner or a running user job whose own unit changed (exit 5), a running sync (exit 75), a GitHub that does not
+   answer (exit 4) and a running `pc:update` (Omarchy's update lock). It is also the answer when the checkout or
+   `runner.json` changed after the checks. When such a user job starts during the apply, only the user units wait. A slot
+   that somebody added on pc with `gha-slot slot add` to qualify it holds the apply until a commit declares it: the
+   declared `runner.json` would delete it. pc's first 10 minutes after a start belong to `pc:update --resume`.
 2. **Runner image:** `gha-slot build --if-changed` compares the label `gha-slot.dockerfile` on the image with the hash of
    `/etc/gha-runner/Dockerfile`, digests included. It builds beside the image in use, starts the new one once with a
    job's rights and no network, and only then moves the name. Running jobs keep their image, the next job of each slot
@@ -707,7 +709,8 @@ the checkout after a merge; the next run applies what that commit declares, once
    One that was not sent goes out with the next run. A failed version is tried again after 6 hours, a
    new merge at once. Until then the unit stays failed and `pc:doctor` is red (`timer-health`, `bootstrap-plan`,
    `runner-image-fresh`). The last output is in `~/.local/state/dotfiles-v2/pc-apply-merged/log`,
-   and `journalctl --user -u pc-apply-merged-work` has every run, also why one waited.
+   and `journalctl --user | grep pc:apply-merged` says why a run waited (`-u` can miss such a line, because journald
+   cannot name the unit of a process that has already ended).
 
 The work runs in a unit of its own (`systemd-run`): mise stops a oneshot service whose unit changed, and a merge can
 change this one.

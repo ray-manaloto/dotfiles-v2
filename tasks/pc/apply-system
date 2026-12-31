@@ -4,6 +4,7 @@
 #USAGE flag "--host <ssh_host>" default="pc" help="Remote Linux SSH host alias"
 #USAGE flag "--dry-run" help="Describe the task without connecting"
 #USAGE flag "--apply" help="Apply after the preview; without it the task only previews"
+#USAGE flag "--checked <state>" help="<commit>:<sha256 of the live runner.json, or none> that the caller looked at; when either is different now, nothing is applied (exit 75)"
 #USAGE flag "--allow-runner-change" help="Permit gha-slot, gha-fence, ufw or firewall content to change (refused while any slot runs a job or is unmatched; active slot units are stopped for the apply and started again, never restarted by the task otherwise)"
 # pc:sync applies only `dotfiles,tools,task`; pc:up only installs mise and runs pc:sync. This is the one
 # path that applies the `files`, `services` and `firewall` parts, from the checkout pc:sync maintains
@@ -11,7 +12,7 @@
 # Exit codes: 3 refused by the clean-tree or monotonic guard, 4 target offline or origin/main not fetched, 5 a runner slot is busy
 # or its state unknown, 6 refused, nothing applied (runner content without --allow-runner-change, an
 # unknown resource, or a firewall file that does not load), 7 a gha-slot ActiveEnterTimestamp moved, 8 drift remains after apply, 9 a bootstrap stage failed, 75 another
-# pc:sync/pc:apply-system holds the lock. 5 also means that a user job runs whose changed unit would stop it. Reloads are mise's own (`notify` and `on_change` in config.pc.toml),
+# pc:sync/pc:apply-system holds the lock, or --checked does not hold any more. 5 also means that a user job runs whose changed unit would stop it. Reloads are mise's own (`notify` and `on_change` in config.pc.toml),
 # and mise repeats one that a stopped run missed. Runner units and cooling units are never restarted.
 set -euo pipefail
 
@@ -19,6 +20,7 @@ host="${usage_host:-pc}"
 mode=preview
 [[ ${usage_apply:-false} == true ]] && mode=apply
 allow="${usage_allow_runner_change:-false}"
+checked="${usage_checked:-any}"
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=10)
 if [[ ${usage_dry_run:-false} == true ]]; then
 	echo "pc:apply-system dry-run ($host, $mode): lock, require a clean checkout on main contained in origin/main, print mise bootstrap plan and dry-run for files,services,firewall,linux-systemd-units, refuse runner/ufw changes unless --allow-runner-change and no slot busy, then (with --apply) mise bootstrap --only files,services,firewall and changed systemd user units (linux,pc); fail if any gha-slot ActiveEnterTimestamp moved"
@@ -32,10 +34,11 @@ if ! pc_on_host && ! ssh "${ssh_opts[@]}" -- "$host" true </dev/null >/dev/null 
 	echo "pc:apply-system: ${host} is offline (ssh connect failed); nothing applied" >&2
 	exit 4
 fi
-pc_run "$host" /bin/bash -euo pipefail -s -- "$mode" "$allow" "$helper_b64" <<'REMOTE'
+pc_run "$host" /bin/bash -euo pipefail -s -- "$mode" "$allow" "$helper_b64" "$checked" <<'REMOTE'
 mode=${1:?}
 allow=${2:?}
 helper_b64=${3:?}
+checked=${4:-any}
 lock_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2"
 mkdir -p "$lock_dir"
 exec 9>"$lock_dir/pc-sync.lock"
@@ -55,6 +58,10 @@ target="$checkout/unix/home/.config/mise"
 	echo "pc:apply-system: no checkout at $checkout (run pc:sync first)" >&2
 	exit 3
 }
+if [[ $checked != any && $(git -C "$checkout" rev-parse HEAD </dev/null) != "${checked%%:*}" ]]; then
+	echo "pc:apply-system: the checkout has moved since the caller looked at it, nothing applied" >&2
+	exit 75
+fi
 timeout -k 10 120 git -c core.hooksPath=/dev/null -C "$checkout" fetch -q origin main </dev/null || {
 	echo "pc:apply-system: could not fetch origin/main, nothing applied" >&2
 	exit 4
@@ -287,17 +294,37 @@ if [[ $mode != apply ]]; then
 	exit 0
 fi
 # mise stops a oneshot user service whose unit changed; pc-apply-merged itself works in another unit.
-for u in $(sed -n 's/^CHANGE update linux-systemd-unit://p' "$lock_dir/apply-system.decision"); do
-	if [[ $u != pc-apply-merged && $(systemctl show "dev.mise.$u.service" --user -p ActiveState --value </dev/null) == activating ]]; then
-		echo "pc:apply-system: refusing, $u is running and its changed unit would stop it" >&2
-		exit 5
-	fi
-done
+changed_job_runs() { # a state that cannot be read counts as running; `active` is a service, not a job
+	local u state
+	for u in $(sed -n 's/^CHANGE update linux-systemd-unit://p' "$lock_dir/apply-system.decision"); do
+		[[ $u != pc-apply-merged ]] || continue
+		state=$(systemctl show "dev.mise.$u.service" --user -p ActiveState --value </dev/null) || state=
+		case $state in
+		inactive | failed | active) ;;
+		*)
+			echo "pc:apply-system: refusing, $u is running (${state:-state unknown}) and its changed unit would stop it" >&2
+			return 0
+			;;
+		esac
+	done
+	return 1
+}
+if changed_job_runs; then exit 5; fi
 check_rules
+owes=0
 if [[ -e $owed ]] || grep -q '^RUNNER ' "$lock_dir/apply-system.decision"; then
 	close_slots
-	touch "$owed"
+	owes=1
 fi
+# Right before the first write: `gha-slot slot add` takes no part in the lock above.
+if [[ $checked != any ]]; then
+	sum=$(sudo -n sha256sum /etc/gha-runner/runner.json 2>/dev/null) || sum=none
+	if [[ ${sum%% *} != "${checked#*:}" ]]; then
+		echo "pc:apply-system: runner.json has changed since the caller looked at it, nothing applied" >&2
+		exit 75
+	fi
+fi
+if ((owes)); then touch "$owed"; fi
 
 slots_before=$(slot_stamps)
 # A service resource that this plan enables may acquire its first activation
@@ -313,11 +340,21 @@ while IFS= read -r u; do
 done < <(sed -n 's/^CHANGE [^ ]* service:\(gha-slot@[^ ]*\)$/\1/p' "$lock_dir/apply-system.decision")
 
 apply_rc=0
+units_wait=0
 mise bootstrap --only files,services,firewall --yes </dev/null || apply_rc=$?
 # mise reloads systemd only before a service change; a changed oneshot unit needs it too.
 sudo -n systemctl daemon-reload </dev/null || apply_rc=$?
 if ((apply_rc == 0)) && grep -q '^CHANGE [^ ]* linux-systemd-unit:' "$lock_dir/apply-system.decision"; then
-	mise bootstrap --only linux-systemd-units --yes </dev/null || apply_rc=$?
+	# Again: a timer can have started one since the first check.
+	if changed_job_runs; then
+		units_wait=1
+	else
+		# A timer that starts a unit while mise stops it cancels the stop ("Job canceled"), so one failure is tried again.
+		mise bootstrap --only linux-systemd-units --yes </dev/null || {
+			sleep "${PC_APPLY_SLOT_RETRY_SLEEP:-10}"
+			mise bootstrap --only linux-systemd-units --yes </dev/null
+		} || apply_rc=$?
+	fi
 fi
 ((apply_rc)) || rm -f "$owed"
 
@@ -355,6 +392,10 @@ if ((apply_rc != 0)); then
 	exit 9
 fi
 echo "gha-slot units kept their state: $(grep -c . <<<"$slots_after") slot(s)"
+if ((units_wait)); then
+	echo "pc:apply-system: files, services and firewall are applied, only the user units wait for the running job" >&2
+	exit 5
+fi
 rc=0
 plan >/dev/null
 if ((rc != 0)); then

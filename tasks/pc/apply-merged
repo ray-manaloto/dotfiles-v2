@@ -38,10 +38,15 @@ fi
 
 # pc:update holds Omarchy's update lock while it updates and restarts pc; the two never run together.
 if [[ -z ${OMARCHY_UPDATE_LOCK_FD:-} ]]; then
-	flock -n "${XDG_RUNTIME_DIR:?}/omarchy-update.lock" true || {
+	rc=0
+	flock -n -E 75 "${XDG_RUNTIME_DIR:?}/omarchy-update.lock" true || rc=$?
+	if ((rc == 75)); then
 		echo "pc:apply-merged: an update is running; next time"
 		exit 0
-	}
+	elif ((rc)); then
+		echo "pc:apply-merged: the update lock could not be checked (flock exit $rc)" >&2
+		exit 1
+	fi
 	OMARCHY_PATH=/usr/share/omarchy exec omarchy-update-lock run bash "${BASH_SOURCE[0]}"
 fi
 
@@ -59,13 +64,14 @@ notify() { # $1 = priority, $2 = text, $3 = text before the list of what was app
 		sudo -n test -s /etc/hw-watch/ntfy-topic; then
 		rm -f "$state/message" "$state/unsent"
 	else
-		printf '%s\n' "$2" >"$state/unsent"
 		echo "pc:apply-merged: the message was not sent; next time" >&2
 	fi
 }
 fail() {
+	# Written before the send, which a shutdown can cut off.
+	printf '%s\n' "pc could not apply a merged update: $1." >"$state/unsent"
 	printf '%s\n' "$head" >"$state/failed"
-	notify high "pc could not apply a merged update: $1." " Applied: "
+	notify high "$(<"$state/unsent")" " Applied: "
 	exit 1
 }
 if [[ -f $state/failed && $(<"$state/failed") == "$head" && -z $(find "$state/failed" -mmin +360) ]]; then
@@ -80,38 +86,48 @@ slots_at() { git -C "$taskdir" show "$1:./../../unix/home/.config/mise/assets/pc
 : >"$state/log"
 last=$(cat "$state/applied" 2>/dev/null) || last=
 if [[ $last != "$head" ]]; then
-	# A slot that neither this commit nor the last applied one declares was added by hand to qualify it
-	# (`gha-slot slot add`); the apply would delete it.
+	# A slot was added by hand to qualify it (`gha-slot slot add`) when no commit declares it: not this one, not the last
+	# applied one, and none tried since, which can have failed halfway. The apply would delete it.
 	declared=$(slots_at "$head") || fail "the declared runner slots could not be read"
-	[[ -z $last ]] || declared+=$'\n'$(slots_at "$last" 2>/dev/null) || true
+	for commit in $last $(cat "$state/tried" 2>/dev/null); do
+		declared+=$'\n'$(slots_at "$commit" 2>/dev/null) || true
+	done
+	conf=/etc/gha-runner/runner.json
 	live=
-	if sudo -n test -e /etc/gha-runner/runner.json; then
-		live=$(sudo -n jq -r '.slots | keys[]' /etc/gha-runner/runner.json) || fail "pc's own runner slots could not be read"
+	sum=none
+	if sudo -n test -e "$conf"; then
+		{ sum=$(sudo -n sha256sum "$conf") && live=$(sudo -n jq -r '.slots | keys[]' "$conf"); } || fail "pc's own runner slots could not be read"
+	elif ! sudo -n test ! -e "$conf"; then
+		fail "pc's own runner slots could not be read"
 	fi
 	extra=$(grep -vxF -- "$declared" <<<"$live") || true
 	if [[ -n $extra ]]; then
 		echo "pc:apply-merged: ${extra//$'\n'/, } is being qualified on this host; next time"
 		exit 0
 	fi
+	grep -qxF "$head" "$state/tried" 2>/dev/null || printf '%s\n' "$head" >>"$state/tried"
 	rc=0
-	mise run pc:apply-system --apply --allow-runner-change </dev/null >"$state/log" 2>&1 || rc=$?
+	mise run pc:apply-system --apply --allow-runner-change --checked "$head:${sum%% *}" </dev/null >"$state/log" 2>&1 || rc=$?
 	cat "$state/log"
-	case $rc in
-	0 | 7 | 8 | 9) # 7 to 9: it failed after files were written
+	# 7 to 9: it failed after files were written.
+	if ((rc == 0 || (rc >= 7 && rc <= 9))) || grep -q 'only the user units wait' "$state/log"; then
 		if grep -q '^MANUAL ' "$state/log"; then add "cooling files (restart the cooling units by hand)"; fi
 		if grep -q '^CHANGE .* file:/etc/docker/daemon.json$' "$state/log"; then
 			add "Docker settings (they start with the next: sudo systemctl restart docker)"
 		fi
-		((rc == 0)) || fail "the system files (exit $rc)"
-		if grep -q '^CHANGE ' "$state/log"; then add "system files"; fi
-		;;
+		if ((rc < 7)) && grep -q '^CHANGE ' "$state/log"; then add "system files"; fi
+	fi
+	case $rc in
+	0) ;;
+	7 | 8 | 9) fail "the system files (exit $rc)" ;;
 	4 | 5 | 75)
-		echo "pc:apply-merged: GitHub did not answer, a runner is busy or a sync is running; next time"
+		echo "pc:apply-merged: GitHub did not answer, a runner or a changed job is busy, or something moved meanwhile; next time"
 		exit 0
 		;;
 	*) fail "the system files (exit $rc), nothing was changed" ;;
 	esac
 	printf '%s\n' "$head" >"$state/applied"
+	rm -f "$state/tried"
 fi
 
 # Runners start a new container per job, so moving the image needs no idle runner.
@@ -122,5 +138,6 @@ image_log=$(sudo -n /usr/local/sbin/gha-slot build --if-changed </dev/null 2>&1)
 printf '%s\n' "$image_log" | tee -a "$state/log"
 if [[ $image_log == *"gha-slot: built "* ]]; then add "the runner image"; fi
 
-rm -f "$state/failed" "$state/unsent"
+rm -f "$state/failed"
+[[ ! -e $state/unsent ]] || add "an earlier failure is over"
 [[ ! -s $state/message ]] || notify default "pc applied merged updates:" " "

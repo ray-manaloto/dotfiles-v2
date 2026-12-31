@@ -19,9 +19,13 @@ STATE = ".local/state/dotfiles-v2/pc-apply-merged"
 SAY = 'sed 1d "${HOME}/%s"; exit "$(head -1 "${HOME}/%s")"'
 STUBS = {
     "systemctl": 'echo "${SYSTEM:-running}"',
-    "mise": 'echo apply >>"${HOME}/calls"; [[ ! -e ${HOME}/hangs ]] || { kill -TERM "$PPID"; exit 143; }; '
+    "mise": 'echo apply >>"${HOME}/calls"; echo "$*" >"${HOME}/args"; [[ ! -e ${HOME}/hangs ]] || { kill -TERM "$PPID"; exit 143; }; '
     + SAY % ("apply", "apply"),
-    "sudo": 'shift; case "$1" in *hw-notify) echo "$2 $3" >>"${HOME}/sent"; echo "${SAID:-}"; exit "${UNSENT:-0}" ;; jq) jq -r "$3" "${HOME}/live" ;; test) [[ $3 != *topic ]] || exit "${NO_TOPIC:-0}"; [[ -e ${HOME}/live ]] ;; '
+    # A failure has to be on disk before it is sent, because a shutdown can cut the send off.
+    "sudo": 'shift; case "$1" in *hw-notify) [[ $2 != high || ( -s $STATE/failed && -s $STATE/unsent ) ]] || echo "too early" >>"${HOME}/sent"; '
+    'echo "$2 $3" >>"${HOME}/sent"; echo "${SAID:-}"; exit "${UNSENT:-0}" ;; '
+    'jq) jq -r "$3" "${HOME}/live" ;; sha256sum) echo "sum-of-live $2" ;; '
+    'test) [[ $3 != *topic ]] || exit "${NO_TOPIC:-0}"; [[ -z ${NO_SUDO:-} ]] || exit 1; if [[ $2 == ! ]]; then [[ ! -e ${HOME}/live ]]; else [[ -e ${HOME}/live ]]; fi ;; '
     '*) echo build >>"${HOME}/calls"; ' + SAY % ("build", "build") + " ;; esac",
     "git": 'if [[ $3 == show ]]; then cat "${HOME}/declared-${4%%:*}"; else cat "${HOME}/head"; fi',
     "flock": 'exit "${UPDATING:-0}"',
@@ -57,6 +61,7 @@ class Pc:
             "PATH": f"{self.home}/bin:{os.environ['PATH']}",
             "MISE_ENV": "linux,pc",
             "XDG_RUNTIME_DIR": str(self.home),
+            "STATE": str(self.home / STATE),
             "OMARCHY_UPDATE_LOCK_FD": "9",
             "PC_APPLY_MERGED_UPTIME": str(self.home / "uptime"),
         }
@@ -131,7 +136,34 @@ def test_declaring_a_slot_that_was_added_by_hand_ends_the_wait(pc: Pc) -> None:
     assert pc.run()[1] == ["apply", "build"]
 
 
+def test_reverting_a_slot_whose_apply_failed_halfway_is_applied(pc: Pc) -> None:
+    pc.run()
+    pc.set("head", "commit-2")
+    pc.set("declared-commit-2", '{"slots": {"a": {}, "b": {}, "new": {}}}')
+    pc.set("apply", "9\nCHANGE update file:/etc/gha-runner/runner.json")
+    assert pc.run()[0] == 1
+    pc.set("live", '{"slots": {"a": {}, "b": {}, "new": {}}}')  # it was written
+    pc.set("head", "commit-3")
+    pc.set("declared-commit-3", '{"slots": {"a": {}, "b": {}}}')
+    pc.set("apply", "5\nslot busy")
+    assert pc.run()[1] == ["apply"]
+    pc.set("apply", "0\nCHANGE update file:/etc/gha-runner/runner.json")
+    assert pc.run()[1] == ["apply", "build"]
+
+
+def test_the_apply_gets_what_was_checked(pc: Pc) -> None:
+    pc.run()
+    assert "--checked commit-1:sum-of-live\n" in (pc.home / "args").read_text()
+    (pc.home / "live").unlink()
+    pc.set("head", "commit-2")
+    pc.run()
+    assert "--checked commit-2:none\n" in (pc.home / "args").read_text()
+
+
 def test_an_unreadable_slot_list_is_reported_and_a_missing_one_is_not(pc: Pc) -> None:
+    rc, calls, sent = pc.run(NO_SUDO="1")
+    assert (rc, calls) == (1, []) and "slots could not be read" in sent
+    (pc.home / STATE / "failed").unlink()
     pc.set("live", "broken")
     rc, calls, sent = pc.run()
     assert (rc, calls) == (1, []) and "slots could not be read" in sent
@@ -170,6 +202,23 @@ def test_a_message_that_was_not_sent_goes_out_later(
     assert pc.run() == (1, [], "")
 
 
+def test_a_failure_nobody_heard_of_is_told_when_it_is_over(pc: Pc) -> None:
+    pc.set("build", "1\nno")
+    pc.set("apply", "0\nnothing to apply")
+    assert pc.run(UNSENT="1")[0] == 1
+    os.utime(pc.home / STATE / "failed", (0, 0))
+    pc.set("build", "0\ngha-slot: local/gha-runner:latest is current")
+    assert "an earlier failure is over" in pc.run()[2]
+    assert pc.run()[2] == ""
+
+
+def test_files_applied_while_a_job_holds_the_user_units_are_reported(pc: Pc) -> None:
+    pc.set("apply", "5\nCHANGE update file:/etc/x\nonly the user units wait")
+    assert pc.run() == (0, ["apply"], "")
+    pc.set("apply", "0\nnothing to apply")
+    assert pc.run()[2] == "default pc applied merged updates: system files\n"
+
+
 def test_a_run_that_was_ended_is_reported_unless_pc_shuts_down(pc: Pc) -> None:
     (pc.home / "hangs").touch()
     assert pc.run(SYSTEM="stopping") == (1, ["apply"], "")
@@ -182,7 +231,8 @@ def test_it_stays_away_during_an_update_and_off_pc(pc: Pc) -> None:
     (pc.home / "uptime").write_text("90.00 100.00\n")
     assert pc.run() == (0, [], "")
     (pc.home / "uptime").write_text("601.00 100.00\n")
-    assert pc.run(OMARCHY_UPDATE_LOCK_FD="", UPDATING="1") == (0, [], "")
+    assert pc.run(OMARCHY_UPDATE_LOCK_FD="", UPDATING="75") == (0, [], "")
+    assert pc.run(OMARCHY_UPDATE_LOCK_FD="", UPDATING="1") == (1, [], "")
     assert pc.run(MISE_ENV="container") == (0, [], "")
 
 
@@ -222,7 +272,7 @@ def slot(tmp_path: Path) -> Path:
         tmp_path / "bin",
         {
             "docker": DOCKER,
-            "flock": "exit 0",
+            "flock": '[[ ! -e "${HOME}/building" ]]',
             "sha256sum": sha,
             "timeout": 'shift 2; exec "$@"',
         },
@@ -270,18 +320,29 @@ def test_a_bad_image_is_never_used(slot: Path, fail: str) -> None:
     assert _tags(slot)["latest"] == "old"
 
 
+def test_an_unreadable_dockerfile_is_never_current(slot: Path) -> None:
+    (slot / "etc/Dockerfile").unlink()
+    assert _build(slot, "--if-changed") == 1
+
+
+GOOD = "Job build completed with result: Succeeded"
+
+
 @pytest.mark.parametrize(
-    ("log", "kept"),
+    ("log", "building", "kept"),
     [
-        ("Job build completed with result: Succeeded", False),
-        ("Job build completed with result: Failed", True),
-        ("Runner listener exit with terminated error", True),
+        (GOOD, False, False),
+        (GOOD, True, True),
+        ("Job build completed with result: Failed", False, True),
+        ("Runner listener exit with terminated error", False, True),
     ],
 )
 def test_the_old_image_stays_until_a_job_succeeded(
-    slot: Path, log: str, kept: bool
+    slot: Path, log: str, building: bool, kept: bool
 ) -> None:
     assert _build(slot) == 0
+    if building:
+        (slot / "building").touch()
     (slot / "joblog").write_text(log + "\n")
     text = GHA_SLOT.read_text()
     start = text.index("drop_previous_image() {")
@@ -290,7 +351,7 @@ def test_the_old_image_stays_until_a_job_succeeded(
         [
             "bash",
             "-c",
-            f"set -euo pipefail; IMAGE=r:latest\n{body}drop_previous_image c",
+            f"set -euo pipefail; IMAGE=r:latest STATE={slot}/state\n{body}drop_previous_image c",
         ],
         env={"HOME": str(slot), "PATH": f"{slot}/bin:{os.environ['PATH']}"},
         check=True,

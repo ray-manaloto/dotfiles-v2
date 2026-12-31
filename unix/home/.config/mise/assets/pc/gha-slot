@@ -875,8 +875,10 @@ build_image() { # $1 = --if-changed: do nothing when the image was built from th
   local image file sum have new
   image=$(cfg .image); file="$DIR/Dockerfile"; new="${image%:*}:candidate"
   exec 8>"$STATE/build.lock"
-  flock -n 8 || die "another image build is running"
-  sum=$(sha256sum "$file") && sum=${sum%% *}
+  # A finished job holds the lock for at most 2 minutes (drop_previous_image).
+  flock -w 150 8 || die "another image build is running"
+  sum=$(sha256sum "$file") || die "cannot read $file; $image stays"
+  sum=${sum%% *}
   have=$(docker image inspect -f '{{index .Config.Labels "gha-slot.dockerfile"}}' "$image" 2>/dev/null) || have=
   if [[ "${1:-}" == --if-changed && "$have" == "$sum" ]]; then
     echo "gha-slot: $image is current"
@@ -899,14 +901,19 @@ build_image() { # $1 = --if-changed: do nothing when the image was built from th
 }
 
 drop_previous_image() { # $1 = container that just ended
-  local previous="${IMAGE%:*}:previous" ran
-  ran=$(docker inspect -f '{{.Image}}' "$1" 2>/dev/null) || return 0
-  [[ "$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" == "$ran" ]] || return 0
-  # The runner also exits 0 when it could not listen at all; only its own line proves a job.
-  docker logs "$1" 2>&1 | grep 'completed with result: Succeeded' >/dev/null || return 0
-  docker image inspect "$previous" >/dev/null 2>&1 || return 0
-  # Refused while another slot still runs it: the next job tries again.
-  docker rmi "$previous" >/dev/null 2>&1 || true
+  # The round's cleanup comes after this, so no call may hang.
+  local previous="${IMAGE%:*}:previous" docker=(timeout --kill-after=5s 30 docker)
+  "${docker[@]}" image inspect "$previous" >/dev/null 2>&1 || return 0
+  (
+    # The build's lock: a build that moves the name now still needs the kept image. Taken: the next job tries again.
+    flock -n 8 || exit 0
+    ran=$("${docker[@]}" inspect -f '{{.Image}}' "$1" 2>/dev/null) || exit 0
+    [[ "$("${docker[@]}" image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" == "$ran" ]] || exit 0
+    # The runner also exits 0 when it could not listen at all; only its own line proves a job.
+    "${docker[@]}" logs "$1" 2>&1 | grep 'completed with result: Succeeded' >/dev/null || exit 0
+    # Refused while another slot still runs it.
+    "${docker[@]}" rmi "$previous" >/dev/null 2>&1
+  ) 8>"$STATE/build.lock" || true
 }
 
 dry_run() {

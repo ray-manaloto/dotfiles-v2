@@ -11,12 +11,13 @@ import pytest
 TASK = Path(__file__).resolve().parents[1] / "unix/home/.config/mise/tasks/host/compose"
 STATE = ".local/state/dotfiles-v2/host-compose"
 # A compose file here holds one version. `now` is the version that runs. Versions in SICK start
-# but never get healthy, and a version in GONE cannot be downloaded.
+# but never get healthy, a version in GONE cannot be downloaded, and one in STUCK never starts.
 DOCKER = """#!/usr/bin/env bash
 file=$5
 [[ -z "${DOCKER_HOST}${DOCKER_CONFIG}" ]] || exit 9
 case "$6" in
-config) cat "${file}" ;;
+config) [[ $7 != --hash ]] || printf 'proxy '; cat "${file}" ;;
+ps) echo "{\"Labels\":\"config-hash=$(<"${HOME}/now")\"}" ;;
 pull)
 	[[ -z ${LATER} ]] || echo "${LATER}" >"${HOME}/docker/mac-agent/compose.yaml"
 	[[ " ${GONE} " != *" $(<"${file}") "* ]]
@@ -24,6 +25,7 @@ pull)
 up)
 	want=$(<"${file}")
 	echo "${want}" >>"${HOME}/ups"
+	[[ " ${STUCK} " != *" ${want} "* ]] || exit 1
 	echo "${want}" >"${HOME}/now"
 	[[ " ${SICK} " != *" ${want} "* ]]
 	;;
@@ -46,7 +48,13 @@ def home(tmp_path: Path) -> Path:
 
 
 def _run(
-    home: Path, version: str, *, sick: str = "", gone: str = "", later: str = ""
+    home: Path,
+    version: str,
+    *,
+    sick: str = "",
+    gone: str = "",
+    stuck: str = "",
+    later: str = "",
 ) -> int:
     (home / "docker/mac-agent/compose.yaml").write_text(version + "\n")
     (home / "ups").write_text("")
@@ -58,6 +66,7 @@ def _run(
             "DOTFILES_V2_ROOT": str(home),
             "SICK": sick,
             "GONE": gone,
+            "STUCK": stuck,
             "LATER": later,
             "DOCKER_HOST": "tcp://elsewhere",
             "DOCKER_CONFIG": "/elsewhere",
@@ -80,6 +89,14 @@ def test_a_failed_download_is_not_blamed_whatever_ran_before(
     (home / "now").write_text(left + "\n")
     assert _run(home, "v2", gone="v2") == 1
     assert _now(home) == "v1"
+    assert _run(home, "v2") == 0
+    assert _now(home) == "v2"
+
+
+def test_a_version_that_never_started_is_tried_again(home: Path) -> None:
+    assert _run(home, "v1") == 0
+    assert _run(home, "v2", stuck="v2") == 1
+    assert not (home / STATE / "bad.yaml").exists()
     assert _run(home, "v2") == 0
     assert _now(home) == "v2"
 
