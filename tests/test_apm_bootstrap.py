@@ -334,6 +334,7 @@ def test_drift_check_sees_the_files_that_apm_left(
     [
         {"path": "{home}/dotfiles/claude/agents/x.md"},
         {"destinations": {"claude||user|.claude/agents/x.md": "/elsewhere/x.md"}},
+        {"destinations": {"codex||user|.agents/skills/x/SKILL.md": "/elsewhere/x"}},
     ],
 )
 def test_drift_check_sees_the_files_that_apm_left_behind_a_link(

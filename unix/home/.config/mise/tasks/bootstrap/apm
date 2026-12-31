@@ -36,13 +36,13 @@ if [[ ${usage_check:-false} == true ]]; then
 	# like the real one (microsoft/apm#7577 changes the rules for others), and not below ~/.cache, which drift would walk.
 	# The other checks keep the real folder: they also look for hidden characters in Claude's skills and agents.
 	# Where apm does have files or hooks there, one full audit looks at the real folder. Signs of that: its receipts name
-	# the folder or files for Claude (which can lie elsewhere, when ~/.claude/skills is a link), its notes on hooks exist,
-	# or a package that is no plugin brings a hook file.
+	# the folder or any file at user scope (~/.claude/skills can be a link to another tool's folder), its notes on hooks
+	# exist, or a package that is no plugin brings a hook file.
 	claude="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}"
 	receipts="${apm_home}/deployment-receipts" full=""
 	if [[ -e ${receipts} ]]; then
 		rc=0
-		grep -rqF -e '"claude||user|' -e "\"$(cd "${claude}" && pwd -P)/" "${receipts}" || rc=$?
+		grep -rqF -e '|user|' -e "\"$(cd "${claude}" && pwd -P)/" "${receipts}" || rc=$?
 		((rc == 1)) || full="apm's receipts name that folder or cannot be read" # 1: read them all and found nothing
 	fi
 	search=("${apm_home}")
