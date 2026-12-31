@@ -4269,6 +4269,8 @@ def test_build_results_go_when_merged_or_when_unused(
         "lease taken while listing",
         "result outside",
         "result outside through a link",
+        "result outside, a broken link",
+        "locked worktree",
         "no build file",
     ],
 )
@@ -4286,6 +4288,8 @@ def test_a_build_folder_stays_whole(
         "lease taken while listing": "in use by active lease",
         "result outside": "lies outside it",
         "result outside through a link": "lies outside it",
+        "result outside, a broken link": "lies outside it",
+        "locked worktree": "worktree is locked",
         "no build file": "Ninja cannot read it",
     }[spoil]
     if spoil == "tracked":
@@ -4324,6 +4328,12 @@ def test_a_build_folder_stays_whole(
                 f'case "$*" in *" -n "*) cp "{prepared}" "{lease_dir}/" ;; esac\n'
                 f'exec "{shutil.which("ninja")}" "$@"',
             )
+    elif spoil == "locked worktree":
+        subprocess.run(["git", "-C", str(wt), "worktree", "lock", str(wt)], check=True)
+    elif spoil.endswith("broken link"):
+        (wt / "latest").symlink_to(wt / "nowhere")
+        with (build / "build.ninja").open("a", encoding="utf-8") as fh:
+            fh.write("build ../../latest: CXX_COMPILER__app_Debug ../../f.txt\n")
     elif spoil.startswith("result outside"):
         outside = "../../generated.o"
         if spoil.endswith("link"):
@@ -4349,8 +4359,9 @@ def test_a_build_folder_stays_whole(
 
     assert done.returncode == 0, done.stderr
     assert _files_below(build) == before and reason in done.stdout, done.stdout
+    assert not spoil.endswith("broken link") or (wt / "latest").is_symlink()
     assert (
-        not spoil.startswith("result outside")
+        spoil not in ("result outside", "result outside through a link")
         or (wt / "src").is_dir()
         or (wt / "generated.o").is_file()
     )
@@ -4427,3 +4438,21 @@ def test_another_repository_that_cannot_be_read_does_not_fail_the_build_cleanup(
     assert not (build / "bin/app").exists(), proc.stdout
     assert proc.returncode == 0, proc.stderr
     assert "worktree probe incomplete" in proc.stderr
+
+
+def test_a_result_that_is_a_folder_stays_and_fails_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, _, build = _build_setup(tmp_path, monkeypatch, "yes")
+    (build / "app.dSYM").mkdir()
+    (build / "app.dSYM/data").write_text("x", encoding="utf-8")
+    with (build / "build.ninja").open("a", encoding="utf-8") as fh:
+        fh.write(
+            "build bin/two | app.dSYM: CXX_EXECUTABLE_LINKER__app_Debug lib/libx.a\n"
+        )
+
+    for _ in range(2):
+        done = _run_cli(home, "--builds", "merged", "--apply")
+        assert done.returncode == 0, done.stdout + done.stderr
+
+    assert (build / "app.dSYM/data").is_file() and not (build / "bin/app").exists()

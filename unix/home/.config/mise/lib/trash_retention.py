@@ -2165,8 +2165,11 @@ def _inspect_build(wt: str, folder: str) -> tuple[str | None, float]:
     listing = ("git", *SAFE_GIT_ARGS, "--icase-pathspecs", "ls-files", "-z", "--")
     if _answer(wt, *listing, os.path.relpath(folder, wt)) != "":
         return "holds tracked files, or Git cannot say", 0.0
+    held = _answer(wt, "git", *SAFE_GIT_ARGS, "rev-parse", "--git-dir")
+    if not held or os.path.exists(os.path.join(wt, held.strip(), "locked")):
+        return "its Git worktree is locked, or Git cannot say", 0.0
     above = folder
-    while above != wt:
+    while above != os.path.dirname(wt):
         if _locked(os.path.join(above, ".lock")) or _locked(above):
             return "locked", 0.0
         above = os.path.dirname(above)
@@ -2202,28 +2205,42 @@ def _ninjas(folder: str, home: str) -> list[str]:
 def _build_results(folder: str, home: str) -> tuple[list[str], list[str]] | str:
     """(the command that removes them, the paths it removes), or why the folder stays."""
     for program in _ninjas(folder, home):
-        told = _answer("/", program, "-C", folder, "-t", "rules", timeout=120)
+        told = _answer("/", program, "-C", folder, "-t", "targets", "all", timeout=120)
         if told is not None:
             break
     else:
         return "Ninja cannot read it"
-    rules = [rule for rule in told.split() if RESULT_RULE.match(rule)]
-    if not rules:
+    declared = {
+        path: rule
+        for path, _, rule in (line.rpartition(": ") for line in told.splitlines())
+        if path and RESULT_RULE.match(rule)
+    }
+    if not declared:
         return [], []
-    clean = [program, "-C", folder, "-t", "clean", "-r", *rules]
+    clean = [
+        program,
+        "-C",
+        folder,
+        "-t",
+        "clean",
+        "-r",
+        *sorted(set(declared.values())),
+    ]
     dry = [*clean[:3], "-n", "-v", *clean[3:]]
     listed = _answer("/", *dry, timeout=300)
     if listed is None:
         return "Ninja cannot list what it would remove"
+    found = [ln[len("Remove ") :] for ln in listed.splitlines() if ln[:7] == "Remove "]
     inside = os.path.realpath(folder) + os.sep
-    paths = []
-    for line in listed.splitlines():
-        if line.startswith("Remove "):
-            path = os.path.join(folder, line[len("Remove ") :])
-            parent = os.path.realpath(os.path.dirname(path))
-            if not os.path.join(parent, os.path.basename(path)).startswith(inside):
-                return f"a result of it lies outside it ({path})"
-            paths.append(path)
+    # Declared ones too: the dry run does not list a broken link, but the clean removes it.
+    for name in (*declared, *found):
+        path = os.path.join(folder, name)
+        parent = os.path.realpath(os.path.dirname(path))
+        if not os.path.join(parent, os.path.basename(path)).startswith(inside):
+            return f"a result of it lies outside it ({path})"
+    # Ninja cannot remove a folder with something in it (a POST_BUILD byproduct): that stays.
+    paths = [os.path.join(folder, name) for name in found]
+    paths = [p for p in paths if os.path.islink(p) or not os.path.isdir(p)]
     return clean, paths
 
 
@@ -2504,9 +2521,11 @@ class ScratchRetention:
                 )
                 sys.stdout.flush()
                 if self.mode == "apply" and _answer("/", *clean, timeout=600) is None:
-                    fail(f"build folder {folder}: ninja could not clean it")
-                    uncleaned = True
-                    continue
+                    left = _build_results(folder, self.home)  # exit 1 for a kept folder
+                    if isinstance(left, str) or left[1]:
+                        fail(f"build folder {folder}: ninja could not clean it")
+                        uncleaned = True
+                        continue
                 count, freed = count + 1, freed + size
         verb = "cleaned" if self.mode == "apply" else "would clean"
         sys.stdout.write(f"build folders: {verb} {count}, {freed / 1e9:.1f} GB\n")
