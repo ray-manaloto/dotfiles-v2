@@ -1102,6 +1102,19 @@ def test_a_manifest_that_codex_generated_is_not_drift(monkeypatch, tmp_path) -> 
     assert len(check()) == 1
 
 
+def test_skills_that_codex_generated_from_commands_are_not_drift(
+    monkeypatch, tmp_path
+) -> None:
+    """Codex writes them into the copy at every install, so a reinstall would never settle it."""
+    lib = _lib()
+    _, copy = _codex_home_with_plugin(tmp_path, receipt=None, installed="new")
+    _, check, _ = _codex_runs(lib, monkeypatch, tmp_path, [])
+    skill = copy / ".codex-plugin/migrated-command-skills/source-command-x/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("x", encoding="utf-8")
+    assert check() == []
+
+
 @pytest.mark.parametrize("clone_at", [OLD, "ref: refs/heads/main", ""])
 def test_a_codex_clone_not_proven_at_its_registered_pin_is_cloned_again(
     monkeypatch, tmp_path, clone_at

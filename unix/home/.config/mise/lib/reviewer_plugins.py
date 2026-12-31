@@ -163,6 +163,8 @@ CODEX_CATALOGS = (
     ".claude-plugin/marketplace.json",
     ".cursor-plugin/marketplace.json",
 )
+# Codex writes these into the installed copy, from the plugin's commands.
+CODEX_COMMAND_SKILLS = ".codex-plugin/migrated-command-skills/"
 CODEX_MANIFESTS = (
     ".codex-plugin/plugin.json",
     ".claude-plugin/plugin.json",
@@ -293,7 +295,10 @@ def codex_install_drift(pid: str, src: str, home: Path) -> str:
                 # Codex generates a manifest in the copy when the plugin brings none.
                 ours.pop(CODEX_MANIFESTS[0], None)
             differ = sorted(
-                f for f in ours.keys() | theirs.keys() if ours.get(f) != theirs.get(f)
+                f
+                for f in ours.keys() | theirs.keys()
+                if ours.get(f) != theirs.get(f)
+                and not f.startswith(CODEX_COMMAND_SKILLS)
             )
             if differ:
                 more = f" and {len(differ) - 1} more" if len(differ) > 1 else ""
