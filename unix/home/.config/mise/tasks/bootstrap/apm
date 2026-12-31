@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+#MISE description="Install the plugins of assets/apm/live/apm.yml at user scope with `apm install -g`; --check verifies them"
+#MISE wait_for=["bootstrap:claude", "bootstrap:reviewer-plugins"]
+#USAGE flag "--check" help="Verify the installed plugins against the manifest without changing files; exit 1 on a difference"
+set -euo pipefail
+
+manifest="$(cd "$(dirname "$0")/../.." && pwd)/assets/apm/live/apm.yml"
+apm_home="${APM_HOME:-${HOME}/.apm}"
+installed="${apm_home}/apm.yml"
+
+if [[ ${usage_check:-false} == true ]]; then
+	fail() {
+		printf 'apm-plugins: %s\n' "$1" >&2
+		exit 1
+	}
+	cmp -s "${manifest}" "${installed}" || fail "${installed} is missing or is not the manifest of this checkout"
+	# Compares the lock with the manifest and the deployed files with the lock. The mcp-policy check does not see apm's
+	# plugins, so apm-policy.yml refuses one that brings an MCP server.
+	if ! audit="$(cd "${apm_home}" && timeout 60 apm audit --ci --no-fail-fast -f json --policy "${manifest%/*}/apm-policy.yml" </dev/null)" ||
+		! jq -e '.schema_version == 1 and .passed and .policy.enforced and .policy.enforcement == "block"' <<<"${audit}" >/dev/null; then
+		[[ -n ${audit} ]] || fail "apm audit --ci failed: apm gave no answer"
+		fail "apm audit --ci failed: $(jq -r '[(.checks[]? | select(.passed | not) | .name + ": " + .message), .errors[]?.message, (select((.policy.enforced and .policy.enforcement == "block") | not) | "apm-policy.yml was not enforced")] | join("; ") | if . == "" then "apm named no reason" else . end' <<<"${audit}" 2>/dev/null || echo "${audit}")"
+	fi
+	# The audit passes for a plugin that Claude's settings do not list, and `claude plugin list` never shows apm's
+	# plugins (microsoft/apm#7125), so read the settings. Only an empty manifest may leave no plugin.
+	off=""
+	count="$(grep -cs '^  native_plugin:' "${apm_home}/apm.lock.yaml" || true)"
+	if ((${count:-0} == 0)); then
+		! grep -q '^ *- ' "${manifest}" || fail "the manifest lists packages, but ${apm_home}/apm.lock.yaml names no plugin"
+	else
+		plugins="${HOME}/.agents/plugins"
+		# apm 1.0.2 does not see a server in the marketplace file, one in an .mcp.json below a plugin's top folder, nor one
+		# that plugin.json declares as a list or as an .mcpb bundle. So any .mcp.json is refused, whatever is in it. jq
+		# also reads a key that is written with an escape, and fails on a file that is no JSON.
+		servers="$(find -L "${plugins}" -iname .mcp.json -print -o \( -iname plugin.json -o -iname marketplace.json \) \
+			-exec jq -r 'if any(..; type == "object" and has("mcpServers")) then input_filename else empty end' {} +)" || fail "cannot read every plugin.json and marketplace.json below ${plugins}"
+		[[ -z ${servers} ]] || fail "a plugin declares an MCP server: ${servers}"
+		# An ordinary package can bring a server in its apm.yml, in a skill folder or in an agent file, where this check does
+		# not look. apm lists those here. It does not list a hook that a package writes as a command without a script file;
+		# a hook is no MCP server, and plugins may bring hooks too.
+		grep -qx 'deployments: \[\]' "${apm_home}/apm.lock.yaml" || fail "a package installs files outside the plugins, where this check does not look for MCP servers"
+		# apm writes the name first below native_plugin; a record in another order gives no name and must not be skipped.
+		names="$(sed -n '/^  native_plugin:/{n;s/^    name: //p;}' "${apm_home}/apm.lock.yaml")"
+		[[ $(grep -c . <<<"${names}") == "${count}" ]] || fail "apm's lock has a plugin record that does not start with its name"
+		# Claude loads the folder that an entry's `source` names, and the search above covers only ${plugins}.
+		other="$(jq -r '[.plugins[] | select(.source != "./" + .name) | .name | tostring] | join(", ")' "${plugins}/.claude-plugin/marketplace.json")" || fail "cannot read ${plugins}/.claude-plugin/marketplace.json"
+		[[ -z ${other} ]] || fail "${plugins}/.claude-plugin/marketplace.json has an entry whose source is not ./<name>: ${other}"
+		# false is the switch for one machine: `claude plugin disable` writes it, and an install keeps it.
+		off="$(jq -enr --arg names "${names}" --slurpfile market "${plugins}/.claude-plugin/marketplace.json" \
+			--slurpfile settings "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json" \
+			'$market[0] as $m | [$m.plugins[].name + "@" + $m.name] | if ($names | split("\n") | sort) == ([$m.plugins[].name] | sort) and all(.[]; $settings[0].enabledPlugins[.] | type == "boolean") then map(select($settings[0].enabledPlugins[.] == false)) | join(" ") else false end')" ||
+			fail "apm's lock, ${plugins}/.claude-plugin/marketplace.json and enabledPlugins in Claude's settings.json do not name the same plugins"
+	fi
+	echo "apm-plugins: OK, ${count:-0} plugin(s) installed as the manifest says${off:+; switched off on this machine: ${off}}"
+	exit 0
+fi
+
+# The image build (phase1b) has no user config yet, and offline or CI runs skip network installs like
+# bootstrap:reviewer-plugins.
+[[ ${MISE_CONFIG_DIR:-} == /tmp/phase1b ]] && exit 0
+if [[ ${MISE_OFFLINE:-0} =~ ^(1|true)$ || ${CI:-false} == true ]]; then
+	echo "SKIP: bootstrap:apm (offline/CI)"
+	exit 0
+fi
+if [[ -e ${installed} ]] && ! grep -qx 'name: dotfiles-v2-live' "${installed}"; then
+	echo "bootstrap:apm: ${installed} is not ours; move its entries to ${manifest} and remove it" >&2
+	exit 1
+fi
+# A regular file, not a link: gemini_legacy_skills.py refuses a linked manifest. If the install below fails, the lock
+# no longer matches this file and --check reports it.
+mkdir -p "${apm_home}"
+if ! cmp -s "${manifest}" "${installed}"; then
+	install -m 0644 "${manifest}" "${installed}.new"
+	mv -f "${installed}.new" "${installed}"
+fi
+timeout 300 apm install -g </dev/null

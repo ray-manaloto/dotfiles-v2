@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
-import os
 import re
 import signal
 import subprocess
@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import psutil
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tasks/py/native_health.py"
@@ -100,7 +101,21 @@ def test_a_tool_outside_path_is_found_in_its_installer_folder(
     assert ok, lines
 
 
-def test_timeout_fails_and_ends_the_whole_group() -> None:
+def test_signal_checks_preserve_partial_command_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(nh, "SIGNAL_CHECK_S", 0.02)
+    assert nh.run(["sh", "-c", "printf before; sleep 0.1; printf after"], 10) == (
+        0,
+        "beforeafter",
+        "",
+    )
+
+
+def test_timeout_fails_and_ends_the_whole_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(nh, "SIGNAL_CHECK_S", 0.1)
     started = time.monotonic()
     ok, lines = nh.check_row(
         ROW | {"timeout_s": 1, "argv": ["sh", "-c", "sleep 30 & sleep 30"]}, nh.REPO
@@ -153,29 +168,71 @@ def test_no_verdict_fails_a_warn_row() -> None:
         assert not nh.check_row(row | {"argv": argv}, nh.REPO)[0]
 
 
-def test_a_stopped_runner_ends_its_commands(tmp_path: Path) -> None:
+def _live_state(child: psutil.Process) -> str | None:
+    # A zombie still has a PID until its parent reaps it. is_running also checks for PID reuse.
+    with contextlib.suppress(psutil.NoSuchProcess):
+        if child.is_running():
+            state = child.status()
+            if state != psutil.STATUS_ZOMBIE:
+                return state
+    return None
+
+
+@pytest.mark.parametrize("phase", ["running", "starting", "stalled"])
+def test_a_stopped_runner_ends_its_commands(tmp_path: Path, phase: str) -> None:
     pid_file = tmp_path / "pid"
-    code = (
-        "import signal, sys; sys.path.insert(0, sys.argv[1]); import native_health as n;"
-        "signal.signal(signal.SIGTERM, n.stop);"
-        "n.run(['sh', '-c', 'echo $$ > ' + sys.argv[2] + '; exec sleep 60'], 60)"
-    )
-    argv = [sys.executable, "-B", "-c", code, str(SCRIPT.parent), str(pid_file)]
+    code = """\
+import signal, subprocess, sys, threading
+from concurrent.futures import ThreadPoolExecutor
+sys.path.insert(0, sys.argv[1])
+import native_health as n
+
+argv = ["sh", "-c", 'echo $$ > "$1"; exec sleep 60', "sh", sys.argv[2]]
+if sys.argv[3] != "running":
+    # Hold the worker inside a real launch until SIGTERM, or past the shutdown deadline.
+    initialize = subprocess.Popen.__init__
+    handled = threading.Event()
+    def launch(self, *args, **kwargs):
+        initialize(self, *args, **kwargs)
+        if sys.argv[3] == "stalled":
+            threading.Event().wait(30)
+        else:
+            assert handled.wait(10)
+    def stop(signum, frame):
+        n.stop(signum, frame)
+        handled.set()
+    subprocess.Popen.__init__ = launch
+    signal.signal(signal.SIGTERM, stop)
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(n.run, argv, 60).result()
+else:
+    signal.signal(signal.SIGTERM, n.stop)
+    n.run(argv, 60)
+"""
+    argv = [sys.executable, "-B", "-c", code, str(SCRIPT.parent), str(pid_file), phase]
     runner = subprocess.Popen(argv)
-    deadline = time.monotonic() + 10
-    while not (pid_file.is_file() and pid_file.read_text().strip()):
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
-    runner.terminate()
-    assert runner.wait(10) == 128 + signal.SIGTERM
-    child = int(pid_file.read_text())
-    while time.monotonic() < deadline:
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.05)
-    raise AssertionError("the command outlived the runner")
+    child = None
+    try:
+        deadline = time.monotonic() + 10
+        while not (pid_file.is_file() and pid_file.read_text().strip()):
+            assert runner.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+        child = psutil.Process(int(pid_file.read_text()))
+        runner.terminate()
+        assert runner.wait(10) == 128 + signal.SIGTERM
+        deadline = time.monotonic() + 5
+        while (state := _live_state(child)) is not None:
+            assert time.monotonic() < deadline, (
+                f"command {child.pid} outlived the runner ({state})"
+            )
+            time.sleep(0.05)
+    finally:
+        if runner.poll() is None:
+            runner.kill()
+            runner.wait(10)
+        if child is not None and _live_state(child) is not None:
+            with contextlib.suppress(psutil.NoSuchProcess):
+                child.kill()
 
 
 def codex(status: str = "ok", overall: str = "ok", **fields: Any) -> dict:
@@ -204,6 +261,13 @@ DOCUMENT = {
     "info": {"a": 1},
 }
 CLAUDE = {"success": True, "manifest": {"errors": [], "warnings": []}, "contents": []}
+CLAUDE_SKILLS_CLEAN = {
+    "success": True,
+    "manifest": None,
+    "contents": [],
+    "strict": True,
+    "target": "skills",
+}
 SKILL = {"file": "/s/demo/SKILL.md", "errors": [], "warnings": [{"path": "name"}]}
 AGY = {"name": "p", "findings": [{"severity": "note", "file": "f"}]}
 UNKNOWN = ["unrecognised-output"]
@@ -228,17 +292,99 @@ UNKNOWN = ["unrecognised-output"]
         ("codex_doctor", codex(overall="error"), ["overallStatus"]),
         ("codex_doctor", codex() | {"checks": {}}, ["checks"]),
         ("claude_validate", CLAUDE, []),
+        ("claude_skills", CLAUDE, []),
+        ("claude_skills", CLAUDE_SKILLS_CLEAN, []),
+        ("claude_validate", CLAUDE_SKILLS_CLEAN, UNKNOWN),
+        ("claude_validate", {"success": True}, UNKNOWN),
+        ("claude_skills", {"success": True}, UNKNOWN),
+        ("claude_validate", {"success": True, "manifest": {"errors": []}}, UNKNOWN),
+        ("claude_skills", {"success": True, "manifest": None}, UNKNOWN),
+        ("claude_validate", {"success": True, "contents": []}, UNKNOWN),
+        ("claude_skills", {"success": True, "contents": []}, UNKNOWN),
+        ("claude_validate", CLAUDE | {"contents": {}}, UNKNOWN),
+        ("claude_skills", CLAUDE_SKILLS_CLEAN | {"contents": "none"}, UNKNOWN),
+        ("claude_validate", CLAUDE | {"manifest": "bad"}, UNKNOWN),
+        ("claude_skills", CLAUDE_SKILLS_CLEAN | {"manifest": []}, UNKNOWN),
+        ("claude_validate", CLAUDE | {"manifest": {}}, UNKNOWN),
+        ("claude_validate", CLAUDE | {"contents": ["bad"]}, UNKNOWN),
+        ("claude_skills", CLAUDE_SKILLS_CLEAN | {"contents": [1]}, UNKNOWN),
+        ("claude_skills", CLAUDE_SKILLS_CLEAN | {"contents": [{}]}, UNKNOWN),
+        ("claude_validate", CLAUDE | {"contents": [SKILL | {"errors": "x"}]}, UNKNOWN),
+        (
+            "claude_skills",
+            CLAUDE_SKILLS_CLEAN | {"contents": [SKILL | {"errors": "x"}]},
+            UNKNOWN,
+        ),
+        (
+            "claude_skills",
+            CLAUDE_SKILLS_CLEAN | {"contents": [SKILL | {"file": 123, "warnings": []}]},
+            UNKNOWN,
+        ),
+        ("claude_validate", CLAUDE | {"manifest": {"errors": ["bad"]}}, UNKNOWN),
+        (
+            "claude_skills",
+            CLAUDE_SKILLS_CLEAN | {"contents": [SKILL | {"warnings": ["bad"]}]},
+            UNKNOWN,
+        ),
+        ("claude_validate", [], UNKNOWN),
+        ("claude_skills", [], UNKNOWN),
         ("claude_validate", CLAUDE | {"success": False}, ["unexplained-failure"]),
+        (
+            "claude_validate",
+            CLAUDE
+            | {
+                "success": False,
+                "manifest": {
+                    "errors": [],
+                    "warnings": [{"path": "metadata.description", "message": "warn"}],
+                },
+            },
+            [],
+        ),
         ("claude_validate", CLAUDE | {"manifest": {"errors": "x"}}, UNKNOWN),
         (
             "claude_validate",
             CLAUDE | {"directory": {"findings": [{"severity": "fatal"}]}},
             UNKNOWN,
         ),
+        ("claude_validate", CLAUDE | {"directory": "bad"}, UNKNOWN),
+        ("claude_validate", CLAUDE | {"directory": {"findings": "bad"}}, UNKNOWN),
+        (
+            "claude_validate",
+            CLAUDE
+            | {
+                "directory": {
+                    "findings": [
+                        {
+                            "code": "dir-block",
+                            "blocking": True,
+                            "severity": "warning",
+                        }
+                    ]
+                }
+            },
+            ["dir-block=error"],
+        ),
+        (
+            "claude_validate",
+            CLAUDE
+            | {
+                "manifest": {
+                    "errors": [
+                        {
+                            "path": "plugins[0].name",
+                            "message": "Plugin name claude-x is reserved (raw secret /tmp/p)",
+                        }
+                    ],
+                    "warnings": [],
+                }
+            },
+            ["plugins[0].name=reserved-name"],
+        ),
         ("claude_validate", CLAUDE | {"contents": [SKILL]}, []),
         (
             "claude_skills",
-            CLAUDE | {"contents": [SKILL]},
+            CLAUDE_SKILLS_CLEAN | {"contents": [SKILL]},
             ["demo/SKILL.md: name=warning"],
         ),
         (

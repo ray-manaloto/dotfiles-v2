@@ -57,9 +57,16 @@ run_local_docker() {
 # The caller supplies guest_docker <docker arguments...>.
 wait_for_thaw() {
 	# By the clock, not by polls: each `docker inspect` can itself take a minute.
-	local name="$1" limit="${MAINTENANCE_THAW_SECONDS:-120}"
+	local name="$1" limit="${MAINTENANCE_THAW_SECONDS:-120}" paused
 	local end=$((SECONDS + limit))
-	while [[ "$(guest_docker inspect --format '{{.State.Paused}}' "${name}" 2>/dev/null </dev/null)" == true ]]; do
+	while :; do
+		paused="$(guest_docker inspect --format '{{.State.Paused}}' "${name}" 2>/dev/null </dev/null)" || paused=""
+		[[ ${paused} != false ]] || return 0
+		# Only "false" means it can run: no answer, or another one, is not "not frozen".
+		if [[ ${paused} != true ]]; then
+			echo "cannot tell whether ${name} is paused: docker inspect answered neither true nor false" >&2
+			return 1
+		fi
 		if ((SECONDS >= end)); then
 			echo "${name} is still paused after ${limit} seconds" >&2
 			return 1

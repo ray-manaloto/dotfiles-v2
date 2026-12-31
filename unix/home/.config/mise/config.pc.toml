@@ -559,6 +559,22 @@ description = "Scan local agent tabs every five minutes"
 on_calendar = "*-*-* *:00/5:00"
 unit = "fleet-watch"
 
+# Check after the GitHub schedules at :07 and :23. Only this service sends the fixed repository events.
+[bootstrap.linux.systemd.units.hourly-dispatch]
+description = "Start overdue hourly GitHub workflows"
+type = "oneshot"
+exec_start = "/usr/bin/timeout 5m /usr/local/bin/mise exec -- python3 -I -B tasks/py/hourly_dispatch.py --scheduled"
+working_directory = "{{ vars.dev_root }}/dotfiles-v2"
+environment = { PATH = "%h/.local/bin:/usr/local/bin:/usr/bin:/bin", MISE_ENV = "linux,pc", MISE_YES = "1" }
+start = false
+wanted_by = []
+
+[bootstrap.linux.systemd.units.hourly-dispatch-timer]
+description = "Check hourly GitHub workflows at 31 minutes past the hour"
+on_calendar = "*-*-* *:31:00"
+persistent = true
+unit = "hourly-dispatch"
+
 # Daily maintenance umbrella, preferring DOTFILES_MAINTENANCE_HOUR (default 4 = 04:00 local): host:prune --apply
 # plus agentsview retention. The timer fires hourly and the task runs only when due (last success 20h+ old and
 # before the latest slot; a lock makes the duplicate pitchfork trigger a no-op).

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -22,19 +23,32 @@ git() {
         --version) echo 'git version 2.55.0' ;;
         rev-parse)
             case "$2" in
-                --local-env-vars) echo GIT_DIR ;;
+                --local-env-vars) printf '%s\n' GIT_DIR GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS ;;
                 --show-toplevel)
+                    if [[ -n ${INSIDE_GIT_DIR:-} ]]; then
+                        echo 'fatal: this operation must be run in a work tree' >&2
+                        return 128
+                    fi
                     if [[ -n ${BROKEN:-} ]]; then
                         echo 'fatal: not a git repository (or any of the parent directories): .git' >&2
                         return 128
                     fi
                     if [[ -n ${WARN:-} ]]; then echo 'warning: deprecated setting' >&2; fi
                     echo "${GIT_DIR:-$PWD}" ;;
-                --is-inside-work-tree) echo true ;;
+                --is-inside-git-dir) echo "${INSIDE_GIT_DIR:-true}" ;;
+                --is-inside-work-tree) if [[ -n ${INSIDE_GIT_DIR:-} ]]; then echo false; else echo true; fi ;;
             esac ;;
         worktree)
+            if [[ -n ${INSIDE_GIT_DIR:-} ]]; then printf 'worktree %s\0bare\0\0' "$PWD"; return; fi
             printf 'worktree %s\0\0worktree %s\0bare\0\0worktree %s\0detached\0\0' "$PWD" "$PWD/bare.git" "$PWD/linked checkout" ;;
-        hook) printf 'global\thk-%s\n' "$4" ;;
+        hook)
+            # Let Git parse the two command-scope encodings in the fixture.
+            if [[ -n ${GIT_CONFIG_COUNT:-}${GIT_CONFIG_PARAMETERS:-} ]] &&
+                [[ $(command git config --get "hook.hk-$4.enabled") == false ]]; then
+                return 0
+            fi
+            if [[ $4 == pre-push && -z ${NO_REVIEW_HOOK:-} ]]; then printf 'global\treview-pre-push\n'; fi
+            printf 'global\thk-%s\n' "$4" ;;
         config) if [[ $2 != --show-scope ]]; then echo managed; fi ;;
         *) return 1 ;;
     esac
@@ -108,6 +122,12 @@ def doctor(
         ([], {}, 0, "2 warning(s)"),
         ([], {"TODAY": "20270115"}, 1, "has no steps"),
         ([ACTIVE], {"BROKEN": "1"}, 1, "cannot resolve"),
+        (
+            [ACTIVE],
+            {"NO_REVIEW_HOOK": "1"},
+            1,
+            "no enabled global review-pre-push",
+        ),
     ],
 )
 def test_hook_decisions(
@@ -116,6 +136,65 @@ def test_hook_decisions(
     result = doctor(tmp_path, steps, **env)
     assert result.returncode == rc, result
     assert message in result.stdout + result.stderr, result
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "hook.hk-pre-commit.enabled",
+            "GIT_CONFIG_VALUE_0": "false",
+        },
+        {"GIT_CONFIG_PARAMETERS": "'hook.hk-pre-commit.enabled'='false'"},
+    ],
+)
+def test_command_scope_survives_foreign_git_dir(tmp_path: Path, config: dict[str, str]):
+    result = doctor(
+        tmp_path,
+        [ACTIVE],
+        GIT_DIR="foreign",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        **config,
+    )
+    assert result.returncode == 1, result
+    assert "no enabled global hk-pre-commit" in result.stderr
+
+
+def test_missing_review_hook_file_fails(tmp_path: Path, monkeypatch):
+    script = tmp_path / "mise/lib" / SCRIPT.name
+    hook = tmp_path / "mise/assets/hooks/review-receipt.py"
+    script.parent.mkdir(parents=True)
+    hook.parent.mkdir(parents=True)
+    shutil.copy(SCRIPT, script)
+    monkeypatch.setitem(globals(), "SCRIPT", script)
+    missing = doctor(tmp_path, [ACTIVE])
+    assert missing.returncode == 1, missing
+    assert "cannot read the managed review-pre-push hook" in missing.stderr
+    hook.touch()
+    present = doctor(tmp_path, [ACTIVE])
+    assert present.returncode == 0, present
+
+
+@pytest.mark.parametrize("expanded", [False, True])
+def test_bare_checkout_is_not_a_bare_repository(tmp_path: Path, expanded: bool):
+    args = ("--all-worktrees", tmp_path) if expanded else ()
+    damaged = doctor(tmp_path, [ACTIVE], *args, INSIDE_GIT_DIR="false")
+    assert damaged.returncode == 1, damaged
+    assert "FAIL git-hooks-effective" in damaged.stderr and "SKIP" not in damaged.stdout
+    bare = doctor(tmp_path, [ACTIVE], *args, INSIDE_GIT_DIR="true")
+    assert bare.returncode == 0 and "SKIP:" in bare.stdout, bare
+
+
+def test_rollout_warning_shortens_checkout_home(tmp_path: Path):
+    home = tmp_path / "home with spaces"
+    checkout = home / "repo"
+    checkout.mkdir(parents=True)
+    result = doctor(checkout, [ACTIVE], HOME=str(home), PUSH="missing")
+    assert result.returncode == 0 and "1 warning(s)" in result.stdout, result
+    assert "WARN: git-hooks-effective: ~/repo: hk defines no pre-push" in result.stdout
+    assert str(home) not in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("env", [{"GIT_DIR": "foreign"}, {"WARN": "1"}])

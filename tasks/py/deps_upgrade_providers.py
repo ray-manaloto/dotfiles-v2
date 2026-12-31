@@ -391,24 +391,15 @@ def images(mode, request):
     return None
 
 
+MARKETPLACES = "unix/home/.config/mise/assets/reviewer-plugins.json"
+
 # Commit pins that follow a branch. published_at is the commit date, so the cooldown holds for them too.
 COMMIT_SITES = {
     "codex-marketplaces": [
-        (
-            "unix/home/.config/mise/assets/reviewer-plugins.json",
-            "OthmanAdi/planning-with-files",
-            "master",
-        ),
-        (
-            "unix/home/.config/mise/assets/reviewer-plugins.json",
-            "repowise-dev/repowise",
-            "main",
-        ),
-        (
-            "unix/home/.config/mise/assets/reviewer-plugins.json",
-            "microsoft/TokenEconomizer",
-            "main",
-        ),
+        (MARKETPLACES, "google-gemini/gemini-skills", "main"),
+        (MARKETPLACES, "OthmanAdi/planning-with-files", "master"),
+        (MARKETPLACES, "repowise-dev/repowise", "main"),
+        (MARKETPLACES, "microsoft/TokenEconomizer", "main"),
     ],
     "hk-config": [("hk.pkl", "ray-manaloto/hk-config", "main")],
     "herdr-mods": [
@@ -421,6 +412,42 @@ COMMIT_SITES = {
 }
 # Private repositories: the workflow mints a read-only App token for each and passes it in this variable.
 PRIVATE_READ_TOKENS = {"ray-manaloto/herdr-mods": "DEPS_UPGRADE_HERDR_MODS_TOKEN"}
+
+
+def marketplace_pin_errors(root):
+    """Every Codex commit pin needs a branch, including marketplaces without hooks."""
+    sources = json.loads((root / MARKETPLACES).read_text(encoding="utf-8"))
+    try:
+        marketplaces = sources["codex"]["marketplaces"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"{MARKETPLACES}: missing codex.marketplaces") from exc
+    if not isinstance(marketplaces, dict) or not marketplaces:
+        raise ValueError(
+            f"{MARKETPLACES}: expected a nonempty codex.marketplaces table"
+        )
+    sites = {
+        repo
+        for path, repo, branch in COMMIT_SITES["codex-marketplaces"]
+        if path == MARKETPLACES and branch
+    }
+    errors = []
+    pins = set()
+    for name, source in marketplaces.items():
+        if not isinstance(source, str):
+            errors.append(f"{name}: expected a Codex marketplace source")
+            continue
+        repo, separator, ref = source.partition("@")
+        if not separator:
+            continue
+        if not re.fullmatch("[0-9a-f]{40}", ref):
+            errors.append(f"{name}: expected a full Codex marketplace commit")
+        elif repo not in sites:
+            errors.append(f"{name}: no updater for pinned Codex marketplace")
+        pins.add(repo)
+    errors.extend(
+        f"{repo}: no Codex marketplace pin for updater" for repo in sites - pins
+    )
+    return errors
 
 
 def _commit_pattern(repo):
@@ -485,40 +512,54 @@ def commits(provider):
 
 
 APM_CATALOG_FILE = "unix/home/.config/mise/assets/apm/apm.yml"
+# What bootstrap:apm installs. It may name no release tag: deleting its catalog-live line switches the plugins off (#1610).
+APM_LIVE_FILE = "unix/home/.config/mise/assets/apm/live/apm.yml"
 APM_CATALOG_REPO = "ray-manaloto/skills"
-APM_CATALOG_PATTERN = r"(ray-manaloto/skills/catalog#)v(\d+\.\d+\.\d+)(?=\s|$)"
+APM_CATALOG_PATTERN = (
+    r"(ray-manaloto/skills/catalog(?:-live)?#)v(\d+\.\d+\.\d+)(?=\s|$)"
+)
 
 
-def apm_catalog_plan(text, latest):
+def apm_catalog_plan(texts, latest):
     """latest: (version, published_at) for the newest published skills release."""
-    current = set(m.group(2) for m in re.finditer(APM_CATALOG_PATTERN, text))
-    if len(current) != 1:
-        raise RuntimeError(
-            f"{APM_CATALOG_FILE}: expected one pinned tag of {APM_CATALOG_REPO}/catalog, found {sorted(current)}"
-        )
-    (pin,) = current
     version, published = latest
-    if version_key(version) > version_key(pin):
-        return [_change(APM_CATALOG_FILE, APM_CATALOG_REPO, pin, version, published)]
-    return []
+    changes = []
+    for path, text in texts.items():
+        pins = {m.group(2) for m in re.finditer(APM_CATALOG_PATTERN, text)}
+        # A line that names the catalog without a readable tag is an error, not a plugin that was switched off.
+        unread = [
+            line
+            for line in (re.split(r"(?:^|\s)#", raw)[0] for raw in text.splitlines())
+            if APM_CATALOG_REPO in line and not re.search(APM_CATALOG_PATTERN, line)
+        ]
+        if unread or (len(pins) != 1 and (pins or path != APM_LIVE_FILE)):
+            raise RuntimeError(
+                f"{path}: expected one pinned tag of {APM_CATALOG_REPO}, found {unread or sorted(pins)}"
+            )
+        changes += [
+            _change(path, APM_CATALOG_REPO, pin, version, published)
+            for pin in pins
+            if version_key(version) > version_key(pin)
+        ]
+    return changes
 
 
-def apm_catalog_apply(text, changes):
+def apm_catalog_apply(texts, changes):
     for change in changes:
         if change["name"] != APM_CATALOG_REPO:
             continue
         to = change["to"]
-        text = replace_once(
-            text,
+        texts[change["path"]] = replace_once(
+            texts[change["path"]],
             APM_CATALOG_PATTERN,
             lambda m, to=to: m.group(1) + f"v{to}",
-            f"{APM_CATALOG_REPO}/catalog tag",
+            f"{APM_CATALOG_REPO} tag",
         )
-    return text
+    return texts
 
 
 def apm_catalog(mode, request):
-    text = read(APM_CATALOG_FILE)
+    texts = {path: read(path) for path in (APM_CATALOG_FILE, APM_LIVE_FILE)}
     if mode == "plan":
         found = releases(APM_CATALOG_REPO, r"v(\d+\.\d+\.\d+)")
         if not found:
@@ -526,8 +567,9 @@ def apm_catalog(mode, request):
                 f"no published vX.Y.Z release found for {APM_CATALOG_REPO}"
             )
         version, release = found[0]
-        return apm_catalog_plan(text, (version, release["published_at"]))
-    write(APM_CATALOG_FILE, apm_catalog_apply(text, request["changes"]))
+        return apm_catalog_plan(texts, (version, release["published_at"]))
+    for path, text in apm_catalog_apply(texts, request["changes"]).items():
+        write(path, text)
     return None
 
 

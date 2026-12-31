@@ -37,6 +37,7 @@ drifted" for a kind outside it. Checked against mise 2026.11.16 (`mise bootstrap
 | `launchd-agent` (`[bootstrap.macos.launchd.agents]`) | no | `mise bootstrap macos launchd-agents status` | `host:services` |
 | `launchd-daemon` (`[bootstrap.macos.launchd.daemons]`) | no | `mise bootstrap macos launchd-daemons status` | none; none declared |
 | `systemd-unit` (`[bootstrap.linux.systemd.units]`) | no | `mise bootstrap linux systemd-units status` | `pc:apply-system` (fails closed, rc 12) |
+| `compose` (`[bootstrap.compose]`) | yes | `mise bootstrap compose status` | none needed; the doctor check `mac-compose-current` runs it |
 | `pitchfork` (`boot_start`, `cron`) | no (not in `bootstrap status` either) | `pitchfork list --json` | none yet: `host:prune` lists daemons but swallows errors, so it is not fail-closed; the check warns |
 
 `systemd-unit` is `[bootstrap.linux.systemd.units]` (the help's "systemd user units"), distinct from the planned
@@ -91,7 +92,7 @@ one), starts any long-running daemon that did not come back, and fails unless th
 installed version. The doctor check `pitchfork-supervisor-version` runs it with `--check`.
 
 The lock-step sync runs it on every target: the pc, VM and container syncs through the `[bootstrap.hooks.post-tools]`
-hook of their `mise bootstrap --only dotfiles,tools,task`, the Mac host as a step of its plan right after the dotfiles apply (it runs no
+hook of their `mise bootstrap` (its `tools` part), the Mac host as a step of its plan right after the dotfiles apply (it runs no
 bootstrap). Measured on 2026-12-19 with a throwaway launchd job:
 
 - A lock-step runner keeps running through the kickstart even when a `sync-watch` cron run started it: `sync:all
@@ -173,6 +174,28 @@ brew unlink git && mv /opt/homebrew/Cellar/git/<new version> ~/.Trash/ && brew l
 If a library came along (pcre2 with git 2.98.0), go back with git first and then with the library, in the same way but
 without the pin: the new git needs the new library, while the old git runs with both. `brew unpin git` ends the hold.
 
+## Compose services (Mac host)
+
+`[bootstrap.compose.mac-agent]` in `config.macos.toml` declares `docker/mac-agent/compose.yaml`, and
+`mise -C ~ bootstrap compose status` compares it with what runs. `mise run host:compose` updates it. Nobody has to run
+that: `pr:land`, the Mac step of the lock-step sync and `maintenance:daily` do, so a merged version reaches the running
+container by itself (#1821). `config.vm.toml` sets `skip` for it.
+
+- **Update:** `docker compose up -d --wait`. A container is replaced only when its image or options changed, and the
+  update counts only once the service's `healthcheck` passes. Every service in the file needs one.
+- **The download fails:** the old container keeps running and the next run tries again.
+- **The new version is not healthy:** the last good version comes back, image and options. It is kept in
+  `~/.local/state/dotfiles-v2/host-compose/good.yaml`, so an interrupted run finds its way back too. The first run on a
+  machine has none yet. The failed version goes to `bad.yaml` beside it and is not tried again until the compose file
+  changes or `bad.yaml` is removed.
+- **Visible:** the doctor check `mac-compose-current` is red while a service differs from the file or is not healthy, and
+  the hourly check sends one phone message when that lasts longer than 6 hours. A failed update does not fail the
+  rollout, because that would block the merge that repairs it.
+- **The way back:** revert the merge. The next sync applies the old version.
+
+`mise bootstrap compose apply` runs the same `up`, but it cannot go back, and it takes a container that is still starting
+for a finished update (mise 2026.12.22).
+
 ## beszel-agent (Mac host and VM)
 
 `dev.mise.beszel-agent` is declared in `config.macos.toml`. Its hub URL names pc's tailnet host, so
@@ -207,8 +230,8 @@ declaration; fails) and `codex-catalog-cache` (cache missing or older than 3.5 h
 
 `dev.mise.codex-hook-monitor` is declared in `config.macos.toml` and runs the `[dotfiles]`-managed
 `~/.local/bin/codex-hook-monitor` wrapper every 15 minutes. The watchdog stays on Apple's
-`/usr/bin/python3`, but its hook children spawn bare `node`/`python3`, so the wrapper exports a
-mise-shims-first PATH. It exits 0 where `~/.codex/tools/hook-monitor/watchdog.py` is not installed.
+`/usr/bin/python3`, but its hook children spawn bare `node`/`python3`, so the job's
+`environment` sets a mise-shims-first PATH. The wrapper exits 0 where `~/.codex/tools/hook-monitor/watchdog.py` is not installed.
 Retire the old hand-written `com.rmanaloto.codex-hook-monitor` plist only after a live hook test.
 
 ## OpenWiki ingestion (Mac host and VM)
@@ -219,6 +242,41 @@ into the demo checkout (whose `mise.toml` supplies `OPENWIKI_PROVIDER`/`OPENWIKI
 of the node path `openwiki setup` bakes into its plist. It exits 0 where the demo checkout is absent,
 and the declaration sets no `working_directory` (launchd cannot spawn a job whose directory is
 missing). Retire the old `com.openwiki.ingestion` plist after one real ingest run.
+
+## Hourly GitHub workflows
+
+GitHub [can delay or drop schedules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
+At 31 minutes past each hour on pc, `dev.mise.hourly-dispatch-timer.timer` checks
+[`hourly-dispatch.json`](../unix/home/.config/mise/assets/hourly-dispatch.json). It catches up after downtime.
+Both native schedules remain enabled. They can still start after pc sends an event. Each workflow keeps its
+existing concurrency group.
+
+| Workflow on main | GitHub fallback (UTC) | Repository event |
+| --- | --- | --- |
+| `skills/catalog-bump.yml` | hourly at :23 | `hourly-catalog-bump` |
+| `dotfiles-v2/mise-upgrade.yml` | hourly at :07 | `hourly-mise-upgrade` |
+
+The service skips a workflow with a start less than 45 minutes ago or an active or queued run. It uses the
+existing one-hour `gh-<repository>` fnox lease to read Actions and send only the event type. The event
+[runs on the default branch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#repository_dispatch),
+so pc checks that branch is still `main`. The receivers check main and the immutable sender ID of
+`ray-manaloto-agents[bot]` (358133101). Any [Contents writer can send the event](https://docs.github.com/en/rest/repos/repos#create-a-repository-dispatch-event).
+Other senders get skipped runs. Anyone holding the matching agents App lease can trigger the same scheduled
+work, including normal PR updates and auto-merge. No payload, group, ref or other inputs are consumed.
+The agent command `gh:dispatch` and its allowlist are separate.
+
+**Before enabling the timer**, land both receivers. For `ray-manaloto-mise-upgrade`, an App manager must add
+a [workload federation policy](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/creating-a-workload-federation-policy-for-a-github-app)
+for `ray-manaloto/dotfiles-v2`, `.github/workflows/mise-upgrade.yml`, branch `main`, event
+`repository_dispatch` only, actor `ray-manaloto-agents[bot]` and the same `environment_node_id` as
+`mise-upgrade-main`. Keep the existing policy for schedule and manual runs. The lead applies the pc
+units with `mise run pc:apply-system --apply` and observes the next timer tick. Do not dispatch a test run.
+
+An accepted event without a new matching start within a minute fails the service. It tries both targets,
+reports failures without printing API responses and never retries an uncertain write. `mise run pc:doctor`
+checks the timer and its last service result through `timer-health`. Its read-only GitHub check names the timer
+and workflow if the last start is missing, unreadable or over two hours old. On pc, inspect
+`journalctl --user -u dev.mise.hourly-dispatch.service` and the receiving workflow's Actions history.
 
 ## Weekly GitHub Actions audit
 

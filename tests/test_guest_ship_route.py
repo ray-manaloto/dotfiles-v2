@@ -310,6 +310,21 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
         {**base_env, "PATH": f"{wrapper_bin}:{bindir}:{os.environ['PATH']}"}
     )[3] == str(guest_gh)
 
+    # shipkit may default elsewhere: the reviewed base always reaches it, main included.
+    argv = _run_ship(base_env)[0]
+    assert argv[argv.index("--base") + 1] == "main"
+
+    (work / ".shipkit.toml").write_text('[ship]\nbase_branch = "stable"\n')
+    subprocess.run([*git, "add", ".shipkit.toml"], env=git_env, check=True)
+    subprocess.run([*git, "commit", "-qm", "stable base"], env=git_env, check=True)
+    subprocess.run(
+        [*git, "update-ref", "refs/remotes/origin/stable", "HEAD^"],
+        env=git_env,
+        check=True,
+    )
+    argv = _run_ship(base_env)[0]
+    assert argv[argv.index("--base") + 1] == "stable"
+
 
 def test_probe_exact_trusted_paths_and_non_bot_identity(tmp_path: Path) -> None:
     """PROBE checks exact trusted_config_paths JSON membership, non-bot identity, and safe origin slugs."""

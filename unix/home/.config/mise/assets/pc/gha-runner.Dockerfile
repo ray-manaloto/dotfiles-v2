@@ -4,10 +4,10 @@
 # repo's default branch) into the slot's tools volume, which jobs see read-only at /cache/mise.
 # Build on the PC: gha-slot build  (bump the versions below, then rebuild).
 ARG RUNNER_VERSION=2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
-ARG MISE_VERSION=2026.12.19@sha256:8e23abcdcdf40603b71e82b49dd31b6f139e5a62b8fb669cfda07e4a121693f1
+ARG MISE_VERSION=2026.12.22@sha256:e1f5580ab239e3eee23fddfcc3c0695c59e9de6a54607d73f9389d13fa73d455
 FROM jdxcode/mise:${MISE_VERSION} AS mise
 FROM ghcr.io/actions/actions-runner:${RUNNER_VERSION}
-ARG SCCACHE_VERSION=0.22.0
+ARG SCCACHE_VERSION=0.23.0
 ARG UV_VERSION=0.14.0
 
 # The base image names its users; the runner image keeps that.
