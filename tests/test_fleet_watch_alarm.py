@@ -3,7 +3,7 @@
 import io
 import os
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import suppress
 from pathlib import Path
 
@@ -31,11 +31,12 @@ def test_receive_one_line_per_send(tmp_path, monkeypatch, capsys):
     assert not watch_alarm.send(directory, "gone")
 
 
-def test_closed_output_is_not_a_receipt(tmp_path, monkeypatch):
-    class ClosedOutput(io.StringIO):
-        def flush(self):
-            raise BrokenPipeError
+class ClosedOutput(io.StringIO):
+    def flush(self):
+        raise BrokenPipeError
 
+
+def test_closed_output_is_not_a_receipt(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with watch_alarm.receiver(Path(".")) as server, ThreadPoolExecutor(1) as pool:
         server.settimeout(5)
@@ -96,6 +97,7 @@ def test_only_a_confirmed_line_is_a_receipt(tmp_path, monkeypatch):
                 ended = listener.result(5)
             finally:
                 os.close(out)
+                wait([listener], 5)  # It still needs the pipes to notice that.
         assert sent is (reply == b"+")
         assert ended is sent  # After a miss it ends, so a late answer confirms nothing.
     assert heard == [b"alarm\n"] * 3  # A lost answer repeats the alarm.
@@ -128,6 +130,20 @@ def test_mac_confirms_a_line_and_ends_with_its_reader(tmp_path, monkeypatch, cap
     assert capfd.readouterr().out == (
         "ERROR the listener on pc ended with exit code 1\n"
     )
+
+
+def test_mac_does_not_confirm_what_it_could_not_print(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    code = "import sys; print('alarm', flush=True); open('got', 'w').write(sys.stdin.read())"
+    monkeypatch.setattr(watch_alarm, "_SSH", (sys.executable, "-c", code))
+    reader, writer = os.pipe()  # Still open when the alarm comes in.
+    with os.fdopen(reader), os.fdopen(writer, "w") as pipe:
+        output = ClosedOutput()
+        monkeypatch.setattr(output, "fileno", pipe.fileno)
+        with monkeypatch.context() as mp, pytest.raises(BrokenPipeError):
+            mp.setattr(watch_alarm.sys, "stdout", output)
+            watch_alarm.listen_pc()
+    assert Path("got").read_text() == ""
 
 
 def test_listen_uses_state_directory_without_collecting(tmp_path, monkeypatch):
