@@ -13,6 +13,11 @@ See [the shipping decision](shipping/review-and-receipts.md#decision).
 
 See [shipping roles](shipping/review-and-receipts.md#roles).
 
+## Before the first edit
+
+See [compare existing solutions](shipping/existing-solutions.md): the plan needs that section before tooling is changed
+(#1292, D184).
+
 ## Steps
 
 After the first commit, record `post-task-learn` before final review and tests (D438). Include small fixes in the

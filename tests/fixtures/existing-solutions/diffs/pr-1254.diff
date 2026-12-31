@@ -1,0 +1,657 @@
+diff --git a/.github/pytest-seed.json b/.github/pytest-seed.json
+new file mode 100644
+index 000000000..dabdefc7e
+--- /dev/null
++++ b/.github/pytest-seed.json
+@@ -0,0 +1,34 @@
++{
++  "tests/test_container_sync_fanout.py::test_profile_check_and_bootstrap_use_one_resolved_container_id": 6.09,
++  "tests/test_container_up_preflight.py::test_a_guest_that_keeps_restarting_with_restarts_off_refuses": 4.496,
++  "tests/test_cpp26_core.py::test_mac_hardware_probes_report_unsupported": 7.583,
++  "tests/test_dotfiles_py.py::test_datamodel_codegen_check_passes": 6.302,
++  "tests/test_gate_slot.py::test_kill_probe_is_red_on_the_old_mkdir_design": 14.909,
++  "tests/test_gates.py::test_claude_live_drift_reports_missing_managed_rules": 9.491,
++  "tests/test_gates.py::test_claude_push_policy_requires_each_push_form_denied": 13.391,
++  "tests/test_gates.py::test_mcp_policy_accepts_empty_live_config": 7.47,
++  "tests/test_gates.py::test_mcp_policy_managed_servers[openaiDeveloperDocs-skill]": 6.058,
++  "tests/test_guest_mcp_auth.py::test_mcp_policy_verifies_expected_guest_servers": 6.515,
++  "tests/test_hk_prepush_parity.py::test_exclusion_with_reason_or_wiring_passes": 7.391,
++  "tests/test_hk_prepush_parity.py::test_group_exclusion_without_member_list_or_with_gone_member_fails": 4.422,
++  "tests/test_learn_tasks_sanctioned_venv.py::test_all_sibling_learn_tasks_resolve_caller_venv_in_readonly_export": 4.503,
++  "tests/test_lockstep_sync.py::test_a_cancelled_target_kills_its_step_before_the_parent_deadline": 5.191,
++  "tests/test_lockstep_sync.py::test_a_stopped_step_gets_sigterm_before_sigkill[ignores-term]": 6.031,
++  "tests/test_lockstep_sync.py::test_receipt_records_how_main_ci_was_handled": 4.925,
++  "tests/test_lockstep_sync.py::test_three_rapid_triggers_run_exactly_two_syncs": 4.684,
++  "tests/test_lockstep_sync.py::test_up_runs_first_when_the_pin_changed_and_after_a_floor_exit": 6.304,
++  "tests/test_opencode_paid.py::test_group_interrupt_kills_subshell_probe": 5.164,
++  "tests/test_opencode_paid.py::test_hanging_active_sessions_refuses_within_bound": 5.142,
++  "tests/test_opencode_paid.py::test_hanging_ps_fails_closed_within_bound": 5.953,
++  "tests/test_opencode_paid.py::test_hanging_restart_times_out_records_and_releases_lock": 5.59,
++  "tests/test_opencode_paid.py::test_hanging_service_status_is_bounded": 5.133,
++  "tests/test_opencode_paid.py::test_service_status_term_exit_is_still_a_timeout": 5.089,
++  "tests/test_pr_ship_receipts.py::test_local_gates_require_full_pytest_doctor_and_clean_exact_commit": 19.352,
++  "tests/test_project_containers.py::test_lease_writer_rollout_and_rotation": 4.477,
++  "tests/test_project_containers.py::test_project_lock_ends_with_its_holder_and_never_robs_a_live_one": 8.426,
++  "tests/test_project_harness_overrides.py::test_mise_doctor_project_runs_the_global_check_in_a_foreign_project": 16.181,
++  "tests/test_publication_gate.py::test_encoded_reports": 6.487,
++  "tests/test_publication_gate.py::test_published_names": 5.735,
++  "tests/test_worktree_audit.py::test_prune_failure_exits_1_and_branch_names_do_not": 4.337,
++  "tests/test_worktree_audit.py::test_prune_keeps_stacked_fresh_branch_and_missing_plan_id": 4.566
++}
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index c6750b97c..b02f25e56 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -61,0 +62,2 @@ jobs:
++      timing_run: ${{ steps.timings.outputs.run }}
++      timing_artifact: ${{ steps.timings.outputs.artifact }}
+@@ -138,0 +141,29 @@ jobs:
++      # Pin one immutable timing sample for all shards. Only use data from CI on
++      # main or its merge queue, never from an arbitrary PR or another workflow.
++      - name: Select pytest timings
++        id: timings
++        if: ${{ steps.classify.outputs.docs_only != 'true' && steps.queue.outputs.verified != 'true' }}
++        env:
++          GH_TOKEN: ${{ github.token }}
++        run: |
++          set -euo pipefail
++          # The newest sample's image jobs can still be running. Bound the
++          # lookup on this critical path and try the preceding samples too.
++          if samples="$(timeout 15s gh api 'repos/{owner}/{repo}/actions/artifacts?name=pytest-durations&per_page=100' --jq '
++            limit(3; .artifacts[] | select(.expired == false and .workflow_run.repository_id != null and
++              .workflow_run.repository_id == .workflow_run.head_repository_id and
++              (.workflow_run.head_branch == "main" or (.workflow_run.head_branch // "" | startswith("gh-readonly-queue/main/")))) |
++              "\(.workflow_run.id) \(.id)")')"; then
++            while read -r run_id artifact_id; do
++              [[ "${run_id}" =~ ^[1-9][0-9]*$ && "${artifact_id}" =~ ^[1-9][0-9]*$ ]] || continue
++              if timeout 5s gh api "repos/{owner}/{repo}/actions/runs/${run_id}" |
++                jq -e '.path == ".github/workflows/ci.yml" and .conclusion == "success" and
++                  (.event == "merge_group" or (.event == "push" and .head_branch == "main"))' >/dev/null; then
++                echo "Using pytest timings from CI run ${run_id}, artifact ${artifact_id}"
++                printf 'run=%s\nartifact=%s\n' "${run_id}" "${artifact_id}" >> "${GITHUB_OUTPUT}"
++                exit 0
++              fi
++            done <<< "${samples}"
++          fi
++          echo 'No verified CI timing sample available. Using the measured seed.'
++
+@@ -146,2 +177,2 @@ jobs:
+-  lint-and-test:
+-    name: Lint, Gates, and Tests
++  lint-and-gates:
++    name: Lint and gates
+@@ -149 +180 @@ jobs:
+-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true')) }}
++    if: &needs-tests ${{ !cancelled() && !(needs.changes.result == 'success' && (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true')) }}
+@@ -154 +185 @@ jobs:
+-    env:
++    env: &ci-tools
+@@ -158 +189,2 @@ jobs:
+-      - name: Verify the dispatched commit
++      - &verify-dispatch
++        name: Verify the dispatched commit
+@@ -167 +199,2 @@ jobs:
+-      - name: Checkout repository
++      - &ci-checkout
++        name: Checkout repository
+@@ -172 +205,2 @@ jobs:
+-      - name: Set up mise
++      - &ci-mise
++        name: Set up mise
+@@ -180 +214,2 @@ jobs:
+-      - name: Install locked global tools and locked project dependencies
++      - &ci-install
++        name: Install locked global tools and locked project dependencies
+@@ -207 +242 @@ jobs:
+-        run: hk check --all --skip-step private-paths --junit-xml "${RUNNER_TEMP}/hk.xml"
++        run: hk check --all --skip-step private-paths --skip-step pytest --junit-xml "${RUNNER_TEMP}/hk.xml"
+@@ -222,0 +258,122 @@ jobs:
++      - name: Collect the unsharded suite
++        run: mise exec -- .venv/bin/python -I -B tasks/py/ci_pytest.py collect "${RUNNER_TEMP}/collection.json"
++
++      - name: Upload the unsharded collection
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: pytest-report-collection
++          path: ${{ runner.temp }}/collection.json
++          if-no-files-found: error
++          overwrite: true
++          retention-days: 14
++
++  # Independent needs results let the gate reject even one skipped or cancelled
++  # runner. All four jobs run the same steps with the index from their job ID.
++  pytest-1:
++    name: Pytest shard 1
++    needs: [changes]
++    if: *needs-tests
++    runs-on: &pytest-runner ubuntu-26.04
++    timeout-minutes: 25
++    permissions: &pytest-read
++      contents: read
++      actions: read # download the selected duration artifact from an earlier CI run
++    env: *ci-tools
++    steps: &pytest-steps
++      - *verify-dispatch
++      - *ci-checkout
++      - *ci-mise
++      - *ci-install
++      - name: Download the selected pytest timings
++        if: ${{ needs.changes.outputs.timing_artifact != '' }}
++        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
++        with:
++          github-token: ${{ github.token }}
++          run-id: ${{ needs.changes.outputs.timing_run }}
++          artifact-ids: ${{ needs.changes.outputs.timing_artifact }}
++          path: ${{ runner.temp }}/history
++
++      - name: Run pytest shard
++        env:
++          HISTORY: ${{ needs.changes.outputs.timing_artifact != '' && format('{0}/history/durations.json', runner.temp) || '.github/pytest-seed.json' }}
++        run: |
++          mise exec -- uv run --locked --group ci python -I -B tasks/py/ci_pytest.py shard \
++            "${GITHUB_JOB#pytest-}" "${HISTORY}" "${RUNNER_TEMP}/${GITHUB_JOB}.json"
++
++      - name: Upload shard timings
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: pytest-report-${{ github.job }}
++          path: ${{ runner.temp }}/${{ github.job }}.json
++          if-no-files-found: error
++          overwrite: true
++          retention-days: 14
++
++  pytest-2:
++    name: Pytest shard 2
++    needs: [changes]
++    if: *needs-tests
++    runs-on: *pytest-runner
++    timeout-minutes: 25
++    permissions: *pytest-read
++    env: *ci-tools
++    steps: *pytest-steps
++
++  pytest-3:
++    name: Pytest shard 3
++    needs: [changes]
++    if: *needs-tests
++    runs-on: *pytest-runner
++    timeout-minutes: 25
++    permissions: *pytest-read
++    env: *ci-tools
++    steps: *pytest-steps
++
++  pytest-4:
++    name: Pytest shard 4
++    needs: [changes]
++    if: *needs-tests
++    runs-on: *pytest-runner
++    timeout-minutes: 25
++    permissions: *pytest-read
++    env: *ci-tools
++    steps: *pytest-steps
++
++  lint-and-test:
++    name: Lint, Gates, and Tests
++    needs: [changes, lint-and-gates, pytest-1, pytest-2, pytest-3, pytest-4]
++    if: ${{ always() && !(needs.changes.result == 'success' && (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true')) }}
++    runs-on: ubuntu-26.04
++    timeout-minutes: 5
++    permissions:
++      contents: read
++    steps:
++      - name: Require lint and every shard to succeed
++        if: ${{ always() }}
++        env:
++          RESULTS: ${{ toJSON(needs) }}
++        run: |
++          jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "${RESULTS}"
++          jq -e 'length == 6 and all(.[]; .result == "success")' <<< "${RESULTS}"
++
++      - *ci-checkout
++      - name: Download the collection and shard reports
++        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
++        with:
++          pattern: pytest-report-*
++          merge-multiple: true
++          path: ${{ runner.temp }}/reports
++
++      - name: Verify exact pytest coverage
++        run: python3 -I -B tasks/py/ci_pytest.py verify "${RUNNER_TEMP}/reports" "${RUNNER_TEMP}/durations.json"
++
++      - name: Publish per-test durations for subsequent runs
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          # Keep PR traffic out of the history lookup on busy days.
++          name: ${{ (github.event_name == 'merge_group' || github.event_name == 'push') && 'pytest-durations' || 'pytest-durations-pr' }}
++          path: ${{ runner.temp }}/durations.json
++          if-no-files-found: error
++          overwrite: true
++          retention-days: 30
++
+diff --git a/docs/test-inventory.md b/docs/test-inventory.md
+index 8c44ee81c..550ac7496 100644
+--- a/docs/test-inventory.md
++++ b/docs/test-inventory.md
+@@ -166,19 +166,22 @@ come from a separate serial rerun of the single test, not from the run above.
+-   (3.3 s). Together they take 22 % of the serial time. Splitting them and
+-   tuning `PYTEST_XDIST_AUTO_NUM_WORKERS` helps a little. The bigger saving is
+-   to stop running the whole suite more than once (finding 2).
+-
+-2. **Duplicate runs.** This is the main speed lever.
+-   - **The whole suite runs two or three times per gate.** `hk check --all`
+-     already runs pytest: the `check` hook uses `checkSteps`, which is
+-     `fastSteps` plus the `pytest` step (`hk.pkl`, `checkSteps` and
+-     `hooks["check"]`). The `.github/workflows/ci.yml` job
+-     "Lint, Gates, and Tests" runs on GitHub-hosted runners and invokes
+-     `hk check --all --skip-step private-paths`, followed by `mise run py:test`.
+-     `tasks/pr/ship` does the same: `hk check --all` and then
+-     `mise run -q py:test`. `git push` then runs the pre-push `pytest` step a
+-     third time when the pushed files match its glob. The timings above show the
+-     cost: about 18-27 s for the copy inside `hk check --all` and 31.6 s for
+-     `py:test`. To save that time locally, drop the separate `py:test` call from
+-     `pr:ship`, since `hk check --all` already covers it. The other option is to
+-     run `hk check --all --skip-step pytest` before `py:test`. Either change saves
+-     one full suite run, much more than the roughly 1 s that migration saves.
++   (3.3 s). Together they take 22 % of the serial time. CI now distributes
++   this work across runners using per-test measurements (finding 2).
++
++2. **One pytest suite per gate.** Local `pr:ship-gates` still runs pytest
++   through hk. In `.github/workflows/ci.yml`, `Lint and gates` runs the other
++   hk checks and project doctor once and collects the full suite without
++   executing it. Four GitHub-hosted jobs run pytest in parallel, each using
++   xdist with work stealing. The required `Lint, Gates, and Tests` job checks
++   each result and compares the combined node IDs with the full collection.
++   A missing test fails even if a duplicate keeps the count unchanged.
++
++   The `pytest-durations` artifact (`pytest-durations-pr` for PRs and manual
++   runs) contains `durations.json`, a map from pytest node ID to seconds
++   including setup and teardown. Subtests count toward their parent.
++   `Changes` selects one artifact from a successful main or merge-queue CI
++   run for all four jobs. If the three most recent candidates are unusable,
++   the jobs use 32 slow tests timed on Linux in `.github/pytest-seed.json`.
++   The CI-only `pytest-split` plugin assigns the longest tests first to
++   the lightest group and estimates
++   unknown tests from the average of known durations. Measure the whole
++   path from the first lint or shard job starting until the required job
++   finishes. The required job alone measures only the final checks.
+diff --git a/mise/conf.d/doctor-container.toml b/mise/conf.d/doctor-container.toml
+index 45f12cf72..d43a598d8 100644
+--- a/mise/conf.d/doctor-container.toml
++++ b/mise/conf.d/doctor-container.toml
+@@ -45 +45 @@ hint = "Restore the GHCR registry cache in `.github/workflows/ci.yml`: no type=g
+-description = "CI classifies the whole merge group, requires proof for skips and gates both image matrices on lint. The required Image Build check always sees the lint result."
++description = "CI classifies the whole merge group, requires proof for skips and gates both image matrices on lint and all four pytest shards."
+@@ -50 +50,4 @@ require_header() {
+-  sed -n "/^  $1:$/,/^    runs-on:/p" "$ci" | grep -Fq -- "$2" || { echo "$1 needs $2" >&2; exit 1; }
++  sed -n "/^  $1:$/,/^    runs-on:/p" "$ci" | grep -Fq -- "    $2" || { echo "$1 needs $2" >&2; exit 1; }
++}
++require_step() {
++  sed -n "/^  $1:$/,/^  [^ ]/p" "$ci" | grep -v '^[[:space:]]*#' | grep -Fq -- "$2" || { echo "$1 needs $2" >&2; exit 1; }
+@@ -53,2 +56,16 @@ grep -Eq '^ +BASE_SHA: .*github\.event\.merge_group\.base_sha' "$ci"
+-for job in lint-and-test bootstrap-convergence; do
+-  require_header "$job" "!cancelled() && !(needs.changes.result == 'success' && (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true')) }}"
++# Split the Actions expression opener so mise does not render it as a template.
++expr='${''{'
++skip="!(needs.changes.result == 'success' && (needs.changes.outputs.docs_only == 'true' || needs.changes.outputs.queue_verified == 'true'))"
++for job in lint-and-gates pytest-1 pytest-2 pytest-3 pytest-4; do
++  require_header "$job" 'needs: [changes]'
++done
++require_header lint-and-gates "if: &needs-tests $expr !cancelled() && $skip }}"
++require_header bootstrap-convergence "if: $expr !cancelled() && $skip }}"
++for job in pytest-1 pytest-2 pytest-3 pytest-4; do
++  require_header "$job" 'if: *needs-tests'
++done
++require_header pytest-1 'runs-on: &pytest-runner '
++require_step pytest-1 'steps: &pytest-steps'
++for job in pytest-2 pytest-3 pytest-4; do
++  require_header "$job" 'runs-on: *pytest-runner'
++  require_step "$job" 'steps: *pytest-steps'
+@@ -55,0 +73,10 @@ done
++require_step lint-and-gates 'hk check --all --skip-step private-paths --skip-step pytest --junit-xml'
++require_step lint-and-gates 'ci_pytest.py collect'
++require_step pytest-1 'ci_pytest.py shard'
++require_header lint-and-test 'name: Lint, Gates, and Tests'
++require_header lint-and-test 'needs: [changes, lint-and-gates, pytest-1, pytest-2, pytest-3, pytest-4]'
++require_header lint-and-test "if: $expr always() && $skip }}"
++require_step lint-and-test "if: $expr always() }}"
++require_step lint-and-test "RESULTS: $expr toJSON(needs) }}"
++require_step lint-and-test "jq -e 'length == 6 and all(.[]; .result == \"success\")' <<< \"\${RESULTS}\""
++require_step lint-and-test 'ci_pytest.py verify'
+@@ -57 +84 @@ image="!cancelled() && !(needs.changes.result == 'success' && needs.changes.outp
+-require_header compose-config "$image }}"
++require_header compose-config "if: $expr $image }}"
+@@ -60 +87 @@ for job in image-build image-build-export; do
+-  require_header "$job" "$image &&"
++  require_header "$job" "$expr $image &&"
+@@ -65 +92 @@ require_header image-build-export "(needs.lint-and-test.result == 'skipped' && n
+-require_header image-build-gate 'always()'
++require_header image-build-gate "if: $expr always() }}"
+@@ -69 +96 @@ timeout = "30s"
+-hint = "Pass merge_group.base_sha to the trusted classifier. Require lint success on both image jobs and allow an authorized skip for the exporter after a verified queue run."
++hint = "Pass merge_group.base_sha to the trusted classifier. Keep every shard behind Lint, Gates, and Tests with exact collection verification. Require that gate on both image jobs and allow an authorized exporter skip after a verified queue run."
+diff --git a/pyproject.toml b/pyproject.toml
+index 5342b5d8f..c67d1c68d 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -23,0 +24 @@ dev = [
++ci = ["pytest-split>=0.11.0"]
+diff --git a/tasks/py/ci_pytest.py b/tasks/py/ci_pytest.py
+new file mode 100644
+index 000000000..8e75df510
+--- /dev/null
++++ b/tasks/py/ci_pytest.py
+@@ -0,0 +1,153 @@
++"""Record pytest's actual collection and check the partition on a bare CI runner.
++
++Only collect and shard run in the project environment. The final gate needs
++neither pytest nor a tool install. A successful report is also a pytest-split
++duration file, keyed by the original node IDs (including parameter IDs).
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++import math
++import sys
++from collections import Counter, defaultdict
++from pathlib import Path
++from typing import TYPE_CHECKING
++
++if TYPE_CHECKING:
++    import pytest
++
++SHARDS = 4
++
++
++def read_durations(path: Path) -> dict[str, float]:
++    data = json.loads(path.read_text(encoding="utf-8"))
++    if not isinstance(data, dict) or not data:
++        raise ValueError(f"missing test durations in {path.name}")
++    if not all(
++        type(value) in (int, float) and math.isfinite(value) and value >= 0
++        for value in data.values()
++    ) or not any(data.values()):
++        raise ValueError(f"invalid test durations in {path.name}")
++    return data
++
++
++def combine(collection: list[str], reports: list[dict[str, float]]) -> dict[str, float]:
++    if (
++        not isinstance(collection, list)
++        or not collection
++        or len(set(collection)) != len(collection)
++    ):
++        raise ValueError("expected a nonempty, unique unsharded collection")
++    if len(reports) != SHARDS or not all(reports):
++        raise ValueError(f"expected {SHARDS} nonempty shards")
++    selected = Counter(node for report in reports for node in report)
++    expected = Counter(collection)
++    if selected != expected:
++        raise ValueError(
++            f"shards differ from collection: {(expected - selected).total()} missing, "
++            f"{(selected - expected).total()} duplicate or unexpected"
++        )
++    return {node: value for report in reports for node, value in report.items()}
++
++
++def verify(directory: Path, output: Path) -> None:
++    collection = json.loads((directory / "collection.json").read_text(encoding="utf-8"))
++    reports = [
++        read_durations(directory / f"pytest-{index}.json")
++        for index in range(1, SHARDS + 1)
++    ]
++    totals = combine(collection, reports)
++    output.write_text(json.dumps(totals, sort_keys=True), encoding="utf-8")
++    counts = " + ".join(str(len(report)) for report in reports)
++    sys.stdout.write(f"Verified {counts} = {len(collection)} unique pytest node IDs\n")
++
++
++class Recorder:
++    """Controller-only hooks. Each xdist worker collects the same shard."""
++
++    def __init__(self) -> None:
++        self.collected: list[str] = []
++        self.finished: list[str] = []
++        self.seconds: dict[str, float] = defaultdict(float)
++
++    def pytest_collection_finish(self, session: pytest.Session) -> None:
++        if session.config.option.collectonly:
++            self.collected = [item.nodeid for item in session.items]
++
++    def pytest_xdist_node_collection_finished(self, ids: list[str]) -> None:
++        self.collected = list(ids)
++
++    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
++        import pytest
++
++        # The parent's call already includes each subtest. Count setup and teardown too.
++        if not isinstance(report, pytest.SubtestReport):
++            self.seconds[report.nodeid] += report.duration
++
++    def pytest_runtest_logfinish(self, nodeid: str) -> None:
++        self.finished.append(nodeid)
++
++    def timings(self) -> dict[str, float]:
++        if not self.collected or not (
++            Counter(self.collected)
++            == Counter(self.finished)
++            == Counter(self.seconds.keys())
++        ):
++            raise ValueError("shard did not finish every collected test exactly once")
++        return self.seconds
++
++
++def main() -> int:
++    parser = argparse.ArgumentParser(description=__doc__)
++    commands = parser.add_subparsers(dest="command", required=True)
++    collect = commands.add_parser("collect")
++    collect.add_argument("output", type=Path)
++    shard = commands.add_parser("shard")
++    shard.add_argument("index", type=int, choices=range(1, SHARDS + 1))
++    shard.add_argument("history", type=Path)
++    shard.add_argument("output", type=Path)
++    gate = commands.add_parser("verify")
++    gate.add_argument("directory", type=Path)
++    gate.add_argument("output", type=Path)
++    args = parser.parse_args()
++    if args.command == "verify":
++        verify(args.directory, args.output)
++        return 0
++
++    import pytest
++
++    recorder = Recorder()
++    options = ["-c", "pyproject.toml"]
++    if args.command == "collect":
++        options.extend(["--collect-only", "-q"])
++    else:
++        # pytest-split silently falls back to even weights for a missing file.
++        read_durations(args.history)
++        options.extend(
++            [
++                "-n",
++                "auto",
++                "--dist",
++                "worksteal",
++                "--splits",
++                str(SHARDS),
++                "--group",
++                str(args.index),
++                "--splitting-algorithm",
++                "least_duration",
++                "--durations-path",
++                str(args.history),
++            ]
++        )
++    status = pytest.main(options, plugins=[recorder])
++    if status != pytest.ExitCode.OK:
++        return int(status)
++    result = recorder.collected if args.command == "collect" else recorder.timings()
++    args.output.write_text(json.dumps(result), encoding="utf-8")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/tasks/py/doctor_checks.py b/tasks/py/doctor_checks.py
+index a7649e939..767d4bbe8 100755
+--- a/tasks/py/doctor_checks.py
++++ b/tasks/py/doctor_checks.py
+@@ -59,0 +60 @@ FORBIDDEN_PROJECT_RUNTIME_DEPS = frozenset(
++        "pytest-split",
+diff --git a/tests/test_ci_changes.py b/tests/test_ci_changes.py
+index b56f9d4e1..4d5a945f0 100644
+--- a/tests/test_ci_changes.py
++++ b/tests/test_ci_changes.py
+@@ -685,0 +686,21 @@ def test_queue_reuse_requires_both_jobs_on_the_successful_commit(tmp_path):
++def test_required_lint_step_rejects_one_unsuccessful_shard(tmp_path):
++    script = _workflow_step_run("Require lint and every shard to succeed")
++    jobs = ["changes", "lint-and-gates", "pytest-1", "pytest-2", "pytest-3", "pytest-4"]
++    results = {name: {"result": "success"} for name in jobs}
++
++    def run():
++        return subprocess.run(
++            ["bash", "-eo", "pipefail", "-c", script],
++            cwd=tmp_path,
++            env={"PATH": os.environ["PATH"], "RESULTS": json.dumps(results)},
++            capture_output=True,
++        ).returncode
++
++    assert run() == 0
++    for status in ("failure", "skipped", "cancelled"):
++        results["pytest-3"]["result"] = status
++        assert run() != 0
++    del results["pytest-3"]
++    assert run() != 0
++
++
+diff --git a/tests/test_ci_pytest.py b/tests/test_ci_pytest.py
+new file mode 100644
+index 000000000..484fada6d
+--- /dev/null
++++ b/tests/test_ci_pytest.py
+@@ -0,0 +1,71 @@
++"""The hosted gate compares actual pytest node IDs, including parametrizations."""
++
++import json
++
++import pytest
++from tasks_py_loader import load_module
++
++shards = load_module("ci_pytest")
++
++
++def test_controller_counts_worker_collection_once_and_requires_completion():
++    recorder = shards.Recorder()
++    for _ in range(2):
++        recorder.pytest_xdist_node_collection_finished(["a", "b"])
++    for node, seconds in (("a", 0.4), ("b", 0.7)):
++        location = ("test_file.py", 1, node)
++        for kind in (pytest.TestReport, pytest.SubtestReport):
++            recorder.pytest_runtest_logreport(
++                kind(node, location, {}, "passed", None, "call", duration=seconds)
++            )
++    recorder.pytest_runtest_logfinish("a")
++    with pytest.raises(ValueError, match="exactly once"):
++        recorder.timings()
++    recorder.pytest_runtest_logfinish("b")
++    assert recorder.timings() == {"a": 0.4, "b": 0.7}
++    recorder.pytest_runtest_logfinish("b")
++    with pytest.raises(ValueError, match="exactly once"):
++        recorder.timings()
++
++
++def test_partition_preserves_ids_and_per_test_totals():
++    ids = ["a[0]", "a[1]", "b", "c", "d"]
++    reports = [{"b": 2.5}, {"a[1]": 1}, {"c": 0}, {"a[0]": 0.1, "d": 0.9}]
++    assert shards.combine(ids, reports) == {
++        "a[0]": 0.1,
++        "a[1]": 1,
++        "b": 2.5,
++        "c": 0,
++        "d": 0.9,
++    }
++
++
++@pytest.mark.parametrize(
++    "last",
++    [
++        {},  # Empty shard.
++        {"a": 1},  # Same count, one duplicate and one missing.
++        {"other": 1},  # Same count, wrong selection.
++        {"d": 1, "extra": 1},
++    ],
++)
++def test_partition_rejects_incomplete_or_invalid_reports(last):
++    with pytest.raises(ValueError):
++        shards.combine(["a", "b", "c", "d"], [{"a": 1}, {"b": 2}, {"c": 3}, last])
++
++
++@pytest.mark.parametrize("value", [-1, 0, float("nan"), float("inf"), True, "1"])
++def test_split_and_gate_reject_unusable_timings(tmp_path, value):
++    history = tmp_path / "durations.json"
++    history.write_text(json.dumps({"a": value}))
++    with pytest.raises(ValueError, match="invalid test durations"):
++        shards.read_durations(history)
++
++
++def test_gate_requires_every_report_even_if_remaining_ids_match(tmp_path):
++    (tmp_path / "collection.json").write_text(json.dumps(["a", "b", "c"]))
++    for index, name in enumerate("abc", 1):
++        (tmp_path / f"pytest-{index}.json").write_text(json.dumps({name: 1}))
++    with pytest.raises(FileNotFoundError):
++        shards.verify(tmp_path, tmp_path / "durations.json")
++    assert not (tmp_path / "durations.json").exists()
+diff --git a/tests/test_offload.py b/tests/test_offload.py
+index 580368e3d..35e2c57e9 100644
+--- a/tests/test_offload.py
++++ b/tests/test_offload.py
+@@ -1260,0 +1261,12 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
++
++    # A file in place of the state directory fails before logging is configured.
++    blocked = subprocess.run(
++        res_quota_json.args,
++        env={**env, "usage_check": "true", "XDG_STATE_HOME": str(policy_path)},
++        capture_output=True,
++        text=True,
++        check=True,
++    )
++    partial = json.loads(blocked.stdout)
++    assert partial["errors"][0]["code"] == "ERR_QUOTA_FAILED"
++    assert partial["returns"][0]["code"] == "RET_PARTIAL"
+diff --git a/unix/home/.config/mise/lib/offload/cli.py b/unix/home/.config/mise/lib/offload/cli.py
+index d22d6c2cc..bfd1356d3 100644
+--- a/unix/home/.config/mise/lib/offload/cli.py
++++ b/unix/home/.config/mise/lib/offload/cli.py
+@@ -14,0 +15 @@ import orjson
++import structlog
+@@ -100 +101,4 @@ def _log_and_fail(
+-    get_logger(logger_name).info(event, response=resp)
++    # A quota check can fail creating its state directory before logging is
++    # configured. The default structlog printer would corrupt stdout JSON.
++    if structlog.is_configured():
++        get_logger(logger_name).info(event, response=resp)
+diff --git a/uv.lock b/uv.lock
+index 2e27b5032..2e7a7d228 100644
+--- a/uv.lock
++++ b/uv.lock
+@@ -363,0 +364,3 @@ dependencies = [
++ci = [
++    { name = "pytest-split" },
++]
+@@ -399,0 +403 @@ requires-dist = [
++ci = [{ name = "pytest-split", specifier = ">=0.11.0" }]
+@@ -1006,0 +1011,12 @@ wheels = [
++[[package]]
++name = "pytest-split"
++version = "0.11.0"
++source = { registry = "https://pypi.org/simple" }
++dependencies = [
++    { name = "pytest" },
++]
++sdist = { url = "https://files.pythonhosted.org/packages/2f/16/8af4c5f2ceb3640bb1f78dfdf5c184556b10dfe9369feaaad7ff1c13f329/pytest_split-0.11.0.tar.gz", hash = "sha256:8ebdb29cc72cc962e8eb1ec07db1eeb98ab25e215ed8e3216f6b9fc7ce0ec2b5", size = 13421, upload-time = "2026-02-03T09:14:31.469Z" }
++wheels = [
++    { url = "https://files.pythonhosted.org/packages/ae/a1/d4423657caaa8be9b31e491592b49cebdcfd434d3e74512ce71f6ec39905/pytest_split-0.11.0-py3-none-any.whl", hash = "sha256:899d7c0f5730da91e2daf283860eb73b503259cb416851a65599368849c7f382", size = 11911, upload-time = "2026-02-03T09:14:33.708Z" },
++]
++

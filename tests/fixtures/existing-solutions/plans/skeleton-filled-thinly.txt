@@ -1,0 +1,13 @@
+# Task Plan: #1 Example
+
+## Existing solutions
+
+1. Own tools (what mise, hk and the tools involved can already do; version in use, page or release note read): python 3.9 https://example.com/z
+2. Ready-made solutions (at least two links, or "Searched" and what was searched): nothing suitable
+3. Owner requests and earlier work
+   - Owner requests: #1
+   - Earlier work: #1
+4. Verdict ("taken" or "not taken" for each one, and why): we write it
+5. Left to build: ...
+
+## Phases

@@ -1,0 +1,4 @@
+diff --git a/launch.tmpl b/launch.sh
+similarity index 100%
+rename from launch.tmpl
+rename to launch.sh
