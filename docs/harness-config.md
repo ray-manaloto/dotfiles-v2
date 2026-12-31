@@ -78,10 +78,12 @@ dcg's own limit is separate: when its verdict takes longer than 1000 ms, dcg ans
 
 If the hook blocks everything:
 
-- With dcg missing or broken, the session can still run a plain `mise install`, `mise doctor` or
+- With dcg missing or crashing, the session can still run a plain `mise install`, `mise doctor` or
   `mise self-update <version> --yes`.
-- When the hook cannot run at all, no command of the session gets through. Repair it from an ordinary terminal
-  (`mise install`, `mise dot apply`), or start one session without hooks:
+- When the hook cannot start, or dcg hangs until the timeout, no command of the session gets through. Repair it from
+  an ordinary terminal (`mise dot apply` for the hook,
+  `mise install --force github:Dicklesworthstone/destructive_command_guard` for a bad dcg), or start one session
+  without hooks:
   `claude --settings '{"disableAllHooks": true}'`. That session has no guard, so use it for the repair only.
 
 ### Claude Code compaction
