@@ -418,7 +418,7 @@ catch_up_project() {
 	[[ ${latest} != "${built_sha}" ]] || return 0
 	echo "container:up: syncing ${name} with main, in case a rollout left it out"
 	(cd "${root}" && mise run -q container:sync --project "${project_repo}" --target pc --host "${host}" --ref main </dev/null) || {
-		echo "container:up: ${name} is up, but the sync with main was refused; fix what the error above names, then run: ${again}" >&2
+		echo "container:up: the sync of ${name} with main failed; fix what the errors above name, check that the guest is not left paused, then run: ${again}" >&2
 		return 1
 	}
 }
