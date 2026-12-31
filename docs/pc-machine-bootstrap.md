@@ -564,9 +564,10 @@ other tools put into the Trash are not saved.
 The filter can be wrong, so what it refuses or cuts is never moved: if `NOT-SAVED.txt` names a file as `possible key,
 password or cookie`, `sign-in or cookie file`, `not plain text` or with lines removed, the whole entry stays where it is
 (#1855). Each run then prints one `KEEP` line for it and does not fail. To let it go, look at the named originals, copy
-elsewhere what you need, and delete those originals; the rest is moved 7 days later. A file left out for its name
-(`name of a secret`), its kind or its size does not hold the entry back. `--dry-run` does not run the filter, so it
-lists such an entry under `WOULD TRASH`.
+elsewhere what you need, and delete those originals and their second copies (`same content as`); the rest is moved 7 days
+later. Where the list says `(a name that holds a key or password)`, look in the entry for a file with such a name, or
+delete the entry. A file left out for its name (`name of a secret`), its kind or its size does not hold the entry back.
+`--dry-run` does not run the filter, so it lists such an entry under `WOULD TRASH`.
 
 An old entry stays if anything in its folders was added or removed in the last 7 days, for example by
 `mv build ~/.Trash/build`. On the Mac this also holds after a removal that stopped half way: the rest goes 7 days later.
