@@ -1989,6 +1989,8 @@ def test_maintenance_daily_staggers_default_hour_on_vm_without_mise_env(
         "refused-on-stdout",
         "refused-yet-zero",
         "128-for-real",
+        "refused-by-runc",
+        "refused-twice",
     ],
 )
 def test_a_guest_frozen_for_a_moment_is_waited_for(
@@ -2001,18 +2003,23 @@ def test_a_guest_frozen_for_a_moment_is_waited_for(
     (state / "frozen").write_text({"thaws": "3", "stays-frozen": "9999"}.get(case, "0"))
     if case == "froze-in-between":
         (state / "fail-once").touch()
-    # What Docker prints on stdout when a pause lands after it accepted the exec (#1831).
+    # What Docker prints on stdout when a pause lands after it accepted the exec (#1831), as 29.10.2 writes it.
+    exited_zero = f"Container {'9f' * 32} is paused, unpause the container before exec"
     refusal = {
         "refused-on-stdout": ("cannot exec in a paused state", 128),
-        "refused-yet-zero": (
-            "Error response from daemon: Container proj-a is paused, unpause the container before exec",
-            0,
+        "refused-yet-zero": (exited_zero, 0),
+        "refused-twice": (exited_zero, 0),
+        "refused-by-runc": (
+            "OCI runtime exec failed: exec failed: cannot exec in a paused container: unknown",
+            128,
         ),
         "128-for-real": ("fatal: not a git repository", 128),
     }.get(case)
     if refusal:
-        (state / "said-once").write_text(refusal[0] + "\n")
+        (state / "said-once").write_text(refusal[0] + "\r\n")
         (state / "said-rc").write_text(str(refusal[1]))
+        if case == "refused-twice":
+            (state / "again").touch()
     if case in ("really-fails", "failed-during-a-freeze", "timed-out"):
         (state / "fail").write_text("124" if case == "timed-out" else "1")
     if case in ("failed-during-a-freeze", "timed-out"):
@@ -2046,7 +2053,7 @@ exec)
     exit 1
   fi
   if [ -e "$S/said-once" ]; then
-    cat "$S/said-once"; rm "$S/said-once"; exit "$(<"$S/said-rc")"
+    cat "$S/said-once"; [ -e "$S/again" ] || rm "$S/said-once"; exit "$(<"$S/said-rc")"
   fi
   [ ! -e "$S/fail" ] || {{ echo "the check says no" >&2; exit "$(<"$S/fail")"; }} ;;
 esac
@@ -2080,11 +2087,14 @@ esac
         "froze-in-between": 2,
         "refused-on-stdout": 2,
         "refused-yet-zero": 2,
+        "refused-by-runc": 2,
+        "refused-twice": 2,
     }
     said = proc.stdout + proc.stderr
     assert ran.count("proj-a") == wanted.get(case, 1), said
     assert ran.count("dotfiles-v2") == 1, said
     good = ("thaws", "froze-in-between", "refused-on-stdout", "refused-yet-zero")
+    good += ("refused-by-runc",)
     assert proc.returncode == (case not in good), said
     assert ("proj-a is still paused" in proc.stderr) == (case == "stays-frozen"), said
     # What the command itself reports on stderr still comes through.

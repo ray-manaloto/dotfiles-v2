@@ -71,11 +71,12 @@ wait_for_thaw() {
 # Whether Docker refused the command for a freeze, so that it never ran. Arguments: exit status, stdout file, stderr file.
 refused_for_a_freeze() {
 	local rc="$1" last
-	local daemon="Error response from daemon: .* is paused, unpause the container before exec"
-	((rc != 1)) || ! grep -q "${daemon}" "$3" || return 0
-	# A pause that lands after Docker accepted the exec is reported on stdout, with 128 or even 0 (#1831).
-	last="$(awk 'NF { line = $0 } END { print line }' "$2")"
-	[[ ${last} =~ ^${daemon} ]] && ((rc == 0 || rc == 1 || rc == 128)) && return 0
+	local paused='^(Error response from daemon: )?Container [^ ]+ is paused, unpause the container before exec$'
+	((rc != 1)) || ! grep -q "Error response from daemon: .* is paused, unpause the container before exec" "$3" || return 0
+	# A pause that lands after Docker accepted the exec is reported on stdout, with 128 or even 0, and ends in CRLF.
+	# The exit 0 form has no daemon prefix (#1831).
+	last="$(LC_ALL=C awk '{ sub(/\r$/, "") } NF { line = $0 } END { print line }' "$2")"
+	[[ ${last} =~ ${paused} ]] && ((rc == 0 || rc == 1 || rc == 128)) && return 0
 	((rc == 128)) && [[ ${last} == "cannot exec in a paused state"* ||
 		${last} == "OCI runtime exec failed:"*paused* ]]
 }
@@ -83,21 +84,27 @@ refused_for_a_freeze() {
 # Run a command against a guest once it is not frozen, and once more when Docker refused it for a freeze.
 # The caller sets pipefail.
 past_a_freeze() {
-	local name="$1" output errors rc=0 refused=false
+	local name="$1" output errors rc=0 attempt
 	shift
-	wait_for_thaw "${name}" || return 1
 	output="$(mktemp)" || return 1
 	errors="$(mktemp)" || {
 		rm -f "${output}"
 		return 1
 	}
-	{ { "$@" 2>&1 1>&3 3>&- | tee "${errors}" >&2; } 3>&1 | tee "${output}"; } || rc=$?
-	# Only Docker's refusal means the command never ran. Any other result stands.
-	refused_for_a_freeze "${rc}" "${output}" "${errors}" && refused=true
+	for attempt in 1 2; do
+		wait_for_thaw "${name}" || {
+			rc=1
+			break
+		}
+		rc=0
+		{ { "$@" 2>&1 1>&3 3>&- | tee "${errors}" >&2; } 3>&1 | tee "${output}"; } || rc=$?
+		# Only Docker's refusal means the command never ran. Any other result stands.
+		refused_for_a_freeze "${rc}" "${output}" "${errors}" || break
+		# Refused both times: it is not done, whatever Docker's exit status says.
+		((attempt < 2 || rc != 0)) || rc=1
+	done
 	rm -f "${output}" "${errors}"
-	[[ ${refused} == true ]] || return "${rc}"
-	wait_for_thaw "${name}" || return 1
-	"$@"
+	return "${rc}"
 }
 
 # The calling task supplies run_guest_check <name> <timeout>.
