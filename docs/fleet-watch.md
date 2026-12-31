@@ -73,20 +73,28 @@ It never sends input to a tab, closes a menu or restarts a session.
 In the lead's Claude Code session, start one foreground command per host
 with the [Monitor tool](https://code.claude.com/docs/en/tools-reference#monitor-tool).
 Monitor forwards each output line to the session. Use a 30-minute timeout
-and start the command again when it ends. Run the first from the Mac's
-dotfiles-v2 checkout. The second locates the checkout on pc using the
-managed launcher link.
+and start the command again when it ends. Run both from the Mac's
+dotfiles-v2 checkout.
 
 ```sh
 mise run -q fleet:watch --listen
-ssh -T -o BatchMode=yes pc 'cd "$(git -C "$(dirname "$(realpath "$HOME/.local/bin/dotfiles-sanctioned")")" rev-parse --show-toplevel)" && exec /usr/local/bin/mise run -q fleet:watch --listen'
+mise run -q fleet:watch --listen-pc
 ```
 
 Each listener holds a private local socket until nobody reads its output
-any more, also when only the ssh connection ends. It
-acknowledges a line after flushing it to Monitor. This confirms the handoff
-to the output stream. It cannot confirm that a human read it. Typing into
-the focused Herdr view could send the alarm to the wrong conversation.
+any more. It acknowledges a line after flushing it to Monitor. This confirms
+the handoff to the output stream. It cannot confirm that a human read it.
+Typing into the focused Herdr view could send the alarm to the wrong
+conversation.
+
+`--listen-pc` starts the listener on pc over ssh and confirms each line back
+to it after printing it. An open ssh connection alone proves nothing: it
+survives for minutes when the Mac sleeps or loses its network. Without the
+confirmation within ten seconds, pc counts the line as missed and its
+listener ends. So a lost confirmation can show an alarm twice, but an alarm
+that did not arrive is always sent again. After a failed connection or the
+end of that listener, the command prints `ERROR the listener on pc ended`
+and exits.
 
 The scheduled scan sends `STANDS-STILL pc/t7 idle for 15 min` once when
 the tab first qualifies. It repeats after two hours while the same stop

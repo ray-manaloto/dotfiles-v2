@@ -182,17 +182,23 @@ def scan_host(host: core.FleetHost, path: Path) -> int:
     return 0 if state.complete else 2
 
 
-def run(*, check: bool, listen: bool = False) -> int:
+def run(
+    *, check: bool, listen: bool = False, pc: bool = False, confirm: bool = False
+) -> int:
     try:
         host = core.detect_local_host(core.default_runner)
         if host not in (core.FleetHost.MAC, core.FleetHost.PC):
             sys.stdout.write("SKIP: fleet:watch runs on the Mac host and pc\n")
             return 0
+        if pc:
+            if host is core.FleetHost.MAC:
+                return watch_alarm.listen_pc()
+            sys.stderr.write("--listen-pc runs on the Mac, use --listen on pc\n")
+            return 2
         path = watch_still.directory() / f"{host.value}.json"
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if listen:
-            watch_alarm.listen(path.parent)
-            return 0
+        if listen or confirm:
+            return 0 if watch_alarm.listen(path.parent, confirm) else 1
         if check:
             if awaiting_first_scan(path):
                 sys.stdout.write(

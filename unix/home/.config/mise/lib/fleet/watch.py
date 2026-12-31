@@ -571,16 +571,20 @@ def main(
     scheduled: bool = False,
     check: bool = False,
     listen: bool = False,
+    listen_pc: bool = False,
+    listen_confirmed: bool = False,
 ) -> int:
-    if sum((once, follow_mode, scheduled, check, listen)) > 1:
+    service = (scheduled, check, listen, listen_pc, listen_confirmed)
+    if sum((once, follow_mode, *service)) > 1:
         sys.stderr.write(
-            "Choose one of --once, --follow, --scheduled, --check or --listen\n"
+            "Choose one of --once, --follow, --scheduled, --check, --listen, "
+            "--listen-pc or --listen-confirmed\n"
         )
         return 2
-    if scheduled or check or listen:
+    if any(service):
         from fleet.watch_run import run
 
-        return run(check=check, listen=listen)
+        return run(check=check, listen=listen, pc=listen_pc, confirm=listen_confirmed)
     if once:
         snapshot = collect({})
         sys.stdout.write(snapshot.model_dump_json() + "\n")
