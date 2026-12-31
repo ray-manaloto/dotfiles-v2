@@ -39,6 +39,13 @@ if [[ ${2:-} != --doctor-only ]]; then
 		# tracked config now: the daily `mise prune` can then drop versions only that worktree pinned.
 		mise -C "${main_root}" run host:prune --staging-only --apply </dev/null || echo "pr:land: WARNING: staging prune failed; checking live state" >&2
 		(cd "${HOME}" && mise prune --configs --yes </dev/null) || echo "pr:land: WARNING: 'mise prune --configs' failed; run it by hand" >&2
+
+		# The Mac's Trash is purged here (D191, D527): macOS does not let the nightly background run list it (#1793).
+		# At most once in 20 hours, time-limited, and never a failed land; the trash-retention row shows what stays.
+		if [[ ${OSTYPE} == darwin* ]]; then
+			(cd "${HOME}" && timeout -k 10 120 mise -C "${HOME}" exec -- python3 -I -B "${main_root}/unix/home/.config/mise/lib/trash_retention.py" --apply --trash-only --if-due </dev/null) ||
+				echo "pr:land: WARNING: the Trash purge failed or ran over 120s; run 'mise run host:prune --apply' from a terminal" >&2
+		fi
 	fi
 
 	# D20: sync every target lock-step to the merged main. Detached, coalesced (one more run at most while one is going) and

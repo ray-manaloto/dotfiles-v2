@@ -153,6 +153,27 @@ def fail(message: str) -> None:
     sys.stderr.write(f"ERROR trash-retention: {message}\n")
 
 
+def _in_trash(name: str) -> str:
+    """*name* as seen from the folder _open_trash_for_move returns, which on macOS is HOME."""
+    return f".Trash/{name}" if sys.platform == "darwin" else name
+
+
+def _read_mark(path: str, now: float) -> float | None:
+    """The time kept in a state file; None when absent or unusable (nan, or written while the clock was ahead)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            at = float(fh.read(64))
+    except (OSError, ValueError):
+        return None
+    return at if MIN_CLOCK <= at <= now else None
+
+
+def _write_mark(path: str, at: float) -> None:
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(f"{at}\n")
+
+
 def lookup(dfd: int | None, name: str) -> os.stat_result | None:
     """Only a vanished entry counts as missing. Report all other inspection errors."""
     if dfd is not None:
@@ -235,8 +256,8 @@ def _move_noreplace_any(src_fd: int, src_name: str, dst_fd: int, dst_name: str) 
         renameatx = getattr(libc, "renameatx_np", None)
         if renameatx is None:
             raise OSError(errno.ENOTSUP, "atomic no-replace rename unavailable")
-        # RENAME_EXCL = 4 on macOS
-        if renameatx(src_fd, src_raw, dst_fd, dst_raw, 4) == 0:
+        # RENAME_EXCL = 4 and RENAME_NOFOLLOW_ANY = 16 on macOS: replace nothing, follow no link on the way.
+        if renameatx(src_fd, src_raw, dst_fd, dst_raw, 4 | 16) == 0:
             return
         code = ctypes.get_errno()
         if code == errno.EEXIST:
@@ -1955,7 +1976,9 @@ class MacTrash:
         self.days = _retention_days(mode)
         self.cutoff = self.now - self.days * DAY
 
-    def _sidecar_epoch(self, name: str, item: os.stat_result) -> int | None:
+    def _sidecar_epoch(
+        self, name: str, item: os.stat_result, *, dated: bool = True
+    ) -> int | None:
         if self.info_fd is None:
             return None
         rec_name = f"{name}.json"
@@ -1971,7 +1994,15 @@ class MacTrash:
             return None
         if not isinstance(rec, dict):
             return None
-        if rec.get("name") != name or rec.get("identity") != identity(item):
+        # The device number is handed out when a volume is mounted, so a restart changes it (#1793). A record from
+        # before may then only move a date later; without the file system date it does not count, as before.
+        device, _, rest = str(rec.get("identity", "")).partition(":")
+        here, _, rest_now = identity(item).partition(":")
+        if (
+            rec.get("name") != name
+            or rest != rest_now
+            or (device != here and not dated)
+        ):
             return None
         deleted = rec.get("deleted_epoch")
         if type(deleted) is not int or deleted < MIN_EPOCH:
@@ -2057,8 +2088,9 @@ class MacTrash:
                 return 1
         for name, full_path, item in owned:
             try:
+                when = added.get(full_path)
                 epoch = _mac_deletion_epoch(
-                    name, added.get(full_path), self._sidecar_epoch(name, item)
+                    name, when, self._sidecar_epoch(name, item, dated=when is not None)
                 )
                 if epoch is None:
                     # macOS dates every entry. Without a date the Trash would never be emptied.
@@ -2085,6 +2117,78 @@ class MacTrash:
                 self.failed = True
         self._cleanup_orphan_sidecars()
         return int(self.failed)
+
+
+# macOS lets no background program list ~/.Trash, so only a run started from a terminal or a landing purges it.
+TRASH_PURGE_EVERY_S = 20 * 3600  # --if-due: how often a landing purges
+TRASH_PURGE_GRACE_DAYS = 3  # how long the row accepts that no run could
+
+
+def _purge_mac_trash(
+    stack: ExitStack,
+    home: str,
+    home_fd: int,
+    trash_path: str,
+    mode: str,
+    *,
+    if_due: bool,
+) -> int:
+    state = _state_dir(home)
+    purged = os.path.join(state, "trash-purged")  # the last purge that went through
+    unlisted = os.path.join(state, "trash-unlisted-since")
+    now = _check_clock()
+    last = _read_mark(purged, now)
+    if if_due and last is not None and now - last < TRASH_PURGE_EVERY_S:
+        sys.stdout.write(
+            "SKIP trash-retention: the Trash was purged less than 20 hours ago\n"
+        )
+        return 0
+    try:
+        trash_fd = directory(stack, ".Trash", home_fd)
+    except OSError as exc:
+        # macOS's refusal of the Trash folder itself. Every other error stays one.
+        if getattr(exc.__cause__, "errno", None) != errno.EPERM:
+            raise
+        return _trash_not_listed(last, unlisted, now, mode)
+    if trash_fd is None:
+        return 0
+    info_dir = _default_mac_trash_info_dir(home)
+    try:
+        rc = MacTrash(stack, trash_fd, trash_path, mode, info_dir=info_dir).run()
+    except BlockingIOError:  # MacTrash.run holds a flock on ~/.Trash while it deletes
+        sys.stdout.write("SKIP trash-retention: another purge is running\n")
+        return 0
+    if mode == "apply" and not rc:
+        _write_mark(purged, now)
+        with suppress(FileNotFoundError):
+            os.unlink(unlisted)
+    return rc
+
+
+def _trash_not_listed(last: float | None, unlisted: str, now: float, mode: str) -> int:
+    since = last
+    if since is not None:
+        known = (
+            f"last purge: {datetime.fromtimestamp(since).astimezone():%Y-%m-%d %H:%M}"
+        )
+    else:
+        known = "no purge run has finished yet"
+        since = _read_mark(unlisted, now)
+        if since is None:
+            since = now
+            if mode == "apply":
+                _write_mark(unlisted, now)
+    days = int((now - since) / DAY)
+    if days >= TRASH_PURGE_GRACE_DAYS:
+        fail(
+            f"Trash: macOS does not let this run list it, and no purge run has finished for {days} days ({known}). "
+            "Run `mise run host:prune --apply` from a terminal"
+        )
+        return 1
+    sys.stderr.write(
+        f"WARN trash-retention: Trash: macOS does not let this run list it, nothing was deleted from it; {known}\n"
+    )
+    return 0
 
 
 class ScratchRetention:
@@ -2154,18 +2258,11 @@ class ScratchRetention:
                 with suppress(FileNotFoundError):
                     os.unlink(mark)
             return
-        try:
-            with open(mark, encoding="utf-8") as fh:
-                since = float(fh.read(64))
-            # nan, -inf, or written while the clock was ahead
-            if not MIN_CLOCK <= since <= self.now:
-                raise ValueError(since)
-        except (OSError, ValueError):
+        since = _read_mark(mark, self.now)
+        if since is None:
             since = self.now
             if self.mode == "apply":
-                os.makedirs(os.path.dirname(mark), mode=0o700, exist_ok=True)
-                with open(mark, "w", encoding="utf-8") as fh:
-                    fh.write(f"{since}\n")
+                _write_mark(mark, since)
         silent = (self.now - since) / DAY
         if silent >= ENGINE_GRACE_DAYS:
             self.failed = True
@@ -2218,7 +2315,14 @@ class ScratchRetention:
         if home_fd is None:
             raise ValueError("HOME directory missing")
         if sys.platform == "darwin":
-            trash_fd = _ensure_dir(self.stack, home_fd, ".Trash", 0o700)
+            # By path, without opening ~/.Trash: macOS lets a background run move into it, not look into it (#1793).
+            # Callers name entries through _in_trash, and the rename refuses a link anywhere on the way.
+            with suppress(FileExistsError):
+                os.mkdir(".Trash", 0o700, dir_fd=home_fd)
+            trash = lookup(home_fd, ".Trash")
+            mine = trash is not None and trash.st_uid == os.getuid()
+            if not mine or not stat.S_ISDIR(trash.st_mode):
+                raise PermissionError(".Trash must be a directory owned by you")
             info_dir = _default_mac_trash_info_dir(self.home)
             home_norm = os.path.normpath(self.home)
             info_norm = os.path.normpath(info_dir)
@@ -2234,7 +2338,7 @@ class ScratchRetention:
                 if opened_info is None:
                     raise OSError(errno.ENOENT, f"cannot open {info_norm}")
                 mac_info_fd = opened_info
-            self._trash_target = (trash_fd, mac_info_fd)
+            self._trash_target = (home_fd, mac_info_fd)
             return self._trash_target
         local_fd = _ensure_dir(self.stack, home_fd, ".local", 0o755)
         share_fd = _ensure_dir(self.stack, local_fd, "share", 0o755)
@@ -2485,7 +2589,7 @@ class ScratchRetention:
             deleted_epoch = now_ns // 1_000_000_000
             for n in range(100):
                 dest_name = f"{base}.{stamp}" if n == 0 else f"{base}.{stamp}.{n}"
-                if lookup(files_fd, dest_name) is not None:
+                if lookup(files_fd, _in_trash(dest_name)) is not None:
                     continue
                 info_name = f"{dest_name}.json"
                 try:
@@ -2514,7 +2618,7 @@ class ScratchRetention:
                     if identity(lookup(parent_fd, name)) != identity(item):
                         raise Unusable("changed before moving to Trash")
                     self._note_move(raw_path, dest_name, info_name, item)
-                    _move_noreplace_any(parent_fd, name, files_fd, dest_name)
+                    _move_noreplace_any(parent_fd, name, files_fd, _in_trash(dest_name))
                 except FileExistsError:
                     with suppress(OSError):
                         os.unlink(info_name, dir_fd=info_fd)
@@ -2625,13 +2729,13 @@ class ScratchRetention:
                 parent_fd = (_open_shared_dir if shared else directory)(
                     self.stack, folder
                 )
-                if (found := lookup(files_fd, dest)) is not None:
+                if (found := lookup(files_fd, _in_trash(dest))) is not None:
                     if found.st_ino != moved["item"]:
                         raise ValueError(f"Trash/{dest} is not what was moved")
                     if parent_fd is None:
                         raise ValueError(f"{folder} is gone, {name} stays in the Trash")
                     try:
-                        _move_noreplace_any(files_fd, dest, parent_fd, name)
+                        _move_noreplace_any(files_fd, _in_trash(dest), parent_fd, name)
                     except OSError as exc:
                         raise ValueError(f"{name} stays in the Trash: {exc}") from exc
                     os.unlink(info, dir_fd=info_fd)
@@ -2716,11 +2820,11 @@ class ScratchRetention:
         )
         if not reason and self._lease_inodes.keys() - known_inodes.keys():
             reason = "a lease started during the move"
-        if not reason and self._written(dest_name, files_fd, name):
+        if not reason and self._written(_in_trash(dest_name), files_fd, name):
             reason = "written during the move"
         if reason:
             try:
-                _move_noreplace_any(files_fd, dest_name, parent_fd, name)
+                _move_noreplace_any(files_fd, _in_trash(dest_name), parent_fd, name)
             except OSError as exc:
                 raise ValueError(f"{reason}, but it stays in the Trash: {exc}") from exc
             os.unlink(info_name, dir_fd=info_fd)
@@ -3004,6 +3108,7 @@ def main() -> int:
             "--" + action, action="store_const", dest="mode", const=action
         )
     parser.add_argument("--trash-only", action="store_true")
+    parser.add_argument("--if-due", action="store_true")
     parser.add_argument("--scratch-root", default=None)
     parser.add_argument("--tmp-dir", default=None)
     parser.add_argument("--cache-dir", default=None)
@@ -3078,17 +3183,10 @@ def main() -> int:
                 return rc
         if sys.platform == "darwin":
             home_fd = directory(stack, home)
-            trash_fd = (
-                directory(stack, ".Trash", home_fd) if home_fd is not None else None
-            )
-            if trash_fd is not None:
-                rc |= MacTrash(
-                    stack,
-                    trash_fd,
-                    trash_path,
-                    mode,
-                    info_dir=_default_mac_trash_info_dir(home),
-                ).run()
+            if home_fd is not None:
+                rc |= _purge_mac_trash(
+                    stack, home, home_fd, trash_path, mode, if_due=args.if_due
+                )
         else:
             # pc:trash always writes here, regardless of XDG_DATA_HOME.
             data = directory(stack, os.path.join(home, ".local", "share"))
