@@ -96,7 +96,7 @@ receipt. The next run logs `ERROR DELIVERY-MISS` and retries, reporting
 the missed delivery even if the tab has resumed or Herdr is unavailable.
 A temporary wait silences the alarm without resetting its reminder clock.
 Missing status times for unexplained stops and failed allowance probes
-make the scan partial. A complete scan with
+for a wait in `parked.json` make the scan partial. A complete scan with
 undelivered alarms makes `--check` warn. Restore the listener on that host.
 
 ### Exclusions and waits
@@ -126,6 +126,8 @@ must have gone to the owner less than 24 hours ago. A timed wait must
 end within the next six hours. "Finished" never counts as a reason.
 An allowance wait requires every group to have a fresh reading below 5%
 remaining from `env:quota`. Antigravity tabs get this check automatically.
+Where it cannot run, as on pc, whose guests alone are signed in, they get
+their alarm.
 Claude uses an unexpired limiting window from the fresh statusline cache
 to respect the [Claude probe interval](allowance-watch.md). A missing, stale
 or invalid cache counts as a failed probe. An unreadable reason cannot silence
