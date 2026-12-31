@@ -2746,7 +2746,7 @@ class ScratchRetention:
                     # The container's /tmp holds test homes; saving there would not last.
                     raise research_save.SaveError(f"{root} is itself cleaned up")
             stamp = datetime.fromtimestamp(newest).strftime("%Y%m%dT%H%M%S")
-            saved, left, refused = research_save.save(
+            saved, left, refused, named = research_save.save(
                 path, root, label, stamp, self._git_holds()
             )
         except research_save.TooMuch as exc:
@@ -2766,7 +2766,7 @@ class ScratchRetention:
             )
         if refused:  # it may be wrong, and then this is the last whole original
             return (
-                f"the secret filter refused or cut {refused} of its files, named in NOT-SAVED.txt "
+                f"the secret filter refused or cut {refused} of its files, named in {named} "
                 f"beside the copy in {root}; delete those originals to let the rest go"
             )
         return None

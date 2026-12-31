@@ -3840,10 +3840,12 @@ def test_a_file_that_the_filter_refuses_or_cuts_is_never_moved(
     # The next day the entry counts as saved already, and must stay all the same.
     second = _run_inproc(mod, monkeypatch, home, *args, now_offset_days=16)
 
+    ours = "NOT-SAVED.1.txt" if beside == "NOT-SAVED.txt" else "NOT-SAVED.txt"
     for res in (first, second):
         assert res.returncode == 0, res.stdout + res.stderr
         assert (entry / "sub" / name).read_text(encoding="utf-8") == text
         assert "KEEP scratch/run (the secret filter refused or cut 1 " in res.stdout
+        assert f"named in {ours} beside the copy" in res.stdout
         for value in ("wibblewort", _FAKE_TOKEN):
             assert value not in res.stdout + res.stderr
     assert second.stdout.count("scratch/run") == 1, second.stdout

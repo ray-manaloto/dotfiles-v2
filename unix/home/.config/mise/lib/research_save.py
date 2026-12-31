@@ -549,6 +549,13 @@ def _refused_before(folder: str) -> int:
     return count
 
 
+def _our_list(entry: str, folder: str) -> str:
+    """The name of our list in the copy *folder*: the one *entry* does not bring itself, else all."""
+    names = sorted(n for n in os.listdir(folder) if RECORDS.fullmatch(n))
+    ours = [n for n in names if not os.path.lexists(os.path.join(entry, n))]
+    return " or ".join(ours or names)
+
+
 def _folder_name(entry: str) -> str:
     """The entry's name, short enough to take the stamp; a changed one gets a hash of the whole."""
     whole = os.path.basename(entry).encode("utf-8", "surrogateescape")
@@ -561,10 +568,10 @@ def _folder_name(entry: str) -> str:
 
 def save(
     entry: str, root: str, label: str, stamp: str, held: set[str]
-) -> tuple[int, list[tuple[str, str]], int]:
+) -> tuple[int, list[tuple[str, str]], int, str]:
     """Save *entry* under *root*. Returns how many files were copied, (reason, path) of
-    every file or folder that was not copied whole, and how many the filter refused or cut:
-    with any of those the entry holds the only whole original and must stay."""
+    every file or folder that was not copied whole, how many the filter refused or cut (then the
+    entry holds the only whole original and must stay), and the name of our list."""
     try:
         files, left = collect(entry)
         files, more = new_content(files, held)
@@ -573,14 +580,15 @@ def save(
         if len(files) > MOST_FILES or size > MOST_BYTES:
             raise TooMuch(f"{len(files)} files, {size // 1_000_000} MB to save")
         if not files and not left:
-            return 0, left, 0
+            return 0, left, 0, ""
         parent = os.path.join(root, label)
         final = os.path.join(parent, f"{_folder_name(entry)}.{stamp}")
         if os.path.isdir(final):  # saved by an earlier run; nothing changed since
-            if refused := _refused_before(final):
-                return 0, [], refused
-            left = [("saved by an earlier run", "see NOT-SAVED.txt beside the copy")]
-            return 0, left, 0
+            refused, named = _refused_before(final), _our_list(entry, final)
+            if refused:
+                return 0, [], refused, named
+            left = [("saved by an earlier run", f"see {named} beside the copy")]
+            return 0, left, 0, named
         os.makedirs(root, mode=0o700, exist_ok=True)
         os.makedirs(parent, mode=0o700, exist_ok=True)
         _sweep(parent)
@@ -597,6 +605,7 @@ def save(
             refused = sum(reason in REFUSED for reason, _ in left)
             left = _record(partial, left, parent)
             os.rename(partial, final)
+            named = _our_list(entry, final)
         finally:
             if os.path.isdir(partial):
                 shutil.rmtree(partial, ignore_errors=True)
@@ -606,4 +615,4 @@ def save(
         raise SaveError(
             f"{reason}: {where}" if where and ".." not in where else reason
         ) from exc
-    return saved, left, refused
+    return saved, left, refused, named
