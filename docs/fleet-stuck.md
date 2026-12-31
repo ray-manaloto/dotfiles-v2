@@ -17,8 +17,9 @@ checkout.
 The projects are those in `docker/ubuntu/guest-ports.json`, without archived ones.
 
 The exit code is 1 for flagged work, 2 when nothing is flagged but a source is unknown, and 0 otherwise.
-`unknown` names every machine, checkout or project that could not be read, such as a stopped guest or the VM
-when it is off. That is never a sign that all is well there.
+`unknown` names every machine, checkout or project that could not be read, such as a stopped guest, the VM
+when it is off, or a removed guest, because its volume stays. That one is listed until its last seen work is
+merged or finally decided. An unknown source is never a sign that all is well there.
 
 ## Waiting and settled work
 

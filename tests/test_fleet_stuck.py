@@ -7,8 +7,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from dotfiles_py.generated.fleet_stuck_schema import StuckRecord
-from fleet import stuck, stuck_read
+from dotfiles_py.generated.fleet_stuck_schema import StuckRecord, StuckRun
+from fleet import stuck, stuck_deliver, stuck_read
 
 NOW = int(datetime(2026, 12, 30, 18, tzinfo=UTC).timestamp()) * 10**9
 PR_HEAD, MAC_HEAD, OTHER = "a" * 40, "b" * 40, "c" * 40
@@ -219,6 +219,45 @@ def test_copies_on_a_silent_machine_still_count(monkeypatch, tmp_path):
     assert found() == idle
     answers["guest"] = None
     assert found() == idle
+
+
+def test_a_removed_guest_still_holds_its_work_until_it_is_settled(
+    monkeypatch, tmp_path, capsys
+):
+    """container:down keeps the volume with the checkout."""
+    present, state = {}, tmp_path / "run.json"
+    monkeypatch.setattr(stuck, "machines", lambda unknown: [])
+    monkeypatch.setattr(stuck, "github", lambda project, heads: ([pull()], present))
+    monkeypatch.setattr(stuck, "RECORDS", tmp_path / "records")
+    monkeypatch.setattr(stuck, "REGISTRY", tmp_path / "guests")
+    monkeypatch.setattr(stuck_deliver, "STATE", state)
+    monkeypatch.setattr(
+        stuck.core, "detect_local_host", lambda _: stuck.core.FleetHost.MAC
+    )
+    stuck.REGISTRY.write_text('[{"guest": "proj-demo"}]')
+    place = "pc/proj-demo:/repo"
+    copy = {"project": "demo", "place": place, "branch": "wt/nightly", "head": MAC_HEAD}
+    run = StuckRun.model_validate({"timestamp_unix_ns": 1, "copies": [copy]})
+    state.write_text(run.model_dump_json())
+    # The report for a person knows the copy too, and does not change the state.
+    assert stuck.main() == 1
+    shown = json.loads(capsys.readouterr().out)
+    assert [(c["kind"], c["places"]) for c in shown["cases"]] == [
+        ("PR-BEHIND", [place])
+    ]
+    assert shown["unknown"] == ["pc/proj-demo"]
+    assert state.read_text() == run.model_dump_json()
+    # Work that is given up for good needs no guest any more, and merged work neither.
+    record = {"project": "demo", "head": MAC_HEAD, "reason": "dropped"}
+    stuck.RECORDS.mkdir()
+    for until, unknown in ((NOW * 2, ["pc/proj-demo"]), (None, [])):
+        decided = json.dumps([record | {"until_unix_ns": until}])
+        (stuck.RECORDS / "a.json").write_text(decided)
+        assert stuck.report(run.copies).unknown == unknown
+    (stuck.RECORDS / "a.json").unlink()
+    present[MAC_HEAD] = known((1031, "MERGED"))
+    result = stuck.report(run.copies)
+    assert (result.copies, stuck.report(result.copies).unknown) == ([], [])
 
 
 def test_reader_audits_only_our_main_checkouts(tmp_path, monkeypatch):

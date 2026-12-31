@@ -253,9 +253,11 @@ def report(known: Iterable[StuckCopy] = ()) -> StuckReport:
     ]
     records = load_records(RECORDS)
     copies: dict[str, list[tuple[str, dict]]] = {project: [] for project in active}
+    listed = set()
     with ThreadPoolExecutor(6) as pool:
         read = partial(read_machine, active=active)
         for name, repos in pool.map(read, machines(unknown)):
+            listed.add(name)
             if not repos:  # No checkout at all is as suspicious as a failed read.
                 unknown.append(name)
                 continue
@@ -268,6 +270,13 @@ def report(known: Iterable[StuckCopy] = ()) -> StuckReport:
                         (place, entry) for entry in candidates(repo["entries"])
                     ]
     for copy in known:
+        machine = copy.place.split(":")[0]
+        if machine not in listed and not silent(copy.place, unknown):
+            # A removed guest leaves its volume behind. Only a final decision gives it up.
+            record = records.get((copy.project, copy.head))
+            if record and record.until_unix_ns is None:
+                continue
+            unknown.append(machine)
         if silent(copy.place, unknown) and copy.project in copies:
             entry = {"local_only": 0, "age_days": None}
             entry = {"branch": copy.branch, "head": copy.head, **entry}
@@ -278,6 +287,13 @@ def report(known: Iterable[StuckCopy] = ()) -> StuckReport:
         found = copies[project]
         try:
             prs, present = github(project, sorted({e["head"] for _, e in found}))
+            merged = {
+                head
+                for head, commit in present.items()
+                for pr in commit["associatedPullRequests"]["nodes"]
+                if pr["state"] == "MERGED"
+            }
+            copies[project] = [c for c in found if c[1]["head"] not in merged]
             return classify(project, found, prs, present, records, now_ns)
         except (OSError, ValueError, KeyError, TypeError, IndexError):
             return None
@@ -309,11 +325,11 @@ def main(scheduled: bool = False, check: bool = False) -> int:
     if core.detect_local_host(core.default_runner) is not core.FleetHost.MAC:
         sys.stdout.write("SKIP: fleet:stuck runs on the Mac, which reaches the rest\n")
         return 0
-    if scheduled or check:
-        from fleet import stuck_deliver
+    from fleet import stuck_deliver
 
+    if scheduled or check:
         return stuck_deliver.check() if check else stuck_deliver.scheduled()
-    result = report()
+    result = report(stuck_deliver.load(stuck_deliver.STATE).copies)
     sys.stdout.write(result.model_dump_json(exclude={"copies"}) + "\n")
     if any(case.waiting is None for case in result.cases):
         return 1
