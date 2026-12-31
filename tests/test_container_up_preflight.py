@@ -1387,23 +1387,19 @@ def test_a_finished_project_guest_catches_up_with_main(
         )
 
 
-@pytest.mark.parametrize(
-    ("status", "said"),
-    [(0, "syncing proj-alpha with main"), (75, "another run has proj-alpha's lock")],
-)
-def test_the_catch_up_runs_our_own_sync_and_waits_for_no_other(
-    tmp_path: Path, status: int, said: str
+def test_the_catch_up_runs_our_own_sync_never_the_built_checkouts(
+    tmp_path: Path,
 ) -> None:
     """Real mise, with MISE_YES=1: the sync task is the one of the script's tree, never one of the built clone."""
     mise = shutil.which("mise")
     if mise is None:
         pytest.skip("needs mise")
     tree, clone, calls = tmp_path / "tree", tmp_path / "clone", tmp_path / "calls"
-    for root, who, rc in ((tree, "ours", status), (clone, "clone", 0)):
+    for root, who, rc in ((tree, "ours", 0), (clone, "clone", 0)):
         root.mkdir()
         (root / "mise.toml").write_text(
             '[tasks."container:sync"]\n'
-            f"run = '''sh -c 'echo \"{who} $DOTFILES_PROJECT_LOCK_TASK\" >>\"$CALLS\"; exit {rc}' '''\n",
+            f"run = '''sh -c 'echo \"{who}\" >>\"$CALLS\"; exit {rc}' '''\n",
             encoding="utf-8",
         )
     script = tree / "tasks/container/up"
@@ -1445,9 +1441,7 @@ def test_the_catch_up_runs_our_own_sync_and_waits_for_no_other(
         check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert said in proc.stdout + proc.stderr
-    # The lock is taken in container:up's name, so a rollout that meets it holds the guest.
-    assert calls.read_text(encoding="utf-8").split() == ["ours", "container:up"]
+    assert calls.read_text(encoding="utf-8").split() == ["ours"]
 
 
 @pytest.mark.parametrize(

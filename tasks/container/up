@@ -417,18 +417,10 @@ catch_up_project() {
 	fi
 	[[ ${latest} != "${built_sha}" ]] || return 0
 	echo "container:up: syncing ${name} with main, in case a rollout left it out"
-	# The sync of this script's tree, never one of the built checkout. It locks in container:up's name, so a rollout
-	# that meets it holds the guest.
-	local rc=0
-	DOTFILES_PROJECT_LOCK_TASK=container:up mise -C "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" run -q container:sync --project "${project_repo}" --target pc --host "${host}" --ref main </dev/null || rc=$?
-	case ${rc} in
-	0) ;;
-	75) echo "container:up: another run has ${name}'s lock (named above), so the guest is left to it; if that run was not a sync, run: ${again}" >&2 ;;
-	*)
+	mise -C "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" run -q container:sync --project "${project_repo}" --target pc --host "${host}" --ref main </dev/null || {
 		echo "container:up: the sync of ${name} with main failed; fix what the errors above name, check that the guest is not left paused, then run: ${again}" >&2
 		return 1
-		;;
-	esac
+	}
 }
 
 finish_project() {

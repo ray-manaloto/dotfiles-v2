@@ -475,7 +475,7 @@ sync_project() {
 	source "${root}/tasks/lib/pc-docker.sh"
 	# shellcheck source=tasks/lib/project-lock.sh
 	source "${root}/tasks/lib/project-lock.sh"
-	local project_lock_task="${DOTFILES_PROJECT_LOCK_TASK:-container:sync}" # container:up, when its catch-up
+	local project_lock_task=container:sync
 	local -a read_docker=(sync_retry read "${project_workspace_control[@]}" "${pc_docker[@]}")
 	take_project_lock_with_docker "${read_docker[@]}"
 	sync_step_log lock
