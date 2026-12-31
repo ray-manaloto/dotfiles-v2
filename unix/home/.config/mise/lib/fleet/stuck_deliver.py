@@ -13,7 +13,6 @@ from filelock import FileLock
 from dotfiles_py.generated.fleet_stuck_schema import (
     StuckCard,
     StuckCase,
-    StuckKind,
     StuckReport,
     StuckRun,
 )
@@ -53,17 +52,21 @@ def title(case: StuckCase) -> str:
     return f"{case.kind.value} {case.project} {case.branch or case.head[:9]}{pr}"
 
 
+def text(case: StuckCase) -> str:
+    lines = [title(case), case.detail, f"Commit {case.head}", *case.places, ""]
+    lines.append("Finish it, or record a decision: docs/fleet-stuck.md in dotfiles-v2.")
+    return "\n".join(lines)[:9000]
+
+
 def create(card: StuckCard) -> str:
     """Create the card once: a repeated key with the same text returns the first one."""
     case = card.case
-    lines = [title(case), case.detail, f"Commit {case.head}", *case.places, ""]
-    lines.append("Finish it, or record a decision: docs/fleet-stuck.md in dotfiles-v2.")
     # Two branches can share a commit, and all cards of a run share their time.
     digest = hashlib.sha256(json.dumps(key(case)).encode()).hexdigest()[:32]
     return board(
         "create",
         f"work/{case.project}",
-        "\n".join(lines)[:9000],
+        card.text,
         "--label=board.author.kind=stuck-work",
         # For the lead, so that no worker takes it by itself.
         "--for=lead",
@@ -85,29 +88,6 @@ def key(case: StuckCase) -> tuple:
     return case.kind, case.project, case.branch, case.head
 
 
-def silent(place: str, unknown: list[str]) -> bool:
-    """Did the machine, checkout or a folder above it not answer?"""
-    return any(
-        place == source
-        or place.startswith(f"{source}/" if ":" in source else f"{source}:")
-        or (
-            source.endswith(" guests")
-            and place.startswith(source.removesuffix(" guests") + "/")
-        )
-        for source in unknown
-    )
-
-
-def unread(case: StuckCase, unknown: list[str]) -> bool:
-    """Could the case be missing only because its source did not answer?"""
-    if f"GitHub {case.project}" in unknown:
-        return True
-    # GitHub alone knows whether a pull request still waits for its merge.
-    return case.kind is not StuckKind.PR_IDLE and any(
-        silent(place, unknown) for place in case.places
-    )
-
-
 def merge(old: list[StuckCard], report: StuckReport) -> list[StuckCard]:
     """Open a card for each new case, and mark those that are settled."""
     cases = {key(case): case for case in report.cases}
@@ -117,23 +97,15 @@ def merge(old: list[StuckCard], report: StuckReport) -> list[StuckCard]:
             # The board may have closed it already. If the case is back, it gets a new card.
             cards.append(card)
             continue
-        case = cases.pop(key(card.case), None)
         changes = {}
-        if case:
-            changes["settled"] = case.waiting
-            # The text of a card that may not exist yet must stay the same.
-            if card.task and case.waiting is None:
-                kept = [
-                    place
-                    for place in card.case.places
-                    if place not in case.places and silent(place, report.unknown)
-                ]
-                changes["case"] = case.model_copy(update={"places": case.places + kept})
-        elif not unread(card.case, report.unknown):
-            changes["settled"] = "no longer found: merged, uploaded or removed"
+        if case := cases.pop(key(card.case), None):
+            changes = {"case": case, "settled": case.waiting}
+        elif f"GitHub {card.case.project}" not in report.unknown:
+            # The report counts known copies on silent machines, so the case is over.
+            changes = {"settled": "no longer found: merged, uploaded or removed"}
         cards.append(card.model_copy(update=changes))
     cards += [
-        StuckCard(case=case, opened_unix_ns=report.timestamp_unix_ns)
+        StuckCard(case=case, text=text(case), opened_unix_ns=report.timestamp_unix_ns)
         for case in cases.values()
         if case.waiting is None
     ]
@@ -217,7 +189,8 @@ def scheduled() -> int:
     STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with FileLock(STATE.with_suffix(".lock"), timeout=0):
         try:
-            run, report = load(STATE), stuck.report()
+            run = load(STATE)
+            report = stuck.report(c.case for c in run.cards if not c.settled)
         except ValueError as error:
             # The error quotes the file, which can name private projects.
             kind = type(error).__name__

@@ -100,42 +100,11 @@ def test_one_card_and_one_alarm_per_case_until_it_is_settled(world):
     assert again[-1] != world.calls[0][-1]
 
 
-@pytest.mark.parametrize(
-    ("source", "kept"),
-    [
-        ("pc/proj-demo", True),
-        ("pc/proj-demo:/workspace/demo", True),
-        ("pc guests", True),
-        ("GitHub demo", True),
-        ("pc", False),
-        ("vm", False),
-        ("mac guests", False),
-        ("GitHub other", False),
-    ],
-)
-def test_a_silent_source_settles_nothing(world, source, kept):
+def test_only_silence_from_github_keeps_a_case_that_is_gone(world):
     world.run(case())
-    calls = world.run(hours=1, unknown=[source])
-    assert [c[0] for c in calls] == ([] if kept else ["cancel"])
-
-
-def test_a_folder_above_the_checkout_can_be_silent(world):
-    world.run(case())
-    assert world.run(hours=1, unknown=["pc/proj-demo:/workspace"]) == []
-    assert len(world.run(hours=2, unknown=["pc/proj-demo:/work"])) == 1
-
-
-def test_a_silent_copy_stays_known_while_another_one_answers(world):
-    guest, mac = "pc/proj-demo:/workspace/demo", "mac:/demo"
-    world.run(case(places=[mac, guest]))
-    world.run(case(places=[mac]), hours=1, unknown=["pc/proj-demo"])
-    assert world.run(hours=2, unknown=["pc/proj-demo"]) == []
-    assert len(world.run(hours=3)) == 1
-
-
-def test_a_merged_pull_request_needs_no_answer_from_the_copies(world):
-    world.run(case(kind="PR-IDLE"))
-    assert len(world.run(hours=1, unknown=["pc/proj-demo"])) == 1
+    assert world.run(hours=1, unknown=["GitHub demo"]) == []
+    # The report has counted the known copies on silent machines already.
+    assert len(world.run(hours=2, unknown=["pc/proj-demo", "GitHub other"])) == 1
 
 
 def test_branches_at_the_same_commit_get_their_own_cards(world):
@@ -170,14 +139,28 @@ def test_a_damaged_file_stops_the_job_without_quoting_it(world, monkeypatch, cap
     assert "secret" not in output
 
 
+def test_the_job_tells_the_report_which_cases_are_open(world, monkeypatch):
+    world.run(case(), case("b"))
+    world.fail = {"cancel": "network_error"}
+    world.run(case(), hours=1)
+    asked = []
+    monkeypatch.setattr(deliver, "STATE", world.path)
+    monkeypatch.setattr(deliver, "deliver", lambda *_: True)
+    monkeypatch.setattr(deliver.stuck, "report", asked.extend)
+    assert deliver.scheduled() == 0
+    assert asked == [case()]
+
+
 def test_a_failed_board_is_made_up_for(world):
     world.fail = {"create": "network_error"}
     assert len(world.run(case(), case("b"))) == 1  # It does not wait for each card.
     assert len(world.lines) == 1
     # The task may exist, so the retry has the same key and text, although the case changed.
     world.fail = {}
-    retry, _ = world.run(case(detail="changed"), case("b"), hours=1)
+    moved = case(detail="changed", places=["mac:/demo"])
+    retry, _ = world.run(moved, case("b"), hours=1)
     assert retry == world.calls[0]
+    assert deliver.load(world.path).cards[0].case == moved
     # A refused card does not hold up the next one. One that a person closed is done.
     world.fail = {"task-2": "task_not_owned", "task-3": "task_finished"}
     assert len(world.run(hours=2)) == 2

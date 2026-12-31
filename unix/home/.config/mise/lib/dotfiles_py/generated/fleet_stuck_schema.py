@@ -79,6 +79,10 @@ class StuckCard(BaseModel):
         frozen=True,
     )
     case: StuckCase
+    text: StrictStr
+    """
+    Text of the task. The board refuses a retry with another one.
+    """
     opened_unix_ns: Annotated[StrictInt, Field(ge=0)]
     """
     Epoch nanoseconds from time.time_ns().

@@ -37,8 +37,9 @@ because they can name private projects. An invalid file stops the check.
 The Mac's `global/fleet-stuck` pitchfork job runs `mise run fleet:stuck --scheduled` every hour.
 
 - **Board:** each flagged case gets one task in `work/<project>`, assigned to `lead`. The task is canceled, with
-  the reason, once somebody recorded a decision or the case is gone. A case whose machine or project did not
-  answer keeps its task. A new commit makes a new case.
+  the reason, once somebody recorded a decision or the case is gone. While a machine does not answer, the job
+  counts the copies that its open cases had there, so a decision or a merge still settles them. A project that
+  GitHub did not answer for keeps its tasks. A new commit makes a new case.
 - **Alarm:** the lead's listener of [fleet:watch](fleet-watch.md#receiving-stalled-session-alarms) gets one line
   when there is a new case, and once a day while any is open. It names the new cases first, as many as fit.
 

@@ -119,12 +119,18 @@ def classify(
                 if entry["local_only"]
                 else "some commit(s) that GitHub lacks"
             )
+        age = entry["age_days"]
+        last = (
+            "on a machine that does not answer now"
+            if age is None
+            else f"last one {age:.0f} day(s) old"
+        )
         cases[branch, head] = StuckCase(
             kind=StuckKind.PR_BEHIND if pr else kind,
             project=project,
             branch=branch,
             head=head,
-            detail=f"{detail}, last one {entry['age_days']:.0f} day(s) old",
+            detail=f"{detail}, {last}",
             places=[place],
             pr=pr["number"] if pr else None,
             waiting=waiting(head),
@@ -216,6 +222,19 @@ def read_machine(place: Place, active: list[str]) -> tuple[str, list[dict] | Non
         return name, None
 
 
+def silent(place: str, unknown: list[str]) -> bool:
+    """Did the machine, checkout or a folder above it not answer?"""
+    return any(
+        place == source
+        or place.startswith(f"{source}/" if ":" in source else f"{source}:")
+        or (
+            source.endswith(" guests")
+            and place.startswith(source.removesuffix(" guests") + "/")
+        )
+        for source in unknown
+    )
+
+
 def load_records(directory: Path) -> dict[tuple[str, str], StuckRecord]:
     adapter = TypeAdapter(list[StuckRecord])
     return {
@@ -225,7 +244,8 @@ def load_records(directory: Path) -> dict[tuple[str, str], StuckRecord]:
     }
 
 
-def report() -> StuckReport:
+def report(known: Iterable[StuckCase] = ()) -> StuckReport:
+    """A copy of a *known* case still counts while its machine does not answer."""
     unknown: list[str] = []
     active = [
         row["guest"].removeprefix("proj-") for row in json.loads(REGISTRY.read_bytes())
@@ -246,6 +266,13 @@ def report() -> StuckReport:
                     copies[repo["project"]] += [
                         (place, entry) for entry in candidates(repo["entries"])
                     ]
+    for case in known:
+        entry = {"branch": case.branch, "head": case.head}
+        copies.get(case.project, []).extend(
+            (place, entry | {"local_only": 0, "age_days": None})
+            for place in case.places
+            if silent(place, unknown)
+        )
     stamp, now_ns = now_ns_pair()
 
     def judge(project: str) -> list[StuckCase] | None:

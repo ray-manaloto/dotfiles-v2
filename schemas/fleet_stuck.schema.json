@@ -52,9 +52,13 @@
       "type": "object",
       "description": "One case on its way to the board and to the lead's alarm.",
       "additionalProperties": false,
-      "required": ["case", "opened_unix_ns"],
+      "required": ["case", "text", "opened_unix_ns"],
       "properties": {
         "case": { "$ref": "#/$defs/StuckCase" },
+        "text": {
+          "type": "string",
+          "description": "Text of the task. The board refuses a retry with another one."
+        },
         "opened_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
         "task": {
           "type": ["string", "null"],

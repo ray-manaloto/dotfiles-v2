@@ -5,6 +5,8 @@ import os
 import subprocess
 from datetime import UTC, datetime
 
+import pytest
+
 from dotfiles_py.generated.fleet_stuck_schema import StuckRecord
 from fleet import stuck, stuck_read
 
@@ -157,6 +159,55 @@ def test_unreadable_sources_are_unknown(monkeypatch, tmp_path):
     result = stuck.report()
     assert result.unknown == ["mac:/broken", "vm", "pc", "GitHub skills"]
     assert result.returns[0].code == "RET_PARTIAL"
+
+
+@pytest.mark.parametrize(
+    ("source", "is_silent"),
+    [
+        ("pc/proj-demo", True),
+        ("pc/proj-demo:/workspace/demo", True),
+        ("pc/proj-demo:/workspace", True),
+        ("pc guests", True),
+        ("pc/proj-demo:/work", False),
+        ("pc", False),
+        ("mac guests", False),
+        ("GitHub demo", False),
+    ],
+)
+def test_which_unknown_source_covers_a_copy(source, is_silent):
+    assert stuck.silent("pc/proj-demo:/workspace/demo", [source]) is is_silent
+
+
+def test_known_copies_on_a_silent_machine_still_count(monkeypatch, tmp_path):
+    mac = {"path": "/repo", "project": "demo", "entries": []}
+    answers = {"mac": [mac], "guest": None}
+    present = {}
+    monkeypatch.setattr(stuck, "machines", lambda unknown: list(answers))
+    monkeypatch.setattr(
+        stuck, "read_machine", lambda name, active: (name, answers[name])
+    )
+    monkeypatch.setattr(stuck, "github", lambda project, heads: ([pull()], present))
+    monkeypatch.setattr(stuck, "RECORDS", tmp_path)
+    monkeypatch.setattr(stuck, "REGISTRY", tmp_path / "guests")
+    stuck.REGISTRY.write_text('[{"guest": "proj-demo"}]')
+    before = classify([("mac:/repo", entry()), ("guest:/repo", entry())], [pull()])
+
+    def found():
+        cases = stuck.report(before).cases
+        return [(c.kind, c.places, c.waiting) for c in cases]
+
+    # The old version on GitHub must not look ready to merge.
+    assert found() == [("PR-BEHIND", ["guest:/repo"], None)]
+    # What GitHub says and what somebody decided counts for this copy as well.
+    present[MAC_HEAD] = known((1031, "MERGED"))
+    assert found() == [("PR-IDLE", [], None)]
+    present.clear()
+    record = {"project": "demo", "head": MAC_HEAD, "reason": "dropped"}
+    (tmp_path / "a.json").write_text(json.dumps([record]))
+    assert found()[0] == ("PR-BEHIND", ["guest:/repo"], "dropped")
+    # The machine answers, and the copy is gone.
+    answers["guest"] = [mac]
+    assert found() == [("PR-IDLE", [], None)]
 
 
 def test_reader_audits_only_our_main_checkouts(tmp_path, monkeypatch):
