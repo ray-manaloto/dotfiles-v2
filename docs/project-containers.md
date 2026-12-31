@@ -370,9 +370,9 @@ Nous login exists for a guest yet, so `env:smoke` there reports SKIP_MISSING (bi
 Proven so far (issue 895): `pr:ship --preflight`, which runs the launcher, the task, the lease `gh`, `gh repo view` and
 the `gh auth git-credential` helper (no gates, push or PR), and a `git push --dry-run` through the pre-push hooks.
 `guest-ship-route` and PR 652 checked configuration and `gh` on the interactive PATH only; no real guest
-`pr:ship` ran before 895. The doctor check `guest-ship-gh-preflight` exercises that path in a guest with a lease
-mount (it runs the pinned `main` copy, so it reflects a change only after it merges); run
-`~/.local/bin/dotfiles-sanctioned pr:ship --preflight` in the guest to see it. The Tart VM
+`pr:ship` ran before 895. The doctor check `guest-ship-gh-preflight` exercises that path in every guest that has
+the launcher, with or without its lease mount (it runs the pinned `main` copy, so it reflects a change only after it
+merges); run `~/.local/bin/dotfiles-sanctioned pr:ship --preflight` in the guest to see it. The Tart VM
 ships through the same sanctioned `pr:ship` path as every other environment (proven on 2026-12-13).
 
 All targets follow the same D103 shipping contract through `~/.local/bin/dotfiles-sanctioned --slot pr:ship`

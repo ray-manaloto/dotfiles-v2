@@ -172,6 +172,24 @@ _TRUSTED_ROOTS = (".local/share/mise", "/opt/mise")
 _resolved: dict[str, str] = {}
 
 
+def _guest_gh(home: str) -> str | None:
+    """The gh lease wrapper the sanctioned launcher names in a guest with a lease mount; None anywhere else.
+
+    Only that exact account path is accepted, so a forged variable cannot name another program. An unusable one is
+    refused, never swapped for the real gh and its stored login (#990).
+    """
+    guest_gh = os.environ.get("DOTFILES_GUEST_GH")
+    if guest_gh is None:
+        return None
+    if (
+        guest_gh != f"{home}/.config/agent-secrets/bin/gh"
+        or not os.path.isfile(guest_gh)
+        or not os.access(guest_gh, os.X_OK)
+    ):
+        raise Refused("the guest gh lease wrapper is not usable")
+    return guest_gh
+
+
 def _resolve_tool(name: str, *, guest_lease: bool = False, run=None) -> str:
     """Absolute path of a credential-bearing tool, from the mise install tree, never from the inherited PATH.
 
@@ -180,14 +198,7 @@ def _resolve_tool(name: str, *, guest_lease: bool = False, run=None) -> str:
     """
     home = _sanitized_env()["HOME"]
     # A guest with a lease mount: the sanctioned launcher names the lease shim; the real gh has no token there.
-    # Only that exact account path is accepted, so a forged variable cannot name another program.
-    guest_gh = os.environ.get("DOTFILES_GUEST_GH", "")
-    if (
-        name == "gh"
-        and guest_lease
-        and guest_gh == f"{home}/.config/agent-secrets/bin/gh"
-        and os.access(guest_gh, os.X_OK)
-    ):
+    if name == "gh" and guest_lease and (guest_gh := _guest_gh(home)):
         return guest_gh  # never cached: a later plain call must not inherit the shim
     if name in _resolved:
         return _resolved[name]
@@ -234,6 +245,9 @@ def _tool_env(env: dict[str, str], tool: str, *extra_tools: str) -> dict[str, st
     if guest_shim:
         dirs.append("/usr/local/bin")  # the lease shim finds the real gh through mise
     out = {**env, "PATH": ":".join([*dirs, "/usr/bin", "/bin"])}
+    if guest_shim:
+        # This env drops MISE_ENV, by which the shim knows a guest; without it a lost mount would mean the stored login.
+        out["DOTFILES_GH_REQUIRE_LEASE"] = "1"
     if guest_shim and os.environ.get("MISE_DATA_DIR") == "/opt/mise":
         out["MISE_DATA_DIR"] = (
             "/opt/mise"  # the guest's fixed tool root, set by the launcher, never the caller
@@ -379,11 +393,19 @@ def publish(
     worktree: str, branch: str, *, run: Runner = _run, dry_run: bool = False
 ) -> str:
     env = _sanitized_env()
+    guest_gh = _guest_gh(env["HOME"])
+    if guest_gh:
+        # As in _tool_env: without it the wrapper, here and as git's credential helper, would fall back to the stored
+        # login after a lost mount.
+        env["DOTFILES_GH_REQUIRE_LEASE"] = "1"
     runner = run
 
     def run(cmd: Sequence[str], **kw):
         kw.setdefault("env", env)
-        return runner(_pin_host(cmd), **kw)
+        cmd = _pin_host(cmd)
+        if guest_gh and cmd[0] == "gh":
+            cmd[0] = guest_gh  # by path: a lost wrapper fails, no other gh answers
+        return runner(cmd, **kw)
 
     top = run(["git", "-C", worktree, "rev-parse", "--show-toplevel"]).stdout.strip()
     repo = repository_of(run(["git", "-C", top, "remote", "get-url", "origin"]).stdout)

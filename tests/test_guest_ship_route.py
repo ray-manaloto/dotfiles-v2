@@ -310,6 +310,32 @@ def test_pr_ship_forwards_author_email_and_drops_ignored_config_paths(
         {**base_env, "PATH": f"{wrapper_bin}:{bindir}:{os.environ['PATH']}"}
     )[3] == str(guest_gh)
 
+    # A lease wrapper that cannot be used stops the ship; it never goes on with the real gh (#990).
+    lease_gh = Path(base_env["HOME"], ".config/agent-secrets/bin/gh")
+    lease_gh.parent.mkdir(parents=True)
+    lease_gh.write_text(real_gh.read_text())
+    lease_gh.chmod(0o755)
+    lease_env = {**base_env, "DOTFILES_GUEST_GH": str(lease_gh)}
+    assert _run_ship(lease_env)[3] == str(lease_gh)
+    for case in ("other path", "not executable", "missing"):
+        rec_argv.unlink(missing_ok=True)
+        if case == "not executable":
+            lease_gh.chmod(0o600)
+        elif case == "missing":
+            lease_gh.unlink()
+        named = str(guest_gh) if case == "other path" else str(lease_gh)
+        refused = subprocess.run(
+            ["/bin/bash", str(REPO_ROOT / "tasks/pr/ship")],
+            cwd=work,
+            env={**lease_env, "DOTFILES_GUEST_GH": named},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert refused.returncode == 3, (case, refused.stdout + refused.stderr)
+        assert "wrapper is not usable" in refused.stderr, case
+        assert not rec_argv.exists(), case
+
     # shipkit may default elsewhere: the reviewed base always reaches it, main included.
     argv = _run_ship(base_env)[0]
     assert argv[argv.index("--base") + 1] == "main"
