@@ -135,7 +135,7 @@ class Merge:
 
     def __init__(self) -> None:
         self.repo = ""
-        self.read = False  # this run has read the PR
+        self.read = False  # this run has read whether the PR is in the queue
         self.claimed = False  # another finisher holds the PR, so this run read nothing
         self.requested = False  # this run sent the merge request
         self.queued = False  # the last read had the PR in the queue
@@ -925,130 +925,23 @@ def is_retired_advisory(comment: dict) -> bool:
     )
 
 
-def _stamp(comment: dict, key: str) -> int | None:
-    return iso_to_ns(comment.get(key) or "")
-
-
-def our_answers(review_comments: list) -> dict:
-    """Root comment id -> time of the last reply to it by a human or our agent App. A reply counts only when both
-    timestamps are readable and it is newer than the root (#907: a missing one used to count as an answer)."""
-    by_id = {c.get("id"): c for c in review_comments}
-    answers: dict = {}
-    for c in review_comments:
-        root = c.get("in_reply_to_id")
-        if not root or (
-            is_bot(c) and (c.get("user") or {}).get("login") != AGENT_APP_LOGIN
-        ):
-            continue
-        posted = _stamp(c, "created_at")
-        asked = _stamp(by_id.get(root, {}), "created_at")
-        if posted is not None and asked is not None and posted > asked:
-            answers[root] = max(posted, answers.get(root, posted))
-    return answers
-
-
-# The reply by which a review bot confirms that its own finding is fixed, as recorded. All 56 thread replies by Graphify in
-# dotfiles-v2, shipkit and cpp-core from 14 to 30 December 2026 have this one form: a link to the commit, then at most one
-# sentence. CodeRabbit and Greptile answer in free text, often with a new point, so they have no form here and always block.
-CONFIRMATION_FORMS = {
-    "graphify-labs[bot]": re.compile(
-        r"Addressed in \[([0-9a-f]{7})\]\(https://github\.com/([\w.-]+/[\w.-]+)/commit/([0-9a-f]{40})\)"
-        r"(?:: ([^\r\n]{1,240}\.))?"
-    )
-}
-# The sentence must say what the code does now, with a verb that recorded confirmations use ("The loop now exits if ...").
-# Any other verb blocks: "now crashes", "now covers only", "now documents".
-CONFIRMATION_SHAPE = re.compile(
-    r"\b(?:now (?:accepts|catches|checks|creates|depends|exits|expands|extracts|filters|gives|handles|honors|includes"
-    r"|matches|mocks|parses|reads|rechecks|refuses|rejects|removes|reports|requires|resolves|retries|returns|runs|skips"
-    r"|tells|treats|uses|validates|warns|yields)|no longer (?:excludes|passes))\b",
-    re.IGNORECASE,
-)
-# Reasons to doubt it all the same: more than one statement, a link, or a word that hints at an open point. No rule can
-# prove a sentence, so the run also prints the text of every reply it settles.
-CONFIRMATION_MARKS = re.compile(r"[.!?;](?:\s|[A-Z])|https?:|[\[\]<>]")
-# After "now" a comma may only lead to one of these; anything else can be a second statement ("..., the second does not.").
-CONFIRMATION_COMMA = re.compile(
-    r",(?!\s*(?:(?:so|then|including|allowing|preventing|preserving|rather than|not how)\b"
-    r"|(?:and )?(?:exits|keeps|lets|raises|records|refuses|rejects|reports|returns|skips|stops)\b))",
-    re.IGNORECASE,
-)
-CONFIRMATION_DOUBT = re.compile(
-    r"^only\b|\b(?:but|however|although|though|still|remain\w*|yet|except|unless|partly|partially|incomplete\w*"
-    r"|(?:cover|handl|fix|address|resolv|work)\w* only|only (?:the first|one|some|part)|also"
-    r"|introduc\w*|regress\w*|please|should|must|new (?:finding|issue|bug|problem|fault)"
-    r"|and (?:the|a|an|it|its|this|that|there|now)"
-    r"|(?:not|never|cannot|\w+n['\u2019]t)\s+(?:\w+\s+){0,3}(?:fix|address|resolv|handl|cover|work)\w*)\b",
-    re.IGNORECASE,
-)
-
-
-def is_confirmation(reply: dict, root: dict, repo: str, commits: set) -> bool:
-    """Whether `reply` only confirms that the finding `root` is fixed. Everything that is not proven here is not one."""
-    author, finder = reply.get("user") or {}, root.get("user") or {}
-    form = CONFIRMATION_FORMS.get(str(author.get("login")))
-    if (
-        form is None
-        or not (is_bot(reply) and is_bot(root))
-        or type(author.get("id")) is not int
-        or (author["id"], author["login"]) != (finder.get("id"), finder.get("login"))
-    ):
-        return False
-    posted, edited = _stamp(reply, "created_at"), _stamp(reply, "updated_at")
-    finding = _stamp(root, "updated_at")
-    if posted is None or posted != edited or finding is None or finding >= posted:
-        return False  # edited afterwards, or the finding changed after it was confirmed
-    match = form.fullmatch((reply.get("body") or "").strip())
-    if match is None:
-        return False
-    short, where, commit, sentence = match.groups()
-    if (
-        not commit.startswith(short)
-        or where.lower() != repo.lower()
-        or commit not in commits
-    ):
-        return False
-    if sentence is None:
-        return True
-    prose = re.sub(r"`[^`]*`", "code", sentence)
-    shape = CONFIRMATION_SHAPE.search(prose)
-    return (
-        shape is not None
-        and CONFIRMATION_COMMA.search(prose, shape.end()) is None
-        and CONFIRMATION_MARKS.search(prose) is None
-        and CONFIRMATION_DOUBT.search(sentence.replace("`", "")) is None
-    )
-
-
-def answered_since_last_edit(root: dict, answers: dict) -> bool:
-    """Whether a human or our agent App answered this finding as it reads now."""
-    changed, answered = _stamp(root, "updated_at"), answers.get(root["id"])
-    return answered is not None and changed is not None and changed < answered
-
-
-def settled_confirmations(
-    review_comments: list, acked: set, repo: str, commits: set
-) -> dict:
-    """Confirmation id -> its finding, when we answered that finding in its thread or the lead named the finding's id in
-    --ack-comments (#1847). The finding itself is still judged on its own; naming the confirmation settles nothing here."""
-    by_id = {c.get("id"): c for c in review_comments}
-    answers = our_answers(review_comments)
-    settled = {}
-    for c in review_comments:
-        root = by_id.get(c.get("in_reply_to_id"))
-        if root is None or root.get("in_reply_to_id"):
-            continue
-        named = root["id"] in acked
-        answered = answered_since_last_edit(root, answers)
-        if (named or answered) and is_confirmation(c, root, repo, commits):
-            settled[c["id"]] = root["id"]
-    return settled
+def _posted_after(reply: dict, parent: dict) -> bool:
+    """Whether the reply is known to be later (an ISO-8601 UTC string compares in order). A missing time is no proof (#907)."""
+    posted, original = reply.get("created_at"), parent.get("created_at")
+    return bool(posted and original) and posted > original
 
 
 def pending_bot_comments(issue_comments: list, review_comments: list) -> list:
     """Bot comments on the PR that no human, nor our own agent App, replied to later in the same thread (line comments)
     and that are not from the retired OpenAI review."""
-    replied = our_answers(review_comments)
+    by_id = {c.get("id"): c for c in review_comments}
+    replied = {
+        c.get("in_reply_to_id")
+        for c in review_comments
+        if c.get("in_reply_to_id")
+        and (not is_bot(c) or (c.get("user") or {}).get("login") == AGENT_APP_LOGIN)
+        and _posted_after(c, by_id.get(c.get("in_reply_to_id"), {}))
+    }
     pending = []
     for kind, comments in (("line", review_comments), ("issue", issue_comments)):
         for c in comments:
@@ -1082,36 +975,50 @@ def parse_ack_ids(values: list) -> set:
     return ids
 
 
-def bot_comment_gate(
-    args, issue_comments: list, review_comments: list, repo: str, commits: set
-) -> None:
-    acked = parse_ack_ids(args.ack_comments)
-    settled = settled_confirmations(review_comments, acked, repo, commits)
-    pending = [
-        p
-        for p in pending_bot_comments(issue_comments, review_comments)
-        if p["id"] not in settled
+# How Graphify says in a thread that its own finding is fixed.
+CONFIRMS = re.compile(r"Addressed in \[[0-9a-f]{7,40}\]\(")
+
+
+def offer_acks(open_ones: list, acked: set, review_comments: list) -> None:
+    """Show the open replies in which a bot says that its own finding is fixed, and the argument that names them. This
+    settles nothing: such a reply can also name a new fault, so whoever merges reads it (#1847)."""
+    ids = {p["id"] for p in open_ones if p["kind"] == "line"}
+    replies = [
+        (c["id"], c["in_reply_to_id"], " ".join((c.get("body") or "").split()))
+        for c in review_comments
+        if c.get("id") in ids and c.get("in_reply_to_id")
     ]
-    texts = {c.get("id"): c.get("body") or "" for c in review_comments}
-    for reply, finding in settled.items():
-        how = (
-            "named in --ack-comments" if finding in acked else "answered in its thread"
-        )
-        say(
-            f"settled: {reply} only confirms the fix of finding {finding} ({how}): {texts[reply].strip()}"
-        )
+    replies = [r for r in replies if CONFIRMS.match(r[2])]
+    if not replies:
+        return
+    say(
+        f"{len(replies)} open comment(s) are a bot's reply that its own finding is fixed. Read each one:"
+    )
+    for cid, finding, text in replies:
+        sys.stdout.write(f"  {cid} (finding {finding}): {text.split('): ', 1)[-1]}\n")
+    names = ",".join(str(i) for i in sorted(acked | {r[0] for r in replies}))
+    sys.stdout.write(
+        f"If each only confirms the fix, run the same command with:\n  --ack-comments {names}\n"
+        "If one names a new fault, answer it in its thread first.\n"
+    )
+
+
+def bot_comment_gate(args, issue_comments: list, review_comments: list) -> None:
+    acked = parse_ack_ids(args.ack_comments)
+    pending = pending_bot_comments(issue_comments, review_comments)
     who = (
         " (" + ", ".join(sorted({p["login"] for p in pending})) + ")" if pending else ""
     )
     say(f"unaddressed bot comments on PR #{args.pr}: {len(pending)}{who}")
     open_ones = [p for p in pending if p["id"] not in acked]
-    unused = acked - {p["id"] for p in pending} - set(settled) - set(settled.values())
+    unused = acked - {p["id"] for p in pending}
     if unused:
         say(
             "note: --ack-comments ids not among the unaddressed bot comments: "
             + ", ".join(str(i) for i in sorted(unused))
         )
     if open_ones:
+        offer_acks(open_ones, acked, review_comments)
         listing = ", ".join(f"{p['id']} ({p['login']}, {p['kind']})" for p in open_ones)
         soft_fail(
             args,
@@ -1637,6 +1544,8 @@ def stopped(args, number: int) -> None:
     else:
         result, code = "refused", EXIT_NOT_MERGED
     reason = f"stopped by {signal.Signals(number).name}; this is the last state read from GitHub"
+    if merge.commit:
+        reason += ". A landing that was under way goes on: wait until pr:land has ended. Run this again only if the worktree is still there"
     with contextlib.suppress(OSError):
         os.write(1, ("\n" + result_line(args, result, code, reason)).encode())
     os._exit(code)
@@ -1717,7 +1626,6 @@ def read_guest(args, proposals: list, local_root: Path | None = None):
     guest = guest_call(
         mod.Guest, args.guest, TRUSTED_ROOT, repo["name"], local_root=local_root
     )
-    args.merge.read = True
     if (view.get("state"), view.get("headRefOid"), view.get("baseRefName")) == (
         "MERGED",
         args.sha,
@@ -1985,7 +1893,6 @@ def _finish(args, proposals: list, local: str = "") -> int:
         if guest_module().repo_from_url(origin) != repo["name"].lower():
             raise Fail("origin mismatch; run pr:finish from the PR's checkout")
         view = pr_view(args, repo["name"])
-        args.merge.read = True
     if view.get("headRefName") != branch or view.get("baseRefName") != args.base:
         msg = (
             f"PR #{args.pr} is {view.get('headRefName')} -> {view.get('baseRefName')}, "
@@ -2038,12 +1945,7 @@ def _finish(args, proposals: list, local: str = "") -> int:
             soft_fail(args, str(exc))
         issue_comments = gh_pages(f"repos/{repo['name']}/issues/{args.pr}/comments")
         review_comments = gh_pages(f"repos/{repo['name']}/pulls/{args.pr}/comments")
-        commits = {
-            c["oid"]
-            for c in view.get("commits") or []
-            if isinstance(c, dict) and isinstance(c.get("oid"), str)
-        }
-        bot_comment_gate(args, issue_comments, review_comments, repo["name"], commits)
+        bot_comment_gate(args, issue_comments, review_comments)
         note = f"(`pr:ship --no-ai`, commit {args.sha})"
         if no_ai and not any(note in (c["body"] or "") for c in issue_comments):
             soft_fail(
@@ -2080,6 +1982,7 @@ def _finish(args, proposals: list, local: str = "") -> int:
             ):
                 raise Fail("upper PR head, base or state changed before merge; re-ship")
         queue = queue_state(repo["name"], args.pr)
+        args.merge.read = True
         if queue["enabled"] and queue["queued"] and queue["head"] != args.sha:
             raise Fail(
                 f"#{args.pr} is queued at {queue['head']}, not the shipped {args.sha}; "

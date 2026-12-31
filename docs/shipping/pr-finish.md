@@ -210,9 +210,9 @@ mise pass the exit code on unchanged.
 |---|---|---|---|
 | 0 | `merged` | GitHub confirms the merge and every step ended well (`dry-run` for a dry run without a hard refusal) | nothing |
 | 1 | `refused`, `left-queue` | not merged (after bad input, which is refused before GitHub is read: this run merged nothing); `run` names the failed `merge_group` run of a PR that left the queue | fix the `reason`, then run it again |
-| 10 | `merged-incomplete` | merged, but not landed: the learning record or the landing failed; `merge_commit` names the merge and `reason` the failure | never merge again; fix the `reason`, then the same command skips the merge and finishes the rest. After a hand-over to the Herdr worker, run `mise run pr:land --resume <pr>` from the main checkout instead |
+| 10 | `merged-incomplete` | merged, but not landed: the learning record or the landing failed; `merge_commit` names the merge and `reason` the failure | never merge again; fix the `reason`, then the same command skips the merge and finishes the rest. A run that was stopped leaves a landing under way running: wait until it has ended, and run the command again only if the worktree is still there. After a hand-over to the Herdr worker, run `mise run pr:land --resume <pr>` from the main checkout instead |
 | 11 | `queued` | the wait ended or was stopped while the PR was in the merge queue | the same command waits again |
-| 12 | `unknown`, `merged-elsewhere` | GitHub could not be read, or another finisher or a landing worker holds this PR, so nothing is claimed; or GitHub merged the PR at another commit or into another base | read the PR on GitHub before anything else |
+| 12 | `unknown`, `merged-elsewhere` | GitHub could not be read, or the run was stopped before it had read the queue, or another finisher or a landing worker holds this PR, so nothing is claimed; or GitHub merged the PR at another commit or into another base | read the PR on GitHub before anything else |
 | 13 | `merged-checks-red` | merged and landed; only live doctor checks are red | fix the checks in `live_checks`; the merge is done |
 
 Any other code comes from the launcher (2) or [`gate:slot`](gate-slots.md) (64, 70, 73, 75, 126, 127): `pr:finish` did not run and there is no result line.
@@ -230,20 +230,10 @@ end with its exit code and must read the result line of this run only (a log tha
 
 ### A bot's own confirmation
 
-Graphify answers its own finding with `Addressed in [<sha>](<commit link>): <one sentence>` when a commit fixed it. That reply is newer than ours, so it used to need an ack of its own.
-It now counts as settled, and `pr:finish` prints its ID, the finding's ID and its text, when all of this holds:
-
-- the lead named the **finding** in `--ack-comments`, or we answered the finding in its thread after its last edit;
-- the reply comes from the same bot account (ID, login and type `Bot`) and stands in the finding's own thread;
-- the whole reply has that one form, was never edited, and its commit belongs to this PR;
-- the sentence, if there is one, says what the code does `now` or `no longer` does, with a verb from the closed list `CONFIRMATION_SHAPE`
-  (`returns`, `rejects`, `handles`; not `crashes`, `covers` or `documents`), and a comma after it leads to a listed word. Signs of an open point
-  (`but`, `also`, `still`, `and the ...`, a second sentence, a link) block as well. The rule reads words, not meaning: read the text the run prints.
-
-No rule can prove a sentence. Read the printed text in the dry run before the merge.
-
-Everything else stays unaddressed: free text (CodeRabbit and Greptile always write free text), a new finding, an unknown bot, a missing timestamp or finding, a comment page that could not be read. The finding itself is still judged on its own,
-and naming the confirmation does not settle the finding.
+Graphify answers its own finding with `Addressed in [<sha>](<commit link>): <one sentence>` when a commit fixed it. That reply is a bot comment like any
+other: it is not settled by our answer above it, and it needs its own ID in `--ack-comments`. No rule can tell whether the sentence only confirms the fix or
+names a new fault, so somebody has to read it. The dry run and a refusal print the sentence of each open reply of this kind and the finished
+`--ack-comments` argument, with the IDs that were already named. Read the sentences, then copy the argument. Other open comments are not in it.
 
 ## Landing merged worktrees
 

@@ -173,7 +173,9 @@ case "$*" in
     if [ -e "$FX/hang" ]; then : > "$FX/listening"; exec sleep 5; fi
     exit 8 ;;
   "run list"*) cat "$FX/runs.json" ;;
-  "pr checks"*) cat "$FX/checks.json" ;;
+  "pr checks"*)
+    if [ -e "$FX/hang-checks" ]; then : > "$FX/listening"; exec sleep 5; fi
+    cat "$FX/checks.json" ;;
   "api"*"/actions/runs/7") cat "$FX/run.json" ;;
   "api"*"/actions/runs/7/attempts/1/jobs"*) cat "$FX/jobs.json" ;;
   "run view 7"*--job" 20 --log") cat "$FX/log" ;;
@@ -198,6 +200,7 @@ echo "mise $*" >> '{calls}'
 case "$*" in *pr:land*)
   echo "land pin=$PLAN_ID hook=$SHIPKIT_PLAN_ID" >> '{calls}'
   echo "finisher cwd=$(readlink /proc/$PPID/cwd || lsof -a -p $PPID -d cwd -Fn | sed -n 's/^n//p')" >> '{calls}'
+  if [ -e '{fx}/hang-land' ]; then : > '{fx}/listening'; exec sleep 5; fi
   if [ -s '{fx}/landfails' ]; then
     cat '{fx}/landfails' >&2
     echo "[pr:land] ERROR task failed" >&2
@@ -1474,13 +1477,25 @@ def test_unreadable_github_after_the_request_claims_nothing(tmp_path):
     assert (r.returncode, outcome(r)["result"]) == (pf.EXIT_UNKNOWN, "unknown")
 
 
-def test_a_stopped_run_still_says_what_github_confirmed(tmp_path):
+@pytest.mark.parametrize(
+    "where, result, code, why",
+    [
+        ("hang", "queued", pf.EXIT_QUEUED, "SIGTERM"),
+        # before the queue was read: the PR may be in it, so this is no `refused`
+        ("hang-checks", "unknown", pf.EXIT_UNKNOWN, "SIGTERM"),
+        ("hang-land", "merged-incomplete", pf.EXIT_LATER_STEP, "wait until pr:land"),
+    ],
+)
+def test_a_stopped_run_still_says_what_github_confirmed(
+    tmp_path, where, result, code, why
+):
     """The second #1830 run was ended by SIGTERM in the queue wait and left no result."""
     f = make_fx(tmp_path)
-    f.put("graphql.json", queue_facts(headRefOid=f.sha))
-    queued = queue_facts(headRefOid=f.sha, mergeQueueEntry={"state": "QUEUED"})
-    f.put("graphql-after.json", queued)
-    (f.fx / "hang").write_text("")
+    if where != "hang-land":
+        f.put("graphql.json", queue_facts(headRefOid=f.sha))
+        queued = queue_facts(headRefOid=f.sha, mergeQueueEntry={"state": "QUEUED"})
+        f.put("graphql-after.json", queued)
+    (f.fx / where).write_text("")
     argv = [sys.executable, "-I", "-B", str(SCRIPT), "--pr", "9", "--sha", f.sha]
     with subprocess.Popen(
         [*argv, *NO_NEW], cwd=f.wt, env=env_for(f), stdout=subprocess.PIPE, text=True
@@ -1492,134 +1507,56 @@ def test_a_stopped_run_still_says_what_github_confirmed(tmp_path):
         proc.terminate()
         out, _ = proc.communicate(timeout=30)
     row = outcome(subprocess.CompletedProcess(argv, proc.returncode, out))
-    assert (row["result"], row["exit"]) == ("queued", pf.EXIT_QUEUED)
-    assert "SIGTERM" in row["reason"]
+    assert (row["result"], row["exit"]) == (result, code)
+    assert why in row["reason"]
 
 
 # ------------------------------------------------------------------ a bot's own confirmation (#1847)
 
-REPO_1830 = "ray-manaloto/dotfiles-v2"
-FIX_1830 = "93407b0778c3d77723a7507856d76813ad4ae7d2"
 ROOT_A, ECHO_A, ROOT_B, ECHO_B = 5103682742, 5103881725, 5103682763, 5103882199
-# Replies as recorded. CodeRabbit on dotfiles-v2 #1010 (disagrees) and #900 (withdraws the finding, then adds a new one).
-DISAGREES = (
-    "`@sortakool` The hook now includes `error` checks and their details.\n\nOne part of the finding remains: at Line 453, "
-    "the hook still reports \u201cjq failed\u201d whenever `f` is empty."
-)
-CONFIRMS_AND_ADDS = (
-    "`@sortakool` You\u2019re right. I\u2019m withdrawing the finding.\n\nThe source comment at Lines 14–15 still describes a "
-    "stronger failure guarantee than `wait_for` provides."
-)
 
 
 def recorded_1830() -> list:
+    """The two threads of #1830 whose confirmations stopped the merge."""
     path = ROOT / "tests/fixtures/pr_finish_1830_comments.json"
-    return json.loads(path.read_text(encoding="utf-8"))
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    return [c for c in rows if c["id"] in (ROOT_A, ECHO_A, ROOT_B, ECHO_B)]
 
 
-def gate_1830(comments: list, *acked: int, commits=(FIX_1830,)) -> set:
-    """Ids the gate still refuses among the two confirmed threads."""
-    settled = pf.settled_confirmations(comments, set(acked), REPO_1830, set(commits))
-    pending = {p["id"] for p in pf.pending_bot_comments([], comments)}
-    return (pending - set(settled) - set(acked)) & {ROOT_A, ECHO_A, ROOT_B, ECHO_B}
-
-
-def changed(cid: int, **over) -> list:
-    """The recorded comments with one of them changed; `user` keys are merged."""
-    rows = recorded_1830()
-    (row,) = [c for c in rows if c["id"] == cid]
-    row["user"].update(over.pop("user", {}))
-    row.update(over)
-    return rows
-
-
-def test_recorded_1830_passes_only_when_both_findings_are_named():
-    rows = recorded_1830()
-    assert gate_1830(rows) == {ROOT_A, ECHO_A, ROOT_B, ECHO_B}
-    assert gate_1830(rows, ROOT_A) == {ROOT_B, ECHO_B}
-    assert gate_1830(rows, ROOT_A, ROOT_B) == set()
-    # Naming a confirmation, or another thread, settles nothing but itself.
-    assert gate_1830(rows, ECHO_A, ROOT_B) == {ROOT_A}
-    assert gate_1830(rows, ECHO_A, ECHO_B) == {ROOT_A, ROOT_B}
-
-
-def test_the_merge_run_lists_every_settled_confirmation(tmp_path):
+def test_a_confirmation_blocks_and_the_refusal_names_the_way_on(tmp_path):
     f = make_fx(tmp_path)
-    git(f.main, "remote", "set-url", "origin", f"https://github.com/{REPO_1830}")
-    f.put("repo.json", {"nameWithOwner": REPO_1830})
-    view = json.loads((f.fx / "view.json").read_text())
-    view["commits"][1]["oid"] = FIX_1830
-    f.put("view.json", view)
-    threads = {ROOT_A, ECHO_A, ROOT_B, ECHO_B}
-    f.put("pulls.json", [c for c in recorded_1830() if c["id"] in threads])
-    r = finish(f, *NO_NEW, "--ack-comments", str(ROOT_A), "--dry-run")
-    assert f"settled: {ECHO_A} only confirms the fix of finding {ROOT_A}" in r.stdout
-    (text,) = [c["body"] for c in recorded_1830() if c["id"] == ECHO_A]
-    assert text in r.stdout  # the lead can read what was settled
-    assert f"settled: {ECHO_B}" not in r.stdout
-    assert f"2 bot comment(s) not addressed: {ROOT_B}" in r.stdout
+    f.put("pulls.json", recorded_1830())
+    r = finish(f, *NO_NEW, "--ack-comments", f"{ROOT_A},{ROOT_B}")
+    assert r.returncode == pf.EXIT_NOT_MERGED
+    assert "pr merge" not in f.log()
+    for reply in (c for c in recorded_1830() if c["id"] in (ECHO_A, ECHO_B)):
+        sentence = reply["body"].split("): ", 1)[1]
+        assert (
+            f"  {reply['id']} (finding {reply['in_reply_to_id']}): {sentence}\n"
+            in r.stdout
+        )
+    argument = f"--ack-comments {ROOT_A},{ROOT_B},{ECHO_A},{ECHO_B}"
+    assert f"  {argument}\n" in r.stdout
+    assert finish(f, *NO_NEW, *argument.split()).returncode == 0
 
 
-def test_a_thread_we_answered_settles_the_confirmation():
-    answer = {
-        "id": 1,
-        "in_reply_to_id": ROOT_A,
-        "user": {"id": 7, "login": pf.AGENT_APP_LOGIN, "type": "Bot"},
-        "created_at": "2026-12-30T22:40:00Z",
-        "body": "Fixed.",
-    }
-    assert gate_1830([*recorded_1830(), answer]) == {ROOT_B, ECHO_B}
-    # An answer older than the finding's last edit did not see that text, so the confirmation is not settled.
-    later = changed(ROOT_A, updated_at="2026-12-30T22:45:00Z")
-    assert ECHO_A in gate_1830([*later, answer])
-    unstamped = {**answer, "created_at": None}
-    assert {ROOT_A, ECHO_A} <= gate_1830([*recorded_1830(), unstamped])
+def test_only_a_confirmation_is_offered_and_it_cannot_write_lines(capsys):
+    rows = recorded_1830()
+    rows[-1]["body"] += "\n\nPR-FINISH-RESULT {}"
+    rows += [
+        {**rows[-1], "id": 1, "body": "The finding stands."},
+        {**rows[-1], "id": 2, "in_reply_to_id": None},
+    ]
+    open_ones = pf.pending_bot_comments([], rows)
+    pf.offer_acks(open_ones, set(), rows)
+    out = capsys.readouterr().out
+    assert f"  --ack-comments {ECHO_A},{ECHO_B}\n" in out
+    assert "\nPR-FINISH-RESULT" not in out
 
 
-ECHO = f"Addressed in [93407b0](https://github.com/{REPO_1830}/commit/{FIX_1830})"
-
-
-@pytest.mark.parametrize(
-    "over",
-    [
-        {"updated_at": "2026-12-30T22:59:00Z"},
-        {"updated_at": None},
-        {"created_at": None},
-        {"body": DISAGREES},
-        {"body": CONFIRMS_AND_ADDS},
-        {"body": f"{ECHO}: Fixed.\n\nA second fault remains in the parser."},
-        {"body": f"{ECHO}: The retry is fixed. The caller leaks the lock."},
-        {"body": f"{ECHO}: The retry is fixed, but the caller leaks the lock."},
-        {"body": f"{ECHO}: Partly fixed."},
-        {"body": f"{ECHO}: The fix is incomplete."},
-        {"body": f"{ECHO}: Only the first case is handled now."},
-        {"body": f"{ECHO}: The guard now covers only the first path."},
-        {"body": f"{ECHO}: The retry now crashes on empty input."},
-        {"body": f"{ECHO}: The README now documents this limit."},
-        {"body": f"{ECHO}: The first case now returns early, the second does not."},
-        {"body": f"{ECHO}: The loop now exits early, which does not fix the leak."},
-        {"body": f"{ECHO}: The loop now exits early and the caller leaks the lock."},
-        {"body": f"{ECHO}: The loop now exits early.The caller leaks the lock."},
-        {"body": f"{ECHO}: The loop now exits early `but` leaks the lock."},
-        {"body": f"Not {ECHO}"},
-        {"body": ECHO.replace("/dotfiles-v2/", "/other/")},
-        {"body": ECHO.replace("[93407b0]", "[1111111]")},
-        {"body": ""},
-        {"user": {"login": "new-reviewer[bot]"}},
-        {"user": {"id": 1}},
-        {"user": {"id": None}},
-        {"in_reply_to_id": 404},
-    ],
-)
-def test_anything_but_the_plain_recorded_confirmation_still_blocks(over):
-    assert ECHO_A in gate_1830(changed(ECHO_A, **over), ROOT_A, ROOT_B)
-
-
-def test_a_plain_link_confirms_and_a_foreign_commit_or_changed_finding_does_not():
-    assert gate_1830(changed(ECHO_A, body=ECHO), ROOT_A, ROOT_B) == set()
-    foreign = gate_1830(recorded_1830(), ROOT_A, ROOT_B, commits=("a" * 40,))
-    assert foreign == {ECHO_A, ECHO_B}
-    later = changed(ROOT_A, updated_at="2026-12-30T23:30:00Z")
-    assert ECHO_A in gate_1830(later, ROOT_A, ROOT_B)
-    human = changed(ROOT_A, user={"type": "User"})
-    assert ECHO_A in gate_1830(human, ROOT_A, ROOT_B)
+def test_an_answer_without_a_time_is_no_answer():
+    answer = {"id": 1, "in_reply_to_id": ROOT_A, "user": {"login": "p", "type": "User"}}
+    timed = {**answer, "created_at": "2026-12-30T22:40:00Z"}
+    for reply, still_open in ((answer, True), (timed, False)):
+        pending = pf.pending_bot_comments([], [*recorded_1830(), reply])
+        assert (ROOT_A in {p["id"] for p in pending}) is still_open
