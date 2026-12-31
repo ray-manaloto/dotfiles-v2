@@ -79,6 +79,7 @@ def probe(live: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str
         ("--pass", "GIT_CONFIG_GLOBAL", "--", "/usr/bin/true"),
         ("--pass", "BASH_ENV", "--", "/usr/bin/true"),
         ("--timeout", "0", "--", "/usr/bin/true"),
+        ("--", "/opt/bin/gh", "release", "list"),
     ],
 )
 def test_refuses_what_could_reach_live_state(
@@ -204,3 +205,27 @@ def test_a_stopped_task_stops_its_probe(tmp_path: Path) -> None:
         task.terminate()
         task.wait(timeout=30)
     assert seen.read_text() == "up\nstopped\n"
+
+
+def test_an_oddly_named_variable_of_the_caller_does_not_pass(tmp_path: Path) -> None:
+    done = probe(
+        tmp_path, "--", "/usr/bin/env", **{"registry.example/:_auth": "not-passed"}
+    )
+    assert done.returncode == 0, done.stderr
+    assert "not-passed" not in done.stdout
+
+
+def test_a_shell_that_cannot_be_measured_stops_the_probe(tmp_path: Path) -> None:
+    broken = tmp_path / "bin" / "bash"
+    broken.parent.mkdir()
+    broken.write_text("#!/bin/sh\nexit 1\n")
+    broken.chmod(0o755)
+    path = f"{broken.parent}:{os.environ['PATH']}"
+    done = probe(tmp_path, "--", "/bin/echo", "ran", PATH=path)
+    assert (done.returncode, done.stdout) == (2, "")
+
+
+def test_the_probe_can_be_interrupted(tmp_path: Path) -> None:
+    script = "trap 'echo interrupted' INT; kill -INT $$; echo end"
+    done = probe(tmp_path, "--", "/bin/sh", "-c", script)
+    assert done.stdout == "interrupted\nend\n", done.stderr

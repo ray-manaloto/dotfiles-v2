@@ -20,8 +20,11 @@
 # --self-test is the doctor row: its verdict is the canary alone, and a fingerprint change there is only reported.
 # More that a probe must not reach: the guest image's /etc files export live values again in login shells and in every
 # zsh, so the scratch HOME gets shell files that undo what the system's own files change. npm's global folder is in
-# scratch and pip needs a virtualenv, since both would else write next to the live node and python. git refuses every
-# push, because the hooks that check one are in the hidden ~/.gitconfig. stdin is /dev/null unless it is a pipe or a file.
+# scratch and pip needs a virtualenv, since both would else write next to the live node and python. A pre-push hook
+# refuses pushes (Git 2.54+, as doctor-git asks for), because the hooks that check one are in the hidden ~/.gitconfig.
+# stdin is /dev/null unless it is a pipe or a file.
+# Known limits: `zsh -f` in a guest reads /etc/zsh/zshenv but no file of the scratch HOME, so it sees the live values;
+# and where the system's files set PATH, a PATH that the command itself extends is lost in the shells that read them.
 # Must run on macOS /bin/bash 3.2.
 # The dcg pack custom.probe_hermetic refuses a bare HOME= override and names this task.
 set -uo pipefail
@@ -77,6 +80,13 @@ fi
 # env would read a leading NAME=value as one more assignment, over the scratch values.
 case "${1-}" in *=*)
 	echo "probe:hermetic: the command starts with an assignment; use --pass, or set it inside: -- sh -c ..." >&2
+	exit 2
+	;;
+esac
+# The harness rules judge these by name and do not look behind a task.
+first=${1-}
+case "${first##*/}" in gh | fnox | doppler)
+	echo "probe:hermetic: run ${first##*/} itself, not in a probe" >&2
 	exit 2
 	;;
 esac
@@ -257,56 +267,75 @@ envv=(
 	"GIT_CONFIG_VALUE_1=echo probe:hermetic: no push from a probe >&2; exit 1; :"
 	"PROBE_HERMETIC=1"
 )
+# The second copy is for the shell files: they give a passed value back without holding it.
+for name in "${pass[@]+"${pass[@]}"}"; do envv+=("PROBE_HERMETIC_PASS_${name}=${!name-}"); done
 for name in TERM LANG LC_ALL USER LOGNAME SHELL "${pass[@]+"${pass[@]}"}"; do
 	if [ -n "${!name+x}" ]; then envv+=("${name}=${!name}"); fi
 done
 
-# clean <seconds> <command...>: run it with exactly the variables of envv. They are exported here and not handed to env,
-# because env's arguments, a --pass token among them, are readable in the process list. It replaces the shell, so call it
-# only with & or in <(...); $! is then timeout itself.
+# clean <seconds> <command...>: run it with exactly the variables of envv. They go through a pipe and not to env as
+# arguments, because a --pass token would be readable there in the process list. It replaces the shell, so call it only
+# with & or in <(...); $! is then timeout itself.
 timeout_bin=$(command -v timeout) || {
 	echo "probe:hermetic: timeout is not installed" >&2; exit 2
 }
 clean() {
-	seconds=$1
-	shift
-	while IFS= read -r n; do export -n "${n?}"; done < <(compgen -e)
-	while IFS= read -r n; do unset -f "${n}"; done < <(compgen -A function)
-	for kv in "${envv[@]}"; do export "${kv?}"; done
-	exec "${timeout_bin}" -k 10 "${seconds}" "$@"
+	# shellcheck disable=SC2016 # expands in the empty environment
+	exec env -i /bin/bash -c 'while IFS= read -r -d "" kv; do export "$kv"; done <&3; exec 3<&-; unset kv OLDPWD; exec "$0" -k 10 "$@"' \
+		"${timeout_bin}" "$@" 3< <(printf '%s\0' "${envv[@]}")
 }
 
 # restore <shell...>: shell code that undoes what the system's own files change in this kind of shell. Only that: a
-# variable the probed command sets for its own shells must survive. A --pass value is never written to disk.
+# variable the probed command sets for its own shells must survive. A --pass value is never written to disk. Fails when
+# the shell did not get to the end, because then there may be more to undo.
 allowed="PWD OLDPWD SHLVL _"
 for kv in "${envv[@]}"; do allowed="${allowed} ${kv%%=*}"; done
 restore() {
-	local kv want n
+	local kv want n complete=1
 	while IFS= read -r -d '' kv; do
+		case "${kv}" in "end of env") complete=0 ;; esac
 		n=${kv%%=*}
 		case "${n}" in PWD | OLDPWD | SHLVL | _ | *[!A-Za-z0-9_]*) continue ;; esac
-		case " ${pass[*]-} " in *" ${n} "*) continue ;; esac
 		for want in "${envv[@]}"; do
 			case "${want}" in
 			"${kv}") continue 2 ;;
 			"${n}="*)
+				case " ${pass[*]-} " in *" ${n} "*)
+					# shellcheck disable=SC2016 # expands in the shell file
+					printf 'export %s="$PROBE_HERMETIC_PASS_%s"\n' "${n}" "${n}"
+					continue 2
+					;;
+				esac
 				printf 'export %s=%q\n' "${n}" "${want#*=}"
 				continue 2
 				;;
 			esac
 		done
 		printf 'unset %s\n' "${n}"
-	done < <(clean 20 "$@" -c '/usr/bin/env -0' 2>/dev/null </dev/null)
+	done < <(clean 20 "$@" -c "${source_first}"'/usr/bin/env -0 && printf "end of env\0"' 2>/dev/null </dev/null)
+	return "${complete}"
 }
 # Measured before any of the files exists. bash and sh both read .profile when there is no .bash_profile. An interactive
 # zsh is not measured: it can hang without a terminal, and .zshenv already covers what every zsh reads first.
 rc_files=${scratch}/rc
 mkdir "${rc_files}"
-restore bash -l >"${rc_files}/.profile" &
-restore bash -i >"${rc_files}/.bashrc" &
-restore zsh >"${rc_files}/.zshenv" &
-restore zsh -l >"${rc_files}/.zprofile" &
-wait
+measured=() source_first=""
+measure() {
+	command -v "$2" >/dev/null || return 0
+	restore "${@:2}" >"${rc_files}/$1" &
+	measured+=("$!:${*:2}")
+}
+measure .profile bash -l
+# Not with -i: an interactive bash can stop itself when the task runs in a terminal. PS1 is what the file asks for.
+source_first='PS1=x; [ ! -r /etc/bash.bashrc ] || . /etc/bash.bashrc; ' measure .bashrc bash
+measure .zshenv zsh
+measure .zprofile zsh -l
+for m in "${measured[@]}"; do
+	wait "${m%%:*}" || {
+		echo "probe:hermetic: cannot tell what the system's files change in: ${m#*:}" >&2
+		exit 2
+	}
+done
 find "${rc_files}" -type f -size +0 -exec mv {} "${h}/" \;
 
 if [ "${self_test}" = true ]; then
@@ -345,8 +374,11 @@ fi
 before=$(fingerprint)
 [ -p /dev/stdin ] || [ -f /dev/stdin ] || exec </dev/null
 SECONDS=0
+# Job control only here: without it bash starts a background command with Ctrl-C ignored.
+set -m
 clean "${limit}" "$@" <&0 &
 child=$!
+set +m
 # timeout passes the signal on to the probe; scratch goes only after the probe has ended.
 trap 'kill "${child}" 2>/dev/null' INT TERM HUP
 wait "${child}"

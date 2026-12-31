@@ -50,3 +50,8 @@ allow	env --ignore-environment PATH=/usr/bin HOME=/tmp/h apm install
 allow	env -i \\n  PATH=/usr/bin \\n  HOME=/tmp/h apm install
 deny	FOO=1 \\n  HOME=/tmp/h apm install	home-override-without-env-i
 deny	apm list\nHOME=/tmp/h apm install	home-override-without-env-i
+deny	/usr/bin/env HOME=/tmp/h apm install	home-override-without-env-i
+deny	exec env HOME=/tmp/h apm install	home-override-without-env-i
+deny	case $x in a) HOME=/tmp/h apm install ;; esac	home-override-without-env-i
+deny	f() { HOME=/tmp/h apm install; }	home-override-without-env-i
+allow	/usr/bin/env -i PATH=/usr/bin HOME=/tmp/h apm install
