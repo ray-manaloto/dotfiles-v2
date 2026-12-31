@@ -846,7 +846,7 @@ def test_incremental_binary_integrity(tmp_path: Path, monkeypatch) -> None:
 
     # A missed timer cannot hide old changes for another day.
     old.chmod(0o755)
-    (stamp,) = (state / "dotfiles-v2").iterdir()
+    (stamp,) = (state / "dotfiles-v2").glob("hardened-*")
     os.utime(stamp, (1, 1))
     errors, _ = doctor.check_mise_binary_integrity(root)
     assert len(errors) == 1 and str(old) in errors[0]
