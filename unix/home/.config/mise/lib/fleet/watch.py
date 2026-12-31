@@ -29,7 +29,7 @@ from dotfiles_py.generated.fleet_watch_snapshot_schema import (
     WatchTab,
 )
 from dotfiles_py.time_ns import now_ns_pair
-from fleet import core
+from fleet import core, watch_still
 from fleet.tab_health import HARNESSES, context
 from fleet.watch_queue_files import review_queue
 from fleet.watch_queues import guest_queues, idle_requesters
@@ -513,7 +513,7 @@ def collect(
                 status=status,
                 session=session,
                 context_percent=context(agent, screen),
-                wait_seconds=int(status_age) if since else None,
+                wait_seconds=max(0, ns - since * 1_000_000) // 10**9 if since else None,
                 cwd=cwd,
                 cwd_exists=exists,
                 head=head,
@@ -557,6 +557,7 @@ def collect(
             )
         guest_queues(now, emit, error, host, idle, scheduled_host is not None)
         if scheduled_host:
+            watch_still.findings(tabs, scheduled_host, now, command, emit, error)
             return snapshot()
         inbox = Path.home() / ".local/state/dotfiles-v2/agent-inbox"
         for path in sorted(inbox.glob("*/*.md")):
@@ -565,15 +566,25 @@ def collect(
 
 
 def main(
-    once: bool, follow_mode: bool = False, scheduled: bool = False, check: bool = False
+    once: bool,
+    follow_mode: bool = False,
+    scheduled: bool = False,
+    check: bool = False,
+    listen: bool = False,
+    listen_pc: bool = False,
+    listen_confirmed: bool = False,
 ) -> int:
-    if sum((once, follow_mode, scheduled, check)) > 1:
-        sys.stderr.write("Choose one of --once, --follow, --scheduled or --check\n")
+    service = (scheduled, check, listen, listen_pc, listen_confirmed)
+    if sum((once, follow_mode, *service)) > 1:
+        sys.stderr.write(
+            "Choose one of --once, --follow, --scheduled, --check, --listen, "
+            "--listen-pc or --listen-confirmed\n"
+        )
         return 2
-    if scheduled or check:
+    if any(service):
         from fleet.watch_run import run
 
-        return run(check=check)
+        return run(check=check, listen=listen, pc=listen_pc, confirm=listen_confirmed)
     if once:
         snapshot = collect({})
         sys.stdout.write(snapshot.model_dump_json() + "\n")
