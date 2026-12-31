@@ -1986,6 +1986,9 @@ def test_maintenance_daily_staggers_default_hour_on_vm_without_mise_env(
         "really-fails",
         "failed-during-a-freeze",
         "timed-out",
+        "refused-on-stdout",
+        "refused-yet-zero",
+        "128-for-real",
     ],
 )
 def test_a_guest_frozen_for_a_moment_is_waited_for(
@@ -1998,6 +2001,18 @@ def test_a_guest_frozen_for_a_moment_is_waited_for(
     (state / "frozen").write_text({"thaws": "3", "stays-frozen": "9999"}.get(case, "0"))
     if case == "froze-in-between":
         (state / "fail-once").touch()
+    # What Docker prints on stdout when a pause lands after it accepted the exec (#1831).
+    refusal = {
+        "refused-on-stdout": ("cannot exec in a paused state", 128),
+        "refused-yet-zero": (
+            "Error response from daemon: Container proj-a is paused, unpause the container before exec",
+            0,
+        ),
+        "128-for-real": ("fatal: not a git repository", 128),
+    }.get(case)
+    if refusal:
+        (state / "said-once").write_text(refusal[0] + "\n")
+        (state / "said-rc").write_text(str(refusal[1]))
     if case in ("really-fails", "failed-during-a-freeze", "timed-out"):
         (state / "fail").write_text("124" if case == "timed-out" else "1")
     if case in ("failed-during-a-freeze", "timed-out"):
@@ -2030,6 +2045,9 @@ exec)
     echo "Error response from daemon: Container proj-a is paused, unpause the container before exec" >&2
     exit 1
   fi
+  if [ -e "$S/said-once" ]; then
+    cat "$S/said-once"; rm "$S/said-once"; exit "$(<"$S/said-rc")"
+  fi
   [ ! -e "$S/fail" ] || {{ echo "the check says no" >&2; exit "$(<"$S/fail")"; }} ;;
 esac
 """,
@@ -2049,17 +2067,46 @@ esac
     else:
         (home / "installs").mkdir()
         env.update(usage_dir=str(home / "installs"), usage_scheduled="true")
+    env["MAINTENANCE_THAW_SECONDS"] = "1" if case == "stays-frozen" else "120"
 
     proc = subprocess.run(
         ["bash", str(script)], env=env, capture_output=True, text=True, check=False
     )
 
     ran = (state / "exec.log").read_text().split()
-    wanted = {"thaws": 1, "stays-frozen": 0, "froze-in-between": 2}
+    wanted = {
+        "thaws": 1,
+        "stays-frozen": 0,
+        "froze-in-between": 2,
+        "refused-on-stdout": 2,
+        "refused-yet-zero": 2,
+    }
     said = proc.stdout + proc.stderr
     assert ran.count("proj-a") == wanted.get(case, 1), said
     assert ran.count("dotfiles-v2") == 1, said
-    assert proc.returncode == (case not in ("thaws", "froze-in-between")), said
+    good = ("thaws", "froze-in-between", "refused-on-stdout", "refused-yet-zero")
+    assert proc.returncode == (case not in good), said
     assert ("proj-a is still paused" in proc.stderr) == (case == "stays-frozen"), said
     # What the command itself reports on stderr still comes through.
-    assert ("the check says no" in proc.stderr) == (case not in wanted), said
+    told = ("really-fails", "failed-during-a-freeze", "timed-out")
+    assert ("the check says no" in proc.stderr) == (case in told), said
+
+
+def test_the_wait_for_a_frozen_guest_ends_by_the_clock(tmp_path: Path) -> None:
+    """A slow `docker inspect` must not stretch the wait (#1831): it used to count polls."""
+    calls = tmp_path / "calls"
+    library = MISE_TASKS_DIR.parent / "lib/maintenance-containers.sh"
+    script = f"""set -euo pipefail
+source "{library}"
+guest_docker() {{ echo x >>"{calls}"; /bin/sleep 1; echo true; }}
+sleep() {{ :; }}
+MAINTENANCE_THAW_SECONDS=2 wait_for_thaw proj-a
+"""
+
+    proc = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=False, timeout=60
+    )
+
+    assert proc.returncode == 1
+    assert "proj-a is still paused after 2 seconds" in proc.stderr
+    assert len(calls.read_text().split()) <= 4
