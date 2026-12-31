@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -19,7 +20,18 @@ GOOD = {
 }
 SERVER = {"mcpServers": {"probe": {"command": "true"}}}
 # Like the real one, it refuses a plugin's server only when it gets a policy that denies servers.
+# Without --no-drift it notes Claude's folder and what is in it. With it, it finds the word "hidden" in Claude's
+# CLAUDE.md, as the real one finds hidden characters.
 FAKE_APM = """#!/usr/bin/env bash
+call=drift
+[[ " $* " != *" --no-drift "* ]] || call=rest
+if [[ ${call} == drift ]]; then
+	echo "${CLAUDE_CONFIG_DIR}:$(ls -A "${CLAUDE_CONFIG_DIR}")" >"${HOME}/seen"
+elif grep -qs hidden "${CLAUDE_CONFIG_DIR}/CLAUDE.md"; then
+	echo '{"schema_version": 1, "passed": false, "checks": [{"name": "content-integrity", "passed": false, "message": "hidden"}]}'
+	exit 1
+fi
+[[ ${FAKE_SLOW:-} != "${call}" ]] || exec sleep 5
 if [[ " $* " == *" --policy "* ]] && grep -qx '  self_defined: deny' "${@: -1}" && [[ -e ~/.agents/plugins/mise/.mcp.json ]]; then
 	echo '{"schema_version": 1, "passed": false, "checks": [{"name": "mcp-self-defined", "passed": false, "message": "denied"}]}'
 	exit 1
@@ -53,18 +65,22 @@ def home(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _check(
-    home: Path, report: str = json.dumps(GOOD)
-) -> subprocess.CompletedProcess[str]:
-    env = {
+def _env(home: Path, report: str) -> dict[str, str]:
+    return {
         "HOME": str(home),
         "PATH": f"{home}/bin:{os.environ['PATH']}",
         "usage_check": "true",
         "FAKE_REPORT": report,
+        "CLAUDE_CONFIG_DIR": str(home / ".claude"),
     }
+
+
+def _check(
+    home: Path, report: str = json.dumps(GOOD), **env: str
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", str(MISE / "tasks/bootstrap/apm")],
-        env=env,
+        env=_env(home, report) | env,
         capture_output=True,
         text=True,
         check=False,
@@ -122,6 +138,8 @@ def test_check_refuses_a_package_that_installs_more_than_plugins(home: Path) -> 
     res = _check(home)
     assert res.returncode == 1
     assert "installs files outside the plugins" in res.stderr
+    # The audit does not see Claude's folder, so it would name another reason.
+    assert not (home / "seen").exists()
 
 
 def test_check_says_that_apm_named_no_reason(home: Path) -> None:
@@ -230,3 +248,116 @@ def test_check_refuses_a_report_that_proves_nothing(home: Path, report: str) -> 
 def test_check_says_that_the_policy_was_not_enforced(home: Path) -> None:
     report = json.dumps(GOOD | {"policy": {"enforced": False}})
     assert "apm-policy.yml was not enforced" in _check(home, report).stderr
+
+
+def test_drift_check_gets_an_empty_claude_folder(home: Path) -> None:
+    # It looks at every file in Claude's folder: 20,000 on a real machine, over a minute under load (#1861). apm supports
+    # only a folder inside the home, and drift walks everything below its first part. The pass also shows that the
+    # settings still come from the normal folder, and the second one that the folder can stay.
+    for _ in range(2):
+        res = _check(home)
+        assert res.returncode == 0, res.stderr
+        assert (home / "seen").read_text().strip() == f"{home}/.apm-audit:"
+
+
+@pytest.mark.parametrize("name", [".apm-audit", ".apm-audit/x"])
+def test_check_fails_without_an_empty_folder(home: Path, name: str) -> None:
+    (home / name).parent.mkdir(exist_ok=True)
+    (home / name).write_text("")
+    res = _check(home)
+    assert res.returncode == 1
+    assert "must be an empty folder" in res.stderr
+    assert not (home / "seen").exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("apm-hooks.json", "{}"),
+        ("settings.json", '{"enabledPlugins": {"mise@m": true}, "_apm_source": "x"}'),
+    ],
+)
+def test_drift_check_sees_the_hooks_that_apm_wrote(
+    home: Path, name: str, content: str
+) -> None:
+    (home / ".claude" / name).write_text(content)
+    res = _check(home)
+    assert res.returncode == 0, res.stderr
+    assert (home / "seen").read_text().startswith(f"{home}/.claude:")
+
+
+@pytest.mark.parametrize(
+    ("package", "real_folder"),
+    [("jdx/mise/plugin", False), ("jdx/mise/other", True), ("_local/pkg", True)],
+)
+def test_drift_check_sees_the_hooks_that_a_package_should_have_written(
+    home: Path, package: str, *, real_folder: bool
+) -> None:
+    # Hooks of a plugin stay in the plugin. Those of any other package belong into Claude's settings, and their loss
+    # must show even when every trace of them is gone there.
+    lock = home / ".apm/apm.lock.yaml"
+    lock.write_text(
+        "dependencies:\n- repo_url: jdx/mise\n  virtual_path: plugin\n"
+        + lock.read_text()
+        + "- repo_url: jdx/mise\n  virtual_path: other\n"
+    )
+    hooks = home / ".apm/apm_modules" / package / ".apm/hooks"
+    hooks.mkdir(parents=True)
+    (hooks / "hooks.json").write_text("{}")
+    res = _check(home)
+    assert res.returncode == 0, res.stderr
+    seen = (home / "seen").read_text()
+    assert seen.startswith(f"{home}/.claude:") is real_folder
+
+
+@pytest.mark.parametrize(
+    ("folder", "mode", "real_folder"),
+    [(".claude", 0o600, True), ("other/.claude", 0o600, False), ("other", 0, True)],
+)
+def test_drift_check_sees_the_files_that_apm_left(
+    home: Path, folder: str, mode: int, *, real_folder: bool
+) -> None:
+    # The files of a package that is gone from manifest and lock are only in apm's receipts, which also name the files
+    # of projects. A receipt that cannot be read proves nothing.
+    receipt = home / ".apm/deployment-receipts/config-files/x.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(json.dumps({"path": f"{home.resolve()}/{folder}/agents/x.md"}))
+    receipt.chmod(mode)
+    res = _check(home)
+    assert res.returncode == 0, res.stderr
+    seen = (home / "seen").read_text()
+    assert seen.startswith(f"{home}/.claude:") is real_folder
+
+
+def test_check_still_scans_claudes_own_folder(home: Path) -> None:
+    (home / ".claude/CLAUDE.md").write_text("hidden")
+    res = _check(home)
+    assert res.returncode == 1
+    assert "content-integrity: hidden" in res.stderr
+
+
+@pytest.mark.parametrize(
+    ("slow", "call", "limits"),
+    [("rest", " --no-drift", range(40, 41)), ("drift", "", range(60, 79))],
+)
+def test_check_names_the_call_that_was_too_slow(
+    home: Path, slow: str, call: str, limits: range
+) -> None:
+    # The real timeout, with one second in place of the limit of the slow call. The other call takes two seconds, which
+    # the second one no longer has: both together must end before the doctor's own limit of 90 seconds.
+    real = subprocess.check_output(["bash", "-c", "command -v timeout"], text=True)
+    (home / "bin/timeout").write_text(
+        "#!/usr/bin/env bash\n"
+        "call=drift\n"
+        '[[ " $* " != *" --no-drift "* ]] || call=rest\n'
+        f'if [[ ${{call}} == {slow} ]]; then set -- 1 "${{@:2}}"; else sleep 2; fi\n'
+        f'exec {real.strip()} "$@"\n'
+    )
+    (home / "bin/timeout").chmod(0o755)
+    res = _check(home, FAKE_SLOW=slow)
+    assert res.returncode == 1
+    said = re.search(
+        rf"apm audit --ci{call} did not finish within (\d+) seconds", res.stderr
+    )
+    assert said, res.stderr
+    assert int(said[1]) in limits

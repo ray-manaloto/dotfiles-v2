@@ -14,12 +14,52 @@ if [[ ${usage_check:-false} == true ]]; then
 		exit 1
 	}
 	cmp -s "${manifest}" "${installed}" || fail "${installed} is missing or is not the manifest of this checkout"
-	# Compares the lock with the manifest and the deployed files with the lock. The mcp-policy check does not see apm's
-	# plugins, so apm-policy.yml refuses one that brings an MCP server.
-	if ! audit="$(cd "${apm_home}" && timeout 60 apm audit --ci --no-fail-fast -f json --policy "${manifest%/*}/apm-policy.yml" </dev/null)" ||
-		! jq -e '.schema_version == 1 and .passed and .policy.enforced and .policy.enforcement == "block"' <<<"${audit}" >/dev/null; then
-		[[ -n ${audit} ]] || fail "apm audit --ci failed: apm gave no answer"
-		fail "apm audit --ci failed: $(jq -r '[(.checks[]? | select(.passed | not) | .name + ": " + .message), .errors[]?.message, (select((.policy.enforced and .policy.enforcement == "block") | not) | "apm-policy.yml was not enforced")] | join("; ") | if . == "" then "apm named no reason" else . end' <<<"${audit}" 2>/dev/null || echo "${audit}")"
+	# An ordinary package can bring a server in its apm.yml, in a skill folder or in an agent file, where this check does
+	# not look. apm lists those here. It does not list a hook that a package writes as a command without a script file;
+	# a hook is no MCP server, and plugins may bring hooks too. A missing lock is for the audit to report.
+	[[ ! -e ${apm_home}/apm.lock.yaml ]] || grep -qx 'deployments: \[\]' "${apm_home}/apm.lock.yaml" ||
+		fail "a package installs files outside the plugins, where this check does not look for MCP servers"
+	# apm_audit <seconds> [option...] compares the lock with the manifest and the deployed files with the lock. The
+	# mcp-policy check does not see apm's plugins, so apm-policy.yml refuses one that brings an MCP server.
+	apm_audit() {
+		local audit rc=0
+		audit="$(cd "${apm_home}" && timeout "$1" apm audit --ci --no-fail-fast -f json "${@:2}" --policy "${manifest%/*}/apm-policy.yml" </dev/null)" || rc=$?
+		((rc != 124)) || fail "apm audit --ci${2:+ $2} did not finish within $1 seconds"
+		if ((rc != 0)) ||
+			! jq -e '.schema_version == 1 and .passed and .policy.enforced and .policy.enforcement == "block"' <<<"${audit}" >/dev/null; then
+			[[ -n ${audit} ]] || fail "apm audit --ci failed: apm gave no answer"
+			fail "apm audit --ci failed: $(jq -r '[(.checks[]? | select(.passed | not) | .name + ": " + .message), .errors[]?.message, (select((.policy.enforced and .policy.enforcement == "block") | not) | "apm-policy.yml was not enforced")] | join("; ") | if . == "" then "apm named no reason" else . end' <<<"${audit}" 2>/dev/null || echo "${audit}")"
+		fi
+	}
+	# The drift check looks at every file in Claude's folder, about 20,000, and under load that took over a minute
+	# (#1861). None of them is from apm on our machines, so drift gets an empty folder in their place: inside the home,
+	# the only layout apm supports (microsoft/apm#7603), and not below ~/.cache, which drift would then walk instead.
+	# The other checks keep the real folder: they also look for hidden characters in Claude's skills and agents.
+	# Where apm does have files or hooks there, one full audit looks at the real folder. Signs of that: its receipts name
+	# the folder, its notes on hooks exist, or a package that is no plugin brings a hook file.
+	claude="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}"
+	receipts="${apm_home}/deployment-receipts" full=""
+	if [[ -e ${receipts} ]]; then
+		rc=0
+		grep -rqF "\"$(cd "${claude}" && pwd -P)/" "${receipts}" || rc=$?
+		((rc == 1)) || full=1 # 1: read them all and found nothing
+	fi
+	search=("${apm_home}" -ipath '*/hooks/*.json')
+	while read -r folder; do
+		search+=(! -path "${apm_home}/apm_modules/${folder}/*")
+	done < <(awk 'function out() { if (plugin && repo) print repo path } /^- / { out(); repo = path = plugin = "" }
+		sub(/^(- |  )repo_url: /, "") { repo = $0 } sub(/^  virtual_path: /, "") { path = "/" $0 } /^  native_plugin:/ { plugin = 1 }
+		END { out() }' "${apm_home}/apm.lock.yaml" 2>/dev/null)
+	hooks="$(find "${search[@]}")" || fail "cannot look for hooks below ${apm_home}"
+	if [[ -n ${full}${hooks} || -e ${claude}/apm-hooks.json ]] || grep -qs '"_apm_source"' "${claude}/settings.json"; then
+		apm_audit 60
+	else
+		# It stays, so that nothing piles up: the doctor stops a check with SIGKILL, and no trap would run. 80 seconds for
+		# both calls and all before them leave the doctor's 90 time to show which one was slow.
+		empty="${HOME}/.apm-audit"
+		{ mkdir -p "${empty}" && [[ -z $(ls -A "${empty}") ]]; } || fail "${empty} must be an empty folder, the drift check gets it in place of Claude's"
+		apm_audit 40 --no-drift
+		CLAUDE_CONFIG_DIR="${empty}" apm_audit $((80 - SECONDS))
 	fi
 	# The audit passes for a plugin that Claude's settings do not list, and `claude plugin list` never shows apm's
 	# plugins (microsoft/apm#7125), so read the settings. Only an empty manifest may leave no plugin.
@@ -35,10 +75,6 @@ if [[ ${usage_check:-false} == true ]]; then
 		servers="$(find -L "${plugins}" -iname .mcp.json -print -o \( -iname plugin.json -o -iname marketplace.json \) \
 			-exec jq -r 'if any(..; type == "object" and has("mcpServers")) then input_filename else empty end' {} +)" || fail "cannot read every plugin.json and marketplace.json below ${plugins}"
 		[[ -z ${servers} ]] || fail "a plugin declares an MCP server: ${servers}"
-		# An ordinary package can bring a server in its apm.yml, in a skill folder or in an agent file, where this check does
-		# not look. apm lists those here. It does not list a hook that a package writes as a command without a script file;
-		# a hook is no MCP server, and plugins may bring hooks too.
-		grep -qx 'deployments: \[\]' "${apm_home}/apm.lock.yaml" || fail "a package installs files outside the plugins, where this check does not look for MCP servers"
 		# apm writes the name first below native_plugin; a record in another order gives no name and must not be skipped.
 		names="$(sed -n '/^  native_plugin:/{n;s/^    name: //p;}' "${apm_home}/apm.lock.yaml")"
 		[[ $(grep -c . <<<"${names}") == "${count}" ]] || fail "apm's lock has a plugin record that does not start with its name"
@@ -47,7 +83,7 @@ if [[ ${usage_check:-false} == true ]]; then
 		[[ -z ${other} ]] || fail "${plugins}/.claude-plugin/marketplace.json has an entry whose source is not ./<name>: ${other}"
 		# false is the switch for one machine: `claude plugin disable` writes it, and an install keeps it.
 		off="$(jq -enr --arg names "${names}" --slurpfile market "${plugins}/.claude-plugin/marketplace.json" \
-			--slurpfile settings "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/settings.json" \
+			--slurpfile settings "${claude}/settings.json" \
 			'$market[0] as $m | [$m.plugins[].name + "@" + $m.name] | if ($names | split("\n") | sort) == ([$m.plugins[].name] | sort) and all(.[]; $settings[0].enabledPlugins[.] | type == "boolean") then map(select($settings[0].enabledPlugins[.] == false)) | join(" ") else false end')" ||
 			fail "apm's lock, ${plugins}/.claude-plugin/marketplace.json and enabledPlugins in Claude's settings.json do not name the same plugins"
 	fi
