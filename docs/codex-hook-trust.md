@@ -181,5 +181,5 @@ before its next push, or `ship-protocol` refuses the changed hk defaults.
   - `--repair --managed-plugins-only` removes the root `.git/` of a pinned plugin's installed copy once the content is
     verified against the pin, then lists and verifies again and trusts the hash Codex reports without it. Codex needs
     `.git/` neither to list nor to upgrade the plugin and brings it back only with a new install, which a sync repairs.
-    The removal changes the hash once. So a copy whose approval is still valid keeps its `.git/` while any Codex process
-    of the user runs. The output says `[.git removed]` or `[.git kept]` with the reason.
+    The removal changes the hash once. So a copy whose approval is still valid keeps its `.git/` while a Codex process
+    of the user runs on this host or in this guest. The output says `[.git removed]` or `[.git kept]` with the reason.

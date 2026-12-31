@@ -745,6 +745,7 @@ def _verify_managed_plugin_pin(
     resolved_home: Path,
     *,
     stage_checkout_fn: Callable[[str, str, Path, str], tuple[Path, str]] | None = None,
+    pinned_trees: dict[str, Any] | None = None,
 ) -> tuple[bool, str]:
     """Verify an installed plugin matches its declared, commit-pinned tree in reviewer-plugins.json."""
     if managed is None:
@@ -842,19 +843,23 @@ def _verify_managed_plugin_pin(
             return False, f"install receipt source does not match {declared_repo}"
 
     checkout_fn = stage_checkout_fn or _checkout_pinned_plugin_source
+    trees = {} if pinned_trees is None else pinned_trees
     with tempfile.TemporaryDirectory(prefix="codex-trust-pin-") as tmp_str:
         tmp_dir = Path(tmp_str)
         stage_checkout = tmp_dir / "checkout"
         clean_src = tmp_dir / "clean"
+        tree_key = f"{declared_repo}@{pin_sha}:{plugin_name}"
         try:
-            src_root, _ = checkout_fn(
-                f"https://github.com/{declared_repo}.git",
-                pin_sha,
-                stage_checkout,
-                plugin_name,
-            )
-            _copy_clean_bundle(src_root, clean_src)
-            pinned_tree = surface.read_tree(clean_src)
+            if tree_key not in trees:
+                src_root, _ = checkout_fn(
+                    f"https://github.com/{declared_repo}.git",
+                    pin_sha,
+                    stage_checkout,
+                    plugin_name,
+                )
+                _copy_clean_bundle(src_root, clean_src)
+                trees[tree_key] = surface.read_tree(clean_src)
+            pinned_tree = trees[tree_key]
             installed_tree = surface.read_tree(
                 plugin_root,
                 skip_root=(_CODEX_INSTALL_ARTIFACT,),
@@ -905,17 +910,26 @@ def _remove_verified_git_data(
         if (root / ".git").is_symlink() or not (root / ".git").is_dir():
             continue
         ok = str(row.get("trustStatus") or "").lower() == "trusted"
-        trusted[pid, root] = trusted.get((pid, root), True) and ok
+        trusted[pid, root] = trusted.get((pid, root), False) or ok
     notes: list[CodexTrustReturnEntry] = []
     errors: list[CodexTrustErrorEntry] = []
     removed = False
     for (pid, root), approved in trusted.items():
-        kept = "a Codex session is running and its approval is still valid"
+        kept = in_use = "Codex is running and the approval is still valid"
         if not approved or not codex_is_running(ps_runner):
             proven, kept = verify(pid, root)
+            # The check above used the network: ask again right before the removal.
+            if proven and approved and codex_is_running(ps_runner):
+                proven, kept = False, in_use
             if proven:
                 try:
-                    shutil.rmtree(root / ".git")
+                    trash = resolved_home / ".tmp"
+                    trash.mkdir(exist_ok=True)
+                    with tempfile.TemporaryDirectory(
+                        prefix="plugin-git-", dir=trash, ignore_cleanup_errors=True
+                    ) as gone:
+                        # One rename, so a failure leaves the copy and its hash as they were.
+                        os.replace(root / ".git", Path(gone) / "git")
                 except OSError as exc:
                     errors.append(
                         CodexTrustErrorEntry(
@@ -952,6 +966,7 @@ def _run_hook_trust(
     manifest_path: Path | None = None,
     stage_checkout_fn: Callable[[str, str, Path, str], tuple[Path, str]] | None = None,
     declared_dir: Path | None = None,
+    pinned_trees: dict[str, Any] | None = None,
 ) -> CodexTrustResponse:
     if repair and declared_dir is not None:
         raise ValueError(
@@ -1080,6 +1095,7 @@ def _run_hook_trust(
         else None
     )
     pin_cache: dict[tuple[str, Path | None], tuple[bool, str]] = {}
+    pinned_trees = {} if pinned_trees is None else pinned_trees
     git_notes: list[CodexTrustReturnEntry] = []
     if repair and managed_plugins_only:
 
@@ -1091,6 +1107,7 @@ def _run_hook_trust(
                 managed_spec,
                 resolved_home,
                 stage_checkout_fn=stage_checkout_fn,
+                pinned_trees=pinned_trees,
             )
             return pin_cache[pid, root]
 
@@ -1099,7 +1116,7 @@ def _run_hook_trust(
         )
         errors.extend(git_errors)
         if removed:
-            # The hashes listed above are void: list again, and approve only what is verified after the removal.
+            # The hashes listed above are void: list again, and approve only what matches the pinned files now.
             resp = _run_hook_trust(
                 repair=True,
                 cwd=cwd,
@@ -1109,6 +1126,7 @@ def _run_hook_trust(
                 managed_plugins_only=True,
                 manifest_path=manifest_path,
                 stage_checkout_fn=stage_checkout_fn,
+                pinned_trees=pinned_trees,
             )
             done = [
                 n
@@ -1230,6 +1248,7 @@ def _run_hook_trust(
                         managed_spec,
                         resolved_home,
                         stage_checkout_fn=stage_checkout_fn,
+                        pinned_trees=pinned_trees,
                     )
                 pin_ok, reason = pin_cache[cache_key]
                 if not pin_ok:

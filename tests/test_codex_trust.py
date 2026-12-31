@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import shutil
+import os
 import stat
 import subprocess
 import tomllib
@@ -1140,7 +1140,9 @@ def test_managed_repair_retrusts_a_reclone_that_only_rewrote_git(
     assert _codes(resp) >= {CodexTrustReturnCode.RET_GIT_DATA_REMOVED}
 
 
-NO_CODEX = "  PID  PPID STARTED COMMAND\n"
+NO_CODEX = (
+    "  PID  PPID STARTED COMMAND\n    1     0 Mon Dec  1 09:00:00 2025 /sbin/init\n"
+)
 ONE_CODEX = NO_CODEX + "  77     1 Mon Dec  1 10:00:00 2025 codex resume\n"
 
 
@@ -1215,22 +1217,92 @@ def test_managed_repair_makes_an_approval_that_git_status_cannot_change(
     assert new == plugin_content_hash(case["cache_root"]) != approved
     _live_hash(case, trusted=new)
     calls = len(case["stage_calls"])
+    assert calls == 1  # a second checkout could fail and leave no valid approval
     again = _managed_repair(case, tmp_path)
     assert again.rc == 0
     assert again.applied is False
     assert len(case["stage_calls"]) == calls  # nothing left to do: no checkout
 
 
-@pytest.mark.parametrize("ps", [ONE_CODEX, OSError("no ps")])
-def test_managed_repair_keeps_a_valid_approval_while_codex_runs(
-    tmp_path: Path, ps: str | Exception
+def _proc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: str | None) -> None:
+    """A /proc where we live in mount namespace 1 and the session of ONE_CODEX in *session*."""
+    for pid, namespace in (("self", "mnt:[1]"), ("77", session)):
+        folder = tmp_path / "proc" / pid / "ns"
+        folder.mkdir(parents=True)
+        if namespace:
+            (folder / "mnt").symlink_to(namespace)
+    monkeypatch.setattr("codex_trust.sessions._PROC", tmp_path / "proc")
+
+
+def test_managed_repair_ignores_the_codex_sessions_of_other_guests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The removal changes the hash, so a running session would lose its hooks. Without `ps`, assume one runs."""
+    """Guests run with `--pid host`, so `ps` lists the sessions of the host and of every other guest."""
+    _proc(tmp_path, monkeypatch, "mnt:[2]")
+    case, _ = _approved_with_git(tmp_path)
+    resp = _managed_repair(case, tmp_path, ONE_CODEX)
+    assert CodexTrustReturnCode.RET_GIT_DATA_REMOVED in _codes(resp)
+
+
+@pytest.mark.parametrize(
+    ("ps", "session"),
+    [
+        (ONE_CODEX, "mnt:[1]"),
+        (ONE_CODEX, None),
+        (ONE_CODEX.replace("resume", "review --base main"), "mnt:[1]"),
+        (ONE_CODEX.replace("resume", "mcp-server"), "mnt:[1]"),
+        (OSError("no ps"), "mnt:[2]"),
+        ("", "mnt:[2]"),
+    ],
+)
+def test_managed_repair_keeps_a_valid_approval_while_codex_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ps: str | Exception,
+    session: str | None,
+) -> None:
+    """The removal changes the hash, so a running session would lose its hooks. When in doubt, assume one runs."""
+    _proc(tmp_path, monkeypatch, session)
     case, approved = _approved_with_git(tmp_path)
     resp = _managed_repair(case, tmp_path, ps)
     assert (case["cache_root"] / ".git").is_dir()
     assert _trusted_content(case) == approved
     assert resp.applied is False
+    assert CodexTrustReturnCode.RET_GIT_DATA_KEPT in _codes(resp)
+
+
+def test_managed_repair_keeps_git_data_while_one_hook_is_still_approved(
+    tmp_path: Path,
+) -> None:
+    case, _ = _approved_with_git(tmp_path)
+    listed = case["client"]._hooks_rows_fn
+    case["client"]._hooks_rows_fn = lambda: [
+        *listed(),
+        listed()[0] | {"key": case["hook_key"] + "9", "trustStatus": "untrusted"},
+    ]
+    resp = _managed_repair(case, tmp_path, ONE_CODEX)
+    assert (case["cache_root"] / ".git").is_dir()
+    assert resp.repaired_keys == [case["hook_key"] + "9"]
+
+
+def test_managed_repair_asks_again_for_sessions_after_the_checkout(
+    tmp_path: Path,
+) -> None:
+    """The checkout uses the network, so a session can start meanwhile."""
+    case, approved = _approved_with_git(tmp_path)
+    seen = iter([NO_CODEX])
+    resp = repair_hook_trust(
+        cwd=tmp_path,
+        codex_home=case["codex_home"],
+        client=case["client"],
+        managed_plugins_only=True,
+        manifest_path=case["manifest"],
+        stage_checkout_fn=case["stage_fn"],
+        ps_runner=lambda: next(seen, ONE_CODEX),
+    )
+    assert len(case["stage_calls"]) == 1
+    assert (case["cache_root"] / ".git").is_dir()
+    assert _trusted_content(case) == approved
     assert CodexTrustReturnCode.RET_GIT_DATA_KEPT in _codes(resp)
 
 
@@ -1278,23 +1350,40 @@ def test_a_check_and_an_owner_repair_leave_git_data_alone(tmp_path: Path) -> Non
         assert (case["cache_root"] / ".git").is_dir()
 
 
-def test_a_failed_removal_is_an_error(
+def test_managed_repair_verifies_the_content_again_after_the_removal(
+    tmp_path: Path,
+) -> None:
+    case, approved = _approved_with_git(tmp_path)
+    listed = case["client"]._hooks_rows_fn
+
+    def rows() -> list[dict[str, Any]]:
+        if not (case["cache_root"] / ".git").exists():
+            (case["cache_root"] / "scripts/stop.sh").write_text("changed meanwhile")
+        return listed()
+
+    case["client"]._hooks_rows_fn = rows
+    resp = _managed_repair(case, tmp_path)
+    assert resp.rc == 1
+    assert resp.repaired_keys == []
+    assert _trusted_content(case) == approved
+
+
+def test_a_failed_removal_is_an_error_and_changes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     case, approved = _approved_with_git(tmp_path)
+    replace = os.replace
 
-    remove: Any = shutil.rmtree
-
-    def fail(path: Any, **kwargs: Any) -> None:
-        if Path(path).name == ".git":
+    def fail(src: Any, dst: Any) -> None:
+        if Path(src).name == ".git":
             raise PermissionError("x")
-        remove(path, **kwargs)
+        replace(src, dst)
 
-    monkeypatch.setattr("codex_trust.trust.shutil.rmtree", fail)
+    monkeypatch.setattr("codex_trust.trust.os.replace", fail)
     resp = _managed_repair(case, tmp_path)
     assert resp.rc == 1
     assert any(".git" in (e.message or "") for e in resp.errors)
-    assert _trusted_content(case) == approved
+    assert _trusted_content(case) == approved == plugin_content_hash(case["cache_root"])
 
 
 def test_managed_plugins_only_skips_checkout_when_already_trusted(

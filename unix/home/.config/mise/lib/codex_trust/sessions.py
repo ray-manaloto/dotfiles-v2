@@ -30,6 +30,7 @@ from dotfiles_py.logging import get_logger
 _LOG = get_logger(__name__)
 
 PsRunner = Callable[[], str]
+_PROC = Path("/proc")
 
 
 class SessionScanError(RuntimeError):
@@ -183,7 +184,8 @@ def _default_ps() -> str:
     return proc.stdout
 
 
-def _classify(command: str) -> CodexSessionKind | None:
+def _codex_args(command: str) -> list[str] | None:
+    """The arguments of a Codex command line, None for any other program."""
     tokens = command.split()
     if not tokens:
         return None
@@ -195,9 +197,13 @@ def _classify(command: str) -> CodexSessionKind | None:
     if idx >= len(tokens):
         return None
     prog = os.path.basename(tokens[idx])
-    if prog not in {"codex", "codex.js"}:
+    return tokens[idx + 1 :] if prog in {"codex", "codex.js"} else None
+
+
+def _classify(command: str) -> CodexSessionKind | None:
+    rest = _codex_args(command)
+    if rest is None:
         return None
-    rest = tokens[idx + 1 :]
     i = 0
     while i < len(rest):
         tok = rest[i]
@@ -282,13 +288,33 @@ def find_stale_sessions(
     return sorted(stale, key=lambda s: s.pid)
 
 
-def codex_is_running(ps_runner: PsRunner | None = None) -> bool:
-    """True when any Codex process of this user runs besides our own, or when `ps` can't tell."""
-    later = time.time_ns() + 2_000_000_000  # also counts one that started this second
+def _in_another_guest(pid: int) -> bool:
+    """True when *pid* provably runs in another mount namespace. Guests share the host's process list (D46)."""
     try:
-        return bool(find_stale_sessions(later, ps_runner=ps_runner))
-    except SessionScanError:
+        own = os.readlink(_PROC / "self/ns/mnt")
+        return os.readlink(_PROC / str(pid) / "ns/mnt") != own
+    except OSError:  # no /proc (macOS), or not readable
+        return False
+
+
+def codex_is_running(ps_runner: PsRunner | None = None) -> bool:
+    """True when a Codex process of this user may run in this guest or host, besides our own.
+
+    Unlike the restart list it counts every subcommand: `codex review` and `codex mcp-server` run hooks too.
+    """
+    try:
+        output = (ps_runner or _default_ps)()
+    except (SessionScanError, OSError, subprocess.SubprocessError):  # fmt: skip
         return True
+    rows = [p for line in output.splitlines() if len(p := line.split(None, 7)) == 8]
+    rows = [p for p in rows if p[0].isdigit() and p[1].isdigit()]
+    own = str(os.getpid())
+    return not rows or any(  # `ps` always lists at least itself
+        own not in (pid, ppid)
+        and _codex_args(command) is not None
+        and not _in_another_guest(int(pid))
+        for pid, ppid, *_started, command in rows
+    )
 
 
 def restart_message(stale: list[CodexStaleSession]) -> str:
