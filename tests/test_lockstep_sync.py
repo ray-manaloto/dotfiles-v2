@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import importlib
 import json
 import os
 import select
@@ -66,6 +67,14 @@ case "$task" in
     exit 0 ;;
   *) exit 0 ;;
 esac
+if [ "$task" = container:sync ] && [ -e "$FAKE_DIR/busy-$key" ]; then
+  # The real project lock, refused by a stand-in Docker host that answers with the holder's line.
+  mkdir -p "$FAKE_DIR/busy-ssh"
+  printf '#!/bin/sh\\necho "BUSY %s"\\n' "$(cat "$FAKE_DIR/busy-$key")" > "$FAKE_DIR/busy-ssh/ssh"
+  chmod +x "$FAKE_DIR/busy-ssh/ssh"
+  PATH="$FAKE_DIR/busy-ssh:$PATH" host=pc name="$key" exec bash -ec 'd() { echo daemon1; }; source "$1"
+    take_project_lock_with_docker d' bash "${FAKE_LOCKSTEP%/py/*}/lib/project-lock.sh"
+fi
 if [ "$task" = container:up ]; then
   [ "$BUILDX_GIT_CHECK_DIRTY" = 1 ] || exit 97
   if [ "$key" = ctr-mac ] && [ -e "$FAKE_DIR/model-mac-up" ] && [ -n "$DOTFILES_LOCKSTEP_BUILD_METADATA" ]; then
@@ -2401,6 +2410,101 @@ def test_running_proj_guests_are_synced_in_place_concurrently(lk: Env) -> None:
     exec_calls = (lk.fake / "docker_exec").read_text(encoding="utf-8")
     assert "exec -w /workspace proj-alpha mise doctor project" in exec_calls
     assert lk.last("last-success")["run_id"] == receipt["run_id"]
+
+
+def _busy(lk: Env, guest: str, task: str, age: int = 0) -> None:
+    """The project lock of `guest` is held, as `task` recorded it `age` seconds ago."""
+    since = time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(time.time() - age))
+    holder = f"0B1C since {since} {task} pid 7 on box"
+    (lk.fake / f"busy-{guest}").write_text(holder, encoding="utf-8")
+
+
+def test_a_rebuild_holding_the_project_lock_does_not_fail_the_rollout(lk: Env) -> None:
+    _busy(lk, "proj-alpha", "container:up")
+    proc = lk.run("run", FAKE_PROJ="proj-alpha")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    assert receipt["status"] == "ok" and receipt["held"] == ["proj-alpha"]
+    assert "being rebuilt" in receipt["targets"]["proj-alpha"]["reason"]
+
+
+def test_the_next_merge_goes_through_after_a_run_with_a_held_project(
+    lk: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(LOCKSTEP.parent))
+    sync_red = importlib.import_module("sync_red")
+
+    _busy(lk, "proj-alpha", "container:up")
+    assert lk.run("run", FAKE_PROJ="proj-alpha").returncode == 0
+    sha = lk.last()["sha"]
+    monkeypatch.setattr(sync_red.sync_watch, "remote_sha", lambda *_: sha)
+    allowed, line = sync_red.gate(
+        "", "", state=lk.state / "dotfiles-v2/lockstep", running=False
+    )
+    assert allowed, line
+
+
+@pytest.mark.parametrize(
+    ("task", "age"),
+    [
+        ("container:sync", 0),
+        ("container:down", 0),
+        ("", 0),  # an older copy of the tasks does not say what it is
+        ("container:up", 4 * 3600),  # longer than any rebuild takes
+    ],
+)
+def test_any_other_holder_of_the_project_lock_still_fails_and_is_named(
+    lk: Env, task: str, age: int
+) -> None:
+    _busy(lk, "proj-alpha", task, age)
+    assert lk.run("run", FAKE_PROJ="proj-alpha").returncode == 1
+    receipt = lk.last()
+    LockstepReceipt.model_validate(receipt)
+    assert receipt["status"] == "failed" and "held" not in receipt
+    target = receipt["targets"]["proj-alpha"]
+    assert target["status"] == "failed" and "pid 7 on box" in target["error"]
+
+
+def test_a_projects_other_containers_are_named_and_left_out(lk: Env) -> None:
+    ps = ",".join(
+        f"{name}|ray-manaloto/alpha"
+        for name in (
+            "proj-alpha",
+            "proj-alpha-candidate-0QtH5vqeoI",
+            "proj-alpha-failed-0123456789ab",
+        )
+    )
+    proc = lk.run("run", FAKE_PROJ=ps)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert [t for t in lk.last()["targets"] if t.startswith("proj-")] == ["proj-alpha"]
+    assert "left out proj-alpha-candidate-0QtH5vqeoI" in proc.stdout
+    assert "left out proj-alpha-failed-0123456789ab" in proc.stdout
+    assert len(_proj_calls(lk)) == 1
+
+
+def test_a_replacement_alone_still_counts_its_project_in(lk: Env) -> None:
+    # No rebuild holds the lock, so the leftover of an interrupted one cannot pass: its project's sync fails.
+    (lk.fake / "rc-proj-beta").write_text("1")
+    proc = lk.run("run", FAKE_PROJ="proj-beta-candidate-Ab1|ray-manaloto/beta")
+    assert proc.returncode == 1, proc.stdout
+    assert lk.last()["targets"]["proj-beta"]["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "guest",
+    [
+        "proj-alpha-copy|ray-manaloto/alpha",
+        "proj-alpha-candidate-Ab1|",  # nothing says whose it is
+        "proj-alpha-candidate-Ab1|someone/alpha",
+    ],
+)
+def test_a_container_that_fits_no_known_way_still_fails_the_rollout(
+    lk: Env, guest: str
+) -> None:
+    proc = lk.run("run", FAKE_PROJ=guest)
+    assert proc.returncode == 1, proc.stdout
+    assert "cannot sync" in lk.last()["error"]
 
 
 def test_one_failing_proj_guest_does_not_block_the_others(lk: Env) -> None:

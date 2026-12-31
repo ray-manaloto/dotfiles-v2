@@ -1701,6 +1701,7 @@ def test_project_reuse_keeps_rollback_through_setup(
             guest_run_flags() { guest_flags=(); }
             take_project_lock() { :; }
             release_project_lock() { :; }
+            catch_up_project() { :; }
             project_lock_quiesce() { :; }
             require_project_owner() { :; }
             ensure_project_volumes() { :; }
@@ -1779,6 +1780,7 @@ def test_candidate_cleanup_restores_workspace_after_stop(
             docker_stub() { echo "$*" >>calls; [[ $1 != "$FAILED_COMMAND" ]]; }
             restore_workspace() { echo "$workspace_before" >workspace; echo restore >>calls; }
             release_project_lock() { :; }
+            catch_up_project() { :; }
             project_lock_quiesce() { :; }
             cleanup_build_metadata() { :; }
             echo updated >workspace
@@ -2489,6 +2491,7 @@ def _env_publish_script(tmp_path: Path, body: str) -> subprocess.CompletedProces
             release_pause() {{ :; }}
             project_lock_quiesce() {{ :; }}
             release_project_lock() {{ :; }}
+            catch_up_project() {{ :; }}
             cleanup_build_metadata() {{ :; }}
             profile_tmp_dir={tmp_path}/profile
             previous_id= candidate_id= reused_guest_id= workspace_before= stopped_guest_id=

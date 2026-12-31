@@ -1321,3 +1321,91 @@ def test_mac_build_disk_guard_refuses_at_39_gib_and_leaves_pc_unchanged(
     assert "below the 40 GiB needed to start" not in pc_proc.stderr
     pc_cmds = [cmd for host, cmd in _records(log) if host == "ssh://pc"]
     assert any("buildx build" in cmd for cmd in pc_cmds)
+
+
+@pytest.mark.parametrize(
+    ("latest", "sync_rc", "syncs", "ok", "said"),
+    [
+        ("a" * 40, 0, False, True, ""),
+        ("b" * 40, 0, True, True, "main moved"),
+        ("b" * 40, 1, True, False, "still behind main"),
+        ("", 0, False, False, "cannot tell whether main moved"),
+    ],
+)
+def test_a_finished_project_guest_catches_up_with_main(
+    tmp_path: Path, latest: str, sync_rc: int, syncs: bool, ok: bool, said: str
+) -> None:
+    calls = tmp_path / "calls"
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            'git() { [[ -n $LATEST ]] && printf "%s\\trefs/heads/main\\n" "$LATEST"; }',
+            'mise() { printf "%s\\n" "$*" >>"$CALLS"; return "$SYNC_RC"; }',
+            f"project_repo=ray-manaloto/alpha built_sha={'a' * 40} ref=main",
+            f"name=proj-alpha root={tmp_path} repo_url=unused",
+            _function_source("catch_up_project"),
+            "catch_up_project",
+        ]
+    )
+    proc = subprocess.run(
+        ["/bin/bash", "-c", script],
+        env={
+            **os.environ,
+            "CALLS": str(calls),
+            "LATEST": latest,
+            "SYNC_RC": str(sync_rc),
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert (proc.returncode == 0) is ok, proc.stdout + proc.stderr
+    assert said in proc.stdout + proc.stderr
+    assert calls.exists() is syncs
+    if syncs:
+        assert "container:sync --project ray-manaloto/alpha --target pc --ref main" in (
+            calls.read_text(encoding="utf-8")
+        )
+
+
+@pytest.mark.parametrize(("failed", "expected"), [(False, 0), (True, 1)])
+def test_the_catch_up_runs_after_the_lock_is_released(
+    tmp_path: Path, failed: bool, expected: int
+) -> None:
+    calls = tmp_path / "calls"
+    stubs = [
+        f'{step}() {{ echo {step} >>"$CALLS"; }}'
+        for step in (
+            "project_lock_quiesce",
+            "release_pause",
+            "restore_guest_env",
+            "restart_stopped_guest",
+            "cleanup_build_metadata",
+            "release_project_lock",
+            "catch_up_project",
+        )
+    ]
+    script = "\n".join(
+        [
+            "set -u",
+            *stubs,
+            "reused_guest_id= candidate_id= previous_id= workspace_before=",
+            "checkout_moved=false target=all",
+            _function_source("finish_project"),
+            "false" if failed else "true",
+            "finish_project",
+        ]
+    )
+    proc = subprocess.run(
+        ["/bin/bash", "-c", script],
+        env={**os.environ, "CALLS": str(calls)},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == expected, proc.stderr
+    ran = calls.read_text(encoding="utf-8").split()
+    if failed:
+        assert "catch_up_project" not in ran
+    else:
+        assert ran.index("release_project_lock") < ran.index("catch_up_project")

@@ -387,6 +387,9 @@ ensure_guest_services() {
 source "${root}/tasks/lib/pc-docker.sh"
 # shellcheck source=tasks/lib/project-lock.sh
 source "${root}/tasks/lib/project-lock.sh"
+# shellcheck disable=SC2034 # read by take_project_lock: a rollout holds a guest only while container:up holds it
+project_lock_task=container:up
+built_sha="" # what a finished project guest was set up from
 stopped_guest_id=""
 reused_guest_id=""
 candidate_id=""
@@ -397,6 +400,23 @@ restart_stopped_guest() {
 	[[ -n ${stopped_guest_id} ]] || return 0
 	"${pc_docker[@]}" start "${stopped_guest_id}" >/dev/null </dev/null || {
 		echo "could not restart ${name}; start it with: docker start ${stopped_guest_id}" >&2
+		return 1
+	}
+}
+
+# Main may have moved while a project guest was set up, and a rollout then left that guest out (#1835).
+catch_up_project() {
+	[[ -n ${project_repo} && -n ${built_sha} && ${ref} == main ]] || return 0
+	local latest again="mise run container:sync --project ${project_repo} --target pc"
+	latest="$(git ls-remote "${repo_url}" refs/heads/main </dev/null | cut -f1)" || latest=""
+	if [[ ! ${latest} =~ ^[0-9a-f]{40}$ ]]; then
+		echo "container:up: cannot tell whether main moved while ${name} was set up; run: ${again}" >&2
+		return 1
+	fi
+	[[ ${latest} != "${built_sha}" ]] || return 0
+	echo "container:up: main moved while ${name} was set up; syncing it"
+	(cd "${root}" && mise run -q container:sync --project "${project_repo}" --target pc --ref main </dev/null) || {
+		echo "container:up: ${name} is up but still behind main; run: ${again}" >&2
 		return 1
 	}
 }
@@ -445,6 +465,8 @@ finish_project() {
 	fi
 	cleanup_build_metadata || rc=1
 	release_project_lock || rc=1
+	# Only now: container:sync takes the same lock.
+	((rc != 0)) || catch_up_project || rc=1
 	[[ ${target:-} == all ]] || rm -rf "${profile_tmp_dir:?}"
 	exit "${rc}"
 }
@@ -1201,6 +1223,7 @@ up_pc() {
 	previous_id=""
 	stopped_guest_id=""
 	commit_guest_env
+	[[ -z ${project_repo} ]] || built_sha="${workspace_sha:-}"
 	local old_image=""
 	if [[ ${old_id} != none ]]; then
 		old_image="$("${pc_docker[@]}" inspect --format '{{.Image}}' "${old_id}" 2>/dev/null)" || old_image=""
