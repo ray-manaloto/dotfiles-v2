@@ -2,8 +2,8 @@
 #MISE description="On pc: apply merged system files and rebuild the runner image while the runners are idle (a timer runs it every 15 minutes)"
 #MISE timeout="90m"
 # After a merge pc:sync moves pc's checkout, and the next run of this task applies what it declares (#1821, D156, D162).
-# A busy runner or a running update means: next time. A version that failed is tried again after 6 hours, because every
-# try stops the runners. The unit stays failed until then, which the pc doctor's timer-health reports. See
+# A busy runner or a running update means: next time, for a day at most. A version that failed is tried again after 6
+# hours, because every try stops the runners. The unit stays failed until a run succeeds, which timer-health reports. See
 # docs/pc-machine-bootstrap.md ("Merged changes apply themselves").
 set -euo pipefail
 
@@ -15,12 +15,17 @@ if ! pc_on_host; then
 	exit 0
 fi
 
+state="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2/pc-apply-merged"
+mkdir -p "$state"
+head=$(git -C "$taskdir" rev-parse HEAD)
+
 # mise stops a oneshot service whose unit changed, and a merge can change the unit this task runs in. So the work gets
 # a unit of its own; when mise stops this one, the work goes on and nothing has failed.
 if [[ -n ${INVOCATION_ID:-} && -z ${PC_APPLY_MERGED_UNIT:-} ]]; then
 	trap 'exit 0' TERM
 	if systemctl --user --quiet is-active pc-apply-merged-work; then
 		echo "pc:apply-merged: the last run is still at work"
+		[[ ! -e $state/failed ]] || exit 1
 		exit 0
 	fi
 	systemd-run --user --quiet --wait --collect --same-dir --unit=pc-apply-merged-work \
@@ -30,29 +35,6 @@ if [[ -n ${INVOCATION_ID:-} && -z ${PC_APPLY_MERGED_UNIT:-} ]]; then
 	exit
 fi
 
-# After a restart pc:update finishes its run and tries for the lock below only once.
-if (($(cut -d. -f1 "${PC_APPLY_MERGED_UPTIME:-/proc/uptime}") < 600)); then
-	echo "pc:apply-merged: pc has just started; next time"
-	exit 0
-fi
-
-# pc:update holds Omarchy's update lock while it updates and restarts pc; the two never run together.
-if [[ -z ${OMARCHY_UPDATE_LOCK_FD:-} ]]; then
-	rc=0
-	flock -n -E 75 "${XDG_RUNTIME_DIR:?}/omarchy-update.lock" true || rc=$?
-	if ((rc == 75)); then
-		echo "pc:apply-merged: an update is running; next time"
-		exit 0
-	elif ((rc)); then
-		echo "pc:apply-merged: the update lock could not be checked (flock exit $rc)" >&2
-		exit 1
-	fi
-	OMARCHY_PATH=/usr/share/omarchy exec omarchy-update-lock run bash "${BASH_SOURCE[0]}"
-fi
-
-state="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2/pc-apply-merged"
-mkdir -p "$state"
-head=$(git -C "$taskdir" rev-parse HEAD)
 # What the next message has to say. It stays until a message went out, so a failed or stopped run loses nothing.
 add() { grep -qxF -- "$1" "$state/message" 2>/dev/null || printf '%s\n' "$1" >>"$state/message"; }
 # The phone message passes through a public service: only our own words, never log text.
@@ -74,6 +56,33 @@ fail() {
 	notify high "$(<"$state/unsent")" " Applied: "
 	exit 1
 }
+# "Next time" is no success while a failure is open, whatever version it was, and it does not go on for ever.
+later() { # $1 = why, in our own words
+	echo "pc:apply-merged: $1; next time"
+	[[ ! -e $state/failed ]] || exit 1
+	[[ $(cat "$state/applied" 2>/dev/null) != "$head" ]] || exit 0
+	[[ -e $state/waiting ]] || : >"$state/waiting"
+	[[ -z $(find "$state/waiting" -mmin +1440) ]] || fail "it has waited for a day, because $1"
+	exit 0
+}
+
+# After a restart pc:update finishes its run and tries for the lock below only once.
+if (($(cut -d. -f1 "${PC_APPLY_MERGED_UPTIME:-/proc/uptime}") < 600)); then
+	later "pc has just started"
+fi
+# pc:update holds Omarchy's update lock while it updates and restarts pc; the two never run together.
+if [[ -z ${OMARCHY_UPDATE_LOCK_FD:-} ]]; then
+	rc=0
+	flock -n -E 75 "${XDG_RUNTIME_DIR:?}/omarchy-update.lock" true || rc=$?
+	if ((rc == 75)); then
+		later "an update is running"
+	elif ((rc)); then
+		echo "pc:apply-merged: the update lock could not be checked (flock exit $rc)" >&2
+		exit 1
+	fi
+	OMARCHY_PATH=/usr/share/omarchy exec omarchy-update-lock run bash "${BASH_SOURCE[0]}"
+fi
+
 if [[ -f $state/failed && $(<"$state/failed") == "$head" && -z $(find "$state/failed" -mmin +360) ]]; then
 	echo "pc:apply-merged: this version failed less than 6 hours ago; see $state/log" >&2
 	[[ ! -s $state/unsent ]] || notify high "$(<"$state/unsent")" " Applied: "
@@ -102,8 +111,8 @@ if [[ $last != "$head" ]]; then
 	fi
 	extra=$(grep -vxF -- "$declared" <<<"$live") || true
 	if [[ -n $extra ]]; then
-		echo "pc:apply-merged: ${extra//$'\n'/, } is being qualified on this host; next time"
-		exit 0
+		echo "pc:apply-merged: not declared: ${extra//$'\n'/, }"
+		later "a runner slot is being qualified by hand"
 	fi
 	grep -qxF "$head" "$state/tried" 2>/dev/null || printf '%s\n' "$head" >>"$state/tried"
 	rc=0
@@ -116,18 +125,18 @@ if [[ $last != "$head" ]]; then
 			add "Docker settings (they start with the next: sudo systemctl restart docker)"
 		fi
 		if ((rc < 7)) && grep -q '^CHANGE ' "$state/log"; then add "system files"; fi
+		if grep -q '^RETIRED ' "$state/log"; then add "a removed runner slot is switched off"; fi
 	fi
 	case $rc in
 	0) ;;
 	7 | 8 | 9) fail "the system files (exit $rc)" ;;
 	4 | 5 | 75)
-		echo "pc:apply-merged: GitHub did not answer, a runner or a changed job is busy, or something moved meanwhile; next time"
-		exit 0
+		later "GitHub did not answer, a runner or a changed job is busy, or something moved meanwhile"
 		;;
 	*) fail "the system files (exit $rc), nothing was changed" ;;
 	esac
 	printf '%s\n' "$head" >"$state/applied"
-	rm -f "$state/tried"
+	rm -f "$state/tried" "$state/waiting"
 fi
 
 # Runners start a new container per job, so moving the image needs no idle runner.

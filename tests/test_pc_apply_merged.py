@@ -258,6 +258,58 @@ def test_it_stays_away_during_an_update_and_off_pc(pc: Pc) -> None:
     assert pc.run(MISE_ENV="container") == (0, [], "")
 
 
+# Every way to say "next time": what makes it so, and the environment for it.
+WAITS: dict[str, tuple[tuple[str, str] | None, dict[str, str]]] = {
+    "just started": (("uptime", "90.00 100.00"), {}),
+    "update runs": (None, {"OMARCHY_UPDATE_LOCK_FD": "", "UPDATING": "75"}),
+    "last run at work": (None, {"INVOCATION_ID": "x"}),
+    "slot by hand": (("live", '{"slots": {"a": {}, "new": {}}}'), {}),
+    "no GitHub": (("apply", "4\nno answer"), {}),
+    "busy": (("apply", "5\nslot busy"), {}),
+    "moved": (("apply", "75\nmoved"), {}),
+}
+
+
+@pytest.mark.parametrize("newer", [False, True])
+@pytest.mark.parametrize("why", WAITS)
+def test_waiting_is_no_success_while_a_failure_is_open(
+    pc: Pc, why: str, newer: bool
+) -> None:
+    change, env = WAITS[why]
+    pc.set("apply", "9\nbroken")
+    assert pc.run()[0] == 1
+    os.utime(pc.home / STATE / "failed", (0, 0))
+    if newer:
+        pc.set("head", "commit-2")
+    if change:
+        pc.set(*change)
+    rc, calls, sent = pc.run(**env)
+    assert (rc, sent) == (1, "") and "build" not in calls
+    (pc.home / STATE / "failed").unlink()
+    assert pc.run(**env)[0] == 0
+
+
+def test_waiting_for_a_day_is_a_failure_whatever_was_merged_meanwhile(pc: Pc) -> None:
+    waiting = pc.home / STATE / "waiting"
+    pc.set("apply", "5\nslot busy")
+    assert pc.run()[0] == 0
+    os.utime(waiting, (0, 0))
+    pc.set("head", "commit-2")
+    rc, _, sent = pc.run()
+    assert rc == 1 and sent.startswith("high ") and "waited for a day" in sent
+    assert pc.run() == (1, [], "")
+    os.utime(pc.home / STATE / "failed", (0, 0))
+    pc.set("apply", "0\nnothing to apply")
+    assert pc.run()[0] == 0 and not waiting.exists()
+    pc.set("uptime", "90.00 100.00")  # applied already, so nothing waits
+    assert pc.run()[0] == 0 and not waiting.exists()
+
+
+def test_a_slot_that_was_switched_off_is_in_the_message(pc: Pc) -> None:
+    pc.set("apply", "0\nRETIRED gha-slot@b.service")
+    assert "a removed runner slot is switched off" in pc.run()[2]
+
+
 # Tags are files that hold an image id, and `labels/<id>` the label of an image.
 DOCKER = """tag() { echo "${HOME}/tags/${1##*:}"; }
 case "$1 $2" in
@@ -296,13 +348,13 @@ def slot(tmp_path: Path) -> Path:
             "docker": DOCKER,
             "flock": '[[ ! -e "${HOME}/building" ]]',
             "sha256sum": sha,
-            "timeout": 'shift 2; exec "$@"',
+            "timeout": '[[ $4 != "${HANGS:-}" ]] || exit 124; shift 2; exec "$@"',
         },
     )
     return tmp_path
 
 
-def _build(slot: Path, *args: str, fail: str = "") -> int:
+def _build(slot: Path, *args: str, fail: str = "", hangs: str = "") -> int:
     return subprocess.run(
         ["bash", str(slot / "gha-slot"), "build", *args],
         env={
@@ -310,6 +362,7 @@ def _build(slot: Path, *args: str, fail: str = "") -> int:
             "PATH": f"{slot}/bin:{os.environ['PATH']}",
             "GHA_RUNNER_CONFIG": str(slot / "etc/runner.json"),
             "FAIL": fail,
+            "HANGS": hangs,
         },
         capture_output=True,
         check=False,
@@ -336,6 +389,12 @@ def test_an_image_that_never_ran_a_job_does_not_replace_the_kept_one(
     assert _tags(slot) == {"latest": "new", "previous": "proven"}
 
 
+@pytest.mark.parametrize(("hangs", "rc"), [("image", 1), ("tag", 1), ("rmi", 0)])
+def test_a_docker_call_that_hangs_ends(slot: Path, hangs: str, rc: int) -> None:
+    assert _build(slot, "--if-changed", hangs=hangs) == rc
+    assert _tags(slot)["latest"] == ("old" if rc else "new")
+
+
 @pytest.mark.parametrize("fail", ["build", "test"])
 def test_a_bad_image_is_never_used(slot: Path, fail: str) -> None:
     assert _build(slot, "--if-changed", fail=fail) == 1
@@ -350,6 +409,7 @@ def test_an_unreadable_dockerfile_is_never_current(slot: Path) -> None:
 GOOD = "Job build completed with result: Succeeded"
 
 
+@pytest.mark.parametrize("by_hand", [False, True])
 @pytest.mark.parametrize(
     ("log", "building", "kept"),
     [
@@ -360,9 +420,12 @@ GOOD = "Job build completed with result: Succeeded"
     ],
 )
 def test_the_old_image_stays_until_a_job_succeeded(
-    slot: Path, log: str, building: bool, kept: bool
+    slot: Path, log: str, building: bool, kept: bool, by_hand: bool
 ) -> None:
-    assert _build(slot) == 0
+    if by_hand:  # tagged with `docker tag`, so without our label
+        (slot / "tags/previous").write_text("old\n")
+    assert _build(slot, "--if-changed") == 0
+    assert _tags(slot) == {"latest": "new", "previous": "old"}
     if building:
         (slot / "building").touch()
     (slot / "joblog").write_text(log + "\n")

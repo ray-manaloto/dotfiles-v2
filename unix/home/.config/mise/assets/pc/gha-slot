@@ -869,10 +869,18 @@ test_run() { # $1 = name suffix, rest = bash script; a job-shaped container with
   docker "${args[@]}" --entrypoint bash "$IMAGE" -c "$SEED $*"
 }
 
+has_image() { # $1 = image; "Docker does not answer" is not "no such image"
+  local rc=0
+  timeout --kill-after=5s 30 docker image inspect "$1" >/dev/null 2>&1 || rc=$?
+  ((rc < 124)) || die "Docker does not answer"
+  return "$rc"
+}
+
 # Build beside the image in use, start it once, and only then move the tag. Running containers keep their image; the
 # next round of every slot starts the new one. The label lets the pc doctor compare the image with the Dockerfile.
 build_image() { # $1 = --if-changed: do nothing when the image was built from this Dockerfile
-  local image file sum have new
+  # No call may hang: the build holds the lock, and as root it outlives the time limit of the user's unit.
+  local image file sum have='' new docker=(timeout --kill-after=5s 30 docker)
   image=$(cfg .image); file="$DIR/Dockerfile"; new="${image%:*}:candidate"
   install -d -m 700 "$STATE" || die "cannot prepare runner state directory"
   exec 8>"$STATE/build.lock"
@@ -880,7 +888,9 @@ build_image() { # $1 = --if-changed: do nothing when the image was built from th
   flock -w 150 8 || die "another image build is running"
   sum=$(sha256sum "$file") || die "cannot read $file; $image stays"
   sum=${sum%% *}
-  have=$(docker image inspect -f '{{index .Config.Labels "gha-slot.dockerfile"}}' "$image" 2>/dev/null) || have=
+  if has_image "$image"; then
+    have=$("${docker[@]}" image inspect -f '{{index .Config.Labels "gha-slot.dockerfile"}}' "$image") || die "cannot read the label of $image"
+  fi
   if [[ "${1:-}" == --if-changed && "$have" == "$sum" ]]; then
     echo "gha-slot: $image is current"
     return 0
@@ -893,11 +903,11 @@ build_image() { # $1 = --if-changed: do nothing when the image was built from th
       ./bin/Runner.Listener --version; mise --version; sccache --version; uv --version
       ! sudo -n true 2>/dev/null' || die "the new image failed its start test; $image stays"
   # An image that never ran a job does not push out the one that did.
-  if docker image inspect "$image" >/dev/null 2>&1 && ! docker image inspect "${image%:*}:previous" >/dev/null 2>&1; then
-    docker tag "$image" "${image%:*}:previous" || die "cannot keep the old image; $image stays"
+  if has_image "$image" && ! has_image "${image%:*}:previous"; then
+    "${docker[@]}" tag "$image" "${image%:*}:previous" || die "cannot keep the old image; $image stays"
   fi
-  docker tag "$new" "$image"
-  docker rmi "$new" >/dev/null
+  "${docker[@]}" tag "$new" "$image" || die "cannot name the new image"
+  "${docker[@]}" rmi "$new" >/dev/null || echo "gha-slot: the name $new is left over" >&2
   echo "gha-slot: built $image"
 }
 

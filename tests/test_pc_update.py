@@ -1233,6 +1233,30 @@ def test_the_doctor_row_shows_the_pause(monkeypatch, tmp_path, last, running, re
     assert any(HELD in line for line in found)
 
 
+@pytest.mark.parametrize(
+    "name", ["config.pc.toml", "config.linux.toml", "conf.d/x.toml"]
+)
+@pytest.mark.parametrize(
+    ("text", "bad"),
+    [
+        ('[a.b]\nnotify = ["smartd.service"]\non_change = "sudo -n ufw reload"', 0),
+        ('[a.b]\n  notify = ["gha-slot@x.service"]', 1),
+        ("[a]\nb = { source = 'x', notify = ['gha-fence.service'] }", 1),
+        ("[a.b]\non_change=['/usr/bin/systemctl  restart docker']", 1),
+        ('[[a.b]]\non_change = [\n  "sudo -n ufw reload",\n  "sudo ufw reload",\n]', 1),
+        ("[a.b]\nnotify = [{ unit = 'docker.service' }]", 1),
+        ("[a.b", 1),
+    ],
+)
+def test_an_apply_only_reloads_what_is_listed(tmp_path, name, text, bad):
+    from tasks_py_loader import load_module
+
+    path = tmp_path / "unix/home/.config/mise" / name
+    path.parent.mkdir(parents=True)
+    path.write_text(text + "\n")
+    assert len(load_module("doctor_checks")._pc_apply_effects(tmp_path)) == bad
+
+
 def test_report_transport_failure_after_a_good_detector(monkeypatch, tmp_path):
     from tasks_py_loader import load_module
 

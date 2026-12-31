@@ -727,7 +727,10 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
   ["pc-updates-current"] = new Step {
     glob =
       List(
+        "unix/home/.config/mise/config.toml",
+        "unix/home/.config/mise/config.linux.toml",
         "unix/home/.config/mise/config.pc.toml",
+        "unix/home/.config/mise/conf.d/*.toml",
         "unix/home/.config/mise/assets/pc/gha-runner.Dockerfile",
         "mise.toml",
         "tasks/py/pc_update.py",
@@ -1003,7 +1006,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       c must tasks/pc/up '^exec mise run pc:sync --host "\$host"\s*\z' 'pc:up ends in pc:sync'
       c never unix/home/.config/mise/tasks/host/mise-install 'apply-system' 'the installer never applies system parts'
       c must tasks/pc/apply-system '^mise bootstrap --only files,services,firewall --yes' 'one run, so that a changed file reloads its service'
-      c never unix/home/.config/mise/config.pc.toml '(?s)^(notify|on_change) = (\[[^\]]*|"[^"\n]*)(gha-slot|gha-fence|docker|h1-|systemctl)' 'an apply never restarts a runner, the fence, Docker or the cooling'
       c never tasks/pc/apply-system '--only (?!(files|services|firewall|linux-systemd-units)(?:,(?1))*(?![a-z,-]))|--force-dotfiles' 'only system parts here'
       c must tasks/api/review '(?s)"\$\{ledger_cli\[@\]\}" run --pool anthropic --budget-usd "\$\{usage_max_budget_usd.*proxy run --' 'paid runs go through the ledger, fnox inside it'
       c must tasks/api/code '(?s)"\$\{ledger_cli\[@\]\}" run --pool openai --budget-usd "\$\{usage_budget_usd.*proxy run --' 'paid runs go through the ledger, fnox inside it'

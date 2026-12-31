@@ -262,6 +262,9 @@ def run_apply(
     first_enable: bool = False,
     unexpected_slot_start: bool = False,
     move_restarted_slots: bool = False,
+    listed: str = "glaze dotfiles unused toolchains unexpected",
+    enabled: str = "",
+    conf_unknown: bool = False,
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
@@ -287,7 +290,9 @@ def run_apply(
     (tmp_path / "job").write_text(job)
     (tmp_path / "unit-failures").write_text(str(unit_failures))
     stub(bindir, "flock", f"exit {flock_rc}")
-    stub(bindir, "sudo", 'shift; exec "$@"')
+    unknown = "test) exit 1;;" if conf_unknown else ""
+    stub(bindir, "sudo", f'shift; case "$1" in {unknown} *) exec "$@";; esac')
+    stub(bindir, "jq", f"[ -n '{listed}' ] || exit 5; printf '%s\\n' {listed}")
     stub(bindir, "sysctl", f'echo "sysctl $*" >> "{calls}"')
     for tool in ("iptables-restore", "ip6tables-restore"):
         stub(
@@ -314,7 +319,7 @@ esac""",
         "systemctl",
         f"""case "$1" in
 is-active) case "$3" in gha-slot@toolchains.service) [ -f "{tmp_path}/toolchains-active" ]; exit $?;; gha-slot@unexpected.service) [ -f "{tmp_path}/unexpected-active" ]; exit $?;; esac; case " {active} " in *" $3 "*) exit 0;; *) exit 3;; esac;;
-is-enabled) [ "$3" = gha-slot@toolchains.service ] && [ -f "{tmp_path}/toolchains-active" ]; exit $?;;
+is-enabled) case " {enabled} " in *" $3 "*) exit 0;; esac; [ "$3" = gha-slot@toolchains.service ] && [ -f "{tmp_path}/toolchains-active" ]; exit $?;;
 list-units) [ {list_units_rc} -eq 0 ] || exit {list_units_rc}; echo "gha-slot@glaze.service loaded active running x"; echo "gha-slot@dotfiles.service loaded active running x"; echo "gha-slot@unused.service loaded inactive dead x"; if [ -f "{tmp_path}/toolchains-active" ]; then echo "gha-slot@toolchains.service loaded active running x"; elif [ {1 if first_enable else 0} -eq 1 ]; then echo "gha-slot@toolchains.service loaded inactive dead x"; fi; if [ -f "{tmp_path}/unexpected-active" ]; then echo "gha-slot@unexpected.service loaded active running x"; else echo "gha-slot@unexpected.service loaded inactive dead x"; fi;;
 start) if [ {1 if move_restarted_slots else 0} -eq 1 ]; then case "$2" in gha-slot@glaze.service) echo 200 > "{tmp_path}/glaze-stamp";; esac; fi; echo "systemctl $*" >> "{calls}"; [ ! -f "{tmp_path}/stuck" ];;
 stop) echo "systemctl $*" >> "{calls}"; [ ! -f "{tmp_path}/stuck" ];;
@@ -864,3 +869,90 @@ def test_unit_plan(helper, created, service, units, expected):
             ]
         )
     assert helper.decide({"resources": resources}, bool(service))[0] == expected
+
+
+GLAZE_ONLY = "echo pc-x86-glaze-20261130150017"
+BOTH = "gha-slot@glaze.service gha-slot@dotfiles.service"
+
+
+def test_a_removed_slot_is_switched_off_and_not_started_again(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        plans=(RUNNER_PLAN, CLEAN_PLAN),
+        listed="glaze",
+        enabled=BOTH,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "RETIRED gha-slot@dotfiles.service" in result.stdout
+    assert calls[-2:] == [
+        "systemctl disable gha-slot@dotfiles.service",
+        "systemctl start gha-slot@glaze.service",
+    ]
+
+
+def test_a_stopped_run_still_switches_the_removed_slot_off(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(
+        tmp_path, plans=(CLEAN_PLAN,), listed="glaze", enabled=BOTH
+    )
+    assert result.returncode == 0, result.stderr
+    assert calls == [*REPEAT, "systemctl disable gha-slot@dotfiles.service"]
+
+
+def test_a_slot_without_an_entry_does_not_hold_later_changes(
+    tmp_path: Path, host: Path
+) -> None:
+    def change(listed: str) -> int:
+        return run_apply(
+            tmp_path,
+            allow="true",
+            plans=(RUNNER_PLAN, CLEAN_PLAN),
+            docker_ps=GLAZE_ONLY,
+            listed=listed,
+        )[0].returncode
+
+    assert change("glaze") == 0
+    assert change("glaze dotfiles") == 5  # between two rounds: unknown
+    assert change("") == 5  # an unreadable list proves nothing
+
+
+def test_no_slot_is_started_or_switched_off_without_a_readable_list(
+    tmp_path: Path, host: Path
+) -> None:
+    result, calls = run_apply(
+        tmp_path,
+        allow="true",
+        plans=(RUNNER_PLAN, CLEAN_PLAN),
+        listed="",
+        enabled=BOTH,
+    )
+    assert result.returncode == 7 and "by hand" in result.stderr
+    assert not [c for c in calls if c.startswith(("systemctl st", "systemctl dis"))][1:]
+
+
+def test_a_slot_declared_stopped_runs_on_when_nothing_was_applied(
+    tmp_path: Path, host: Path
+) -> None:
+    stop = res("service", "gha-slot@dotfiles", "update") | {"desired": "stopped"}
+    head = git(host, "rev-parse", "HEAD")
+    plans = ({"resources": [stop]}, CLEAN_PLAN)
+    start = "systemctl start gha-slot@dotfiles.service"
+    result, calls = run_apply(
+        tmp_path, allow="true", plans=plans, checked=f"{head}:{'0' * 64}"
+    )
+    assert result.returncode == 75 and start in calls
+    result, calls = run_apply(tmp_path, allow="true", plans=plans)
+    assert result.returncode == 0 and start not in calls
+
+
+def test_an_unreadable_runner_config_is_not_a_missing_one(
+    tmp_path: Path, host: Path
+) -> None:
+    checked = git(host, "rev-parse", "HEAD") + ":none"
+    result, calls = run_apply(tmp_path, checked=checked, conf_unknown=True)
+    assert (result.returncode, calls) == (6, []), result.stderr
+    assert "could not be read" in result.stderr

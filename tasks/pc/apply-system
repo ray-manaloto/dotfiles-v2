@@ -118,11 +118,12 @@ active_slot_units() {
 	listing=$(systemctl list-units --plain --no-legend --all 'gha-slot@*' </dev/null) || return 1
 	awk '$3 == "active" || $3 == "activating" || $3 == "reloading" || $3 == "deactivating" {print $1}' <<<"$listing" | grep -E '^gha-slot@.+\.service$' || true
 }
+listed_slots() { sudo -n jq -r '.slots | keys[]' /etc/gha-runner/runner.json </dev/null; }
 slots_busy=0
 slots_hard=0
 checked_units=()
 check_slots() {
-	local names c rc name u inv_ok=1 matched
+	local names c rc name u inv_ok=1 matched listed
 	local -a containers=() units=()
 	slots_busy=0
 	slots_hard=0
@@ -161,7 +162,9 @@ check_slots() {
 			c=${c%-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]}
 			[[ $c == "$name" ]] && matched=1
 		done
-		if ((!matched)); then
+		if ((!matched)) && listed=$(listed_slots) && ! grep -qxF -- "$name" <<<"$listed"; then
+			echo "slot $u: not in runner.json, so it has no job"
+		elif ((!matched)); then
 			echo "slot $u: active but no runner container matched, treated as busy"
 			slots_busy=1
 		fi
@@ -182,6 +185,7 @@ check_slots_settled() {
 # job at GitHub), so the only mechanism that closes admission is stopping the slot unit. Active slots are
 # stopped (bounded) after the idle check and started again on every exit path.
 drained=()
+applying=0
 drain_slots() {
 	local live u
 	if ! live=$(active_slot_units); then
@@ -202,10 +206,18 @@ drain_slots() {
 	fi
 }
 restore_slots() {
-	local u left=() bad=0
+	local u name listed left=() bad=0
+	if ! listed=$(listed_slots); then
+		echo "pc:apply-system: runner.json could not be read; start ${drained[*]} by hand" >&2
+		drained=()
+		return 1
+	fi
 	for u in ${drained[@]+"${drained[@]}"}; do
-		if grep -qxF "STOP ${u%.service}" "$lock_dir/apply-system.decision"; then
+		name=${u#gha-slot@}
+		if ((applying)) && grep -qxF "STOP ${u%.service}" "$lock_dir/apply-system.decision"; then
 			echo "drain: $u stays stopped, as declared now"
+		elif ! grep -qxF -- "${name%.service}" <<<"$listed"; then
+			echo "drain: $u stays stopped, runner.json does not list it"
 		elif timeout 90 sudo -n systemctl start "$u" </dev/null; then
 			echo "drain: started $u"
 		else
@@ -216,6 +228,17 @@ restore_slots() {
 	done
 	drained=(${left[@]+"${left[@]}"})
 	return $bad
+}
+retire_slots() { # mise leaves a service alone that is no longer declared, and it would start with pc again
+	local listed units u name
+	listed=$(listed_slots) && units=$(systemctl list-units --plain --no-legend --all 'gha-slot@*' </dev/null) || return 1
+	for u in $(awk '{print $1}' <<<"$units"); do
+		name=${u#gha-slot@}
+		if ! grep -qxF -- "${name%.service}" <<<"$listed" && systemctl is-enabled --quiet "$u" </dev/null; then
+			timeout 90 sudo -n systemctl disable "$u" </dev/null || return 1
+			echo "RETIRED $u"
+		fi
+	done
 }
 on_exit() {
 	local rc=$?
@@ -247,9 +270,17 @@ check_rules() { # a broken rule file is refused before it replaces the good one
 	done
 }
 still_as_checked() { # right before the first write: `gha-slot slot add` takes no part in the lock above
-	local sum
+	local sum=none conf=/etc/gha-runner/runner.json
 	[[ $checked != any ]] || return 0
-	sum=$(sudo -n sha256sum /etc/gha-runner/runner.json 2>/dev/null) || sum=none
+	if sudo -n test -e "$conf"; then
+		sum=$(sudo -n sha256sum "$conf") || sum=
+	elif ! sudo -n test ! -e "$conf"; then
+		sum=
+	fi
+	if [[ -z $sum ]]; then
+		echo "pc:apply-system: runner.json could not be read, nothing applied" >&2
+		exit 6
+	fi
 	[[ ${sum%% *} != "${checked#*:}" ]] || return 0
 	echo "pc:apply-system: runner.json has changed since the caller looked at it, nothing applied" >&2
 	exit 75
@@ -294,6 +325,7 @@ if ((decision == 0)); then
 		# The plan does not show an `on_change` command or a daemon-reload that a stopped run still owes.
 		mise bootstrap --only files --yes </dev/null || exit 9
 		sudo -n systemctl daemon-reload </dev/null || exit 9
+		retire_slots || exit 9
 		rm -f "$owed"
 	fi
 	echo "pc:apply-system: nothing to apply"
@@ -344,6 +376,7 @@ done < <(sed -n 's/^CHANGE [^ ]* service:\(gha-slot@[^ ]*\)$/\1/p' "$lock_dir/ap
 
 apply_rc=0
 units_wait=0
+applying=1
 mise bootstrap --only files,services,firewall --yes </dev/null || apply_rc=$?
 # mise reloads systemd only before a service change; a changed oneshot unit needs it too.
 sudo -n systemctl daemon-reload </dev/null || apply_rc=$?
@@ -362,6 +395,7 @@ if ((apply_rc == 0)) && grep -q '^CHANGE [^ ]* linux-systemd-unit:' "$lock_dir/a
 		((try == 2)) || sleep "${PC_APPLY_SLOT_RETRY_SLEEP:-10}"
 	done
 fi
+((apply_rc)) || retire_slots || apply_rc=$?
 ((apply_rc)) || rm -f "$owed"
 
 drained_before_restore=()

@@ -10259,6 +10259,58 @@ def _pc_update_declared(repo_root: Path) -> list[str]:
     return errors
 
 
+# All that an apply without a person may reload, restart or run on pc. Never a runner, the fence's unit, Docker or cooling.
+PC_APPLY_EFFECTS = {
+    "notify": {
+        "cpupower.service",
+        "hw-heartbeat.timer",
+        "hw-watch.timer",
+        "pc-silent.timer",
+        "scrutiny.service",
+        "smartd.service",
+    },
+    "on_change": {
+        "sudo -n iptables-restore --noflush /etc/gha-runner/fence.rules",
+        "sudo -n ip6tables-restore --noflush /etc/gha-runner/fence6.rules",
+        "sudo -n iptables-restore --test --noflush /etc/ufw/before.rules",
+        "sudo -n iptables-restore --test --noflush /etc/ufw/after.rules",
+        "sudo -n ufw reload",
+        "sudo -n modprobe br_netfilter",
+        "sudo -n sysctl -p /etc/sysctl.d/90-dotfiles-dev.conf",
+    },
+}
+
+
+def _pc_apply_effects(repo_root: Path) -> list[str]:
+    """Every `notify` and `on_change` in a config that pc loads is on the list above."""
+    base = repo_root / "unix/home/.config/mise"
+    names = ("config.toml", "config.linux.toml", "config.pc.toml")
+    errors: list[str] = []
+    for path in [*(base / n for n in names), *sorted((base / "conf.d").glob("*.toml"))]:
+        if not path.is_file():
+            continue
+        try:
+            todo: list[object] = [tomllib.loads(path.read_text(encoding="utf-8"))]
+        except (OSError, ValueError) as exc:
+            errors.append(f"pc-updates-current: cannot read {path.name}: {exc}")
+            continue
+        while todo:
+            node = todo.pop()
+            if isinstance(node, list):
+                todo.extend(node)
+            if not isinstance(node, dict):
+                continue
+            todo.extend(node.values())
+            for key, allowed in PC_APPLY_EFFECTS.items():
+                value = node.get(key, [])
+                errors.extend(
+                    f"pc-updates-current: {path.name}: {key} {item!r} is not in PC_APPLY_EFFECTS; an apply runs without a person"
+                    for item in (value if isinstance(value, list) else [value])
+                    if not (isinstance(item, str) and item in allowed)
+                )
+    return errors
+
+
 def _pc_update_state_text(command: str) -> str:
     """Read locally on pc or over SSH, never trusting output from a failed read."""
     argv = (
@@ -10273,7 +10325,7 @@ def _pc_update_state_text(command: str) -> str:
 
 def check_pc_updates_current(repo_root: Path) -> list[str]:
     """pc is current: no relevant update pending past one nightly window plus grace, no reboot owed for 24 h."""
-    errors = _pc_update_declared(repo_root)
+    errors = _pc_update_declared(repo_root) + _pc_apply_effects(repo_root)
     if errors or _live_host_skipped():
         return errors
     try:
