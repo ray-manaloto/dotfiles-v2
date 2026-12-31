@@ -24,6 +24,16 @@ timeout = "30s"
 run = "python3 -I -B tasks/py/doctor_checks.py claude-permission-drift"
 hint = "Apply the managed settings on this host with `mise dotfiles apply`."
 
+# What each key does is in docs/harness-config.md (When the dcg hook itself fails). `harness-config-drift` compares the live file.
+[doctor.checks.claude-dcg-fails-closed]
+description = "The managed Claude dcg hooks block the command when the hook itself fails (onFailure), the PreToolUse one names Monitor besides Bash, and neither has a field that could skip it, such as async or if (#817)"
+timeout = "30s"
+run = '''
+a=unix/home/.config/mise/assets/claude
+jq -e -s '[.[].hooks | (.PreToolUse, .PreSkillShellCommand)[]? | .matcher as $m | .hooks[] | select(.command | contains("destructive-command-guard")) | [$m, .onFailure, (keys | join(" "))]] == (["command onFailure timeout type"] as $k | [["Bash|Monitor", "block"] + $k, ["Bash", "block"] + $k])' $a/dcg-hooks.json $a/hooks-preskill.json >/dev/null || { echo "claude-dcg-fails-closed: a dcg hook lost its Monitor matcher or onFailure=block, or gained a field such as async or if" >&2; exit 1; }
+'''
+hint = "Restore matcher `Bash|Monitor` and `onFailure: block` on the dcg hook in unix/home/.config/mise/assets/claude/dcg-hooks.json (and `onFailure: block` in hooks-preskill.json). Details: `mise run doctor:explain claude-dcg-fails-closed`."
+
 # Why hooks bypass the shims (#1606): a shim loads every config file and resolves every tool on each call, 0.2 to 0.5 s on
 # pc, and one Claude Bash call started about nine. Our Python hooks run /usr/bin/python3, as agy's do. For dcg and jq,
 # `installs/<tool>/global` is mise's documented fixed path to the version
