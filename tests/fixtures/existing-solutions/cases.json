@@ -357,5 +357,54 @@
     "exit": 1,
     "needed": "full",
     "missing": ["Existing solutions"]
+  },
+  "a new job that calls another workflow": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-reusable-job.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new hk step that names a builtin": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-step-by-name.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new hk step in a constant": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-step-constant.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a text value in the hk file": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/changed-step-reason.diff",
+    "exit": 0,
+    "needed": "short",
+    "missing": []
+  },
+  "a known script that becomes executable": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/known-script-executable.diff",
+    "exit": 0,
+    "needed": "short",
+    "missing": []
+  },
+  "a link in a script folder": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/link-in-bin.diff",
+    "exit": 0,
+    "needed": "none",
+    "missing": []
+  },
+  "a template that becomes a script": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/moved-from-template.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
   }
 }

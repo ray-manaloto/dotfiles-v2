@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
@@ -63,9 +66,15 @@ SKELETON = {
 
 # A job, task, hook step or service that starts inside an existing file. These are the formats of GitHub, mise and hk.
 DEFINITIONS = (
-    ("*.y*ml", re.compile(r"\s+runs-on:")),
+    ("*.y*ml", re.compile(r"\s+(runs-on:|uses:\s*\S+\.ya?ml\b)")),
     ("*.toml", re.compile(r"\s*\[+(tasks|bootstrap\.[\w.]*(services|units|agents))\.")),
-    ("*.pkl", re.compile(r'\s*\["[^"]+"\]\s*=\s*(new\s+(Step|Group)\b|\()')),
+    (
+        "*.pkl",
+        re.compile(
+            r"(?!\s*//).*\bnew\s+(Step|Group)\b"
+            r'|\s*\["[^"]+"\]\s*=\s*(\(|(?!true\b|false\b|null\b)[A-Za-z_]\w*(\.|\s*$))'
+        ),
+    ),
 )
 LINK = re.compile(r"https?://[^\s)>\]`]+")
 VERSION_NUMBER = re.compile(r"\d+\.\d+")
@@ -84,12 +93,14 @@ class Unjudgeable(Exception):
 
 
 def new_change(path: str, new: bool = False, executable: bool = False) -> dict:
-    """One file of a diff. `new` is also true for a file that became executable."""
+    """One file of a diff. `was` is its old path if it moved, `chmod` that it became executable."""
     return {
         "path": path,
         "was": "",
         "new": new,
         "executable": executable,
+        "chmod": False,
+        "link": False,
         "added": [],
         "removed": [],
     }
@@ -151,12 +162,15 @@ def parse_diff(text: str) -> list[dict]:
             change["was"] = line[len("rename from ") :].strip('"')
         elif line.startswith("rename to "):
             change["path"] = line[len("rename to ") :].strip('"')
-        elif line.startswith("index ") and line.endswith(" 100755"):
-            change["executable"] = True
-        elif line.startswith("new file mode "):
-            change.update(new=True, executable=line.endswith("755"))
-        elif line.startswith("new mode "):
-            change.update(new=line.endswith("755"), executable=line.endswith("755"))
+        elif line.startswith(("index ", "new file mode ", "new mode ")):
+            mode = line.rsplit(" ", 1)[-1]
+            if line.startswith("new file mode "):
+                change["new"] = True
+            if mode == "100755":
+                change["executable"] = True
+                change["chmod"] = line.startswith("new mode ")
+            elif mode in ("120000", "160000"):  # a link, or another repository
+                change["link"] = True
         elif hunk := re.match(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line):
             old_left, new_left = (int(n) if n else 1 for n in hunk.groups())
     if old_left > 0 or new_left > 0:
@@ -164,12 +178,15 @@ def parse_diff(text: str) -> list[dict]:
     return changes
 
 
-def git(repo: Path, *args: str) -> str | None:
+def git(
+    repo: Path, *args: str, stdin: str = "", env: dict[str, str] | None = None
+) -> str | None:
     """Output of a git command, or None when git refuses it."""
     done = subprocess.run(
         ["git", "-C", str(repo), "-c", "core.quotepath=off", *args],
-        stdin=subprocess.DEVNULL,
+        input=stdin.encode("utf-8", "surrogateescape"),
         capture_output=True,
+        env=env,
         check=False,
     )
     return None if done.returncode else done.stdout.decode("utf-8", "replace")
@@ -191,41 +208,71 @@ def merge_base(repo: Path, wanted: str) -> str:
     raise Unjudgeable("found no main branch to compare with")
 
 
+def layer_base(repo: Path, base: str) -> str:
+    """In a stack, the uploaded tip of the layer below, whose own plan covers that work. Else `base`."""
+    branch = git(repo, "symbolic-ref", "-q", "--short", "HEAD")
+    if not branch:  # a detached HEAD can't tell its own uploaded branch from another
+        return base
+    own = f"refs/remotes/origin/{branch.strip()}"
+    form = "--format=%(objectname) %(refname)"
+    where = "refs/remotes/origin/wt/"
+    args = ("--merged=HEAD", f"--no-merged={base}", "--sort=committerdate")
+    for line in (git(repo, "for-each-ref", *args, form, where) or "").splitlines():
+        tip, ref = line.split(" ", 1)
+        # Only a layer that has all of `base`: otherwise main's newer work would count as this branch's.
+        if ref != own and is_ancestor(repo, base, tip):
+            base = tip
+    return base
+
+
 def branch_changes(
     repo: Path, base: str, staged: bool, limits: dict[str, Any]
 ) -> list[dict]:
-    text = git(
-        repo,
-        "diff",
-        *(["--cached"] if staged else []),
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
-        "-M",
-        "-U0",
-        base,
-        "--",
-    )
+    diff = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "-U0"]
+    diff += ["--src-prefix=a/", "--dst-prefix=b/", *(["--cached"] if staged else [])]
+    diff += [layer_base(repo, base), "--"]
+    names: list[str] = []
+    if not staged:
+        listed = git(repo, "ls-files", "--others", "--exclude-standard", "-z")
+        if listed is None:
+            raise Unjudgeable("git could not list the new files")
+        known = [*limits["scripts"], *limits["tooling"]]
+        names = [
+            name
+            for name in listed.split("\0")
+            # A name that ends in a slash is another repository inside this one.
+            if name
+            and not name.endswith("/")
+            and (matches(name, known) or is_executable(repo / name))
+        ]
+    text = diff_with_new_files(repo, diff, names) if names else git(repo, *diff)
     if text is None:
         raise Unjudgeable("git could not show the diff")
     changes = parse_diff(text)
-    if staged:
-        return changes
-    names = git(repo, "ls-files", "--others", "--exclude-standard", "-z")
-    if names is None:
-        raise Unjudgeable("git could not list the new files")
-    for name in filter(None, names.split("\0")):
-        if name.endswith("/"):  # another repository inside this one
-            continue
-        change = new_change(name, new=True, executable=is_executable(repo / name))
-        # Only here do the lines matter: a new script needs the full form anyway, other files never count.
-        if matches(name, limits["tooling"]) and (repo / name).is_file():
-            text = (repo / name).read_text("utf-8", errors="replace")
-            change["added"] = text.splitlines()
-        changes.append(change)
+    for change in changes:
+        # Git shows no mode for a file that only moved.
+        if change["was"] and is_executable(repo / change["path"]):
+            change["executable"] = True
     return changes
+
+
+def diff_with_new_files(repo: Path, diff: list[str], names: list[str]) -> str | None:
+    """The diff with untracked files in it, so git recognises a moved one. Works on a copy of the index."""
+    index = git(repo, "rev-parse", "--git-path", "index")
+    if index is None:
+        return None
+    with tempfile.TemporaryDirectory() as scratch:
+        copy = Path(scratch) / "index"
+        try:
+            shutil.copyfile(repo / index.rstrip("\n"), copy)
+        except OSError:
+            return None
+        env = {**os.environ, "GIT_INDEX_FILE": str(copy)}
+        add = ["--literal-pathspecs", "add", "--intent-to-add"]
+        add += ["--pathspec-from-file=-", "--pathspec-file-nul"]
+        if git(repo, *add, stdin="\0".join(names), env=env) is None:
+            return None
+        return git(repo, *diff, env=env)
 
 
 def is_executable(path: Path) -> bool:
@@ -245,11 +292,15 @@ def judge_need(
     tooling = ""
     for change in [*changes, *targets]:
         path = change["path"]
-        if matches(path, limits["excluded"]):
+        if change["link"] or matches(path, limits["excluded"]):
             continue
         script = matches(path, limits["scripts"])
-        # A file from tests or docs was never judged as a script, so there it counts as new.
-        new = change["new"] or matches(change["was"], limits["excluded"])
+        new = change["new"] or (change["chmod"] and not script)
+        if was := change["was"]:
+            # It moved. If its old place or name didn't count as a script, nobody has judged it yet.
+            ran = change["executable"] and not change["chmod"]
+            known = matches(was, limits["scripts"]) or ran
+            new = not known or matches(was, limits["excluded"])
         if new and (script or change["executable"]):
             return "full", f"{path} is a new script", True
         if not (script or change["executable"] or matches(path, limits["tooling"])):
@@ -479,19 +530,22 @@ def judge(args: argparse.Namespace, result: dict[str, Any]) -> None:
     # What git ignores never becomes part of the change.
     ignored = ""
     if args.target:
-        ignored = git(args.repo, "check-ignore", "--", *args.target) or ""
+        asked = "\0".join(args.target)
+        ignored = git(args.repo, "check-ignore", "-z", "--stdin", stdin=asked) or ""
     names = [
         name
         for name in args.target
-        if name not in ignored.splitlines() and not matches(name, limits["excluded"])
+        if name not in ignored.split("\0") and not matches(name, limits["excluded"])
     ]
     if args.target and not names:
         result["why"] = "docs, tests, generated, lock and ignored files never count"
         return
     targets = []
     for name in names:
-        path = args.repo / name
-        targets.append(new_change(name, not path.exists(), is_executable(path)))
+        was = args.moves.get(name, "")
+        path = args.repo / (was or name)
+        target = new_change(name, not path.exists(), is_executable(path))
+        targets.append({**target, "was": was})
     need, why, new_thing = judge_need(changes, targets, limits)
     if not result["configured"]:
         note = f"no {SETTINGS_FILE} in the base commit"
@@ -525,6 +579,9 @@ def main() -> int:
     parser.add_argument("--staged", action="store_true", help="judge what is staged")
     parser.add_argument(
         "--target", action="append", default=[], help="file about to be edited"
+    )
+    parser.add_argument(
+        "--moves", type=json.loads, default={}, help="JSON, new path to old path"
     )
     parser.add_argument("--diff", type=Path, help="read the diff from a file instead")
     parser.add_argument("--settings", type=Path, help="limits to use with --diff")

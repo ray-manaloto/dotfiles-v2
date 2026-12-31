@@ -1295,10 +1295,21 @@ def _existing_solutions(
         return None
 
 
-def _check_edit(repo_root: Path, plan: Path, targets: list[Path]) -> dict[str, Any]:
+def _check_edit(
+    repo_root: Path,
+    plan: Path,
+    targets: list[Path],
+    moves: dict[Path, Path] | None = None,
+) -> dict[str, Any]:
     """Refuse a first edit of code before the plan compares existing solutions."""
     root = repo_root.resolve()
     args = [f"--target={target.relative_to(root).as_posix()}" for target in targets]
+    names = {
+        new.relative_to(root).as_posix(): old.relative_to(root).as_posix()
+        for new, old in (moves or {}).items()
+        if new in targets and old in targets
+    }
+    args.append(f"--moves={json.dumps(names)}")
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     verdict = _existing_solutions(repo_root, plan, *args, env=env)
     if verdict is None:
@@ -1460,6 +1471,7 @@ def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, 
     cwd_raw = payload.get("cwd")
     cwd = cwd_raw if isinstance(cwd_raw, str) and cwd_raw.strip() else None
     targets: list[str] = []
+    moved: set[int] = set()  # targets that are the new place of the one before
     if isinstance(tool_input, dict):
         if harness == "claude":
             for key in ("file_path", "notebook_path"):
@@ -1472,7 +1484,12 @@ def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, 
             for key in ("command", "patch"):
                 val = tool_input.get(key)
                 if isinstance(val, str) and val:
-                    targets.extend(m.group(1) for m in PATCH_FILE_RE.finditer(val))
+                    found = list(PATCH_FILE_RE.finditer(val))
+                    targets.extend(m.group(1) for m in found)
+                    heads = [m.group().lstrip() for m in found]
+                    moved = {
+                        i for i, h in enumerate(heads) if h.startswith("*** Move to:")
+                    }
                     break
             if cwd:
                 # Codex treats a leading ~/ literally (cwd/~/...), never
@@ -1491,7 +1508,10 @@ def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, 
             "edit instead of skipping plan enforcement."
         )
     collected: list[tuple[Path, Path, Path]] = []
-    for target in targets:
+    moves: dict[Path, Path] = {}
+    before: Path | None = None
+    for i, target in enumerate(targets):
+        count = len(collected)
         res = _run_hook(
             {
                 **({"cwd": cwd} if cwd else {}),
@@ -1504,10 +1524,14 @@ def _run_hook_other_harness(payload: dict[str, Any], harness: str) -> dict[str, 
         )
         if res.get("decision") == "deny":
             return _harness_deny_output(str(res.get("reason", DENY_REASON)))
+        here = collected[-1][2] if len(collected) > count else None
+        if i in moved and here and before:
+            moves[here] = before
+        before = here
     hints: list[str] = []
     for repo_root, plan in dict.fromkeys(entry[:2] for entry in collected):
         paths = [entry[2] for entry in collected if entry[:2] == (repo_root, plan)]
-        res = _check_edit(repo_root, plan, paths)
+        res = _check_edit(repo_root, plan, paths, moves)
         if res.get("decision") == "deny":
             return _harness_deny_output(str(res.get("reason", DENY_REASON)))
         hints += [str(res["reason"])] if res.get("reason") else []

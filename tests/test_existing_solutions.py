@@ -93,8 +93,17 @@ def _edit(wt: Path, *paths: str, harness: str = "claude") -> dict[str, Any]:
         payload = {"tool_name": "Edit", "tool_input": {"file_path": str(wt / paths[0])}}
     else:
         body = "".join(f"*** Update File: {p}\n@@\n+x\n" for p in paths)
-        patch = f"*** Begin Patch\n{body}*** End Patch\n"
-        payload = {"tool_name": "apply_patch", "tool_input": {"command": patch}}
+        return _codex_patch(wt, body)
+    return _answer(wt, harness, payload)
+
+
+def _codex_patch(wt: Path, body: str) -> dict[str, Any]:
+    patch = f"*** Begin Patch\n{body}*** End Patch\n"
+    payload = {"tool_name": "apply_patch", "tool_input": {"command": patch}}
+    return _answer(wt, "codex", payload)
+
+
+def _answer(wt: Path, harness: str, payload: dict[str, Any]) -> dict[str, Any]:
     command = _pwf_guard_command(ASSETS / harness / "dcg-hooks.json")
     done = _run_launcher(
         command, wt.parent / "home", json.dumps({**payload, "cwd": str(wt)})
@@ -194,10 +203,60 @@ def test_what_never_becomes_part_of_the_change_does_not_count(linked: Path) -> N
     with (linked / ".gitignore").open("a") as ignored:
         ignored.write(".cache/\n")
     assert _edit(linked, ".cache/probe.py") == {}
+    assert _edit(linked, '.cache/a "quoted" name.py') == {}
     _init_temp_git_repo(linked / "clone", env)
     (linked / "links").mkdir()
     (linked / "links/docs").symlink_to("../docs")
     assert _edit(linked, "data.json") == {}
+
+
+def test_moved_script_is_not_a_new_one(linked: Path) -> None:
+    _plan(linked, "short")
+    body = "*** Update File: app.py\n*** Move to: moved.py\n@@\n+x\n"
+    assert _codex_patch(linked, body) == {}
+    from_tests = "*** Update File: tests/x.py\n*** Move to: moved.py\n@@\n+x\n"
+    assert _codex_patch(linked, from_tests)["permissionDecision"] == "deny"
+    (linked / "app.py").rename(linked / "moved.py")
+    index = _git(linked, "ls-files", "-s", env=_clean_git_env())
+    assert _edit(linked, "moved.py") == {}
+    assert _edit(linked, "data.json") == {}
+    assert _git(linked, "ls-files", "-s", env=_clean_git_env()) == index
+
+
+def test_executable_moved_out_of_tests_is_a_new_script(linked: Path) -> None:
+    env = _clean_git_env()
+    _stage(linked, "tests/helper", "#!/bin/sh\n")
+    (linked / "tests/helper").chmod(0o755)
+    _git(linked, "add", "tests/helper", env=env)
+    _git(linked, "commit", "-qm", "helper", env=env)
+    _git(linked, "update-ref", "refs/remotes/origin/main", "HEAD", env=env)
+    (linked / "share").mkdir()
+    _git(linked, "mv", "tests/helper", "share/helper", env=env)
+    assert "share/helper is a new script" in _commit_check(linked).stderr
+
+
+def test_upper_layer_answers_only_for_its_own_work(linked: Path) -> None:
+    env = _clean_git_env()
+    _stage(linked, "parent.py", "x = 1\n")
+    _git(linked, "commit", "-qm", "parent", env=env)
+    _git(linked, "update-ref", "refs/remotes/origin/wt/change", "HEAD", env=env)
+    # Its own upload doesn't settle a branch.
+    assert _edit(linked, "data.json")["permissionDecision"] == "deny"
+    _git(linked, "checkout", "-qb", "wt/upper", env=env)
+    assert _edit(linked, "data.json") == {}
+    _stage(linked, "docs/guide.md", "text\n")
+    assert _commit_check(linked).returncode == 0
+    _stage(linked, "upper.py", "x = 1\n")
+    refused = _commit_check(linked).stderr
+    assert "upper.py is a new script" in refused
+    # The limits still come from main, never from the layer below.
+    _git(linked, "reset", "-q", "--hard", env=env)
+    _git(linked, "checkout", "-q", "wt/change", env=env)
+    _stage(linked, "existing-solutions.json", '{"version": 1, "scripts": []}')
+    _git(linked, "commit", "-qm", "loose limits", env=env)
+    _git(linked, "update-ref", "refs/remotes/origin/wt/change", "HEAD", env=env)
+    _git(linked, "checkout", "-qB", "wt/upper", env=env)
+    assert _edit(linked, "upper.py")["permissionDecision"] == "deny"
 
 
 def test_executable_without_a_known_name_is_tooling(linked: Path) -> None:
