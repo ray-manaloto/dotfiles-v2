@@ -202,6 +202,35 @@ def test_malformed_terminal_row_does_not_hide_later_tabs(tmp_path: Path) -> None
     assert "inspected 1 live agent tabs" not in output  # errors go to stderr only
 
 
+@pytest.mark.parametrize(
+    ("fields", "screen", "rc", "finding"),
+    [
+        (
+            {"where": None, "name": "resume-1"},
+            "• Hook failed",
+            1,
+            "resume-1 (t1): hook",
+        ),
+        ({"where": None}, "• Hook failed", 1, "t1 (t1): hook failed"),
+        (
+            {"where": None, "name": "resume-1"},
+            "ready",
+            0,
+            "inspected 1 live agent tabs",
+        ),
+        ({"where": 7, "name": "resume-1"}, "ready", 1, "t1 has a malformed where"),
+        ({"where": ["x"], "name": "resume-1"}, "ready", 1, "t1 has a malformed where"),
+    ],
+)
+def test_tab_without_place_label_is_inspected(tmp_path, fields, screen, rc, finding):
+    """Herdr's window app sets `where`; a container tab has only a name (#1862)."""
+    _claude_usage(tmp_path)
+    result = _run_doctor(tmp_path, terminals=[_row(tmp_path) | fields], screen=screen)
+    output = result.stdout + result.stderr
+    assert result.returncode == rc, output
+    assert finding in output
+
+
 def test_weekly_quota_skips_malformed_remaining_percent(tmp_path: Path) -> None:
     _claude_usage(tmp_path)
     quota = _quota(

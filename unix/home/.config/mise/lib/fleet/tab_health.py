@@ -359,9 +359,11 @@ def _tab(row: object) -> tuple[str, str, str, str | None] | None:
     cwd = row.get("cwd")
     if not isinstance(address, str) or not address or address.startswith("-"):
         raise ValueError("invalid terminal address")
-    if not isinstance(where, str) or (cwd is not None and not isinstance(cwd, str)):
+    if any(value is not None and not isinstance(value, str) for value in (where, cwd)):
         raise ValueError(f"terminal {address} has a malformed where or cwd")
-    return agent, address, where.rsplit(" / ", 1)[-1], cwd
+    # Herdr's window app sets the `where` label. Tabs in a container have none.
+    name = where.rsplit(" / ", 1)[-1] if where else row.get("name")
+    return agent, address, name if isinstance(name, str) and name else address, cwd
 
 
 def check() -> tuple[list[str], list[str], list[str], str]:

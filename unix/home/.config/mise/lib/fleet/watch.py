@@ -357,7 +357,7 @@ def collect(
         info = live.info.get(address, {})
         name = row.get("name") or info.get("name")
         if not isinstance(name, str) or not name:
-            name = row.get("where", "").rsplit(" / ", 1)[-1]
+            name = (row.get("where") or "").rsplit(" / ", 1)[-1] or address
         reviewers += int(
             agent == "antigravity" and name.startswith("agy-prepush-reviewer")
         )
