@@ -1866,8 +1866,9 @@ def test_maintenance_runs_host_then_containers_sequentially(
     assert len(order_log.read_text().splitlines()) == 1  # host preview only
     order_log.unlink()
     subprocess.run(harden, env=harden_env, check=True)
-    host, *guests = order_log.read_text().splitlines()
+    host, owners, *guests = order_log.read_text().splitlines()
     assert host.startswith("host:") and f"mise_binaries.py {installs} --full" in host
+    assert owners.startswith("host:") and "mise_cache_owner.py --full " in owners
     assert guests == [
         "docker:exec -u dev -e MISE_AUTO_INSTALL=0 -e MISE_NOT_FOUND_AUTO_INSTALL=0 "
         f"{name} mise -E container,linux -C /home/dev run --skip-tools host:harden-bins --full"

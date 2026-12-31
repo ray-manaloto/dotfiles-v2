@@ -1570,21 +1570,17 @@ def test_root_owned_mise_cache_is_skipped_with_its_fix(
     """#1118: entries another user owns are reported with the chown line, not failed."""
     cache = _eacces_cache(tmp_path)
     (cache / "mine").mkdir()
-    foreign = {
-        cache / "ruff" / "0.15.11",
-        cache / "ruff" / "0.15.11" / "bin_paths-1.msgpack.z",
-    }
-    real_lstat = Path.lstat
+    (cache / "ruff" / "0.15.11" / "sub").mkdir()
+    foreign = {cache / "ruff" / "0.15.11", cache / "ruff" / "0.15.11" / "sub"}
+    real_lstat = os.lstat
 
-    def lstat(self: Path):  # the two ruff entries are "root-owned"
-        st = real_lstat(self)
-        if self in foreign:
-            return os.stat_result(
-                (st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 0, *tuple(st)[5:10])
-            )
+    def lstat(path, **kwargs):  # the two ruff folders are "root-owned"
+        st = real_lstat(path, **kwargs)
+        if not kwargs and Path(path) in foreign:
+            return SimpleNamespace(st_uid=0, st_ctime_ns=st.st_ctime_ns)
         return st
 
-    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr(os, "lstat", lstat)
     runner = FakeRunner(
         {
             "mise cache prune": (1, "", _mise_eacces(cache / "ruff" / "0.15.11")),

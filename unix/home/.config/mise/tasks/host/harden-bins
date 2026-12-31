@@ -3,7 +3,7 @@
 #USAGE flag "--dry-run" help="Report binaries that would be hardened without changing permissions"
 #USAGE flag "--dir <path>" help="Override installs directory to harden (defaults to $MISE_DATA_DIR/installs)"
 #USAGE flag "--quiet" help="Suppress summary line when no binaries changed"
-#USAGE flag "--full" help="Scan every version even after a recent complete pass"
+#USAGE flag "--full" help="Scan every version even after a recent complete pass, and every owner in mise's cache"
 #USAGE flag "--scheduled" help="Full daily scan here and in each running development container"
 set -euo pipefail
 
@@ -37,8 +37,16 @@ scan=("${py_bin}" -I -B "${lib_dir}/mise_binaries.py" "${installs_dir}")
 if [[ ${full} == true || ${scheduled} == true ]]; then scan+=(--full); fi
 if [[ ${quiet} == true ]]; then scan+=(--quiet); fi
 if [[ ${usage_dry_run:-false} == true ]]; then scan+=(--dry-run); fi
+# The full pass over the owners in mise's cache, for the doctor row mise-cache-writable (#1861). It keeps a record, so a
+# preview leaves it out.
+owners=("${py_bin}" -I -B "${lib_dir}/mise_cache_owner.py" --full)
+[[ ${usage_dry_run:-false} != true ]] || owners=(true)
 if [[ ${scheduled} != true ]]; then
-	exec "${scan[@]}"
+	[[ ${full} == true ]] || exec "${scan[@]}"
+	failed=0
+	"${scan[@]}" || failed=1
+	"${owners[@]}" || failed=1
+	exit "${failed}"
 fi
 
 # Only hosts have a timer. Reuse the daily remote plugin check's guest selection.
@@ -55,5 +63,6 @@ failed=0
 if [[ -d ${installs_dir} ]]; then
 	"${scan[@]}" || failed=1
 fi
+"${owners[@]}" || failed=1
 run_container_checks host:harden-bins "full binary hardening" 1200 "${role}" || failed=1
 exit "${failed}"
