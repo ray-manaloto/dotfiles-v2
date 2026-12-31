@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import stat
 import sys
@@ -65,46 +64,36 @@ def _walk(directory: Path, depth: int, since: int, harden: bool):
                 continue
 
 
-def record_path(root: Path, kind: str) -> Path:
-    """Where the start time of the last complete *kind* pass over *root* is kept."""
-    identity = root.stat()
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    return state / "dotfiles-v2" / f"{kind}-{identity.st_dev}-{identity.st_ino}"
-
-
-def cutoff(record: Path, age: int = DAY_NS) -> int:
-    """The recorded start time, or 0 (look at everything) without a record younger than *age*, one day."""
-    try:
-        previous = record.stat().st_mtime_ns
-    except FileNotFoundError:
-        return 0
-    # A missed nightly run or a clock rollback cannot hide drift indefinitely.
-    return previous if 0 <= time.time_ns() - previous < age else 0
-
-
-@contextlib.contextmanager
-def recorded(record: Path):
-    """Record the time this block began, and only when it ends without an exception."""
-    # Use filesystem time at the start. A directory created in the same clock
-    # tick or during the walk stays in scope.
-    record.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=record.parent) as scratch:
-        pending = Path(scratch) / "start"
-        pending.touch()
-        yield
-        pending.replace(record)
-
-
 def writable_binaries(
     root: Path, *, harden: bool = False, full: bool = False
 ) -> list[str]:
     """Only a completed full hardening pass can advance the shared cutoff."""
-    record = record_path(root, "hardened")
-    since = 0 if full else cutoff(record)
+    identity = root.stat()
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    stamp = state / "dotfiles-v2" / f"hardened-{identity.st_dev}-{identity.st_ino}"
+    started = time.time_ns()
+    since = 0
+    if not full:
+        try:
+            previous = stamp.stat().st_mtime_ns
+        except FileNotFoundError:
+            pass
+        else:
+            # A missed nightly run or a clock rollback cannot hide drift indefinitely.
+            if 0 <= started - previous < DAY_NS:
+                since = previous
     if not harden or since:
         return list(_walk(root, 0, since, harden))
-    with recorded(record):  # only after the last chmod
-        return list(_walk(root, 0, 0, harden))
+
+    # Use filesystem time at the start. A directory created in the same clock
+    # tick or during the walk stays in scope. Only publish after the last chmod.
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=stamp.parent) as scratch:
+        pending = Path(scratch) / "start"
+        pending.touch()
+        found = list(_walk(root, 0, 0, harden))
+        pending.replace(stamp)
+    return found
 
 
 if __name__ == "__main__":

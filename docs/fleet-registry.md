@@ -156,9 +156,9 @@ Each run (preview or apply) appends one record to
 `~/.local/state/dotfiles-v2/maintenance/maintenance-daily.log.jsonl` with each step's exit code,
 last output lines and fix; `host:reclaim` keeps its own record in `fleet/host-reclaim.log.jsonl`.
 The doctor row `maintenance-last-run` fails on a fleet host when this host's last applying run of
-either job failed or is older than 26h, naming the step and its fix; `mise-cache-writable` fails on
-any mise cache entry another user owns (left by a past mise run under sudo) and prints the `sudo chown -R` line,
-and on a cache directory it cannot read; an entry that vanishes mid-scan (a concurrent prune or install) passes. A new owner on an old file shows after the next daily pass (#1861).
+either job failed or is older than 26h, naming the step and its fix; `mise-cache-writable` fails when
+the last pass over the mise cache found an entry another user owns (left by a past mise run under sudo) or a directory it cannot
+read, and prints the line that repairs it and makes a new pass. An entry that vanishes mid-scan passes (#1861).
 Such entries no longer fail the cleanup itself (#1118): when the mise cache prune stops on them, `host:reclaim`
 records the action as skipped and `host:prune` prints a `WARN`, both naming the entries and the same fix.
 macOS sudo keeps the caller's HOME, so `config.macos.toml` installs `/etc/sudoers.d/dotfiles-v2-set-home`

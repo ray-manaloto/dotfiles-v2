@@ -241,13 +241,13 @@ hint = "Delete finished copies and worktrees (`mise run worktree:audit`), then r
 timeout = "30s"
 
 # A root-owned entry in the mise cache (inferred: a past `sudo mise` run) makes `mise cache prune` fail, which failed
-# host:prune and host:reclaim every night on the Mac (2026-12). Every run looks at all folders, and at files only in
-# folders that changed since the last complete pass (#1861); lib/mise_cache_owner.py has the rules and who makes that pass.
-# It stops itself before this row's own limit, so that the message can say why.
+# host:prune and host:reclaim every night on the Mac (2026-12). The row reads what the last pass over the
+# cache found and never looks there itself: under load that took up to two minutes (#1861). lib/mise_cache_owner.py says who
+# makes the passes and when.
 [doctor.checks.mise-cache-writable]
-description = "Every entry in the mise cache directories (mise cache path and the OS default) is owned by this user and readable"
-run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else python3 -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/mise_cache_owner.py" --check --limit 45; fi'
-hint = "Run the one-line `sudo chown -R \"$(id -un)\" <dir>` the message prints (macOS: ~/Library/Caches/mise; Linux: ~/.cache/mise); it needs the owner's password. Never run mise with sudo; on macOS the sudo-resets-home row keeps new ones from appearing. Details: `mise run doctor:explain mise-cache-writable`."
+description = "The last pass over the mise cache directories, under 36 h old, found every entry owned by this user and readable"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else python3 -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/mise_cache_owner.py" --check; fi'
+hint = "Run the one line the message prints: the `sudo chown -R` needs the owner's password, and `mise -C ~ run host:harden-bins --full` makes a new pass, whose record this row reads. Never run mise with sudo; on macOS the sudo-resets-home row keeps new ones from appearing. Details: `mise run doctor:explain mise-cache-writable`."
 timeout = "60s"
 
 # The stock macOS sudoers keeps the caller's HOME, so any sudo that reaches mise (sudo mise, sudo <shimmed tool>) writes

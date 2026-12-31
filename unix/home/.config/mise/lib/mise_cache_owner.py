@@ -4,25 +4,23 @@ macOS sudo keeps the caller's HOME, so mise run through sudo (directly or via a 
 the user's mise cache, and `mise cache prune` then stops on the first one with EACCES. Cleanup jobs call
 `foreign_note` after such a failure: when a foreign entry explains the entry mise failed to remove, it names the
 entries and the one-line fix instead of failing the whole run.
-The doctor row mise-cache-writable reports the same state on every doctor run (`--check`): it looks at every folder, but
-at files only in folders that changed since the last complete pass, because asking for the owner of every file took minutes
-in a rollout (#1861). `host:harden-bins --full` makes that pass daily, container:sync before a guest's doctor.
+The doctor row mise-cache-writable (`--check`) only reads what the last pass recorded, because opening every cache folder
+took up to two minutes under load (#1861). `host:harden-bins --full` makes a pass daily, container:sync before a guest's
+doctor when the last one is over 12 hours old.
 """
 
 from __future__ import annotations
 
 import argparse
-import contextlib
 import os
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.parse
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import mise_binaries
 
 PERMISSION_DENIED = re.compile(r"Permission denied|os error 13")
 # mise's error chain names the entry it could not remove, colored on a terminal and with HOME shown as "~". The
@@ -34,94 +32,93 @@ _FAILED_REMOVE = re.compile(
     r"failed (?:to remove(?:_dir| symlink)?|rm):\s*(\S.*?)\s*$", re.M
 )
 SHOWN = 3
+HOUR = 3600
+PASS = "mise -C ~ run host:harden-bins --full"
 
 
-class OutOfTimeError(Exception):
-    """The scan did not finish before its deadline."""
+def foreign_entries(root: Path, uid: int) -> tuple[list[Path], list[OSError]]:
+    """Every entry under *root* (itself included) not owned by *uid*, and the errors that hid a part of the tree.
 
-
-def foreign_entries(
-    root: Path, uid: int, since: int = 0, deadline: float = float("inf")
-) -> tuple[list[Path], list[OSError]]:
-    """Every entry under *root* (itself included) not owned by *uid*, and every error that hid a part of the tree.
-
-    A folder is always looked at. Its files are only when it changed at or after *since*: a new file changes it, a chown
-    of an old file does not. An entry that vanishes meanwhile (a concurrent prune or install) is no error.
-    """
+    An entry that vanishes meanwhile (a concurrent prune or install) is no error."""
     found: list[Path] = []
     errors: list[OSError] = []
-    folders = [str(root)]
-    while folders:
-        folder = folders.pop()
-        try:
-            info = os.lstat(folder)
-            if info.st_uid != uid:
-                found.append(Path(folder))
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    if time.monotonic() > deadline:
-                        raise OutOfTimeError
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            folders.append(entry.path)
-                        elif (
-                            info.st_ctime_ns >= since
-                            and entry.stat(follow_symlinks=False).st_uid != uid
-                        ):
-                            found.append(Path(entry.path))
-                    except FileNotFoundError:
-                        continue
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
+
+    def unreadable(exc: OSError) -> None:
+        if not isinstance(exc, FileNotFoundError):
             errors.append(exc)
+
+    try:
+        if root.lstat().st_uid != uid:
+            found.append(root)
+    except OSError as exc:
+        unreadable(exc)
+    for parent, dirs, files in os.walk(root, onerror=unreadable):
+        for name in (*dirs, *files):
+            path = Path(parent, name)
+            try:
+                if path.lstat().st_uid != uid:
+                    found.append(path)
+            except OSError as exc:
+                unreadable(exc)
     return found, errors
 
 
-def owner_fault(
-    root: Path, full: bool, record: bool, limit: float, deadline: float
-) -> str:
-    """What is wrong with the owners under *root*, or "". With *record*, a complete pass without a fault is recorded, and a
-    fault removes the record, so that the doctor looks at every file until it is gone."""
-    stamp = mise_binaries.record_path(root, "cache-owners")
-    # A pass renews a record of half a day, so that it does not run out just before the doctor of the same rollout.
-    age = mise_binaries.DAY_NS // (2 if record else 1)
-    since = 0 if full else mise_binaries.cutoff(stamp, age)
-    publish = record and not since
+def last_pass(root: Path) -> tuple[Path, float, str]:
+    """The record of the last pass over *root*: its file, when the pass began (0 without a record), and what it found."""
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    name = "cache-owners-" + urllib.parse.quote(str(root), safe="")
+    record = state / "dotfiles-v2" / name
     try:
-        with mise_binaries.recorded(stamp) if publish else contextlib.nullcontext():
-            found, errors = foreign_entries(root, os.getuid(), since, deadline)
-            fault = ""
-            if found:
-                first = str(found[0]).replace("\n", "?")
-                fault = (
-                    f"{len(found)} entries in {root} are owned by another user (first: {first}); fix (needs your "
-                    f'password): sudo chown -R "$(id -un)" "{root}"'
-                )
-            if errors:
-                fault += f"{'; ' if fault else ''}could not read all of {root} ({errors[0]}), so ownership is unproven"
-            if fault:
-                raise ValueError(fault)
-    except OutOfTimeError:
-        last = "none on record"
-        if stamp.exists():
-            last = time.strftime(
-                "%Y-%m-%d %H:%M", time.localtime(stamp.stat().st_mtime)
-            )
-        return (
-            f"the pass over {root} did not finish within {limit:.0f} s, last full pass: {last}; run `mise run "
-            "maintenance:daily --apply` on the host, or `mise -C ~ run host:harden-bins --full` here"
+        return record, record.stat().st_mtime, record.read_text()
+    except FileNotFoundError:
+        return record, 0, ""
+
+
+def make_pass(root: Path) -> str:
+    """Look at every entry under *root*, record what is wrong with the owners, and return it ("" when nothing is)."""
+    record, began = last_pass(root)[0], time.time()
+    found, errors = foreign_entries(root, os.getuid())
+    faults = []
+    if found:
+        first = str(found[0]).replace("\n", "?")
+        faults.append(
+            f"{len(found)} entries in {root} are owned by another user (first: {first}); fix (needs your password): "
+            f'sudo chown -R "$(id -un)" {shlex.quote(str(root))} && {PASS}'
         )
-    except ValueError as exc:
-        if record:
-            stamp.unlink(missing_ok=True)
-        return str(exc)
-    return ""
+    if errors:
+        faults.append(
+            f"could not read all of {root} ({errors[0]}), so ownership is unproven; after the fix run {PASS}"
+        )
+    record.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=record.parent) as scratch:
+        pending = Path(scratch) / "record"
+        pending.write_text("; ".join(faults))
+        os.utime(pending, (began, began))
+        pending.replace(record)
+    return "; ".join(faults)
 
 
-def cache_dir(
-    mise: list[str], env: dict[str, str] | None = None, timeout: float = 60
-) -> Path | None:
+def doctor_row(root: Path) -> tuple[str, str]:
+    """The level (OK, WARN or FAIL) and the line of the doctor row for *root*, from the record alone."""
+    _, began, fault = last_pass(root)
+    if not began:
+        # container:sync makes a pass before a guest's doctor. A host waits for maintenance:daily, and the row
+        # maintenance-last-run fails when that does not run.
+        level = "FAIL" if os.path.exists("/.dockerenv") else "WARN"
+        return level, f"no pass over {root} is recorded; run {PASS}"
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(began))
+    if fault:
+        return "FAIL", f"{fault} (as of {when})"
+    # A failed maintenance:daily runs again 6 to 7 hours later.
+    if not 0 <= time.time() - began < 36 * HOUR:
+        return (
+            "FAIL",
+            f"no pass over {root} in the last 36 h, the last at {when}; run {PASS}",
+        )
+    return "OK", f"{root} was clean as of {when}"
+
+
+def cache_dir(mise: list[str], env: dict[str, str] | None = None) -> Path | None:
     """The cache directory this mise resolves (`mise cache path`), or None when it cannot say."""
     try:
         probe = subprocess.run(
@@ -129,7 +126,7 @@ def cache_dir(
             env=env,
             capture_output=True,
             text=True,
-            timeout=timeout,
+            timeout=60,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -220,40 +217,38 @@ def settle_prune_failure(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    parser.add_argument(
-        "--check", action="store_true", help="the doctor row: no record"
-    )
-    parser.add_argument("--full", action="store_true", help="look at every file")
-    parser.add_argument("--limit", type=float, default=float("inf"), help="seconds")
+    parser.add_argument("--check", action="store_true", help="only read the record")
+    parser.add_argument("--full", action="store_true", help="also when one is recent")
     args = parser.parse_args()
-    deadline = time.monotonic() + args.limit
-    # On the Mac, mise uses ~/.cache in a shell, but ~/Library/Caches under launchd and pitchfork, which make the daily
-    # pass. So every caller looks at both.
+    # Where mise can keep its cache. On the Mac that is ~/.cache/mise in a shell, but ~/Library/Caches/mise under launchd
+    # and pitchfork, which make the daily pass. So every caller looks at both.
     bases = (os.environ.get("XDG_CACHE_HOME"), "~/.cache", "~/Library/Caches")
-    env = {**os.environ, "MISE_AUTO_INSTALL": "0"}
-    resolved = cache_dir(["mise"], env, min(args.limit, 60))
-    default = [Path(base, "mise").expanduser() for base in bases if base]
-    named = (os.environ.get("MISE_CACHE_DIR"), resolved, *default)
-    rc = 0
-    for root in dict.fromkeys(
-        Path(d).resolve() for d in named if d and Path(d).is_dir()
-    ):
-        began = time.monotonic()
+    named = [
+        os.environ.get("MISE_CACHE_DIR"),
+        *(f"{base}/mise" for base in bases if base),
+    ]
+    roots = dict.fromkeys(Path(d).expanduser().resolve() for d in named if d)
+    failed = False
+    for root in filter(Path.is_dir, roots):
         try:
-            fault = owner_fault(root, args.full, not args.check, args.limit, deadline)
-            failed = args.check and fault != ""
-        except OSError as exc:  # the record cannot be read, written or removed
-            fault, failed = f"no usable record for {root}: {exc}", True
-        if fault:
-            rc = 1 if failed else rc
-            # maintenance_daily takes a line for harmless only when it starts with WARN.
-            sys.stderr.write(
-                f"{'' if failed else 'WARN  '}mise-cache-writable: {fault}\n"
-            )
-        if not args.check:
-            took = time.monotonic() - began
-            sys.stdout.write(f"mise-cache-writable: {root} looked at in {took:.1f} s\n")
-    return rc
+            _, last, fault = last_pass(root)
+            began = time.time()
+            if args.check:
+                level, line = doctor_row(root)
+            elif args.full or fault or not 0 <= began - last < 12 * HOUR:
+                fault = make_pass(root)
+                level = "WARN" if fault else "OK"
+                line = f"{root} looked at in {time.time() - began:.1f} s; {fault}"
+            else:
+                continue
+        except OSError as exc:  # the record cannot be read or written
+            level, line = "FAIL", f"no usable record for {root}: {exc}"
+        failed = failed or level == "FAIL"
+        # maintenance_daily takes a line for harmless only when it starts with WARN or OK.
+        (sys.stderr if level == "FAIL" else sys.stdout).write(
+            f"{level}  mise-cache-writable: {line.removesuffix('; ')}\n"
+        )
+    return int(failed)
 
 
 if __name__ == "__main__":

@@ -257,10 +257,10 @@ time is at least as recent as the start of the last complete hardening pass. Onl
 pass records that time. A missing or day-old record forces a full scan. `maintenance:daily` runs a full pass
 on the host and in each running development guest. To check an older installation immediately, use
 `mise run host:harden-bins --full --dry-run`, then omit `--dry-run` to repair it. The separate
-`mise-cache-writable` check works the same way since #1861, because asking for the owner of every file took minutes in
-a rollout: it looks at every folder, and at files only in folders that changed since the last complete pass. A new file
-changes its folder. Only a `chown` of an existing file does not, and the next daily pass finds that. `container:sync`
-makes a pass before the guest's doctor when the last one is over 12 hours old, for at most 300 seconds.
+`mise-cache-writable` check never looks into the cache, because opening every folder there took up to two minutes under
+load (#1861). It reads what the last pass over all owners found, and fails when that is over 36 hours old.
+`maintenance:daily` makes a pass on the host and in each running guest, `container:sync` before the guest's doctor when the last one
+found something or is over 12 hours old, for at most 300 seconds. So a new foreign entry shows within about a day.
 
 ## Recording with rr on pc
 
