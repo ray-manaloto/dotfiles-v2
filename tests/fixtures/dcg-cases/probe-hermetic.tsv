@@ -30,3 +30,15 @@ deny	HOME=/tmp/h apm install; mise run probe:hermetic -- true	home-override-with
 deny	echo probe:hermetic && HOME=/tmp/h apm install	home-override-without-env-i
 deny	HOME=/tmp/h apm install probe:hermetic	home-override-without-env-i
 deny	HOME=/tmp/h apm install | env -i cat	home-override-without-env-i
+deny	for t in apm packslip; do HOME=$T $t install; done	home-override-without-env-i
+deny	if true; then HOME=/tmp/h apm install; else HOME=/tmp/i apm install; fi	home-override-without-env-i
+deny	[ -d /x ] || { HOME=/tmp/h apm install; }	home-override-without-env-i
+deny	while HOME=/tmp/h apm install; do true; done	home-override-without-env-i
+deny	! HOME=/tmp/h apm install	home-override-without-env-i
+deny	sudo -u dev HOME=/tmp/h apm install	home-override-without-env-i
+deny	env --unset=CODEX_HOME HOME=/tmp/h apm install	home-override-without-env-i
+deny	timeout -s KILL 30 HOME=/tmp/h apm install	home-override-without-env-i
+deny	declare -x HOME=/tmp/h; apm install	home-override-without-env-i
+allow	for t in a b; do env -i PATH=/usr/bin HOME=/tmp/h $t install; done
+allow	sudo -u dev env -i PATH=/usr/bin HOME=/tmp/h apm install
+allow	for t in a b; do echo do $t; done

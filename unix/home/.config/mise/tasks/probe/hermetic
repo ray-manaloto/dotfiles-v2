@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #MISE description="Run a probe command hermetically (env -i, scratch HOME, XDG, harness and mise state) and fail when live harness or mise state changed"
 #USAGE flag "--keep" help="Keep the scratch dir and print its path"
-#USAGE flag "--pass <name>" var=#true help="Also pass this variable through, for example HTTPS_PROXY (repeatable; never a home, XDG, harness or mise state variable)"
-#USAGE flag "--cwd <dir>" help="Run the command in this directory (default: a scratch work dir)"
+#USAGE flag "--pass <name>" var=#true help="Also pass this variable through, for example HTTPS_PROXY (repeatable; only proxy and CA variables, CI, NO_COLOR, COLORTERM and names ending in _TOKEN or _API_KEY)"
+#USAGE flag "--cwd <dir>" help="Run the command in this directory, with its mise tools (default: a scratch work dir)"
+#USAGE flag "--timeout <seconds>" help="Stop the command after this time and exit 124 (default: 600)"
 #USAGE flag "--self-test" help="Run the canary instead of a command: it writes through every state variable and fails if a write reached live state"
 #USAGE arg "[cmd]..." var=#true double_dash="required" help="The probe command and its arguments; put it after --"
 #
@@ -11,7 +12,10 @@
 # point at live state, so a "throwaway HOME" probe wrote into a guest's live ~/.claude (2026-12-20), deleted
 # ~/.local/bin/mise (2026-12-19) and orphaned 60 mise dotfiles entries (2026-12-20). This task starts the command with
 # `env -i` and an allowlist: PATH (the toolset's real bin dirs first, mise shims dropped), TERM, LANG, LC_ALL, USER,
-# LOGNAME, SHELL and any --pass names. HOME, every XDG base dir, CLAUDE_CONFIG_DIR, CODEX_HOME, TMPDIR and every mise
+# LOGNAME, SHELL and any --pass names. Login files in the scratch HOME restore these values, because the guest image's
+# /etc login files and /etc/zsh/zshenv export the live ones again. npm's global folder is in scratch and pip needs a
+# virtualenv, since both would else write next to the live node and python. stdin is /dev/null unless it is a pipe or a
+# file. HOME, every XDG base dir, CLAUDE_CONFIG_DIR, CODEX_HOME, TMPDIR and every mise
 # config, data, state, cache and system dir point into one scratch dir. Before and after, it fingerprints a listed set of
 # live files and dir listings (not whole dirs: live sessions rewrite .claude.json and transcripts all the time) and fails
 # with exit 70 naming each that changed (a tripwire for the incident shapes, not proof of isolation: the env allowlist is
@@ -21,7 +25,8 @@
 # The dcg pack custom.probe_hermetic refuses a bare HOME= override and names this task.
 set -uo pipefail
 
-keep=false self_test=false cwd=""
+keep=false self_test=false cwd="" limit=600
+unset CDPATH
 pass=()
 # mise hands a file task its raw arguments as well as usage_* variables; parse the raw ones so the command keeps its
 # exact words (usage_cmd is one joined string).
@@ -45,6 +50,14 @@ while [ $# -gt 0 ]; do
 		shift
 		;;
 	--cwd=*) cwd=${1#--cwd=} ;;
+	--timeout)
+		[ $# -ge 2 ] || {
+			echo "probe:hermetic: --timeout needs a number of seconds" >&2; exit 2
+		}
+		limit=$2
+		shift
+		;;
+	--timeout=*) limit=${1#--timeout=} ;;
 	--)
 		shift; break
 		;;
@@ -60,14 +73,28 @@ if [ "${self_test}" = false ] && [ $# -eq 0 ]; then
 	echo "probe:hermetic: give the probe command after --, or --self-test" >&2
 	exit 2
 fi
+# env would read a leading NAME=value as one more assignment, over the scratch values.
+case "${1-}" in *=*)
+	echo "probe:hermetic: the command starts with an assignment; use --pass, or set it inside: -- sh -c ..." >&2
+	exit 2
+	;;
+esac
+case "${limit}" in '' | *[!0-9]* | 0*)
+	echo "probe:hermetic: --timeout ${limit}: not a number of seconds" >&2
+	exit 2
+	;;
+esac
 for name in "${pass[@]+"${pass[@]}"}"; do
 	case "${name}" in
 	'' | *[!A-Za-z0-9_]* | [0-9]*)
 		echo "probe:hermetic: --pass ${name}: not a variable name" >&2
 		exit 2
 		;;
-	HOME | PATH | TMPDIR | XDG_* | *_HOME | *CONFIG_DIR* | *DATA_DIR* | *STATE_DIR* | *CACHE_DIR* | *CONFIG_FILE* | MISE_* | CLAUDE_* | CODEX_* | ANTIGRAVITY_* | GEMINI_* | ZCODE_* | OPENCODE_* | DOTFILES_*)
-		echo "probe:hermetic: --pass ${name}: home, XDG, harness and mise state variables always point into scratch" >&2
+	HTTP_PROXY | HTTPS_PROXY | ALL_PROXY | NO_PROXY | http_proxy | https_proxy | all_proxy | no_proxy | NODE_USE_ENV_PROXY) ;;
+	NODE_EXTRA_CA_CERTS | SSL_CERT_FILE | SSL_CERT_DIR | CURL_CA_BUNDLE | REQUESTS_CA_BUNDLE | GIT_SSL_CAINFO) ;;
+	CI | NO_COLOR | COLORTERM | *_TOKEN | *_API_KEY) ;;
+	*)
+		echo "probe:hermetic: --pass ${name}: only proxy and CA variables, CI, NO_COLOR, COLORTERM, *_TOKEN and *_API_KEY pass; others can name live state" >&2
 		exit 2
 		;;
 	esac
@@ -102,12 +129,27 @@ watched=(
 	"dir:${live_mise_data}/installs"
 	"dir:${live_home}/.agents/skills"
 	"dir:${live_home}/.local/bin"
+	"file:${live_home}/.local/bin/mise"
 	"file:${live_home}/.gemini/antigravity-cli/settings.json"
 )
+
+# Absent is only what the nearest existing parent lets us look for.
+absent() {
+	local p=$1
+	while [ ! -e "${p}" ]; do
+		p=${p%/*}
+		[ -n "${p}" ] || p=/
+	done
+	[ ! -d "${p}" ] || [ -x "${p}" ]
+}
 
 fingerprint_one() {
 	local kind=${1%%:*} p=${1#*:}
 	local out
+	if [ ! -e "${p}" ]; then
+		if absent "${p}"; then echo absent; else echo "unreadable-$$-${RANDOM}"; fi
+		return
+	fi
 	case "${kind}" in
 	file) if [ -f "${p}" ]; then out=$(cksum <"${p}"); else out=absent; fi ;;
 	dir) if [ -d "${p}" ]; then out=$(find "${p}/" -mindepth 1 -maxdepth 1 | LC_ALL=C sort | cksum); else out=absent; fi ;;
@@ -144,12 +186,14 @@ scratch=$(mktemp -d /tmp/probe-hermetic.XXXXXXXX) || {
 if [ "${keep}" = true ]; then
 	echo "probe:hermetic: scratch kept at ${scratch}" >&2
 else
-	trap 'chmod -R u+w "${scratch}" 2>/dev/null; rm -rf "${scratch}"' EXIT
+	# Folders only: a file here can be a hard link to a live one.
+	trap 'find "${scratch}" -type d -exec chmod u+rwx {} + 2>/dev/null; rm -rf "${scratch}"' EXIT
 fi
 h=${scratch}/home
 mkdir -p "${h}/.config" "${h}/.local/share" "${h}/.local/state" "${h}/.cache" "${h}/.claude" "${h}/.codex" "${scratch}/tmp" "${scratch}/work" "${scratch}/etc-mise" "${scratch}/share-mise"
 
 [ "${self_test}" = false ] && [ -n "${cwd}" ] || cwd=${scratch}/work
+case "${cwd}" in /*) ;; *) cwd=${MISE_ORIGINAL_CWD:-${PWD}}/${cwd} ;; esac
 cd "${cwd}" || {
 	echo "probe:hermetic: cannot enter ${cwd}" >&2
 	exit 2
@@ -159,9 +203,14 @@ cd "${cwd}" || {
 # then the caller's PATH without mise shims dirs.
 probe_path=""
 if command -v mise >/dev/null 2>&1; then
+	bin_paths=$(MISE_AUTO_INSTALL=0 timeout 60 mise bin-paths 2>"${scratch}/bin-paths.err") || {
+		echo "probe:hermetic: mise cannot name the tools of ${cwd}:" >&2
+		cat "${scratch}/bin-paths.err" >&2
+		exit 2
+	}
 	while IFS= read -r d; do
 		[ -n "${d}" ] && probe_path="${probe_path:+${probe_path}:}${d}"
-	done < <(MISE_AUTO_INSTALL=0 mise bin-paths 2>/dev/null)
+	done <<<"${bin_paths}"
 fi
 IFS=: read -r -a caller_path <<<"${PATH:-/usr/bin:/bin}"
 for d in "${caller_path[@]+"${caller_path[@]}"}"; do
@@ -185,6 +234,8 @@ envv=(
 	"MISE_CACHE_DIR=${h}/.cache/mise"
 	"MISE_SYSTEM_CONFIG_DIR=${scratch}/etc-mise"
 	"MISE_SYSTEM_DATA_DIR=${scratch}/share-mise"
+	"NPM_CONFIG_PREFIX=${h}/.npm-global"
+	"PIP_REQUIRE_VIRTUALENV=1"
 	"MISE_AUTO_INSTALL=0"
 	"MISE_NOT_FOUND_AUTO_INSTALL=0"
 	"PROBE_HERMETIC=1"
@@ -193,19 +244,48 @@ for name in TERM LANG LC_ALL USER LOGNAME SHELL "${pass[@]+"${pass[@]}"}"; do
 	if [ -n "${!name+x}" ]; then envv+=("${name}=${!name}"); fi
 done
 
+# Every value into scratch, once more after the system's own shell files; what those add about the live HOME goes.
+{
+	for kv in "${envv[@]}"; do
+		case "${kv#*=}" in "${scratch}"/*) printf "export %s='%s'\n" "${kv%%=*}" "${kv#*=}" ;; esac
+	done
+	# shellcheck disable=SC2016 # expands in the probe's shells
+	printf 'for n in $(env | grep -v "^PATH=" | grep -F "=%s/" | cut -d= -f1); do unset "$n"; done; unset n\n' "${live_home}"
+} >"${h}/.profile"
+for f in .bash_profile .bashrc .zshenv .zprofile .zshrc; do cp "${h}/.profile" "${h}/${f}"; done
+
 if [ "${self_test}" = true ]; then
 	nonce="probe-canary-$$-${RANDOM}${RANDOM}"
 	# The names are listed here and not read from envv: a variable that envv drops or points elsewhere must fail (#1192).
-	state_vars="HOME TMPDIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME CLAUDE_CONFIG_DIR CODEX_HOME MISE_CONFIG_DIR MISE_DATA_DIR MISE_STATE_DIR MISE_CACHE_DIR MISE_SYSTEM_CONFIG_DIR MISE_SYSTEM_DATA_DIR"
+	state_vars="HOME TMPDIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME CLAUDE_CONFIG_DIR CODEX_HOME MISE_CONFIG_DIR MISE_DATA_DIR MISE_STATE_DIR MISE_CACHE_DIR MISE_SYSTEM_CONFIG_DIR MISE_SYSTEM_DATA_DIR NPM_CONFIG_PREFIX"
 	# In the probe: each variable must be set and inside scratch before its marker file is written, so a broken table never
-	# writes to live state; then no variable other than PATH may still name a path under the live HOME.
+	# writes to live state; then no variable other than PATH may still name a path under the live HOME. A second pass runs in
+	# a login shell, which reads the guest's /etc files first.
 	# shellcheck disable=SC2016 # expands in the probe shell
-	set -- /bin/sh -c 'bad=0; for n in $3; do d=$(printenv "$n") || { echo "probe:hermetic: $n is unset in the probe" >&2; bad=1; continue; }; case "$d" in "$4"/*) mkdir -p "$d" && : >"$d/$1" || bad=1 ;; *) echo "probe:hermetic: $n=$d is outside scratch" >&2; bad=1 ;; esac; done; if env | grep -v "^PATH=" | grep -F "=$2" >/dev/null; then echo "probe:hermetic: a variable still names the live HOME:" >&2; env | grep -v "^PATH=" | grep -F "=$2" | cut -d= -f1 >&2; bad=1; fi; exit $bad' canary "${nonce}" "${live_home}/" "${state_vars}" "${scratch}"
+	canary='bad=0; root=$(cd "$4" && pwd -P) || exit 1
+for n in $3; do
+	d=$(printenv "$n") || { echo "probe:hermetic: $n is unset in the probe" >&2; bad=1; continue; }
+	case "$d" in "$2"*) shown="~/${d#"$2"}" ;; *) shown=$d ;; esac
+	case "$d/" in */../*) in=no ;; "$4"/*) in=yes ;; *) in=no ;; esac
+	if [ "$in" = yes ]; then
+		mkdir -p "$d" || { bad=1; continue; }
+		case "$(cd "$d" && pwd -P)" in "$root"/*) : >"$d/$1" || bad=1; continue ;; esac
+	fi
+	echo "probe:hermetic: $n=$shown is outside scratch" >&2; bad=1
+done
+left=$(env | grep -v "^PATH=" | grep -F "=$2" | cut -d= -f1)
+[ -z "$left" ] || { echo "probe:hermetic: a variable still names the live HOME:" $left >&2; bad=1; }
+exit $bad'
+	# shellcheck disable=SC2016 # expands in the probe shell
+	set -- /bin/sh -c 's=$1; shift; /bin/sh -c "$s" canary "$@"; a=$?; /bin/bash -l -c "$s" canary "$@" || { echo "probe:hermetic: the lines above come from a login shell" >&2; a=1; }; exit $a' both "${canary}" "${nonce}" "${live_home}/" "${state_vars}" "${scratch}"
 fi
 
 before=$(fingerprint)
-env -i "${envv[@]}" "$@"
+[ -p /dev/stdin ] || [ -f /dev/stdin ] || exec </dev/null
+SECONDS=0
+timeout -k 10 "${limit}" env -i "${envv[@]}" "$@"
 rc=$?
+if [ "${SECONDS}" -ge "${limit}" ]; then echo "probe:hermetic: stopped after ${limit} s (--timeout)" >&2; fi
 after=$(fingerprint)
 
 if [ "${self_test}" = true ]; then
@@ -221,6 +301,8 @@ fi
 
 if [ "${before}" != "${after}" ]; then
 	changed=$(diff <(printf '%s\n' "${before}") <(printf '%s\n' "${after}") | awk -F'\t' '/^[<>] / { print "  " $2 }' | LC_ALL=C sort -u)
+	tilde='~'
+	changed=${changed//${live_home}/${tilde}}
 	if [ "${self_test}" = true ]; then
 		echo "probe:hermetic: note: listed live paths changed while the canary ran (another process; the canary decides):" >&2
 		printf '%s\n' "${changed}" >&2
