@@ -26,6 +26,7 @@ from codex_trust.rpc import (
 from codex_trust.sessions import (
     PsRunner,
     SessionScanError,
+    codex_is_running,
     find_stale_sessions,
     iso_local,
     read_trust_changed_ns,
@@ -878,6 +879,68 @@ def _verify_managed_plugin_pin(
     return True, ""
 
 
+def _remove_verified_git_data(
+    rows: list[Any],
+    managed: tuple[frozenset[str], dict[str, str]] | None,
+    verify: Callable[[str, Path], tuple[bool, str]],
+    resolved_home: Path,
+    ps_runner: PsRunner | None,
+) -> tuple[list[CodexTrustReturnEntry], list[CodexTrustErrorEntry], bool]:
+    """Remove the root `.git` of installed copies whose content *verify* proves to be at the pin.
+
+    Codex counts `.git` as plugin content, so a plain `git status` there rewrites `.git/index` and voids the hook
+    approval (#1916, openai/codex#56793). Codex needs it neither to list nor to upgrade the plugin. The removal
+    changes the hash once too, so a valid approval is left alone while a Codex session could still be using it.
+    """
+    plugins, marketplaces = managed or (frozenset(), {})
+    trusted: dict[tuple[str, Path], bool] = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.get("source") != "plugin":
+            continue
+        pid = str(row.get("pluginId") or "")
+        root = _infer_plugin_root(str(row.get("sourcePath") or ""), pid, resolved_home)
+        pinned = split_ref(marketplaces.get(pid.rpartition("@")[2], ""))[1]
+        if pid not in plugins or not pinned or root is None:
+            continue
+        if (root / ".git").is_symlink() or not (root / ".git").is_dir():
+            continue
+        ok = str(row.get("trustStatus") or "").lower() == "trusted"
+        trusted[pid, root] = trusted.get((pid, root), True) and ok
+    notes: list[CodexTrustReturnEntry] = []
+    errors: list[CodexTrustErrorEntry] = []
+    removed = False
+    for (pid, root), approved in trusted.items():
+        kept = "a Codex session is running and its approval is still valid"
+        if not approved or not codex_is_running(ps_runner):
+            proven, kept = verify(pid, root)
+            if proven:
+                try:
+                    shutil.rmtree(root / ".git")
+                except OSError as exc:
+                    errors.append(
+                        CodexTrustErrorEntry(
+                            code=CodexTrustErrorCode.ERR_IO_FAILURE,
+                            message=f"could not remove .git from the installed copy of {pid}: {type(exc).__name__}",
+                        )
+                    )
+                    continue
+                removed = True
+                notes.append(
+                    CodexTrustReturnEntry(
+                        code=CodexTrustReturnCode.RET_GIT_DATA_REMOVED,
+                        message=f"[.git removed] {pid}: a git command there can no longer void the hook approval",
+                    )
+                )
+                continue
+        notes.append(
+            CodexTrustReturnEntry(
+                code=CodexTrustReturnCode.RET_GIT_DATA_KEPT,
+                message=f"[.git kept] {pid}: {kept}; the next sync tries again",
+            )
+        )
+    return notes, errors, removed
+
+
 def _run_hook_trust(
     *,
     repair: bool,
@@ -1017,6 +1080,42 @@ def _run_hook_trust(
         else None
     )
     pin_cache: dict[tuple[str, Path | None], tuple[bool, str]] = {}
+    git_notes: list[CodexTrustReturnEntry] = []
+    if repair and managed_plugins_only:
+
+        def verify(pid: str, root: Path) -> tuple[bool, str]:
+            pin_cache[pid, root] = _verify_managed_plugin_pin(
+                pid,
+                root,
+                cfg,
+                managed_spec,
+                resolved_home,
+                stage_checkout_fn=stage_checkout_fn,
+            )
+            return pin_cache[pid, root]
+
+        git_notes, git_errors, removed = _remove_verified_git_data(
+            live_hooks, managed_spec, verify, resolved_home, ps_runner
+        )
+        errors.extend(git_errors)
+        if removed:
+            # The hashes listed above are void: list again, and approve only what is verified after the removal.
+            resp = _run_hook_trust(
+                repair=True,
+                cwd=cwd,
+                codex_home=codex_home,
+                client=rpc_client,
+                ps_runner=ps_runner,
+                managed_plugins_only=True,
+                manifest_path=manifest_path,
+                stage_checkout_fn=stage_checkout_fn,
+            )
+            done = [
+                n
+                for n in git_notes
+                if n.code is CodexTrustReturnCode.RET_GIT_DATA_REMOVED
+            ]
+            return resp.model_copy(update={"returns": [*resp.returns, *done]})
 
     for row in live_hooks:
         if not isinstance(row, dict):
@@ -1328,6 +1427,7 @@ def _run_hook_trust(
                 )
             ]
 
+    returns.extend(git_notes)
     rc = int(bool(errors))
     trust_changed = applied and bool(
         repaired_keys or pruned_orphans or legacy_baselines_pruned

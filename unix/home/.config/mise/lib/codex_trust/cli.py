@@ -27,6 +27,7 @@ from dotfiles_py.generated.codex_trust_schema import (
     CodexTrustErrorCode,
     CodexTrustErrorEntry,
     CodexTrustResponse,
+    CodexTrustReturnCode,
     RestartTab,
 )
 from dotfiles_py.logging import configure_logging
@@ -194,6 +195,12 @@ def _build_app() -> cyclopts.App:
                 )
             for key in resp.repaired_keys:
                 sys.stdout.write(f"  - [repaired] {key}\n")
+            for ret in resp.returns:
+                if ret.code in {
+                    CodexTrustReturnCode.RET_GIT_DATA_REMOVED,
+                    CodexTrustReturnCode.RET_GIT_DATA_KEPT,
+                }:
+                    sys.stdout.write(f"  - {ret.message}\n")
             for err in resp.errors:
                 sys.stderr.write(f"ERROR {err.code.value}: {err.message or ''}\n")
             _write_restart_list(resp)

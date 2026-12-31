@@ -282,6 +282,15 @@ def find_stale_sessions(
     return sorted(stale, key=lambda s: s.pid)
 
 
+def codex_is_running(ps_runner: PsRunner | None = None) -> bool:
+    """True when any Codex process of this user runs besides our own, or when `ps` can't tell."""
+    later = time.time_ns() + 2_000_000_000  # also counts one that started this second
+    try:
+        return bool(find_stale_sessions(later, ps_runner=ps_runner))
+    except SessionScanError:
+        return True
+
+
 def restart_message(stale: list[CodexStaleSession]) -> str:
     """Return the owner-facing restart instruction for *stale* sessions."""
     pids = " ".join(str(s.pid) for s in stale)

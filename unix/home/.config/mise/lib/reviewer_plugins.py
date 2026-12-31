@@ -191,6 +191,22 @@ def _codex_clone_off_pin(clone: Path, want: str) -> str:
     return "" if at == want else at[:12] or "unknown"
 
 
+def _codex_receipt(root: Path) -> tuple[str, str]:
+    """(source, revision) of Codex's install receipt in *root*; OSError or ValueError when it can't be read."""
+    data = json.loads((root / CODEX_RECEIPT).read_text(encoding="utf-8"))
+    try:
+        return str(data["source"]), str(data["revision"]).lower()
+    except (KeyError, TypeError) as exc:  # fmt: skip
+        raise ValueError("unusable install receipt") from exc
+
+
+def _codex_receipt_missing(clone: Path, want: str) -> bool:
+    try:
+        return _codex_receipt(clone)[1] != want
+    except (OSError, ValueError):  # fmt: skip
+        return True
+
+
 def _codex_plugin_files(root: Path) -> dict[str, tuple[bool, str]]:
     """Path -> (executable, SHA-256) of what Codex copies: no links, no Git data, no receipt, no bytecode.
 
@@ -259,14 +275,12 @@ def codex_install_drift(pid: str, src: str, home: Path) -> str:
         if not copies:
             return "no installed copy in the Codex plugin cache"
         for copy in copies:
-            receipt = copy / CODEX_RECEIPT
-            if receipt.exists():
+            if (copy / CODEX_RECEIPT).exists():
                 try:
-                    data = json.loads(receipt.read_text(encoding="utf-8"))
-                    have_src, have = str(data["source"]), str(data["revision"])
-                except (ValueError, KeyError, TypeError):  # fmt: skip
+                    have_src, have = _codex_receipt(copy)
+                except ValueError:
                     return f"unreadable install receipt, pinned {want[:12]}"
-                if have.lower() != want:
+                if have != want:
                     return f"installed at {have[:12]}, pinned {want[:12]}"
                 if repo_key(have_src) != repo_key(base):
                     return f"installed from another repository than {base}"
@@ -1293,6 +1307,22 @@ def _sync_codex(
                     if rc2 == 0
                     else f"rollback to {prev} failed: {out2}"
                 )
+            )
+    for name, src in _marketplaces(spec, host).items():
+        want = split_ref(src)[1]
+        clone = _codex_clone(home, name)
+        if not want or name in not_at_pin or not clone.is_dir():
+            continue
+        if _codex_receipt_missing(clone, want):
+            # `marketplace add` writes no receipt. Without one, the next Codex start clones the marketplace again and
+            # installs its plugins again, which voids the hook approval that follows this sync (#1916).
+            rc, out = _run([codex, "plugin", "marketplace", "upgrade", name])
+            label = f"codex marketplace upgrade {name}"
+            log.append(
+                f"{DEGRADED}{label}: no receipt (rc={rc}); Codex tries again at its next start, "
+                "which can void hook approvals until the next sync"
+                if _codex_receipt_missing(clone, want)
+                else _result(label, 0, out)
             )
     unverified: dict[str, list[str]] = {}
     drift = {

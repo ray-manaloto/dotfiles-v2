@@ -65,7 +65,9 @@
         "RET_CONFIRMATION_REQUIRED",
         "RET_NO_CHANGES",
         "RET_FAILED",
-        "RET_RESTART_SESSIONS"
+        "RET_RESTART_SESSIONS",
+        "RET_GIT_DATA_REMOVED",
+        "RET_GIT_DATA_KEPT"
       ]
     },
     "CodexTrustErrorEntry": {
