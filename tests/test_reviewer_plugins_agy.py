@@ -967,6 +967,7 @@ def _codex_runs(
     add_rcs: list[int],
     *,
     upgrade_works: bool = True,
+    folder: Path | None = None,
 ) -> Any:
     """Return (sync, check, calls); `plugin add` copies the clone, as Codex does, unless its rc says it failed."""
     monkeypatch.delenv("CODEX_HOME", raising=False)
@@ -989,7 +990,8 @@ def _codex_runs(
         rc = next(left)
         if rc == 0:
             shutil.rmtree(copy)
-            shutil.copytree(clone, copy, ignore=lambda d, names: _links(d, names))
+            source = folder or clone
+            shutil.copytree(source, copy, ignore=lambda d, names: _links(d, names))
         return rc, "out"
 
     monkeypatch.setattr(lib, "_run", run)
@@ -1100,6 +1102,55 @@ def test_a_manifest_that_codex_generated_is_not_drift(monkeypatch, tmp_path) -> 
     (clone / ".claude-plugin/plugin.json").write_text("{}", encoding="utf-8")
     (copy / ".claude-plugin/plugin.json").write_text("{}", encoding="utf-8")
     assert len(check()) == 1
+
+
+@pytest.mark.parametrize(
+    ("kept", "drift"), [("0.9.0", 0), ("0.10.0", 0), ("1.0.0-rc.1", 0), ("1.10.0", 1)]
+)
+def test_only_the_version_that_codex_uses_is_compared(
+    monkeypatch, tmp_path, kept: str, drift: int
+) -> None:
+    """`codex:plugin-update` keeps the previous version for running sessions; Codex uses the highest one."""
+    lib = _lib()
+    _, copy = _codex_home_with_plugin(tmp_path, receipt=SHA, installed="new")
+    shutil.copytree(copy, copy.parent / kept)
+    _write_receipt(copy.parent / kept, OLD)
+    sync, check, calls = _codex_runs(lib, monkeypatch, tmp_path, [0])
+    assert len(check()) == drift
+    sync()
+    assert len(calls) == drift
+
+
+def test_a_local_copy_wins_over_every_version(monkeypatch, tmp_path) -> None:
+    lib = _lib()
+    _, copy = _codex_home_with_plugin(tmp_path, receipt=SHA, installed="new")
+    shutil.copytree(copy, copy.parent / "local")
+    _write_receipt(copy.parent / "local", OLD)
+    _, check, _ = _codex_runs(lib, monkeypatch, tmp_path, [])
+    assert len(check()) == 1
+
+
+def test_a_plugin_in_a_subfolder_is_compared_with_that_folder(
+    monkeypatch, tmp_path
+) -> None:
+    """Codex copies the plugin's folder only, so the rest of the clone must not count."""
+    lib = _lib()
+    clone, copy = _codex_home_with_plugin(tmp_path, receipt=None, installed="old")
+    (clone / "plugins").mkdir()
+    folder = clone / "plugins/p"
+    folder.mkdir()
+    (clone / "hooks").rename(folder / "hooks")
+    catalog = json.dumps({"plugins": [{"name": "p", "source": "./plugins/p"}]})
+    for root in (clone, copy):
+        (root / ".claude-plugin/marketplace.json").write_text(catalog, encoding="utf-8")
+    (copy / ".claude-plugin/marketplace.json").unlink()
+    sync, check, calls = _codex_runs(lib, monkeypatch, tmp_path, [0], folder=folder)
+    errs = check()
+    assert len(errs) == 1, errs
+    assert "hooks/run.sh" in errs[0]
+    sync()
+    assert calls[-1] == "add p@m"
+    assert check() == []
 
 
 def test_skills_that_codex_generated_from_commands_are_not_drift(

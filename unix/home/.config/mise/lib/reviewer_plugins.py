@@ -261,6 +261,13 @@ def _codex_plugin_source(clone: Path, name: str) -> Path | None:
     raise ValueError(f"{name} is not in the catalog of the marketplace clone")
 
 
+def _codex_version_key(copy: Path) -> tuple[bool, tuple[int, ...], bool, str]:
+    """Orders version folders as Codex does: `local` wins, else the highest version; older ones may be kept."""
+    found = re.match(r"(\d+)\.(\d+)\.(\d+)(-)?", copy.name)
+    numbers = tuple(int(n) for n in found.groups()[:3]) if found else ()
+    return copy.name == "local", numbers, not (found and found[4]), copy.name
+
+
 def codex_install_drift(pid: str, src: str, home: Path) -> str:
     """Why the installed copy of *pid* is not at the commit that *src* pins, "" when it is (#1916).
 
@@ -276,33 +283,35 @@ def codex_install_drift(pid: str, src: str, home: Path) -> str:
         copies = [d for d in sorted(cache.glob("*")) if d.is_dir()]
         if not copies:
             return "no installed copy in the Codex plugin cache"
-        for copy in copies:
-            if (copy / CODEX_RECEIPT).exists():
-                try:
-                    have_src, have = _codex_receipt(copy)
-                except ValueError:
-                    return f"unreadable install receipt, pinned {want[:12]}"
-                if have != want:
-                    return f"installed at {have[:12]}, pinned {want[:12]}"
-                if repo_key(have_src) != repo_key(base):
-                    return f"installed from another repository than {base}"
-                continue
-            source = _codex_plugin_source(clone, name)
-            if source is None:
-                continue  # the pin covers the catalog, not a plugin from another repository
-            ours, theirs = _codex_plugin_files(copy), _codex_plugin_files(source)
-            if not theirs.keys() & set(CODEX_MANIFESTS):
-                # Codex generates a manifest in the copy when the plugin brings none.
-                ours.pop(CODEX_MANIFESTS[0], None)
-            differ = sorted(
-                f
-                for f in ours.keys() | theirs.keys()
-                if ours.get(f) != theirs.get(f)
-                and not f.startswith(CODEX_COMMAND_SKILLS)
+        copy = max(copies, key=_codex_version_key)
+        if (copy / CODEX_RECEIPT).exists():
+            try:
+                have_src, have = _codex_receipt(copy)
+            except ValueError:
+                return f"unreadable install receipt, pinned {want[:12]}"
+            if have != want:
+                return f"installed at {have[:12]}, pinned {want[:12]}"
+            if repo_key(have_src) != repo_key(base):
+                return f"installed from another repository than {base}"
+            return ""
+        source = _codex_plugin_source(clone, name)
+        if source is None:
+            # The pin covers the catalog, not a plugin from another repository.
+            return ""
+        ours, theirs = _codex_plugin_files(copy), _codex_plugin_files(source)
+        if not theirs.keys() & set(CODEX_MANIFESTS):
+            # Codex generates a manifest in the copy when the plugin brings none.
+            ours.pop(CODEX_MANIFESTS[0], None)
+        differ = sorted(
+            f
+            for f in ours.keys() | theirs.keys()
+            if ours.get(f) != theirs.get(f) and not f.startswith(CODEX_COMMAND_SKILLS)
+        )
+        if differ:
+            more = f" and {len(differ) - 1} more" if len(differ) > 1 else ""
+            return (
+                f"installed copy differs from pinned {want[:12]} in {differ[0]}{more}"
             )
-            if differ:
-                more = f" and {len(differ) - 1} more" if len(differ) > 1 else ""
-                return f"installed copy differs from pinned {want[:12]} in {differ[0]}{more}"
     except (OSError, ValueError) as exc:  # fmt: skip
         why = str(exc) if type(exc) is ValueError else type(exc).__name__
         return f"cannot compare the installed copy with pinned {want[:12]}: {why}"
