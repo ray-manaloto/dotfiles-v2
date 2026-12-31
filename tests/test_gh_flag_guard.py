@@ -25,6 +25,7 @@ class _Env(dict):
 REPO = Path(__file__).resolve().parents[1]
 GUARD = REPO / "unix/home/.gemini/config/hooks/gh-flag-guard.py"
 FRAGMENT = REPO / "unix/home/.config/mise/assets/claude/dcg-hooks.json"
+PERMISSION_CORPUS = REPO / "unix/home/.config/mise/assets/claude-permission-corpus.json"
 
 
 def _registered_command() -> str:
@@ -341,15 +342,83 @@ ALLOW = [
 ]
 
 
-@pytest.mark.parametrize("command", DENY)
+# #1847: the refused #1830 merge ended with exit code 0, because another command followed it
+HIDDEN_MERGE = [
+    "~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234; echo done",
+    "~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234\necho rc=$?",
+    "~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234 | tail -5",
+    "~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234 |& tee log",
+    "~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234 || true",
+    "~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234 &",
+    "~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234 && echo ok || echo no",
+    "~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234 && echo ok; echo done",
+    "(~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234); echo done",
+    "out=$(~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234)",
+    'echo "$(~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234)"',
+    "! ~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234",
+    "if ~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234; then echo ok; fi",
+    "bash -c '~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234; echo done'",
+    "bash -c '~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234'; echo done",
+    "bash <<'EOF'\n~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234\necho done\nEOF",
+    "env -u PLAN_ID ~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234 > log 2>&1; tail log",
+    "mise run pr:finish --pr 5 --sha abc1234; echo $?",
+    "python3 -I -B tasks/py/pr_finish.py --pr 5 --sha abc1234; echo done",
+    "gh pr merge 1 --merge; echo done",
+    "gh pr merge 1 --merge | cat",
+    "gh -R o/r pr merge 1 --merge\ngh pr view 1",
+    "timeout 60 gh pr merge 1 --merge || echo refused",
+    "ssh host 'gh pr merge 1 --merge; date'",
+]
+
+# a merge whose exit code is the line's, and lines that only look like a merge
+VISIBLE_MERGE = [
+    "gh pr merge 1 --merge",
+    "gh pr merge 1 --squash --auto",
+    "gh pr merge 1 --merge;",
+    "gh pr merge 1 --merge && gh pr view 1",
+    "gh pr merge 1 --disable-auto; echo done",
+    "~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234",
+    "~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234\n",
+    "~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234 # then read the last line",
+    "cd /tmp && ~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234 > log 2>&1",
+    "date; ~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234",
+    "env -u PLAN_ID ~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234 &> log",
+    "~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234 &&\n  echo landed && date",
+    "bash -c '~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234'",
+    "~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr 5 --sha abc1234 --dry-run | tail -20",
+    "mise run pr:finish --help | head",
+    "git merge --ff-only origin/main; echo done",
+    "git merge-base a b | cat",
+    "rg pr:finish docs | head",
+    "sed -n 1,20p tasks/py/pr_finish.py; ruff check tasks/py/pr_finish.py | tail -3",
+    "echo mise run pr:finish; date",
+    "mise tasks info pr:finish | head",
+    "cat <<'EOF'\n~/.local/bin/dotfiles-sanctioned pr:finish --pr 5\nEOF\ndate",
+]
+
+
+@pytest.mark.parametrize("command", [*DENY, *HIDDEN_MERGE])
 def test_denied(env: dict, command: str) -> None:
     result = run(env, command)
     assert denied(result), (command, result)
 
 
-@pytest.mark.parametrize("command", ALLOW)
+@pytest.mark.parametrize("command", [*ALLOW, *VISIBLE_MERGE])
 def test_allowed(env: dict, command: str) -> None:
     assert run(env, command) == {}, command
+
+
+def test_the_merges_of_the_permission_corpus_still_go_through(env: dict) -> None:
+    rows = json.loads(PERMISSION_CORPUS.read_text(encoding="utf-8"))["commands"]
+    merges = [
+        r["command"]
+        for r in rows
+        if r["verdict"] != "deny"
+        and ("pr merge" in r["command"] or "pr:finish" in r["command"])
+    ]
+    assert len(merges) >= 3
+    for command in merges:
+        assert run(env, command) == {}, command
 
 
 def test_body_files_in_temp_and_scratch_roots(env: dict, tmp_path: Path) -> None:

@@ -244,7 +244,7 @@ def test_watcher_excludes_guest_finish_on_the_shared_checkout(tmp_path):
     f, mac = guest_fx(tmp_path)
     with pf.land_claim(mac, 42, watcher=True):
         result = guest_finish(f, mac, *NO_NEW)
-    assert result.returncode == 1 and "already claimed main" in result.stderr
+    assert result.returncode == 12 and "already claimed main" in result.stderr
     assert not f.log() and f.wt.exists()
 
 
@@ -470,7 +470,10 @@ def test_a_vanished_worktree_without_a_landed_merge_is_refused(tmp_path):
     view["mergeCommit"] = {"oid": "a" * 40}
     (f.fx / "view_merged.json").write_text(json.dumps(view))
     r = guest_finish(f, mac, *NO_NEW)
-    assert r.returncode == 1 and "has no worktree on wt/fixture" in r.stderr
+    assert (
+        r.returncode == pf.EXIT_LATER_STEP
+        and "has no worktree on wt/fixture" in r.stderr
+    )
     assert "land-after" not in f.log()
 
 
@@ -500,7 +503,10 @@ def test_a_worktree_that_changes_after_the_merge_is_not_landed(tmp_path):
     f, mac = guest_fx(tmp_path)
     (f.fx / "dirty-after-record").write_text("")
     r = guest_finish(f, mac, *NO_NEW)
-    assert r.returncode == 1 and "changed since it was verified" in r.stderr
+    assert (
+        r.returncode == pf.EXIT_LATER_STEP
+        and "changed since it was verified" in r.stderr
+    )
     assert "run pr:land" not in f.log() and f.wt.exists()
 
 
@@ -508,7 +514,10 @@ def test_a_worktree_switched_to_another_branch_after_the_merge_is_not_landed(tmp
     f, mac = guest_fx(tmp_path)
     (f.fx / "switch-after-record").write_text("")
     r = guest_finish(f, mac, *NO_NEW)
-    assert r.returncode == 1 and "changed since it was verified" in r.stderr
+    assert (
+        r.returncode == pf.EXIT_LATER_STEP
+        and "changed since it was verified" in r.stderr
+    )
     assert "run pr:land" not in f.log()
 
 

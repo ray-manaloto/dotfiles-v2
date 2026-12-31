@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -166,7 +167,10 @@ case "$*" in
     if [ -e "$FX/merged" ] && [ -e "$FX/queued-result.json" ]; then cat "$FX/queued-result.json"
     else cat "$FX/graphql.json"; fi ;;
   "pr ready"*|"pr comment"*) exit 0 ;;
-  "event listen"*) exit 8 ;;
+  "event listen"*)
+    if [ -e "$FX/hang" ]; then : > "$FX/listening"; exec sleep 5; fi
+    exit 8 ;;
+  "run list"*) cat "$FX/runs.json" ;;
   "pr checks"*) cat "$FX/checks.json" ;;
   "api"*"/actions/runs/7") cat "$FX/run.json" ;;
   "api"*"/actions/runs/7/attempts/1/jobs"*) cat "$FX/jobs.json" ;;
@@ -176,6 +180,8 @@ case "$*" in
   "api"*pulls/9/comments*) cat "$FX/pulls.json" ;;
   "api"*pulls/9) cat "$FX/premerge.json" ;;
   "pr merge"*)
+    if [ -e "$FX/graphql-after.json" ]; then cp "$FX/graphql-after.json" "$FX/graphql.json"; exit 0; fi
+    if [ -e "$FX/merge-refused" ]; then echo "merge refused" >&2; exit 1; fi
     if [ -e "$FX/queued-result.json" ]; then
       git -C "$FX/../main" merge -q --ff-only "$(jq -r .mergeCommit.oid "$FX/view_merged.json")" || exit 1
     fi
@@ -189,7 +195,20 @@ esac
 echo "mise $*" >> '{calls}'
 case "$*" in *pr:land*)
   echo "land pin=$PLAN_ID hook=$SHIPKIT_PLAN_ID" >> '{calls}'
-  echo "finisher cwd=$(readlink /proc/$PPID/cwd || lsof -a -p $PPID -d cwd -Fn | sed -n 's/^n//p')" >> '{calls}' ;;
+  echo "finisher cwd=$(readlink /proc/$PPID/cwd || lsof -a -p $PPID -d cwd -Fn | sed -n 's/^n//p')" >> '{calls}'
+  if [ -e '{fx}/landfails' ]; then
+    echo "pr:land: live doctor on main"
+    echo "pr:land: ERROR: live doctor on main failed (rc 1); merge already landed" >&2
+    echo "[pr:land] ERROR task failed" >&2
+    exit 1
+  fi
+  if [ -e '{fx}/doctor-red' ]; then
+    printf 'pr:land: live doctor on main\nPASS fine: x\nFAIL old-red: a\nFAIL new-red: b\nFAIL shaky: c\n'
+    echo "pr:land: ERROR: live doctor on main failed (rc 1); merge already landed" >&2
+    echo "pr:land: landed; only the live doctor is red" >&2
+    echo "[pr:land] ERROR task failed" >&2
+    exit 1
+  fi ;;
 esac
 case "$*" in *learn:propose*) echo '{{"proposal_id": "prop-fixture1"}}' ;; esac
 case "$*" in *learn:record-review*)
@@ -239,6 +258,15 @@ def finish(f: Fx, *extra: str, sha: str = "", env: dict | None = None):
 
 
 NO_NEW = ("--no-new-proposals", "--reason", REASON)
+
+
+def outcome(r) -> dict:
+    """The result line, which must be the last line of standard output, with the exit code the process really had."""
+    last = r.stdout.splitlines()[-1]
+    assert last.startswith(pf.RESULT_PREFIX), r.stdout
+    row = json.loads(last.removeprefix(pf.RESULT_PREFIX))
+    assert row["exit"] == r.returncode
+    return row
 
 
 @pytest.mark.parametrize("binding", ["missing-sha", "short-sha", "short-path", "exact"])
@@ -411,7 +439,7 @@ def test_watcher_claim_excludes_finish_before_any_merge_or_ledger_write(tmp_path
     f = make_fx(tmp_path)
     with pf.land_claim(f.main, 9):
         result = finish(f, *NO_NEW)
-        assert result.returncode == 1 and "already claimed #9" in result.stderr
+        assert result.returncode == 12 and "already claimed #9" in result.stderr
         assert not f.log() and f.wt.exists()
         with pf.land_claim(f.wt, 10):
             pass
@@ -419,7 +447,7 @@ def test_watcher_claim_excludes_finish_before_any_merge_or_ledger_write(tmp_path
         pass  # a stale file is never an active claim
     with pf.land_claim(f.main, 10, watcher=True):
         result = finish(f, *NO_NEW)
-        assert result.returncode == 1 and "already claimed main" in result.stderr
+        assert result.returncode == 12 and "already claimed main" in result.stderr
         assert not f.log() and f.wt.exists()
 
 
@@ -435,7 +463,7 @@ def test_existing_herdr_handoff_excludes_finish_and_watcher(tmp_path):
         ):
             pytest.fail("watcher started while the Herdr worker was running")
         result = finish(f, *NO_NEW)
-    assert result.returncode == 1 and "pr:land --resume 9" in result.stderr
+    assert result.returncode == 12 and "pr:land --resume 9" in result.stderr
     assert not f.log() and f.wt.exists()
 
 
@@ -701,6 +729,10 @@ def test_human_reply_addresses_a_bot_line_comment(tmp_path):
     f = make_fx(tmp_path)
     human = {"id": 56, "in_reply_to_id": 55, "user": {"login": "me", "type": "User"}}
     f.put("pulls.json", [bot("coderabbitai[bot]", 55), human])
+    r = finish(f, *NO_NEW)  # without timestamps nothing proves that it is an answer
+    assert r.returncode == 1 and not merged(f)
+    at = {"created_at": "2026-12-13T10:00:00Z"}
+    f.put("pulls.json", [bot("coderabbitai[bot]", 55, **at), {**human, **at}])
     r = finish(f, *NO_NEW)
     assert r.returncode == 0, r.stderr
 
@@ -862,7 +894,7 @@ def test_a_recorded_review_pr_land_would_refuse_stops_before_land(tmp_path):
     f = make_fx(tmp_path)
     (f.fx / "norecord").write_text("")  # the recorder wrote nothing pr:land can match
     r = finish(f, *NO_NEW)
-    assert r.returncode == 1
+    assert r.returncode == pf.EXIT_LATER_STEP
     assert "would satisfy pr:land" in r.stderr
     assert "run pr:land" not in f.log()
 
@@ -1066,7 +1098,7 @@ def test_missing_commit_times_on_merged_pr_stop_before_ledger(tmp_path):
     f.put("view_merged.json", view)
     (f.fx / "merged").write_text("")
     r = finish(f, *NO_NEW)
-    assert r.returncode == 1
+    assert r.returncode == pf.EXIT_LATER_STEP
     assert "no usable commit timestamp" in r.stderr
     assert "pr merge" not in f.log()
     assert "learn:record-review" not in f.log()
@@ -1161,3 +1193,297 @@ def test_review_argv_counts_a_repeated_proposal_once() -> None:
     )
     assert argv[argv.index("--survivor-count") + 1] == "1"
     assert argv.count("--proposal-id") == 1
+
+
+# ------------------------------------------------------------------ the result a caller reads (#1847)
+
+
+def queue_facts(**pr) -> dict:
+    row = {"isMergeQueueEnabled": True, "state": "OPEN", "merged": False, **pr}
+    return {"data": {"repository": {"pullRequest": row}}}
+
+
+def test_a_full_run_reports_the_merge_commit_github_returned(tmp_path):
+    f = make_fx(tmp_path)
+    r = finish(f, *NO_NEW)
+    row = outcome(r)
+    assert r.returncode == 0, r.stderr
+    assert row["result"] == "merged" and row["merge_commit"] == f.sha
+    assert row["pr"] == 9 and row["repo"] == "o/r" and row["sha"] == f.sha
+    log = f.log()  # GitHub was read after the merge call and before anything else ran
+    assert log.index("pr merge") < log.rindex("pr view") < log.index("pr:land") or (
+        "pr view" in log[log.index("pr merge") : log.index("learn:record-review")]
+    )
+
+
+def test_a_refusal_and_a_failed_later_step_have_different_codes(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("pulls.json", [bot("coderabbitai[bot]", 55)])
+    refused = finish(f, *NO_NEW)
+    row = outcome(refused)
+    assert (refused.returncode, row["result"]) == (pf.EXIT_NOT_MERGED, "refused")
+    assert "55 (coderabbitai[bot], line)" in row["reason"] and not row["merge_commit"]
+    f.put("pulls.json", [])
+    (f.fx / "landfails").write_text("")
+    late = finish(f, *NO_NEW)
+    row = outcome(late)
+    assert (late.returncode, row["result"]) == (
+        pf.EXIT_LATER_STEP,
+        "merged-incomplete",
+    )
+    assert row["merge_commit"] == f.sha
+    assert row["reason"].endswith("(rc 1); merge already landed")
+    assert "MERGED as" in late.stderr and "REFUSED" not in late.stderr
+
+
+def test_a_merge_call_that_succeeds_is_not_yet_a_merge(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("graphql-after.json", json.loads((f.fx / "graphql.json").read_text()))
+    r = finish(f, *NO_NEW)
+    assert outcome(r)["result"] == "refused" and r.returncode == pf.EXIT_NOT_MERGED
+    assert "cannot confirm the merge" in r.stderr and "run pr:land" not in f.log()
+
+
+def test_a_merge_call_that_fails_after_github_merged_reports_merged(tmp_path):
+    f = make_fx(tmp_path)
+    (f.fx / "merge-refused").write_text("")
+    f.put("graphql.json", queue_facts(isMergeQueueEnabled=False))
+    assert outcome(finish(f, *NO_NEW))["result"] == "refused"
+    merged_now = queue_facts(
+        isMergeQueueEnabled=False,
+        state="MERGED",
+        merged=True,
+        headRefOid=f.sha,
+        mergeCommit={"oid": "c" * 40},
+    )
+    f.put("graphql.json", merged_now)
+    r = finish(f, *NO_NEW)
+    row = outcome(r)
+    assert (r.returncode, row["result"]) == (pf.EXIT_LATER_STEP, "merged-incomplete")
+    assert row["merge_commit"] == "c" * 40
+
+
+@pytest.mark.parametrize("record", ["complete", "missing", "doctor-unread"])
+def test_red_live_checks_after_a_land_are_neither_a_failed_merge_nor_all_well(
+    tmp_path, record
+):
+    f = make_fx(tmp_path)
+    (f.fx / "doctor-red").write_text("")
+    if record != "missing":
+        rerun = "exit 1; passed on a second run"
+        reasons = [{"check": "shaky", "message": rerun}]
+        if record == "doctor-unread":
+            reasons.append({"check": "mise doctor project", "message": "no report"})
+        health = {"status": "failed", "failed_checks": ["old-red", "shaky"]}
+        host = {"health": {**health, "reasons": reasons}}
+        last = f.state / "dotfiles-v2/lockstep/last.json"
+        last.parent.mkdir(parents=True)
+        last.write_text(json.dumps({"targets": {"mac": host, "pc": host}}))
+    r = finish(f, *NO_NEW)
+    row = outcome(r)
+    assert (r.returncode, row["result"]) == (pf.EXIT_CHECKS_RED, "merged-checks-red")
+    assert row["merge_commit"] == f.sha and "REFUSED" not in r.stderr
+    before = {c["check"]: c["before_merge"] for c in row["live_checks"]}
+    known = {"old-red": "red", "new-red": "not red", "shaky": "flaky"}
+    assert before == (
+        known if record == "complete" else dict.fromkeys(known, "unknown")
+    )
+
+
+# The merge_group runs of #1830 on 31 December, in the order GitHub listed them.
+RUNS_1830 = [
+    {
+        "headBranch": "gh-readonly-queue/main/pr-1830-9d41cba",
+        "url": f"https://github.com/o/r/actions/runs/{run}",
+        "conclusion": conclusion,
+        "workflowName": name,
+        "createdAt": "2026-12-31T02:07:27Z",
+    }
+    for run, conclusion, name in (
+        (52883835376, "success", "Workflow lockfile"),
+        (52883835411, "failure", "CI"),
+    )
+]
+
+
+def test_a_pr_that_leaves_the_queue_names_the_failed_run(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("graphql.json", queue_facts(headRefOid=f.sha))
+    f.put("graphql-after.json", queue_facts(headRefOid=f.sha))
+    runs = [{**r, "headBranch": "gh-readonly-queue/main/pr-9-a"} for r in RUNS_1830]
+    f.put("runs.json", runs)
+    r = finish(f, *NO_NEW, env=env_for(f, PR_FINISH_QUEUE_ABSENT_S="0"))
+    row = outcome(r)
+    assert (r.returncode, row["result"]) == (pf.EXIT_NOT_MERGED, "left-queue")
+    assert row["run"].endswith("/52883835411") and row["run"] in row["reason"]
+    assert "learn:record-review" not in f.log() and "run pr:land" not in f.log()
+
+
+def test_the_failed_run_is_the_one_of_the_newest_queue_attempt(monkeypatch):
+    monkeypatch.setattr(pf, "gh_json", lambda *_a, **_k: RUNS_1830)
+    assert pf.merge_group_hint("o/r", 1830)[1].endswith("/52883835411")
+    assert pf.merge_group_hint("o/r", 830) == (
+        "read the merge_group run: gh run list -R o/r --event merge_group --limit 5",
+        "",
+    )
+    again = {**RUNS_1830[1], "conclusion": "", "createdAt": "2026-12-31T03:00:00Z"}
+    monkeypatch.setattr(pf, "gh_json", lambda *_a, **_k: [*RUNS_1830, again])
+    hint, run = pf.merge_group_hint("o/r", 1830)
+    assert run == "" and "no merge_group run failed" in hint
+
+
+def test_still_queued_when_the_wait_ends_has_its_own_code(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("graphql.json", queue_facts(headRefOid=f.sha))
+    queued = queue_facts(headRefOid=f.sha, mergeQueueEntry={"state": "QUEUED"})
+    f.put("graphql-after.json", queued)
+    r = finish(f, *NO_NEW, env=env_for(f, PR_FINISH_QUEUE_WAIT_S="0"))
+    assert (r.returncode, outcome(r)["result"]) == (pf.EXIT_QUEUED, "queued")
+
+
+def test_unreadable_github_after_the_request_claims_nothing(tmp_path):
+    f = make_fx(tmp_path)
+    f.put("graphql.json", queue_facts(headRefOid=f.sha))
+    f.put("graphql-after.json", {"data": None})
+    r = finish(f, *NO_NEW)
+    assert (r.returncode, outcome(r)["result"]) == (pf.EXIT_UNKNOWN, "unknown")
+
+
+def test_a_stopped_run_still_says_what_github_confirmed(tmp_path):
+    """The second #1830 run was ended by SIGTERM in the queue wait and left no result."""
+    f = make_fx(tmp_path)
+    f.put("graphql.json", queue_facts(headRefOid=f.sha))
+    queued = queue_facts(headRefOid=f.sha, mergeQueueEntry={"state": "QUEUED"})
+    f.put("graphql-after.json", queued)
+    (f.fx / "hang").write_text("")
+    argv = [sys.executable, "-I", "-B", str(SCRIPT), "--pr", "9", "--sha", f.sha]
+    with subprocess.Popen(
+        [*argv, *NO_NEW], cwd=f.wt, env=env_for(f), stdout=subprocess.PIPE, text=True
+    ) as proc:
+        deadline = time.monotonic() + 60
+        while not (f.fx / "listening").exists():
+            assert proc.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+        proc.terminate()
+        out, _ = proc.communicate(timeout=30)
+    row = outcome(subprocess.CompletedProcess(argv, proc.returncode, out))
+    assert (row["result"], row["exit"]) == ("queued", pf.EXIT_QUEUED)
+    assert "SIGTERM" in row["reason"]
+
+
+# ------------------------------------------------------------------ a bot's own confirmation (#1847)
+
+REPO_1830 = "ray-manaloto/dotfiles-v2"
+FIX_1830 = "93407b0778c3d77723a7507856d76813ad4ae7d2"
+ROOT_A, ECHO_A, ROOT_B, ECHO_B = 5103682742, 5103881725, 5103682763, 5103882199
+# Replies as recorded. CodeRabbit on dotfiles-v2 #1010 (disagrees) and #900 (withdraws the finding, then adds a new one).
+DISAGREES = (
+    "`@sortakool` The hook now includes `error` checks and their details.\n\nOne part of the finding remains: at Line 453, "
+    "the hook still reports \u201cjq failed\u201d whenever `f` is empty."
+)
+CONFIRMS_AND_ADDS = (
+    "`@sortakool` You\u2019re right. I\u2019m withdrawing the finding.\n\nThe source comment at Lines 14–15 still describes a "
+    "stronger failure guarantee than `wait_for` provides."
+)
+
+
+def recorded_1830() -> list:
+    path = ROOT / "tests/fixtures/pr_finish_1830_comments.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def gate_1830(comments: list, *acked: int, commits=(FIX_1830,)) -> set:
+    """Ids the gate still refuses among the two confirmed threads."""
+    settled = pf.settled_confirmations(comments, set(acked), REPO_1830, set(commits))
+    pending = {p["id"] for p in pf.pending_bot_comments([], comments)}
+    return (pending - set(settled) - set(acked)) & {ROOT_A, ECHO_A, ROOT_B, ECHO_B}
+
+
+def changed(cid: int, **over) -> list:
+    """The recorded comments with one of them changed; `user` keys are merged."""
+    rows = recorded_1830()
+    (row,) = [c for c in rows if c["id"] == cid]
+    row["user"].update(over.pop("user", {}))
+    row.update(over)
+    return rows
+
+
+def test_recorded_1830_passes_only_when_both_findings_are_named():
+    rows = recorded_1830()
+    assert gate_1830(rows) == {ROOT_A, ECHO_A, ROOT_B, ECHO_B}
+    assert gate_1830(rows, ROOT_A) == {ROOT_B, ECHO_B}
+    assert gate_1830(rows, ROOT_A, ROOT_B) == set()
+    # Naming a confirmation, or another thread, settles nothing but itself.
+    assert gate_1830(rows, ECHO_A, ROOT_B) == {ROOT_A}
+    assert gate_1830(rows, ECHO_A, ECHO_B) == {ROOT_A, ROOT_B}
+
+
+def test_the_merge_run_lists_every_settled_confirmation(tmp_path):
+    f = make_fx(tmp_path)
+    git(f.main, "remote", "set-url", "origin", f"https://github.com/{REPO_1830}")
+    f.put("repo.json", {"nameWithOwner": REPO_1830})
+    view = json.loads((f.fx / "view.json").read_text())
+    view["commits"][1]["oid"] = FIX_1830
+    f.put("view.json", view)
+    threads = {ROOT_A, ECHO_A, ROOT_B, ECHO_B}
+    f.put("pulls.json", [c for c in recorded_1830() if c["id"] in threads])
+    r = finish(f, *NO_NEW, "--ack-comments", str(ROOT_A), "--dry-run")
+    assert f"settled: {ECHO_A} only confirms the fix of finding {ROOT_A}" in r.stdout
+    assert f"settled: {ECHO_B}" not in r.stdout
+    assert f"2 bot comment(s) not addressed: {ROOT_B}" in r.stdout
+
+
+def test_a_thread_we_answered_settles_the_confirmation():
+    answer = {
+        "id": 1,
+        "in_reply_to_id": ROOT_A,
+        "user": {"id": 7, "login": pf.AGENT_APP_LOGIN, "type": "Bot"},
+        "created_at": "2026-12-30T22:40:00Z",
+        "body": "Fixed.",
+    }
+    assert gate_1830([*recorded_1830(), answer]) == {ROOT_B, ECHO_B}
+    # An answer older than the finding's last edit did not see that text, so the confirmation is not settled.
+    later = changed(ROOT_A, updated_at="2026-12-30T22:45:00Z")
+    assert ECHO_A in gate_1830([*later, answer])
+    unstamped = {**answer, "created_at": None}
+    assert {ROOT_A, ECHO_A} <= gate_1830([*recorded_1830(), unstamped])
+
+
+ECHO = f"Addressed in [93407b0](https://github.com/{REPO_1830}/commit/{FIX_1830})"
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"updated_at": "2026-12-30T22:59:00Z"},
+        {"updated_at": None},
+        {"created_at": None},
+        {"body": DISAGREES},
+        {"body": CONFIRMS_AND_ADDS},
+        {"body": f"{ECHO}: Fixed.\n\nA second fault remains in the parser."},
+        {"body": f"{ECHO}: The retry is fixed. The caller leaks the lock."},
+        {"body": f"{ECHO}: The retry is fixed, but the caller leaks the lock."},
+        {"body": f"{ECHO}: Partly fixed."},
+        {"body": f"Not {ECHO}"},
+        {"body": ECHO.replace("/dotfiles-v2/", "/other/")},
+        {"body": ECHO.replace("[93407b0]", "[1111111]")},
+        {"body": ""},
+        {"user": {"login": "coderabbitai[bot]"}},
+        {"user": {"login": "new-reviewer[bot]"}},
+        {"user": {"id": 1}},
+        {"user": {"id": None}},
+        {"in_reply_to_id": 404},
+    ],
+)
+def test_anything_but_the_plain_recorded_confirmation_still_blocks(over):
+    assert ECHO_A in gate_1830(changed(ECHO_A, **over), ROOT_A, ROOT_B)
+
+
+def test_a_plain_link_confirms_and_a_foreign_commit_or_changed_finding_does_not():
+    assert gate_1830(changed(ECHO_A, body=ECHO), ROOT_A, ROOT_B) == set()
+    foreign = gate_1830(recorded_1830(), ROOT_A, ROOT_B, commits=("a" * 40,))
+    assert foreign == {ECHO_A, ECHO_B}
+    later = changed(ROOT_A, updated_at="2026-12-30T23:30:00Z")
+    assert ECHO_A in gate_1830(later, ROOT_A, ROOT_B)
+    human = changed(ROOT_A, user={"type": "User"})
+    assert ECHO_A in gate_1830(human, ROOT_A, ROOT_B)

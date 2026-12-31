@@ -89,5 +89,7 @@ fi
 # shipkit downgrades a failing land-post to a warning, so verify dotfile drift here (read-only) and fail the land.
 if [[ ${2:-} != --doctor-only ]]; then
 	bash "${main_root}/tasks/pr/land-dotfiles" --check "${main_root}"
+	# pr:finish reads this line: nothing but the live doctor stands between this land and a clean end (#1847).
+	((doctor_rc == 0)) || echo "pr:land: landed; only the live doctor is red" >&2
 fi
 exit "${doctor_rc}"

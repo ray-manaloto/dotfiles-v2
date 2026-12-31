@@ -110,13 +110,14 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    The merge queue is enabled on `main` (2026-12-11; see the decision note in review-and-receipts). The doctor check
    `merge-form-docs` reads the live ruleset and fails when the `merge-form` marker above disagrees with it.
    **`pr:finish` reference** (the lead's single command for steps 6-8 instead of running them by hand):
-   `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <full sha> (--proposals <file.json> | --no-new-proposals --reason <text>) [--dry-run]` runs steps 6-8
-   from the task worktree under mise's `python3`. Before it merges it checks, in order: local `HEAD == --sha` with a clean tree; PLAN_ID (from the
+   `~/.local/bin/dotfiles-sanctioned --slot pr:finish --pr N --sha <full sha> (--proposals <file.json> | --no-new-proposals --reason <text>) [--ack-comments <ids>] [--dry-run]` runs steps 6-8
+   from the task worktree under mise's `python3` and waits for the merge itself, so a lead needs no wrapper or watcher around it.
+   [The result](#the-result-of-prfinish) says what happened. Before it merges it checks, in order: local `HEAD == --sha` with a clean tree; PLAN_ID (from the
    worktree's `mise.local.toml`, ahead of the environment); every learn input — pure-local, so a bad one refuses before any network gate (a plan that
    logged errors with no proposals needs `--plan-error-ref`; the `task_plan.md` path, `--plan-error-ref` shape, `--reason` substance for an
    error-logging no-proposals review, and `--closes-proposal` ids present in the learn ledger); PR head, required checks and `MERGEABLE` (a short
    bounded re-read while GitHub says `UNKNOWN`); and unaddressed bot comments on both `/issues/N/comments` and `/pulls/N/comments` (refuses unless each
-   id is in `--ack-comments`). Comments left by the retired OpenAI review (D259) need no ack. Dry runs are read-only.
+   id is in `--ack-comments`; see [a bot's own confirmation](#a-bots-own-confirmation)). A reply counts as an answer only with readable timestamps. Comments left by the retired OpenAI review (D259) need no ack. Dry runs are read-only.
    The selected repository must match `origin` and both PR branches must belong to it. Each comment page must be an array with a known author and ID per comment.
    Only `Lint, Gates, and Tests` and `Bootstrap Convergence` on a dotfiles-v2 PR to `main` may skip. The skipped job IDs and the successful
    `Changes` classifier must share a CI run attempt at the READY head with one `docs_only=true` result. When `.shipkit.toml` supplies the required checks, each must pass.
@@ -152,8 +153,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    It then merges with exactly the sanctioned command (skipped when the PR is already MERGED at the same sha or already in the queue). It reads `isMergeQueueEnabled` for the PR
    (a GraphQL read; `gh pr view --json` has no such field): when true the command omits `--author-email`, and after the call
    `pr:finish` waits for the actual merge with `gh event listen --event com.github.pull_request.state.changed.v1` (a 60-second first slice, then 10-minute slices that re-read the
-   queue entry and auto-merge request, 90 minutes in total; no sleep loop) before checking the recorded review. A PR that leaves the queue unmerged is refused with the `merge_group`
-   run to read (`gh run list --event merge_group`). If `gh pr merge` still fails with "does not have a verified email", the output adds the real cause (issue #812).
+   queue entry and auto-merge request, 90 minutes in total; no sleep loop) before checking the recorded review. A PR that leaves the queue unmerged is refused with the URL of the `merge_group`
+   run that failed. After every merge it reads the PR from GitHub again: only `MERGED` at the shipped head, into the expected base, with a merge commit counts. If `gh pr merge` still fails with "does not have a verified email", the output adds the real cause (issue #812).
    It reuses the review from [step 1](review-and-receipts.md#steps). During recovery it can record missing proposals and a review
    with the plan digest, absolute plan path and repo root. It verifies the review in step 7, runs `learn:mark --status shipped`
    with the merge sha for each `--closes-proposal <id>`, runs `pr:land`
@@ -169,7 +170,7 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    checkout, checks the merge commit is on `main`, runs `mise deps uv` there when `mise deps uv --explain` reports the
    `.venv` stale after a `uv.lock`, `pyproject.toml` or Python version change (bounded, warn-only, so `py-deps-fresh` passes on the next
    hk run), runs bounded warn-only `mise deps bun` there for the `research-workflows` doctor check, removes the worktree and its `wt/*` branch with `worktree:rm`, runs `learn:heal --check`, and runs the full live
-   `mise doctor project` (host scope) on the merged `main`, printing the full output. Failure returns nonzero from land and finish.
+   `mise doctor project` (host scope) on the merged `main`, printing the full output. A red check returns nonzero from land, and 13 from finish.
    The merge has already happened and recovery sync still starts. It also prints the warn-only `roadmap-drift` lines (a `ROADMAP.md` "Remaining:" entry naming a path now
    on `main`); fix those on `main`. After the roadmap check, it re-applies rendered dotfiles through `tasks/pr/land-dotfiles --apply`: when
    `mise -C ~ dot status --json` reports an entry `differs` or `missing` after the fast-forward (for example
@@ -198,6 +199,46 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `plan_close.py` and `set-active-plan.sh --archive <id> --yes` for `merged-open` plans, and only the archive for a `closed-unarchived` plan (closed, a `Landed: PR #N merged <sha>` line in `progress.md`, verified merged PR), so a failed archive is retried by the next run; it skips a plan whose worktree still exists.
    The warn-only doctor check `landed-plan-open-phases` prints a WARN for each `merged-open` or `closed-unarchived` plan and skips when `gh` is offline.
    Before the blocking doctor, `pr:land` triggers the background lock-step sync of the new `main` to every target (see [Lock-step sync](lockstep-sync.md#lock-step-sync)); it never blocks the land.
+
+## The result of `pr:finish`
+
+The last line a run writes to standard output is `PR-FINISH-RESULT {json}`, also when it is refused or stopped by a signal. mise and `gate:slot`
+print their own `ERROR task failed` to standard error, so in a log that holds both, look for the prefix and not for the last line. The launcher, `gate:slot` and
+mise pass the exit code on unchanged.
+
+| Exit | `result` | Meaning | Next |
+|---|---|---|---|
+| 0 | `merged` | GitHub confirms the merge and every step ended well (`dry-run` for a dry run without a hard refusal) | nothing |
+| 1 | `refused`, `left-queue` | not merged (after bad input, which is refused before GitHub is read: this run merged nothing); `run` names the failed `merge_group` run of a PR that left the queue | fix the `reason`, then run it again |
+| 10 | `merged-incomplete` | merged, but a later step failed | never merge again; the same command skips the merge and finishes the rest |
+| 11 | `queued` | the wait ended or was stopped while the PR was in the merge queue | the same command waits again |
+| 12 | `unknown` | GitHub could not be read, or another finisher or a landing worker holds this PR, so nothing is claimed | read the PR, then run it again |
+| 13 | `merged-checks-red` | merged and landed; only live doctor checks are red | fix the checks in `live_checks`; the merge is done |
+
+Any other code comes from the launcher (2) or [`gate:slot`](gate-slots.md) (64, 70, 73, 75, 126, 127): `pr:finish` did not run and there is no result line.
+Without a result line nothing is known about the merge.
+
+`merge_commit` is set only from a read of GitHub. `live_checks` lists each red check, where it ran, and its state `before_merge`: `red`, `flaky`
+(green on a second run), `not red`, or `unknown`. That state comes from this host's last lock-step sync record, read before the merge request. It is
+`unknown` when there is no complete record, for the doctor of a guest, and when the PR was already merged at the start. `unknown` never means that the check was red before.
+
+**Never hide the exit code.** The refused merge of #1830 looked finished because another command followed it on the line (#1847). `gh-flag-guard.py`
+refuses `gh pr merge` and `pr:finish` followed by `;`, a new line, `|`, `||` or `&`, or placed inside `$(...)` or behind `!` or `if`. Use `&&`, or `> file 2>&1`
+and read the file in the next call. The guard runs for Claude and Antigravity. Codex has no such hook, and no hook can see into a script file, so a script that calls `pr:finish` must
+end with its exit code and must read the result line of this run only (a log that is appended to can hold an older one).
+
+### A bot's own confirmation
+
+Graphify answers its own finding with `Addressed in [<sha>](<commit link>): <one sentence>` when a commit fixed it. That reply is newer than ours, so it used to need an ack of its own.
+It now counts as settled, and `pr:finish` prints its ID and the finding's ID, when all of this holds:
+
+- the lead named the **finding** in `--ack-comments`, or we answered the finding in its thread after its last edit;
+- the reply comes from the same bot account (ID, login and type `Bot`) and stands in the finding's own thread;
+- the whole reply has that one form, was never edited, and its commit belongs to this PR;
+- the sentence has nothing that hints at more: no second sentence, link, or word such as `but`, `still` or `partly`.
+
+Everything else stays unaddressed: free text (CodeRabbit and Greptile always write free text), a new finding, an unknown bot, a missing timestamp or finding, a comment page that could not be read. The finding itself is still judged on its own,
+and naming the confirmation does not settle the finding.
 
 ## Landing merged worktrees
 

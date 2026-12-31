@@ -8,7 +8,7 @@
 #USAGE flag "--reason <text>" help="Why nothing survived (>= 40 chars; becomes the review notes)"
 #USAGE flag "--plan-error-ref <ref>" var=#true help="Plan error row provenance ref, repeatable (needed when the plan logged errors and there are no proposals)"
 #USAGE flag "--closes-proposal <id>" var=#true help="Learn proposal id this PR ships, repeatable; marked shipped with the merge sha"
-#USAGE flag "--ack-comments <ids>" var=#true help="Bot comment ids you triaged (comma-separated, repeatable); unaddressed bot comments otherwise refuse the merge"
+#USAGE flag "--ack-comments <ids>" var=#true help="Bot comment ids you triaged (comma-separated, repeatable); unaddressed bot comments otherwise refuse the merge. Name the finding, not the bot's own confirmation of it"
 #USAGE flag "--red-sync-run <run>" help="Lead only: merge although main's last lock-step sync is red; the red run id the refusal names (needs --red-sync-reason)"
 #USAGE flag "--red-sync-reason <text>" help="Why this merge may pass a red sync, e.g. it is the fix or the revert (>= 20 chars; printed in the output)"
 #USAGE flag "--repo <owner/name>" help="GitHub repository (default: the checkout's, from gh repo view)"

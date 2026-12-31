@@ -1,0 +1,86 @@
+[
+  {
+    "id": 5103667586,
+    "in_reply_to_id": null,
+    "created_at": "2026-12-30T22:21:43Z",
+    "updated_at": "2026-12-30T22:21:44Z",
+    "user": {
+      "id": 165735046,
+      "login": "greptile-apps[bot]",
+      "type": "Bot"
+    },
+    "body": "**Real failures get retried**"
+  },
+  {
+    "id": 5103667597,
+    "in_reply_to_id": null,
+    "created_at": "2026-12-30T22:21:43Z",
+    "updated_at": "2026-12-30T22:21:44Z",
+    "user": {
+      "id": 165735046,
+      "login": "greptile-apps[bot]",
+      "type": "Bot"
+    },
+    "body": "**Thaw waits exceed two minutes**"
+  },
+  {
+    "id": 5103682742,
+    "in_reply_to_id": null,
+    "created_at": "2026-12-30T22:23:48Z",
+    "updated_at": "2026-12-30T22:23:48Z",
+    "user": {
+      "id": 307623931,
+      "login": "graphify-labs[bot]",
+      "type": "Bot"
+    },
+    "body": "**A freeze that hits a check running longer than 30 seconds is not retried, so the check is reported as failed**"
+  },
+  {
+    "id": 5103682763,
+    "in_reply_to_id": null,
+    "created_at": "2026-12-30T22:23:48Z",
+    "updated_at": "2026-12-30T22:23:48Z",
+    "user": {
+      "id": 307623931,
+      "login": "graphify-labs[bot]",
+      "type": "Bot"
+    },
+    "body": "**A pause event can hide a real check failure**"
+  },
+  {
+    "id": 5103881725,
+    "in_reply_to_id": 5103682742,
+    "created_at": "2026-12-30T22:48:10Z",
+    "updated_at": "2026-12-30T22:48:10Z",
+    "user": {
+      "id": 307623931,
+      "login": "graphify-labs[bot]",
+      "type": "Bot"
+    },
+    "body": "Addressed in [93407b0](https://github.com/ray-manaloto/dotfiles-v2/commit/93407b0778c3d77723a7507856d76813ad4ae7d2): The retry now depends on Docker\u2019s paused-container refusal message, not how long the command ran."
+  },
+  {
+    "id": 5103882199,
+    "in_reply_to_id": 5103682763,
+    "created_at": "2026-12-30T22:48:14Z",
+    "updated_at": "2026-12-30T22:48:14Z",
+    "user": {
+      "id": 307623931,
+      "login": "graphify-labs[bot]",
+      "type": "Bot"
+    },
+    "body": "Addressed in [93407b0](https://github.com/ray-manaloto/dotfiles-v2/commit/93407b0778c3d77723a7507856d76813ad4ae7d2): The helper now retries only when the failed command reports Docker\u2019s paused-container exec refusal, rather than relying on a nearby pause event."
+  },
+  {
+    "id": 5103887809,
+    "in_reply_to_id": null,
+    "created_at": "2026-12-30T22:48:54Z",
+    "updated_at": "2026-12-30T22:48:54Z",
+    "user": {
+      "id": 307623931,
+      "login": "graphify-labs[bot]",
+      "type": "Bot"
+    },
+    "body": "**Freeze-refusal error from the first attempt is printed even when the retry succeeds**"
+  }
+]

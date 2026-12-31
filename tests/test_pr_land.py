@@ -746,6 +746,10 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         if doctor_fails:
             assert "ERROR: live doctor on main failed" in result.stderr
             assert "FAIL fake-check: boom" in result.stdout
+            assert (
+                "pr:land: landed; only the live doctor is red"
+                in result.stdout + result.stderr
+            )
         if case == "plan-close":
             kept = main / ".planning" / env["PLAN_ID"]
             landing = f"- Landed: PR #1 merged {merged} (plan closed by pr:land)"
