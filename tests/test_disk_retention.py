@@ -4401,6 +4401,72 @@ def test_an_unanswered_merge_question_is_named(
     assert "cannot ask whether its pull request merged" in proc.stdout
 
 
+def test_a_build_cleanup_that_cannot_ask_fails(
+    mod: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home, _, build = _build_setup(tmp_path, monkeypatch, "yes")
+    for name in ("_collect_mac_proc_paths", "_collect_linux_proc_paths"):
+        monkeypatch.setattr(mod, name, lambda: ([], ["probe broke"]))
+    res = _run_inproc(mod, monkeypatch, home, "--builds", "merged", "--apply")
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "probe broke" in res.stderr
+    assert set(_RESULTS) <= _files_below(build)
+
+
+@pytest.mark.parametrize(("days", "rc"), [(0, 0), (4, 1)])
+def test_a_build_cleanup_fails_once_docker_stays_silent(
+    days: int,
+    rc: int,
+    mod: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home, _, _ = _build_setup(tmp_path, monkeypatch, "yes")
+    vars(mod)["ENGINE_GRACE_DAYS"] = 3
+    monkeypatch.setattr(mod, "_collect_docker_binds", lambda: (set(), "docker is down"))
+    args = ("--builds", "merged", "--apply")
+    assert _run_inproc(mod, monkeypatch, home, *args).returncode == 0
+    for mark in home.rglob("trash-engines-silent-since"):
+        mark.write_text(f"{float(mark.read_text()) - days * DAY}\n")
+    res = _run_inproc(mod, monkeypatch, home, *args)
+    assert res.returncode == rc, res.stdout + res.stderr
+
+
+@pytest.mark.parametrize("limit", ["outer signal", "own error"])
+def test_a_stopped_cleanup_takes_its_ninja_with_it(
+    limit: str, mod: ModuleType, tmp_path: Path
+) -> None:
+    beat = tmp_path / "beat"
+    # Stands in for ninja: in its own session, writing while it lives, for 20 seconds at most.
+    child = f"for i in $(seq 200); do echo . >>'{beat}'; sleep 0.1; done"
+    script = (
+        "import os, subprocess, sys, time\n"
+        f"sys.path.insert(0, {str(Path(str(mod.__file__)).parent)!r})\n"
+        "import trash_retention as t\n"
+        "t._stop_cleanly_on_sigterm()\n"
+        "if sys.argv[1] == 'own error':\n"
+        "    def stop(self, *a, **k):\n"
+        f"        while not os.path.exists({str(beat)!r}): time.sleep(0.05)\n"
+        "        raise KeyboardInterrupt\n"
+        "    subprocess.Popen.communicate = stop\n"
+        f"t._run_bounded(['/bin/sh', '-c', {child!r}], timeout=60)\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-I", "-B", "-c", script, limit])
+    try:
+        deadline = time.monotonic() + 20
+        while not beat.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if limit == "outer signal":
+            proc.terminate()
+        assert proc.wait(timeout=20) != 0
+        time.sleep(0.5)
+        size = beat.stat().st_size
+        time.sleep(0.5)
+        assert beat.stat().st_size == size
+    finally:
+        proc.kill()
+
+
 def test_the_landing_line_works_in_the_landing_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

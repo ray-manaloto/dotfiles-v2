@@ -46,9 +46,10 @@ def test_build_folders_are_reclaimed_at_the_disk_limit(used: int, names: list) -
     assert len(actions) == len(names)
     for action, name in zip(actions, names, strict=True):
         assert action.argv[-3:] == ["--builds", "unused", "--apply"]
-        assert action.argv[:3] == (
-            ["docker", "exec", name] if name else ["python3", "-I", "-B"]
-        )
+        # Its own time limit sits inside the runner's, so the step itself is stopped, in a container too.
+        head = ["docker", "exec", name] if name else []
+        limit = ["timeout", "1700", "python3", "-I", "-B"]
+        assert action.argv[: len(head) + len(limit)] == head + limit
 
 
 def test_a_failed_listing_keeps_the_local_step_and_says_so() -> None:

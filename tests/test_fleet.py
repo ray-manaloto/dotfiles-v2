@@ -511,6 +511,26 @@ def test_remote_leaf_parses_report_and_fails_closed() -> None:
     assert reports == [] and (errors[0].message or "").endswith("mise: unknown task")
 
 
+def test_remote_leaf_keeps_what_the_machine_said(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    target = core.resolve_target(FleetHost.PC, FleetHost.MAC)
+    payload = {
+        "reports": [{"target": "pc", "apply": True, "actions": []}],
+        "errors": [],
+        "returns": [{"code": "RET_DRY_RUN"}],
+        "timestamp": "20261201T160000.000000000-0600",
+        "timestamp_unix_ns": 1,
+    }
+    password = "not" + "-a-pass"
+    said = f"CLEAN build/x (3 results)\nWARN disk at 91% https://u:{password}@h/x\n"
+    runner = FakeRunner({"host:reclaim": (0, json.dumps(payload) + "\n", said)})
+    cli.run_remote_leaf(target, runner, apply=True, include_volumes=False)
+    err = capsys.readouterr().err
+    assert "CLEAN build/x (3 results)\n" in err and "WARN disk at 91%" in err
+    assert password not in err
+
+
 def test_collect_reclaim_all_runs_targets_and_aggregates(registry) -> None:
     table = mac_docker_table(
         **{"host:reclaim": (255, "", "ssh: timeout"), "": (0, "", "")}

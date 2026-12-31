@@ -551,7 +551,9 @@ def _build_folder_actions(
         return []
     flags = ["--builds", "unused", "--apply"]
     local = str(Path(__file__).resolve().parents[1] / "trash_retention.py")
-    argvs = [["python3", "-I", "-B", local, *flags]]
+    # The runner's limit kills only the process it started (for a container, the docker client).
+    step = ["timeout", str(int(APPLY_TIMEOUT_S) - 100), "python3", "-I", "-B"]
+    argvs = [[*step, local, *flags]]
     skipped: list[ReclaimAction] = []
     if docker:
         guest = "/home/dev/.config/mise/lib/trash_retention.py"
@@ -569,7 +571,7 @@ def _build_folder_actions(
                 name == "dotfiles-v2"
                 or (name.startswith("proj-") and project and not unfinished)
             ):
-                inside = ["exec", name, "python3", "-I", "-B", guest, *flags]
+                inside = ["exec", name, *step, guest, *flags]
                 argvs.append(target.argv([*target.docker(), *inside]))
     return [_action(ReclaimSource.BUILD_FOLDERS, argv) for argv in argvs] + skipped
 

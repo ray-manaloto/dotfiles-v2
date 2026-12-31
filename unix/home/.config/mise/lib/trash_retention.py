@@ -185,6 +185,11 @@ def _retention_days(mode: str) -> int:
     return int(days) + (2 if mode == "check" else 0)
 
 
+def _stop_cleanly_on_sigterm() -> None:
+    """A caller's time limit ends us with SIGTERM: raise instead, so `_run_bounded` stops its child."""
+    signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
+
+
 def _run_bounded(
     argv: Sequence[str],
     *,
@@ -225,6 +230,12 @@ def _run_bounded(
         with suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=5.0)
         raise TimeoutError(f"command timed out after {timeout}s: {argv[0]}") from exc
+    except (
+        BaseException
+    ):  # we are being stopped: the child's own session would outlive us
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        raise
     return subprocess.CompletedProcess(list(argv), proc.returncode, stdout, stderr)
 
 
@@ -2480,13 +2491,16 @@ class ScratchRetention:
     def run_builds(self, which: str) -> int:
         """Clean the build folders of merged worktrees; "unused" adds those unchanged for 48 hours."""
         self._load_context()
+        # An unreadable repository is warned about and hides only its own worktrees. Every other
+        # question is asked again before a clean (`_user_of`), and failing it fails the run.
+        self.failed = False
         linked = {
             os.path.realpath(w)
             for w in self._worktrees
             if os.path.isfile(os.path.join(w, ".git"))
         }
         count = freed = 0
-        uncleaned = False  # a question that fails keeps the folder; only a failed clean fails the run
+        uncleaned = False  # a question that fails keeps the folder
         for wt in sorted(linked):
             folders = list(_build_folders(wt))
             if not folders:
@@ -2529,7 +2543,8 @@ class ScratchRetention:
                 count, freed = count + 1, freed + size
         verb = "cleaned" if self.mode == "apply" else "would clean"
         sys.stdout.write(f"build folders: {verb} {count}, {freed / 1e9:.1f} GB\n")
-        return int(uncleaned)
+        self._judge_engines()  # a silent engine fails the run only after ENGINE_GRACE_DAYS
+        return int(uncleaned or self.failed)
 
     def _scan_dir_tree(
         self,
@@ -3255,6 +3270,7 @@ def main() -> int:
         raise ValueError("an absolute HOME is required")
     with ExitStack() as stack:
         if args.builds:  # only the build folders: no scratch, no Trash
+            _stop_cleanly_on_sigterm()
             return ScratchRetention(
                 stack,
                 home=home,

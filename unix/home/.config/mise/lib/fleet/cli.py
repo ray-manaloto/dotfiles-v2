@@ -504,6 +504,8 @@ def run_remote_leaf(
     if include_volumes:
         cmd.append("--include-volumes")
     rc, out, err = runner(target.argv(cmd), REMOTE_RECLAIM_TIMEOUT_S)
+    # Its stderr holds the only record of what was deleted there, and its warnings.
+    sys.stderr.write(reclaim.URL_USERINFO.sub(r"\1***@", err))
     last = next(
         (ln for ln in reversed(out.strip().splitlines()) if ln.startswith("{")), ""
     )

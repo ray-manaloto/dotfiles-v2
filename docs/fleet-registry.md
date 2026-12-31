@@ -103,7 +103,8 @@ place of a result goes.
 A folder stays whole when Ninja cannot read it, when one listed result lies outside it, when it holds tracked files or a
 `.keep` file, while a program uses the worktree (a queued gate check counts), a lease or a container mounts it, or a
 lock is held, and whenever a check cannot tell. It is cleaned when a merged pull request holds its worktree's HEAD, or
-when nothing in it changed for 48 hours. Main checkouts and scratch are not searched. Removal is direct, not through the
+when nothing in it changed for 48 hours. A process or lease check that cannot be asked fails the step; a silent Docker
+fails it only after 3 days. Main checkouts and scratch are not searched. Removal is direct, not through the
 Trash, so the space is free at once. Landing a change (`pr:land`) also cleans the build folders of other merged
 worktrees at any disk level. A run that freed under 0.1 GB while the disk is still above the limit prints a `WARN` line.
 
