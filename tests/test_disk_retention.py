@@ -4254,24 +4254,39 @@ def test_nothing_is_moved_through_a_linked_mac_trash(tmp_path: Path) -> None:
 
 
 @mac_only
-@pytest.mark.parametrize("held_by", ["the time budget", "an unchecked move"])
-def test_a_purge_that_must_stop_keeps_the_entry_and_is_not_counted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType, held_by: str
+def test_a_purge_out_of_time_keeps_the_entry_and_is_not_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
 ) -> None:
     home, state = _mac_home(tmp_path)
     expired = home / ".Trash/by-hand"
     expired.write_text("x", encoding="utf-8")
-    if held_by == "the time budget":
-        monkeypatch.setattr(mod, "TRASH_PURGE_BUDGET_S", -1)
-    else:
-        (state / "trash-unchecked").mkdir(parents=True)
-        (state / "trash-unchecked/by-hand.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(mod, "TRASH_PURGE_BUDGET_S", -1)
 
     done = _run_inproc(mod, monkeypatch, home, "--apply", "--trash-only", "--if-due")
 
     assert done.returncode == 0, done.stderr
-    assert "SKIP trash-retention: " in done.stdout
+    assert "time is up" in done.stdout
     assert expired.is_file() and not (state / "trash-purged").exists()
+
+
+@mac_only
+def test_a_purge_keeps_only_the_entry_whose_move_waits_for_its_second_look(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home, state = _mac_home(tmp_path)
+    waiting, other = home / ".Trash/waiting", home / ".Trash/other"
+    waiting.write_text("x", encoding="utf-8")
+    other.write_text("x", encoding="utf-8")
+    (state / "trash-unchecked").mkdir(parents=True)
+    # A note also stays behind when a move fails: one without an entry must hold nothing back.
+    for name in ("waiting", "never-moved"):
+        (state / f"trash-unchecked/{name}.json").write_text("{}", encoding="utf-8")
+
+    done = _run_inproc(mod, monkeypatch, home, "--apply", "--trash-only", "--if-due")
+
+    assert done.returncode == 0, done.stderr
+    assert waiting.is_file() and not other.exists()
+    assert "KEEP Trash/waiting" in done.stdout
 
 
 @mac_only

@@ -1439,6 +1439,15 @@ def _has_unchecked(home: str) -> bool:
     return any(note.endswith(".json") for note in notes)
 
 
+def _unchecked_names(home: str) -> set[str]:
+    """The Trash names of moves that still wait for their second look. A note that cannot be listed is an error."""
+    try:
+        notes = os.listdir(os.path.join(_state_dir(home), "trash-unchecked"))
+    except (FileNotFoundError, NotADirectoryError):
+        return set()
+    return {note.removesuffix(".json") for note in notes if note.endswith(".json")}
+
+
 def _own_repositories(home: str) -> list[str]:
     """Our checkouts, beside dotfiles-v2: what their remote branches hold need not be saved again."""
     found = []
@@ -1978,6 +1987,7 @@ class MacTrash:
         self.cutoff = self.now - self.days * DAY
         self.deadline: float | None = None  # a time.monotonic() to stop at
         self.unfinished = False
+        self.held: set[str] = set()  # entries that must not be deleted yet
 
     def _sidecar_epoch(
         self, name: str, item: os.stat_result, *, dated: bool = True
@@ -2096,6 +2106,11 @@ class MacTrash:
                     "SKIP trash-retention: time is up, the next purge goes on with the rest\n"
                 )
                 break
+            if name in self.held:
+                sys.stdout.write(
+                    f"KEEP Trash/{name} (its move still waits for its second look)\n"
+                )
+                continue
             try:
                 when = added.get(full_path)
                 epoch = _mac_deletion_epoch(
@@ -2157,12 +2172,6 @@ def _purge_mac_trash(
             "SKIP trash-retention: the Trash was purged less than 20 hours ago\n"
         )
         return 0
-    if mode == "apply" and _has_unchecked(home):
-        # A run killed right after a move: only a full run puts it back, and it must do so before anything is deleted.
-        sys.stdout.write(
-            "SKIP trash-retention: a move still waits for its second look\n"
-        )
-        return 0
     try:
         trash_fd = directory(stack, ".Trash", home_fd)
     except OSError as exc:
@@ -2176,6 +2185,9 @@ def _purge_mac_trash(
     purge = MacTrash(stack, trash_fd, trash_path, mode, info_dir=info_dir)
     if if_due:
         purge.deadline = time.monotonic() + TRASH_PURGE_BUDGET_S
+    if mode == "apply":
+        # A run killed right after a move: only a full run puts that entry back, so no purge deletes it before.
+        purge.held = _unchecked_names(home)
     try:
         rc = purge.run()
     except BlockingIOError:  # MacTrash.run holds a flock on ~/.Trash while it deletes
