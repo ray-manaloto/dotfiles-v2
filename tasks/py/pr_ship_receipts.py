@@ -1164,7 +1164,7 @@ def worktree_plan_error(root: Path) -> str | None:
             "Plan check failed. Restore the injector with mise run bootstrap:agy-pwf."
         )
     except Exception as exc:
-        problem = f"Plan check failed ({type(exc).__name__}). Check PLAN_ID, plan files, ledger JSON and the local decision list in requests.md."
+        problem = f"Plan check failed ({type(exc).__name__}). Check PLAN_ID, plan files, request files, ledger JSON and the local decision list."
     return problem
 
 
