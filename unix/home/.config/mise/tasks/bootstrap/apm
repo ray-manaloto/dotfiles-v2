@@ -24,7 +24,7 @@ if [[ ${usage_check:-false} == true ]]; then
 	apm_audit() {
 		local audit rc=0
 		audit="$(cd "${apm_home}" && timeout "$1" apm audit --ci --no-fail-fast -f json "${@:2}" --policy "${manifest%/*}/apm-policy.yml" </dev/null)" || rc=$?
-		((rc != 124)) || fail "apm audit --ci${2:+ $2} did not finish within $1 seconds"
+		((rc != 124)) || fail "apm audit --ci${2:+ $2} did not finish within $1 seconds${full:+; it looked at every file in the Claude folder, because ${full}}"
 		if ((rc != 0)) ||
 			! jq -e '.schema_version == 1 and .passed and .policy.enforced and .policy.enforcement == "block"' <<<"${audit}" >/dev/null; then
 			[[ -n ${audit} ]] || fail "apm audit --ci failed: apm gave no answer"
@@ -33,33 +33,43 @@ if [[ ${usage_check:-false} == true ]]; then
 	}
 	# The drift check looks at every file in Claude's folder, about 20,000, and under load that took over a minute
 	# (#1861). None of them is from apm on our machines, so drift gets an empty folder in their place: inside the home,
-	# the only layout apm supports (microsoft/apm#7603), and not below ~/.cache, which drift would then walk instead.
+	# like the real one (microsoft/apm#7577 changes the rules for others), and not below ~/.cache, which drift would walk.
 	# The other checks keep the real folder: they also look for hidden characters in Claude's skills and agents.
 	# Where apm does have files or hooks there, one full audit looks at the real folder. Signs of that: its receipts name
-	# the folder, its notes on hooks exist, or a package that is no plugin brings a hook file.
+	# the folder or files for Claude (which can lie elsewhere, when ~/.claude/skills is a link), its notes on hooks exist,
+	# or a package that is no plugin brings a hook file.
 	claude="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}"
 	receipts="${apm_home}/deployment-receipts" full=""
 	if [[ -e ${receipts} ]]; then
 		rc=0
-		grep -rqF "\"$(cd "${claude}" && pwd -P)/" "${receipts}" || rc=$?
-		((rc == 1)) || full=1 # 1: read them all and found nothing
+		grep -rqF -e '"claude||user|' -e "\"$(cd "${claude}" && pwd -P)/" "${receipts}" || rc=$?
+		((rc == 1)) || full="apm's receipts name that folder or cannot be read" # 1: read them all and found nothing
 	fi
-	search=("${apm_home}" -ipath '*/hooks/*.json')
+	search=("${apm_home}")
+	[[ ! -e ${HOME}/.apm/hooks ]] || search+=("${HOME}/.apm/hooks") # apm reads the user's own hooks here, wherever its home is
+	search+=(-ipath '*/hooks/*.json')
 	while read -r folder; do
 		search+=(! -path "${apm_home}/apm_modules/${folder}/*")
 	done < <(awk 'function out() { if (plugin && repo) print repo path } /^- / { out(); repo = path = plugin = "" }
 		sub(/^(- |  )repo_url: /, "") { repo = $0 } sub(/^  virtual_path: /, "") { path = "/" $0 } /^  native_plugin:/ { plugin = 1 }
 		END { out() }' "${apm_home}/apm.lock.yaml" 2>/dev/null)
-	hooks="$(find "${search[@]}")" || fail "cannot look for hooks below ${apm_home}"
-	if [[ -n ${full}${hooks} || -e ${claude}/apm-hooks.json ]] || grep -qs '"_apm_source"' "${claude}/settings.json"; then
+	hooks="$(find -H "${search[@]}")" || fail "cannot look for hooks below ${apm_home}"
+	[[ -z ${hooks} ]] || full="a package that is no plugin brings hooks"
+	if [[ -e ${claude}/apm-hooks.json ]] || grep -qs '"_apm_source"' "${claude}/settings.json"; then
+		full="apm noted hooks there"
+	fi
+	if [[ -n ${full} ]]; then
 		apm_audit 60
 	else
 		# It stays, so that nothing piles up: the doctor stops a check with SIGKILL, and no trap would run. 80 seconds for
 		# both calls and all before them leave the doctor's 90 time to show which one was slow.
 		empty="${HOME}/.apm-audit"
-		{ mkdir -p "${empty}" && [[ -z $(ls -A "${empty}") ]]; } || fail "${empty} must be an empty folder, the drift check gets it in place of Claude's"
+		{ mkdir -p "${empty}" && [[ -z $(ls -A "${empty}") ]]; } || fail "${empty} must be an empty folder, the drift check gets it in place of Claude's; remove what is there"
+		before="${SECONDS}"
 		apm_audit 40 --no-drift
-		CLAUDE_CONFIG_DIR="${empty}" apm_audit $((80 - SECONDS))
+		left=$((80 - SECONDS)) # `timeout 0` would be no limit at all
+		((left >= 5)) || fail "no time was left for the drift check: apm audit --ci --no-drift took $((SECONDS - before)) seconds, the steps before it ${before}"
+		CLAUDE_CONFIG_DIR="${empty}" apm_audit "${left}"
 	fi
 	# The audit passes for a plugin that Claude's settings do not list, and `claude plugin list` never shows apm's
 	# plugins (microsoft/apm#7125), so read the settings. Only an empty manifest may leave no plugin.

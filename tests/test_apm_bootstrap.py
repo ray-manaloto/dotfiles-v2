@@ -329,11 +329,55 @@ def test_drift_check_sees_the_files_that_apm_left(
     assert seen.startswith(f"{home}/.claude:") is real_folder
 
 
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        {"path": "{home}/dotfiles/claude/agents/x.md"},
+        {"destinations": {"claude||user|.claude/agents/x.md": "/elsewhere/x.md"}},
+    ],
+)
+def test_drift_check_sees_the_files_that_apm_left_behind_a_link(
+    home: Path, receipt: dict[str, object]
+) -> None:
+    # Claude's folder is a link, or one below it is: receipts name the place a link leads to.
+    (home / "dotfiles").mkdir()
+    (home / ".claude").rename(home / "dotfiles/claude")
+    (home / ".claude").symlink_to(home / "dotfiles/claude")
+    file = home / ".apm/deployment-receipts/x.json"
+    file.parent.mkdir()
+    file.write_text(json.dumps(receipt).replace("{home}", str(home.resolve())))
+    res = _check(home)
+    assert res.returncode == 0, res.stderr
+    assert (home / "seen").read_text().startswith(f"{home}/.claude:")
+
+
+def test_drift_check_sees_hooks_behind_a_link(home: Path) -> None:
+    (home / "dotfiles/hooks").mkdir(parents=True)
+    (home / "dotfiles/hooks/mine.json").write_text("{}")
+    (home / ".apm/hooks").symlink_to(home / "dotfiles/hooks")
+    res = _check(home)
+    assert res.returncode == 0, res.stderr
+    assert (home / "seen").read_text().startswith(f"{home}/.claude:")
+
+
 def test_check_still_scans_claudes_own_folder(home: Path) -> None:
     (home / ".claude/CLAUDE.md").write_text("hidden")
     res = _check(home)
     assert res.returncode == 1
     assert "content-integrity: hidden" in res.stderr
+
+
+def _slow_timeout(home: Path, slow: str, other: str = ":") -> None:
+    """The real timeout, with one second in place of the limit of the slow call. Before another call it runs `other`."""
+    real = subprocess.check_output(["bash", "-c", "command -v timeout"], text=True)
+    (home / "bin/timeout").write_text(
+        "#!/usr/bin/env bash\n"
+        "call=drift\n"
+        '[[ " $* " != *" --no-drift "* ]] || call=rest\n'
+        f'if [[ ${{call}} == {slow} ]]; then set -- 1 "${{@:2}}"; else {other}; fi\n'
+        f'exec {real.strip()} "$@"\n'
+    )
+    (home / "bin/timeout").chmod(0o755)
 
 
 @pytest.mark.parametrize(
@@ -343,21 +387,32 @@ def test_check_still_scans_claudes_own_folder(home: Path) -> None:
 def test_check_names_the_call_that_was_too_slow(
     home: Path, slow: str, call: str, limits: range
 ) -> None:
-    # The real timeout, with one second in place of the limit of the slow call. The other call takes two seconds, which
-    # the second one no longer has: both together must end before the doctor's own limit of 90 seconds.
-    real = subprocess.check_output(["bash", "-c", "command -v timeout"], text=True)
-    (home / "bin/timeout").write_text(
-        "#!/usr/bin/env bash\n"
-        "call=drift\n"
-        '[[ " $* " != *" --no-drift "* ]] || call=rest\n'
-        f'if [[ ${{call}} == {slow} ]]; then set -- 1 "${{@:2}}"; else sleep 2; fi\n'
-        f'exec {real.strip()} "$@"\n'
-    )
-    (home / "bin/timeout").chmod(0o755)
+    # The first call takes two seconds, which the second one no longer has: both together must end before the doctor's
+    # own limit of 90 seconds.
+    _slow_timeout(home, slow, "sleep 2")
     res = _check(home, FAKE_SLOW=slow)
     assert res.returncode == 1
     said = re.search(
-        rf"apm audit --ci{call} did not finish within (\d+) seconds", res.stderr
+        rf"apm audit --ci{call} did not finish within (\d+) seconds$",
+        res.stderr.strip(),
     )
     assert said, res.stderr
     assert int(said[1]) in limits
+
+
+def test_check_says_why_the_slow_audit_ran(home: Path) -> None:
+    (home / ".claude/apm-hooks.json").write_text("{}")
+    _slow_timeout(home, "drift")
+    res = _check(home, FAKE_SLOW="drift")
+    assert res.returncode == 1
+    assert "within 60 seconds; it looked at every file" in res.stderr
+    assert "because apm noted hooks there" in res.stderr
+
+
+def test_check_does_not_start_the_drift_check_without_time(home: Path) -> None:
+    # The steps before the audit have no limit of their own. bash takes the start value of SECONDS from the environment.
+    res = _check(home, SECONDS="76")
+    assert res.returncode == 1
+    assert "no time was left for the drift check" in res.stderr
+    assert re.search(r"the steps before it 7\d$", res.stderr.strip())
+    assert not (home / "seen").exists()
