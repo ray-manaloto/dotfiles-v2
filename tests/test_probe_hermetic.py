@@ -3,6 +3,7 @@
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -150,7 +151,56 @@ def test_cleanup_keeps_the_mode_of_a_hard_linked_live_file(tmp_path: Path) -> No
     assert live.stat().st_mode & 0o777 == 0o444
 
 
-@pytest.mark.parametrize("shell", ["/bin/sh -l", "/bin/bash -l"])
-def test_a_login_shell_keeps_the_scratch_values(tmp_path: Path, shell: str) -> None:
-    done = probe(tmp_path, "--", *shell.split(), "-c", 'echo "$CLAUDE_CONFIG_DIR"')
-    assert done.stdout.startswith("/tmp/probe-hermetic."), done.stderr
+def test_a_login_shell_has_the_same_variables(tmp_path: Path) -> None:
+    # Both macOS and Debian set PATH again in /etc/profile.
+    show = (
+        "-c",
+        "env | grep -vE '^(_|PWD|OLDPWD|SHLVL)=' | sed 's/hermetic[.][^/:]*//g' | sort",
+    )
+    plain = probe(tmp_path, "--", "/bin/sh", *show)
+    login = probe(tmp_path, "--", "/bin/bash", "-l", *show)
+    assert plain.stdout
+    assert login.stdout == plain.stdout
+
+
+def test_a_passed_token_is_not_in_the_process_list(tmp_path: Path) -> None:
+    value = "seen-in" + "-the-list"
+    args = ("--pass", "SOME_TOKEN", "--", "/bin/sh", "-c")
+    done = probe(tmp_path, *args, "ps -A -ww -o args=; echo end", SOME_TOKEN=value)
+    assert done.stdout.endswith("end\n"), done.stderr
+    assert value not in done.stdout
+
+
+def test_git_refuses_a_push(tmp_path: Path) -> None:
+    script = """
+git init -q --bare "$TMPDIR/remote" && git init -q "$TMPDIR/repo" && cd "$TMPDIR/repo" || exit 9
+git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m t || exit 9
+git push -q "$TMPDIR/remote" HEAD:refs/heads/main && exit 8
+git ls-remote "$TMPDIR/remote"
+"""
+    done = probe(tmp_path, "--", "/bin/sh", "-c", script)
+    assert (done.returncode, done.stdout) == (0, ""), done.stderr
+    assert "no push from a probe" in done.stderr
+
+
+def test_a_relative_state_path_is_refused(tmp_path: Path) -> None:
+    done = probe(tmp_path, "--", "/usr/bin/true", CODEX_HOME="codex")
+    assert done.returncode == 2
+    assert "CODEX_HOME" in done.stderr
+
+
+def test_a_stopped_task_stops_its_probe(tmp_path: Path) -> None:
+    seen = tmp_path / "seen"
+    script = f'trap "echo stopped >>{seen}; exit" TERM; echo up >>{seen}; while :; do sleep 0.1; done'
+    with subprocess.Popen(
+        ["/bin/bash", str(TASK), "--", "/bin/sh", "-c", script],
+        env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)},
+        stderr=subprocess.DEVNULL,
+    ) as task:
+        for _ in range(300):
+            if seen.exists():
+                break
+            time.sleep(0.1)
+        task.terminate()
+        task.wait(timeout=30)
+    assert seen.read_text() == "up\nstopped\n"

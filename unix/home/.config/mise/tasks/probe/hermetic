@@ -11,16 +11,17 @@
 # absolute variables such as CLAUDE_CONFIG_DIR (set by the guest image), CODEX_HOME, XDG_*_HOME and MISE_*_DIR still
 # point at live state, so a "throwaway HOME" probe wrote into a guest's live ~/.claude (2026-12-20), deleted
 # ~/.local/bin/mise (2026-12-19) and orphaned 60 mise dotfiles entries (2026-12-20). This task starts the command with
-# `env -i` and an allowlist: PATH (the toolset's real bin dirs first, mise shims dropped), TERM, LANG, LC_ALL, USER,
-# LOGNAME, SHELL and any --pass names. Login files in the scratch HOME restore these values, because the guest image's
-# /etc login files and /etc/zsh/zshenv export the live ones again. npm's global folder is in scratch and pip needs a
-# virtualenv, since both would else write next to the live node and python. stdin is /dev/null unless it is a pipe or a
-# file. HOME, every XDG base dir, CLAUDE_CONFIG_DIR, CODEX_HOME, TMPDIR and every mise
+# only an allowlist: PATH (the toolset's real bin dirs first, mise shims dropped), TERM, LANG, LC_ALL, USER, LOGNAME,
+# SHELL and any --pass names. HOME, every XDG base dir, CLAUDE_CONFIG_DIR, CODEX_HOME, TMPDIR and every mise
 # config, data, state, cache and system dir point into one scratch dir. Before and after, it fingerprints a listed set of
 # live files and dir listings (not whole dirs: live sessions rewrite .claude.json and transcripts all the time) and fails
 # with exit 70 naming each that changed (a tripwire for the incident shapes, not proof of isolation: the env allowlist is
 # the isolation, and another process writing the same paths also trips it). Otherwise it exits with the command's status.
 # --self-test is the doctor row: its verdict is the canary alone, and a fingerprint change there is only reported.
+# More that a probe must not reach: the guest image's /etc files export live values again in login shells and in every
+# zsh, so the scratch HOME gets shell files that undo what the system's own files change. npm's global folder is in
+# scratch and pip needs a virtualenv, since both would else write next to the live node and python. git refuses every
+# push, because the hooks that check one are in the hidden ~/.gitconfig. stdin is /dev/null unless it is a pipe or a file.
 # Must run on macOS /bin/bash 3.2.
 # The dcg pack custom.probe_hermetic refuses a bare HOME= override and names this task.
 set -uo pipefail
@@ -79,7 +80,7 @@ case "${1-}" in *=*)
 	exit 2
 	;;
 esac
-case "${limit}" in '' | *[!0-9]* | 0*)
+case "${limit}" in '' | *[!0-9]* | 0* | ??????*)
 	echo "probe:hermetic: --timeout ${limit}: not a number of seconds" >&2
 	exit 2
 	;;
@@ -101,6 +102,13 @@ for name in "${pass[@]+"${pass[@]}"}"; do
 done
 
 live_home=${HOME:?probe:hermetic: HOME is unset}
+for name in HOME CLAUDE_CONFIG_DIR CODEX_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME MISE_CONFIG_DIR MISE_DATA_DIR MISE_STATE_DIR; do
+	case "${!name-}" in '' | /*) ;; *)
+		echo "probe:hermetic: ${name} is not an absolute path, so its live state cannot be watched" >&2
+		exit 2
+		;;
+	esac
+done
 live_claude=${CLAUDE_CONFIG_DIR:-${live_home}/.claude}
 live_claude_json=${CLAUDE_CONFIG_DIR:-${live_home}}/.claude.json
 live_codex=${CODEX_HOME:-${live_home}/.codex}
@@ -111,7 +119,7 @@ live_mise_config=${MISE_CONFIG_DIR:-${live_xdg_config}/mise}
 live_mise_data=${MISE_DATA_DIR:-${live_xdg_data}/mise}
 live_mise_state=${MISE_STATE_DIR:-${live_xdg_state}/mise}
 
-# kind:path. file = content checksum; dir = sorted entry names; tree = checksum of every file below; keys = the
+# kind:path. file = content checksum; meta = inode, size and time of a big file; dir = sorted entry names; tree = checksum of every file below; keys = the
 # mcpServers names of a Claude state file.
 watched=(
 	"file:${live_claude}/settings.json"
@@ -129,7 +137,9 @@ watched=(
 	"dir:${live_mise_data}/installs"
 	"dir:${live_home}/.agents/skills"
 	"dir:${live_home}/.local/bin"
-	"file:${live_home}/.local/bin/mise"
+	"meta:${live_home}/.local/bin/mise"
+	"dir:/usr/local/bin"
+	"meta:/usr/local/bin/mise"
 	"file:${live_home}/.gemini/antigravity-cli/settings.json"
 )
 
@@ -152,6 +162,7 @@ fingerprint_one() {
 	fi
 	case "${kind}" in
 	file) if [ -f "${p}" ]; then out=$(cksum <"${p}"); else out=absent; fi ;;
+	meta) out=$(ls -ldLi "${p}") ;;
 	dir) if [ -d "${p}" ]; then out=$(find "${p}/" -mindepth 1 -maxdepth 1 | LC_ALL=C sort | cksum); else out=absent; fi ;;
 	tree) if [ -d "${p}" ]; then out=$( (cd "${p}" && find -L . -type f | LC_ALL=C sort | while IFS= read -r f; do
 		printf '%s ' "${f}"
@@ -176,7 +187,7 @@ fingerprint_one() {
 fingerprint() {
 	local w
 	for w in "${watched[@]}"; do
-		printf '%s\t%s\n' "$(fingerprint_one "${w}")" "${w}"
+		printf '%s\t%s\n' "$(fingerprint_one "${w}" 2>/dev/null)" "${w}"
 	done
 }
 
@@ -238,29 +249,73 @@ envv=(
 	"PIP_REQUIRE_VIRTUALENV=1"
 	"MISE_AUTO_INSTALL=0"
 	"MISE_NOT_FOUND_AUTO_INSTALL=0"
+	"MISE_CEILING_PATHS=${live_home}"
+	"GIT_CONFIG_COUNT=2"
+	"GIT_CONFIG_KEY_0=hook.probe-hermetic.event"
+	"GIT_CONFIG_VALUE_0=pre-push"
+	"GIT_CONFIG_KEY_1=hook.probe-hermetic.command"
+	"GIT_CONFIG_VALUE_1=echo probe:hermetic: no push from a probe >&2; exit 1; :"
 	"PROBE_HERMETIC=1"
 )
 for name in TERM LANG LC_ALL USER LOGNAME SHELL "${pass[@]+"${pass[@]}"}"; do
 	if [ -n "${!name+x}" ]; then envv+=("${name}=${!name}"); fi
 done
 
-# Every value into scratch, once more after the system's own shell files; what those add about the live HOME goes.
-{
-	for kv in "${envv[@]}"; do
-		case "${kv#*=}" in "${scratch}"/*) printf "export %s='%s'\n" "${kv%%=*}" "${kv#*=}" ;; esac
-	done
-	# shellcheck disable=SC2016 # expands in the probe's shells
-	printf 'for n in $(env | grep -v "^PATH=" | grep -F "=%s/" | cut -d= -f1); do unset "$n"; done; unset n\n' "${live_home}"
-} >"${h}/.profile"
-for f in .bash_profile .bashrc .zshenv .zprofile .zshrc; do cp "${h}/.profile" "${h}/${f}"; done
+# clean <seconds> <command...>: run it with exactly the variables of envv. They are exported here and not handed to env,
+# because env's arguments, a --pass token among them, are readable in the process list. It replaces the shell, so call it
+# only with & or in <(...); $! is then timeout itself.
+timeout_bin=$(command -v timeout) || {
+	echo "probe:hermetic: timeout is not installed" >&2; exit 2
+}
+clean() {
+	seconds=$1
+	shift
+	while IFS= read -r n; do export -n "${n?}"; done < <(compgen -e)
+	while IFS= read -r n; do unset -f "${n}"; done < <(compgen -A function)
+	for kv in "${envv[@]}"; do export "${kv?}"; done
+	exec "${timeout_bin}" -k 10 "${seconds}" "$@"
+}
+
+# restore <shell...>: shell code that undoes what the system's own files change in this kind of shell. Only that: a
+# variable the probed command sets for its own shells must survive. A --pass value is never written to disk.
+allowed="PWD OLDPWD SHLVL _"
+for kv in "${envv[@]}"; do allowed="${allowed} ${kv%%=*}"; done
+restore() {
+	local kv want n
+	while IFS= read -r -d '' kv; do
+		n=${kv%%=*}
+		case "${n}" in PWD | OLDPWD | SHLVL | _ | *[!A-Za-z0-9_]*) continue ;; esac
+		case " ${pass[*]-} " in *" ${n} "*) continue ;; esac
+		for want in "${envv[@]}"; do
+			case "${want}" in
+			"${kv}") continue 2 ;;
+			"${n}="*)
+				printf 'export %s=%q\n' "${n}" "${want#*=}"
+				continue 2
+				;;
+			esac
+		done
+		printf 'unset %s\n' "${n}"
+	done < <(clean 20 "$@" -c '/usr/bin/env -0' 2>/dev/null </dev/null)
+}
+# Measured before any of the files exists. bash and sh both read .profile when there is no .bash_profile. An interactive
+# zsh is not measured: it can hang without a terminal, and .zshenv already covers what every zsh reads first.
+rc_files=${scratch}/rc
+mkdir "${rc_files}"
+restore bash -l >"${rc_files}/.profile" &
+restore bash -i >"${rc_files}/.bashrc" &
+restore zsh >"${rc_files}/.zshenv" &
+restore zsh -l >"${rc_files}/.zprofile" &
+wait
+find "${rc_files}" -type f -size +0 -exec mv {} "${h}/" \;
 
 if [ "${self_test}" = true ]; then
 	nonce="probe-canary-$$-${RANDOM}${RANDOM}"
 	# The names are listed here and not read from envv: a variable that envv drops or points elsewhere must fail (#1192).
 	state_vars="HOME TMPDIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME CLAUDE_CONFIG_DIR CODEX_HOME MISE_CONFIG_DIR MISE_DATA_DIR MISE_STATE_DIR MISE_CACHE_DIR MISE_SYSTEM_CONFIG_DIR MISE_SYSTEM_DATA_DIR NPM_CONFIG_PREFIX"
 	# In the probe: each variable must be set and inside scratch before its marker file is written, so a broken table never
-	# writes to live state; then no variable other than PATH may still name a path under the live HOME. A second pass runs in
-	# a login shell, which reads the guest's /etc files first.
+	# writes to live state; then no name outside the table may be exported, and PATH must be the one built here. The same
+	# again in a login bash and a login zsh, which read the system's own files first.
 	# shellcheck disable=SC2016 # expands in the probe shell
 	canary='bad=0; root=$(cd "$4" && pwd -P) || exit 1
 for n in $3; do
@@ -273,19 +328,41 @@ for n in $3; do
 	fi
 	echo "probe:hermetic: $n=$shown is outside scratch" >&2; bad=1
 done
-left=$(env | grep -v "^PATH=" | grep -F "=$2" | cut -d= -f1)
-[ -z "$left" ] || { echo "probe:hermetic: a variable still names the live HOME:" $left >&2; bad=1; }
+for n in $(env | sed -n "s/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p"); do
+	case " $5 " in *" $n "*) ;; *) echo "probe:hermetic: $n is exported in the probe, but nobody passed it" >&2; bad=1 ;; esac
+done
+[ "$PATH" = "$6" ] || { echo "probe:hermetic: PATH is not the one the task built" >&2; bad=1; }
 exit $bad'
 	# shellcheck disable=SC2016 # expands in the probe shell
-	set -- /bin/sh -c 's=$1; shift; /bin/sh -c "$s" canary "$@"; a=$?; /bin/bash -l -c "$s" canary "$@" || { echo "probe:hermetic: the lines above come from a login shell" >&2; a=1; }; exit $a' both "${canary}" "${nonce}" "${live_home}/" "${state_vars}" "${scratch}"
+	set -- /bin/sh -c 's=$1; shift; bad=0; /bin/sh -c "$s" canary "$@" || bad=1
+for shell in bash zsh; do
+	command -v "$shell" >/dev/null || continue
+	"$shell" -l -c "exec /bin/sh \"\$@\"" login -c "$s" canary "$@" || { echo "probe:hermetic: the lines above come from a login $shell" >&2; bad=1; }
+done
+exit $bad' all "${canary}" "${nonce}" "${live_home}/" "${state_vars}" "${scratch}" "${allowed}" "${probe_path}"
 fi
 
 before=$(fingerprint)
 [ -p /dev/stdin ] || [ -f /dev/stdin ] || exec </dev/null
 SECONDS=0
-timeout -k 10 "${limit}" env -i "${envv[@]}" "$@"
+clean "${limit}" "$@" <&0 &
+child=$!
+# timeout passes the signal on to the probe; scratch goes only after the probe has ended.
+trap 'kill "${child}" 2>/dev/null' INT TERM HUP
+wait "${child}"
 rc=$?
-if [ "${SECONDS}" -ge "${limit}" ]; then echo "probe:hermetic: stopped after ${limit} s (--timeout)" >&2; fi
+while kill -0 "${child}" 2>/dev/null; do
+	wait "${child}"
+	rc=$?
+done
+trap - INT TERM HUP
+if [ "${SECONDS}" -ge "${limit}" ]; then
+	case "${rc}" in 124 | 137)
+		echo "probe:hermetic: stopped after ${limit} s (--timeout)" >&2
+		rc=124
+		;;
+	esac
+fi
 after=$(fingerprint)
 
 if [ "${self_test}" = true ]; then
@@ -302,7 +379,7 @@ fi
 if [ "${before}" != "${after}" ]; then
 	changed=$(diff <(printf '%s\n' "${before}") <(printf '%s\n' "${after}") | awk -F'\t' '/^[<>] / { print "  " $2 }' | LC_ALL=C sort -u)
 	tilde='~'
-	changed=${changed//${live_home}/${tilde}}
+	changed=${changed//"${live_home}"/${tilde}}
 	if [ "${self_test}" = true ]; then
 		echo "probe:hermetic: note: listed live paths changed while the canary ran (another process; the canary decides):" >&2
 		printf '%s\n' "${changed}" >&2

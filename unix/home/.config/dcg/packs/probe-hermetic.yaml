@@ -19,7 +19,7 @@ keywords:
 
 destructive_patterns:
   - name: home-override-without-env-i
-    pattern: (?:\A|[;&|(\n])\s*(?:(?:do|then|else|elif|if|while|until|\{|!|export|(?:declare|typeset|local|readonly)(?:\s+-\S+)*|sudo(?:\s+-\S+(?:\s+[^\s=-][^\s=]*)?)*|command|nohup|time|nice(?:\s+-n)?(?:\s+-?[0-9]+)?|xargs(?:\s+-\S+)*|timeout(?:\s+-\S+(?:\s+[A-Z0-9]\S*)?)*\s+[0-9]\S*|env(?:\s+-(?![A-Za-z-]*i)[A-Za-z-]+(?:=\S*)?(?:\s+[^\s=-][^\s=]*)?)*|[A-Za-z_][A-Za-z0-9_]*=\S*)\s+)*HOME=
+    pattern: (?:\A|[;&|(]|(?<!\\)\n)(?:\s|\\\n)*(?:(?:do|then|else|elif|if|while|until|\{|!|export|(?:declare|typeset|local|readonly)(?:\s+-\S+)*|sudo(?:\s+-\S+(?:\s+[^\s=-][^\s=]*)?)*|command|nohup|time|nice(?:\s+-n)?(?:\s+-?[0-9]+)?|xargs(?:\s+-\S+)*|timeout(?:\s+-\S+(?:\s+[A-Z0-9]\S*)?)*\s+[0-9]\S*|env(?:(?:\s|\\\n)+(?:-(?![A-Za-z]*i)[A-Za-z]+|--(?!ignore-e)[A-Za-z][A-Za-z-]*)(?:=\S*)?(?:\s+[^\s=-][^\s=]*)?)*|[A-Za-z_][A-Za-z0-9_]*=(?:\$\((?:[^()]|\([^()]*\))*\)|"[^"]*"|'[^']*'|[^\s"'])*)(?:\s|\\\n)+)*HOME=
     severity: high
     description: Blocking a HOME= override without env -i; absolute state variables would still reach live harness and mise state.
     explanation: >-

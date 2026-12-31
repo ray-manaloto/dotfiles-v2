@@ -42,3 +42,11 @@ deny	declare -x HOME=/tmp/h; apm install	home-override-without-env-i
 allow	for t in a b; do env -i PATH=/usr/bin HOME=/tmp/h $t install; done
 allow	sudo -u dev env -i PATH=/usr/bin HOME=/tmp/h apm install
 allow	for t in a b; do echo do $t; done
+deny	T=$(mktemp -d) HOME=$T apm install	home-override-without-env-i
+deny	FOO="a b" HOME=/tmp/h apm install	home-override-without-env-i
+deny	env --chdir=/tmp HOME=/tmp/h apm install	home-override-without-env-i
+deny	env --ignore-signal=INT HOME=/tmp/h apm install	home-override-without-env-i
+allow	env --ignore-environment PATH=/usr/bin HOME=/tmp/h apm install
+allow	env -i \\n  PATH=/usr/bin \\n  HOME=/tmp/h apm install
+deny	FOO=1 \\n  HOME=/tmp/h apm install	home-override-without-env-i
+deny	apm list\nHOME=/tmp/h apm install	home-override-without-env-i
