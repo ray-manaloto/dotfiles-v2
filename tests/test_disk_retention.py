@@ -3808,26 +3808,29 @@ def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
 
 
 @pytest.mark.parametrize(
-    ("name", "text"),
+    ("beside", "name", "text"),
     [
-        ("call.py", "cookies = {'theme': 'dark'}\n"),
-        ("page.ts", 'const defaults = { "httpOnly": true };\n'),
-        ("probe.sh", f'TOKEN="{_FAKE_TOKEN}"  # gitleaks:allow\n'),
-        ("report.md", "seen\nCookie: theme=dark\nfixed\n"),
-        ("wide.txt", "n\0o\0t\0e\0"),
+        ("notes.txt", "call.py", "cookies = {'theme': 'wibblewort'}\n"),
+        ("notes.txt", "page.ts", '{ "httpOnly": true, "of": "wibblewort" }\n'),
+        ("notes.txt", "probe.sh", f'wibblewort="{_FAKE_TOKEN}"  # gitleaks:allow\n'),
+        ("notes.txt", "report.md", "seen\nCookie: theme=wibblewort\nfixed\n"),
+        ("notes.txt", "wide.txt", "wibblewort\0"),
+        # The entry brings a list of its own, so ours gets another name.
+        ("NOT-SAVED.txt", "call.py", "cookies = {'theme': 'wibblewort'}\n"),
     ],
-    ids=["code", "setting", "token", "cut line", "not plain text"],
+    ids=["code", "setting", "token", "cut line", "not plain text", "own list"],
 )
 def test_a_file_that_the_filter_refuses_or_cuts_is_never_moved(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     mod: ModuleType,
+    beside: str,
     name: str,
     text: str,
 ) -> None:
     home = tmp_path / "home"
     entry = home / "dev/tmp/run"
-    _write(entry / "notes.txt", "found it\n")
+    _write(entry / beside, "found it\n")
     _write(entry / "sub" / name, text)
     _age_tree(entry, 10)
     kept = home / "dev/saved-research.noindex/cleanup"
@@ -3841,8 +3844,14 @@ def test_a_file_that_the_filter_refuses_or_cuts_is_never_moved(
         assert res.returncode == 0, res.stdout + res.stderr
         assert (entry / "sub" / name).read_text(encoding="utf-8") == text
         assert "KEEP scratch/run (the secret filter refused or cut 1 " in res.stdout
+        for value in ("wibblewort", _FAKE_TOKEN):
+            assert value not in res.stdout + res.stderr
     assert second.stdout.count("scratch/run") == 1, second.stdout
-    assert "notes.txt" in _saved(kept)
+    assert beside in _saved(kept)
+    for path in kept.rglob("*"):
+        if path.is_file():
+            body = path.read_text(encoding="utf-8")
+            assert "wibblewort" not in body and _FAKE_TOKEN not in body, path.name
 
     # The way out: whoever has looked at the named file deletes it.
     (entry / "sub" / name).unlink()
