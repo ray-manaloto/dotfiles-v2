@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import stat
 import subprocess
 import sys
 from fnmatch import fnmatchcase
@@ -64,7 +65,7 @@ SKELETON = {
 DEFINITIONS = (
     ("*.y*ml", re.compile(r"\s+runs-on:")),
     ("*.toml", re.compile(r"\s*\[+(tasks|bootstrap\.[\w.]*(services|units|agents))\.")),
-    ("*.pkl", re.compile(r'\s*\["[^"]+"\]\s*=\s*new\s+(Step|Group)\b')),
+    ("*.pkl", re.compile(r'\s*\["[^"]+"\]\s*=\s*(new\s+(Step|Group)\b|\()')),
 )
 LINK = re.compile(r"https?://[^\s)>\]`]+")
 VERSION_NUMBER = re.compile(r"\d+\.\d+")
@@ -86,6 +87,7 @@ def new_change(path: str, new: bool = False, executable: bool = False) -> dict:
     """One file of a diff. `new` is also true for a file that became executable."""
     return {
         "path": path,
+        "was": "",
         "new": new,
         "executable": executable,
         "added": [],
@@ -98,6 +100,8 @@ def matches(path: str, patterns: list[str]) -> bool:
 
 
 def read_settings(text: str) -> dict[str, Any]:
+    if "\ufffd" in text:  # what stands here for a byte that isn't UTF-8
+        raise Unjudgeable(f"{SETTINGS_FILE} is not valid UTF-8")
     try:
         data = json.loads(text)
     except ValueError as exc:
@@ -143,8 +147,12 @@ def parse_diff(text: str) -> list[dict]:
             # Both halves name the same file here; a rename corrects it below.
             change = new_change(names[: (len(names) - 1) // 2].strip('"')[2:])
             changes.append(change)
+        elif line.startswith("rename from "):
+            change["was"] = line[len("rename from ") :].strip('"')
         elif line.startswith("rename to "):
             change["path"] = line[len("rename to ") :].strip('"')
+        elif line.startswith("index ") and line.endswith(" 100755"):
+            change["executable"] = True
         elif line.startswith("new file mode "):
             change.update(new=True, executable=line.endswith("755"))
         elif line.startswith("new mode "):
@@ -183,7 +191,9 @@ def merge_base(repo: Path, wanted: str) -> str:
     raise Unjudgeable("found no main branch to compare with")
 
 
-def branch_changes(repo: Path, base: str, staged: bool) -> list[dict]:
+def branch_changes(
+    repo: Path, base: str, staged: bool, limits: dict[str, Any]
+) -> list[dict]:
     text = git(
         repo,
         "diff",
@@ -207,19 +217,24 @@ def branch_changes(repo: Path, base: str, staged: bool) -> list[dict]:
     if names is None:
         raise Unjudgeable("git could not list the new files")
     for name in filter(None, names.split("\0")):
-        changes.append(new_file(repo, name))
+        if name.endswith("/"):  # another repository inside this one
+            continue
+        change = new_change(name, new=True, executable=is_executable(repo / name))
+        # Only here do the lines matter: a new script needs the full form anyway, other files never count.
+        if matches(name, limits["tooling"]) and (repo / name).is_file():
+            text = (repo / name).read_text("utf-8", errors="replace")
+            change["added"] = text.splitlines()
+        changes.append(change)
     return changes
 
 
-def new_file(repo: Path, name: str) -> dict:
-    path = repo / name
-    change = new_change(name, new=True)
+def is_executable(path: Path) -> bool:
+    """A regular file with the x bit. Not a folder, nor a link to one."""
     try:
-        change["executable"] = bool(path.stat().st_mode & 0o100)
-        change["added"] = path.read_text("utf-8", errors="replace").splitlines()
-    except OSError:  # gone again, or a dangling link
-        pass
-    return change
+        mode = path.lstat().st_mode
+    except OSError:
+        return False
+    return stat.S_ISREG(mode) and bool(mode & 0o100)
 
 
 def judge_need(
@@ -233,7 +248,9 @@ def judge_need(
         if matches(path, limits["excluded"]):
             continue
         script = matches(path, limits["scripts"])
-        if change["new"] and (script or change["executable"]):
+        # A file from tests or docs was never judged as a script, so there it counts as new.
+        new = change["new"] or matches(change["was"], limits["excluded"])
+        if new and (script or change["executable"]):
             return "full", f"{path} is a new script", True
         if not (script or change["executable"] or matches(path, limits["tooling"])):
             continue
@@ -418,7 +435,9 @@ def message_for(result: dict[str, Any], plan: Path | None) -> str:
 def load_limits(args: argparse.Namespace, result: dict[str, Any]) -> tuple[str, dict]:
     """The merge base and the limits that stood there, so a branch can't loosen its own."""
     if args.diff:
-        text = args.settings.read_text(encoding="utf-8") if args.settings else None
+        text = None
+        if args.settings:
+            text = args.settings.read_text("utf-8", errors="replace")
         result["configured"] = text is not None
         return "", read_settings(text) if text is not None else BUILT_IN
     base = merge_base(args.repo, args.base)
@@ -429,7 +448,7 @@ def load_limits(args: argparse.Namespace, result: dict[str, Any]) -> tuple[str, 
     if args.staged:
         mine = git(args.repo, "show", f":{SETTINGS_FILE}")
     elif (args.repo / SETTINGS_FILE).is_file():
-        mine = (args.repo / SETTINGS_FILE).read_text(encoding="utf-8")
+        mine = (args.repo / SETTINGS_FILE).read_text("utf-8", errors="replace")
     if mine is not None:
         read_settings(mine)
     if text is None:
@@ -455,14 +474,24 @@ def judge(args: argparse.Namespace, result: dict[str, Any]) -> None:
     if args.diff:
         changes = parse_diff(args.diff.read_text(encoding="utf-8", errors="replace"))
     else:
-        changes = branch_changes(args.repo, base, args.staged)
+        changes = branch_changes(args.repo, base, args.staged, limits)
     result["started"] = judge_need(changes, [], limits)[0] != "none"
-    targets = [
-        new_change(name, new=not (args.repo / name).exists()) for name in args.target
+    # What git ignores never becomes part of the change.
+    ignored = ""
+    if args.target:
+        ignored = git(args.repo, "check-ignore", "--", *args.target) or ""
+    names = [
+        name
+        for name in args.target
+        if name not in ignored.splitlines() and not matches(name, limits["excluded"])
     ]
-    if targets and all(matches(t["path"], limits["excluded"]) for t in targets):
-        result["why"] = "docs, tests, generated and lock files are never stopped"
+    if args.target and not names:
+        result["why"] = "docs, tests, generated, lock and ignored files never count"
         return
+    targets = []
+    for name in names:
+        path = args.repo / name
+        targets.append(new_change(name, not path.exists(), is_executable(path)))
     need, why, new_thing = judge_need(changes, targets, limits)
     if not result["configured"]:
         note = f"no {SETTINGS_FILE} in the base commit"

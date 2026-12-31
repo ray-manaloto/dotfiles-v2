@@ -234,6 +234,7 @@ End with a concise report holding:
   skill, not a PATH binary) and `github` (`gh`). Name each failed route and its error;
 - root cause or design;
 - red-to-green evidence: commands and their output;
+- totals as printed by a command (`sort | uniq -c`, `jq length`), never counted by eye;
 - commit sha, PR number and the READY line;
 - review rounds, with each round's open count;
 - gaps left;

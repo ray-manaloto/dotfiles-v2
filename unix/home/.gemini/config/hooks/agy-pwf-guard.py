@@ -1297,9 +1297,8 @@ def _existing_solutions(
 
 def _check_edit(repo_root: Path, plan: Path, targets: list[Path]) -> dict[str, Any]:
     """Refuse a first edit of code before the plan compares existing solutions."""
-    args: list[str] = []
-    for target in targets:
-        args += ["--target", target.relative_to(repo_root.resolve()).as_posix()]
+    root = repo_root.resolve()
+    args = [f"--target={target.relative_to(root).as_posix()}" for target in targets]
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     verdict = _existing_solutions(repo_root, plan, *args, env=env)
     if verdict is None:

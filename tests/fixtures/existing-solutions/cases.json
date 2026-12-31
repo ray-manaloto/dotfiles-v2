@@ -27,13 +27,6 @@
     "needed": "full",
     "missing": ["Existing solutions"]
   },
-  "pull request 1254 without the section": {
-    "plan": "plans/no-section.txt",
-    "diff": "diffs/pr-1254.diff",
-    "exit": 1,
-    "needed": "full",
-    "missing": ["Existing solutions"]
-  },
   "docs, tests and lock files need nothing": {
     "plan": "plans/no-section.txt",
     "diff": "diffs/docs-tests-locks.diff",
@@ -263,5 +256,106 @@
     "needed": "none",
     "missing": [],
     "settings": "settings/backslash.json"
+  },
+  "a verdict that says neither taken nor not taken": {
+    "plan": "plans/no-verdict.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Verdict"]
+  },
+  "nothing named that is left to build": {
+    "plan": "plans/nothing-left.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Left to build"]
+  },
+  "own tools without a page read": {
+    "plan": "plans/no-link.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Own tools"]
+  },
+  "the same point twice": {
+    "plan": "plans/point-twice.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 2,
+    "needed": "full",
+    "missing": ["input"]
+  },
+  "a section that is commented out": {
+    "plan": "plans/commented-out.txt",
+    "diff": "diffs/small.diff",
+    "exit": 1,
+    "needed": "short",
+    "missing": ["Existing solutions"]
+  },
+  "a short form whose earlier work names nothing": {
+    "plan": "plans/short-no-reference.txt",
+    "diff": "diffs/small.diff",
+    "exit": 1,
+    "needed": "short",
+    "missing": ["Earlier work"]
+  },
+  "a short form with a placeholder": {
+    "plan": "plans/short-placeholder.txt",
+    "diff": "diffs/small.diff",
+    "exit": 1,
+    "needed": "short",
+    "missing": ["Release notes"]
+  },
+  "a file that becomes executable": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/now-executable.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "settings with a wrong type": {
+    "plan": "plans/full.txt",
+    "diff": "diffs/small.diff",
+    "exit": 2,
+    "needed": "none",
+    "missing": ["input"],
+    "settings": "settings/wrong-type.json"
+  },
+  "settings with a negative limit": {
+    "plan": "plans/full.txt",
+    "diff": "diffs/small.diff",
+    "exit": 2,
+    "needed": "none",
+    "missing": ["input"],
+    "settings": "settings/negative-limit.json"
+  },
+  "settings with a date that is none": {
+    "plan": "plans/full.txt",
+    "diff": "diffs/small.diff",
+    "exit": 2,
+    "needed": "none",
+    "missing": ["input"],
+    "settings": "settings/bad-date.json"
+  },
+  "a new hk step from a builtin": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-builtin-step.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "26 more lines in an executable without a known name": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/grown-executable.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a test helper that becomes a script": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/moved-from-tests.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
   }
 }

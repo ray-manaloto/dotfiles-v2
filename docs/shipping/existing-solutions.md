@@ -16,7 +16,8 @@ first edit; that is part of the rule, not a courtesy.
 | More than 25 added lines of tooling | full form |
 | A new script, task, hook, workflow job, hk step or service, whatever its size | full form |
 
-All lines since the merge base count together, new and unstaged files included. A moved file isn't a new one.
+All lines since the merge base count together, new and unstaged files included. A moved file isn't a new one,
+unless it comes from a place that doesn't count, such as `tests/`. Files that git ignores never count.
 The full form is always accepted where the short one is enough.
 
 **Short form:**
@@ -41,6 +42,7 @@ The full form is always accepted where the short one is enough.
 | 5. Left to build | not empty | adopt-or-build verdict |
 
 For something new (last row of the first table), point 1 also needs a link and a word on what mise can do.
+Keep each point short and put the details into `findings.md`: sessions see only the first 50 lines of a plan.
 "Not applicable" needs a reason in each point where it stands. "It's our own script" is never one.
 
 ## Where it is checked

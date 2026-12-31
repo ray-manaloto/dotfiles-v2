@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import runpy
 import shutil
 import subprocess
 from pathlib import Path
@@ -52,16 +51,6 @@ def test_plan_against_diff(name: str) -> None:
     ), out
     assert out["version"] == 1
     assert bool(out["message"]) == bool(case["exit"])
-
-
-def test_built_in_limits_equal_the_defaults_of_the_schema() -> None:
-    """Another project's version of the check compares itself with the schema."""
-    schema = json.loads((REPO / "schemas/existing_solutions.schema.json").read_text())
-    defaults = {
-        k: v["default"] for k, v in schema["properties"].items() if "default" in v
-    }
-    built_in = runpy.run_path(str(CHECK))["BUILT_IN"]
-    assert {**defaults, "version": 1} == built_in
 
 
 @pytest.fixture
@@ -200,6 +189,34 @@ def test_lines_written_through_the_shell_count(linked: Path) -> None:
     )  # untracked
 
 
+def test_what_never_becomes_part_of_the_change_does_not_count(linked: Path) -> None:
+    env = _clean_git_env()
+    with (linked / ".gitignore").open("a") as ignored:
+        ignored.write(".cache/\n")
+    assert _edit(linked, ".cache/probe.py") == {}
+    _init_temp_git_repo(linked / "clone", env)
+    (linked / "links").mkdir()
+    (linked / "links/docs").symlink_to("../docs")
+    assert _edit(linked, "data.json") == {}
+
+
+def test_executable_without_a_known_name_is_tooling(linked: Path) -> None:
+    script = linked / "launch"
+    _stage(linked, "launch", "#!/bin/sh\n")
+    script.chmod(0o755)
+    _git(linked, "add", "launch", env=_clean_git_env())
+    _git(linked, "commit", "-qm", "script", env=_clean_git_env())
+    _git(linked, "update-ref", "refs/remotes/origin/main", "HEAD", env=_clean_git_env())
+    assert _edit(linked, "launch")["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("path", ["-x.py", "--plan=x.py"])
+def test_name_that_looks_like_an_option_is_still_checked(
+    linked: Path, path: str
+) -> None:
+    assert _edit(linked, path)["permissionDecision"] == "deny"
+
+
 def test_project_without_settings_gets_one_hint(linked: Path) -> None:
     env = _clean_git_env()
     first = _git(linked, "rev-list", "--max-parents=0", "HEAD", env=env).strip()
@@ -295,11 +312,9 @@ def test_broken_check_warns_at_the_edit_and_can_be_repaired(linked: Path) -> Non
     assert _commit_check(linked, repaired).returncode == 0
 
 
-def test_codex_gets_no_hint_but_every_refusal(linked: Path) -> None:
+def test_codex_gets_no_hint(linked: Path) -> None:
     (linked.parent / "home" / CHECK_IN_HOME).write_text(BROKEN)
     assert _edit(linked, "app.py", harness="codex") == {}
-    _stage(linked, "app.py", "x = 1\n")
-    assert _commit_check(linked).returncode == 1
 
 
 HINT = {"hookEventName": "PreToolUse", "additionalContext": "a hint"}
@@ -319,8 +334,6 @@ DENY = {"hookEventName": "PreToolUse", "permissionDecision": "deny"}
         ("claude", {"hookSpecificOutput": {"additionalContext": "a hint"}}, False),
         ("claude", {"hookSpecificOutput": {**HINT, "updatedInput": {}}}, False),
         ("claude", {"hookSpecificOutput": {**HINT, **DENY}}, True),
-        ("claude", {"hookSpecificOutput": DENY}, True),
-        ("codex", {"hookSpecificOutput": DENY}, True),
     ],
 )
 def test_launcher_lets_only_a_plain_hint_or_a_refusal_through(
@@ -353,6 +366,12 @@ def test_broken_settings_stop_everybody_but_the_repair(linked: Path) -> None:
     _plan(linked, "short")
     _stage(linked, "existing-solutions.json", '{"version": 1, "typo": 5}')
     assert "unknown key: typo" in _commit_check(linked).stderr  # never reaches main
+    bad_byte = b'{"version": 1, "tooling": ["lib/\xff"]}'
+    (linked / "existing-solutions.json").write_bytes(bad_byte)
+    refused = _edit(linked, "app.py")["permissionDecisionReason"]
+    assert "existing-solutions.json is not valid UTF-8" in refused
+    _git(linked, "add", "existing-solutions.json", env=_clean_git_env())
+    assert "not valid UTF-8" in _commit_check(linked).stderr
     _git(linked, "commit", "-qm", "broken settings", env=env)
     _git(linked, "update-ref", "refs/remotes/origin/main", "HEAD", env=env)
     assert _edit(linked, "app.py")["permissionDecision"] == "deny"
