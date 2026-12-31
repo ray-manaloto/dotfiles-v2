@@ -74,8 +74,8 @@ permission and branch rules when the lead requests a merge.
   never answers with the real gh's stored login: pinact runs on the lease (or an explicit
   `DOTFILES_GH_TOKEN_OVERRIDE`) or not at all. The gh wrapper itself also refuses without a lease in any
   configured guest (`MISE_ENV` naming `container` or `vm`, or `container=docker`). `dotfiles-sanctioned` refuses
-  every GitHub task in a guest whose lease folder is not mounted or whose gh wrapper is missing or not executable,
-  before it fetches anything (#990). Container and VM configs declare
+  every task that uses the lease in a guest whose lease folder is not mounted or whose gh wrapper is missing or not
+  executable, before it fetches anything (#990). `release:tag` is exempt: it mints its own token. Container and VM configs declare
   `[wrappers.pinact]` and exclude its shim, and the `config-hygiene` check fails when any wrapper in
   `unix/home/.config/agent-secrets/bin` (except `claude`) lacks its `[dotfiles]` link, wrapper or shim exclusion.
 - `private-patterns` is linked from `~/.config/agents/private-patterns.txt`, the path leak gates read (for

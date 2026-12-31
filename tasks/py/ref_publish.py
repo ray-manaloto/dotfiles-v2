@@ -384,6 +384,9 @@ def publish(
     worktree: str, branch: str, *, run: Runner = _run, dry_run: bool = False
 ) -> str:
     env = _sanitized_env()
+    if "DOTFILES_GUEST_GH" in os.environ:
+        # As in _tool_env: without it the gh wrapper would fall back to the stored login after a lost mount.
+        env["DOTFILES_GH_REQUIRE_LEASE"] = "1"
     runner = run
 
     def run(cmd: Sequence[str], **kw):

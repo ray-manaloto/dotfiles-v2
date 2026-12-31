@@ -592,6 +592,9 @@ _SCRUBBED_ENV = (launcher_pinned_env() - _KEPT_LAUNCHER_ENV) | {
     # DOTFILES_DOCTOR_SCOPE=repo belongs on the `mise doctor project` command line only. Inherited from a shell
     # that exported it, it flips host-scope assertions and failed 14 tests (#332).
     "DOTFILES_DOCTOR_SCOPE",
+    # build_env sets it only in a guest whose wrapper exists, so the call above never lists it. Inherited, it names
+    # the real home's wrapper, and pr:ship and gh:reply refuse it under a test's own HOME (#990).
+    "DOTFILES_GUEST_GH",
     # Synthetic receipts must opt into the Codex review route themselves.
     "CODEX_THREAD_ID",
     "CODEX_SESSION_ID",

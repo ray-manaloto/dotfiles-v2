@@ -359,11 +359,15 @@ def test_every_call_carries_the_pinned_environment(monkeypatch) -> None:
     monkeypatch.setenv("HOME", "/tmp/attacker-home")
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     monkeypatch.setenv("GIT_COMMON_DIR", "/tmp/attacker-common")
+    monkeypatch.setenv("DOTFILES_GUEST_GH", "/home/dev/.config/agent-secrets/bin/gh")
     run = FakeRun(_publish_answers())
     rp.publish("/w", "g17-proof", run=run)
     assert run.envs
     for env in run.envs:
         assert env is not None
+        assert (
+            env["DOTFILES_GH_REQUIRE_LEASE"] == "1"
+        )  # a guest publishes on the lease or not at all (#990)
         assert env["HOME"] != "/tmp/attacker-home"
         assert not any(k.startswith("GIT_") for k in env)
 
