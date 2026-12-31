@@ -495,13 +495,13 @@ def _drop_secrets(copies: list[str], parent: str) -> dict[str, str]:
 
 
 def _mark(final: str) -> str:
-    """The first line of our list in the saved copy *final*; no list that an entry brings has it.
+    """How our list in the saved copy *final* begins; no list that an entry brings does.
 
     An older copy's list, saved again, is newer than the time in that copy's name, so the entry
     that brings it is too, and its own copy gets another name.
     """
     digest = hashlib.sha256(os.path.basename(final).encode()).hexdigest()
-    return f"Left out or cut by the cleanup ({digest[:12]}):\n"
+    return f"Left out or cut by the cleanup ({digest[:12]}), by the secret filter: "
 
 
 def _record(
@@ -540,13 +540,13 @@ def _record(
 
 
 def _our_list(folder: str) -> tuple[int, str]:
-    """How many files our list in the finished copy *folder* names as refused or cut, and its name."""
+    """How many files the filter refused or cut, from line 1 of our list in *folder*, and its name."""
+    first = re.compile(re.escape(_mark(folder)) + "([0-9]+)\n")
     for found in os.scandir(folder):
         if RECORDS.fullmatch(found.name) and found.is_file(follow_symlinks=False):
             with open(found.path, encoding="utf-8", errors="replace") as stream:
-                if stream.readline() == _mark(folder):
-                    reasons = tuple(f"{reason}: " for reason in REFUSED)
-                    return sum(line.startswith(reasons) for line in stream), found.name
+                if ours := first.fullmatch(stream.readline()):
+                    return int(ours[1]), found.name
     root = os.path.dirname(os.path.dirname(folder))
     raise SaveError(
         f"our list is missing in {folder}; move that copy into {root}/aside, then the entry is saved again"
@@ -600,7 +600,7 @@ def save(
                 left.append((done, os.path.relpath(copy, partial)))
                 saved -= not os.path.exists(copy)
             refused = sum(reason in REFUSED for reason, _ in left)
-            left, named = _record(partial, left, parent, _mark(final))
+            left, named = _record(partial, left, parent, f"{_mark(final)}{refused}\n")
             os.rename(partial, final)
         finally:
             if os.path.isdir(partial):

@@ -3810,7 +3810,8 @@ def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
 
 # What an entry holds that brings the list of an older saved copy: the mark is not that of its own copy.
 _OLDER_LIST = (
-    "Left out or cut by the cleanup (0123456789ab):\nnot plain text: old.txt\n"
+    "Left out or cut by the cleanup (0123456789ab), by the secret filter: 0\n"
+    "other kind of file: x.log\n"
 )
 
 
@@ -3844,10 +3845,15 @@ def test_a_file_that_the_filter_refuses_or_cuts_is_never_moved(
     args = ("--apply", "--scratch-root", str(home / "dev/tmp"))
 
     first = _run_inproc(mod, monkeypatch, home, *args)
-    # The next day the entry counts as saved already, and must stay all the same.
+    # The next day the entry counts as saved already, and must stay all the same, even
+    # when somebody has worked through our list and deleted its lines.
+    ours = "NOT-SAVED.1.txt" if beside == "NOT-SAVED.txt" else "NOT-SAVED.txt"
+    [record] = kept.rglob(ours)
+    line, below = record.read_text(encoding="utf-8").split("\n", 1)
+    assert f"sub/{name}\n" in below
+    record.write_text(line + "\n", encoding="utf-8")
     second = _run_inproc(mod, monkeypatch, home, *args, now_offset_days=16)
 
-    ours = "NOT-SAVED.1.txt" if beside == "NOT-SAVED.txt" else "NOT-SAVED.txt"
     for res in (first, second):
         assert res.returncode == 0, res.stdout + res.stderr
         assert (entry / "sub" / name).read_text(encoding="utf-8") == text
@@ -3876,7 +3882,7 @@ def test_a_file_that_the_filter_refuses_or_cuts_is_never_moved(
         (None, False),
         (None, True),
         ("my notes\n", False),
-        (_OLDER_LIST.replace("not plain text", "other kind of file"), False),
+        (_OLDER_LIST, False),
     ],
     ids=["no list", "list without a mark", "own notes", "an older copy's list"],
 )

@@ -564,9 +564,10 @@ other tools put into the Trash are not saved.
 The filter can be wrong, so what it refuses or cuts is never moved: if our list beside the copy names a file as
 `possible key, password or cookie`, `sign-in or cookie file`, `not plain text` or with lines removed, the whole entry
 stays where it is (#1855). Each run then prints one `KEEP` line with the name of our list and does not fail. The name is
-`NOT-SAVED.1.txt` and so on when the entry brings a `NOT-SAVED.txt` itself; `Left out or cut by the cleanup` in line 1
-marks ours. If no list there has that line (copies made before #1855 have none), the entry stays and the run fails.
-Create the folder `aside` beside `scratch` and `tmp`, where the cleanup never looks, and move that copy into it; the
+`NOT-SAVED.1.txt` and so on when the entry brings a `NOT-SAVED.txt` itself. Line 1 of our list holds a code of its copy
+and the number of files that the filter refused or cut; that number counts, so deleting lines below it frees nothing. If
+no list there has such a line 1 (copies made before #1855 have none), the entry stays and the run fails. Create the
+folder `aside` beside `scratch` and `tmp`, where the cleanup never looks, and move that copy into it; the
 next run saves the entry again. To let an entry go, look at the originals that our list names, copy elsewhere what you
 need, and delete those originals and their second copies (`same content as`); the rest is moved 7 days later. Where it
 says `(a name that holds a key or password)`, look in the entry for a file with such a name, or delete the entry. A file
