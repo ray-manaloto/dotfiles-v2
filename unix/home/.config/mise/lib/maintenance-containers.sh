@@ -60,11 +60,11 @@ wait_for_thaw() {
 	local name="$1" limit="${MAINTENANCE_THAW_SECONDS:-120}" paused
 	local end=$((SECONDS + limit))
 	while :; do
-		paused="$(guest_docker inspect --format '{{.State.Paused}}' "${name}" 2>/dev/null </dev/null)" || paused=""
+		paused="$(guest_docker inspect --format '{{.State.Paused}}' "${name}" </dev/null)" || paused=""
 		[[ ${paused} != false ]] || return 0
 		# Only "false" means it can run: no answer, or another one, is not "not frozen".
 		if [[ ${paused} != true ]]; then
-			echo "cannot tell whether ${name} is paused: docker inspect answered neither true nor false" >&2
+			echo "cannot tell whether ${name} is paused: docker inspect gave no true or false answer" >&2
 			return 1
 		fi
 		if ((SECONDS >= end)); then
@@ -170,7 +170,8 @@ run_container_checks() {
 			inspect_out="$(run_local_docker 60 inspect --format '{{.State.Running}}' "${cname}" </dev/null 2>&1)" || inspect_rc=$?
 			if ((inspect_rc == 0)) && [[ ${inspect_out} == "false" ]]; then
 				echo "SKIP: ${task} [container:${cname}] stopped before check finished"
-			elif ((inspect_rc != 0)) && [[ ${inspect_out} == *"No such container"* || ${inspect_out} == *"No such object"* ]]; then
+			# Docker 29 writes "no such object" in lower case (#1849).
+			elif ((inspect_rc != 0)) && [[ ${inspect_out} == *[Nn]"o such container"* || ${inspect_out} == *[Nn]"o such object"* ]]; then
 				echo "SKIP: ${task} [container:${cname}] removed before check finished"
 			elif ((inspect_rc != 0)); then
 				echo "FAIL: ${task} [container:${cname}] (rc=${rc}; docker inspect failed rc=${inspect_rc}: ${inspect_out})" >&2

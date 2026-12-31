@@ -2103,6 +2103,57 @@ esac
     assert ("the check says no" in proc.stderr) == (case in told), said
 
 
+@pytest.mark.parametrize("task", ["host/harden-bins", "host/mise-update"])
+@pytest.mark.parametrize(
+    ("words", "removed"),
+    [
+        ("error: no such object: dotfiles-v2", True),
+        ("Error: No such object: dotfiles-v2", True),
+        ("Cannot connect to the Docker daemon", False),
+    ],
+)
+def test_a_guest_whose_state_cannot_be_read_gets_no_step(
+    tmp_path: Path, task: str, words: str, removed: bool
+) -> None:
+    """A removed guest is a SKIP (#1849); any other unreadable state fails and shows what Docker said."""
+    bin_stub, home, _ = _daily_env(tmp_path)
+    ran = tmp_path / "exec.log"
+    _make_stub(bin_stub, "python3", "exit 0")
+    _make_stub(bin_stub, "mise", """echo '{'; echo '  "latest": "2026.12.20",'""")
+    _make_stub(
+        bin_stub,
+        "docker",
+        f"""[ "$1 $2" = "--context desktop-linux" ] && shift 2
+case "$1" in
+ps) echo 'dotfiles-v2|' ;;
+inspect) echo; echo '{words}' >&2; exit 1 ;;
+exec) echo x >>"{ran}" ;;
+esac""",
+    )
+    tasks = tmp_path / "config/tasks/host"
+    tasks.mkdir(parents=True)
+    shutil.copy(MISE_TASKS_DIR / task, tasks)
+    shutil.copytree(MISE_TASKS_DIR.parent / "lib", tmp_path / "config/lib")
+    (tasks / "mise-install").write_text("true\n")
+    (home / "installs").mkdir()
+    env = {"HOME": str(home), "PATH": f"{bin_stub}:/usr/bin:/bin"}
+    env.update(usage_apply="true", usage_dir=str(home / "installs"))
+    env["usage_scheduled"] = "true"
+
+    proc = subprocess.run(
+        ["bash", str(tasks / task.removeprefix("host/"))],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    said = proc.stdout + proc.stderr
+    assert not ran.exists(), said
+    assert proc.returncode == (not removed), said
+    assert words in proc.stderr and ("SKIP:" in proc.stdout) == removed, said
+
+
 def test_the_wait_for_a_frozen_guest_ends_by_the_clock(tmp_path: Path) -> None:
     """A slow `docker inspect` must not stretch the wait (#1831): it used to count polls."""
     calls = tmp_path / "calls"

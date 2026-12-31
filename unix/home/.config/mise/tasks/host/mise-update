@@ -44,7 +44,7 @@ update() {
 		run_update "$@" && return
 	fi
 	# A container that was stopped or removed meanwhile gets its turn at the next run.
-	if [[ $1 == docker && "$(guest_docker inspect --format '{{.State.Status}}' "${name}" 2>&1 </dev/null)" =~ ^(exited|removing)$|No\ such ]]; then
+	if [[ $1 == docker && "$(guest_docker inspect --format '{{.State.Status}}' "${name}" 2>&1 </dev/null)" =~ ^(exited|removing)$|[Nn]o\ such ]]; then
 		echo "SKIP: host:mise-update: ${name} stopped during the update"
 		return
 	fi

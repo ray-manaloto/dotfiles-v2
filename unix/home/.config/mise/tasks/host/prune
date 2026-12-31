@@ -155,7 +155,7 @@ if [[ -f "${home_dir}/.config/mise/config.toml" ]]; then
 			if [[ -n ${DOTFILES_TRASH_RETENTION_DAYS:-} ]]; then
 				env_args+=(-e "DOTFILES_TRASH_RETENTION_DAYS=${DOTFILES_TRASH_RETENTION_DAYS}")
 			fi
-			run_local_docker "${timeout_s}" exec "${env_args[@]}" "${cname}" \
+			run_local_docker "${timeout_s}" exec ${env_args[@]+"${env_args[@]}"} "${cname}" \
 				python3 -I -B /home/dev/.config/mise/lib/trash_retention.py "${trash_mode}" </dev/null
 		}
 		run_container_checks host:prune "Trash and scratch retention (${trash_mode})" 600 "${prune_role}" || ((trash_rc)) || trash_rc=$?
