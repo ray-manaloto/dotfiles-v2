@@ -76,8 +76,12 @@ args+=(--head-wait "${usage_head_wait:-300}")
 # Resolve the gh every ship call uses once, before anything else (pr-draft adapter, shipkit and git's credential helper).
 # Not on the PATH of an outer ship: its draft adapter would find and run itself.
 DOTFILES_DRAFT_GH="$(PATH="${DOTFILES_PR_SHIP_ORIGINAL_PATH:-${PATH}}" command -v gh || true)"
-# A guest with a lease mount: the launcher names the lease shim (DOTFILES_GUEST_GH); never swap it for the real gh.
-if [[ ${DOTFILES_GUEST_GH:-} == "${HOME}/.config/agent-secrets/bin/gh" && -x ${DOTFILES_GUEST_GH} ]]; then
+# A guest with a lease mount: the launcher names the lease shim (DOTFILES_GUEST_GH); never swap it for the real gh (#990).
+if [[ -n ${DOTFILES_GUEST_GH+set} ]]; then
+	if [[ ${DOTFILES_GUEST_GH} != "${HOME}/.config/agent-secrets/bin/gh" || ! -f ${DOTFILES_GUEST_GH} || ! -x ${DOTFILES_GUEST_GH} ]]; then
+		echo "pr:ship: a guest ships only through ~/.config/agent-secrets/bin/gh, and that wrapper is not usable" >&2
+		exit 3
+	fi
 	DOTFILES_DRAFT_GH="${DOTFILES_GUEST_GH}"
 elif [[ -L ${DOTFILES_DRAFT_GH} ]]; then
 	if gh_target="$(readlink "${DOTFILES_DRAFT_GH}" 2>/dev/null)" && [[ ${gh_target} == */mise || ${gh_target} == mise ]]; then
@@ -93,10 +97,6 @@ if [[ ${usage_preflight:-false} == "true" || ${usage_preflight:-} == "1" ]]; the
 		exit 3
 	}
 	echo "pr:ship preflight: gh=${DOTFILES_DRAFT_GH} lease-shim=$([[ -n ${DOTFILES_GUEST_GH:-} && ${DOTFILES_DRAFT_GH} == "${DOTFILES_GUEST_GH}" ]] && echo yes || echo no)"
-	if [[ -n ${DOTFILES_GUEST_GH:-} && ${DOTFILES_DRAFT_GH} != "${DOTFILES_GUEST_GH}" ]]; then
-		echo "pr:ship preflight: FAIL a guest with a lease must ship through ${DOTFILES_GUEST_GH}" >&2
-		exit 3
-	fi
 	"${DOTFILES_DRAFT_GH}" repo view --json name --jq '"repo view: ok " + .name' </dev/null || exit 3
 	cred="$(printf 'protocol=https\nhost=github.com\n\n' | "${DOTFILES_DRAFT_GH}" auth git-credential get 2>/dev/null || true)"
 	[[ ${cred} == *$'\npassword='?* || ${cred} == password=?* ]] || {

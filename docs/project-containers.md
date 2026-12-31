@@ -67,7 +67,10 @@ start `start-tailscaled` runs `guest-daemons` in the background: it waits (bound
 registers each daemon config with `pitchfork config add` and runs `pitchfork start <daemon>`; the supervisor it starts
 inherits the container env. A missing daemon config is skipped, so the guest can land before the project's daemon does.
 The user-global doctor checks `guest-state-binds`, `guest-state-dirs`, `guest-state-ignored` and `guest-state-port`
-verify it from inside the guest (they skip elsewhere).
+verify it from inside the guest (they skip elsewhere). `guest-state-dirs`, `guest-state-ignored` and `guest-state-port`
+read the variables of the live session, which the push hook does not have (`dotfiles-sanctioned` passes on only an
+allowlist), so they also skip under `DOTFILES_DOCTOR_SCOPE=repo`. A full `mise doctor project` in the guest and the
+health check after a rollout still judge them.
 
 proj-knowledge-base-v2 (owner, 2026-12-19: "KB owns all; hub runs in its container"): the store `~/dev/kb.noindex`;
 `KB_STATE`, `OPENWIKI_CONFIG_DIR`, `CBM_CACHE_DIR`, `QMD_CONFIG_DIR` and qmd's `INDEX_PATH` (its `-wal` and `-shm`
@@ -367,9 +370,9 @@ Nous login exists for a guest yet, so `env:smoke` there reports SKIP_MISSING (bi
 Proven so far (issue 895): `pr:ship --preflight`, which runs the launcher, the task, the lease `gh`, `gh repo view` and
 the `gh auth git-credential` helper (no gates, push or PR), and a `git push --dry-run` through the pre-push hooks.
 `guest-ship-route` and PR 652 checked configuration and `gh` on the interactive PATH only; no real guest
-`pr:ship` ran before 895. The doctor check `guest-ship-gh-preflight` exercises that path in a guest with a lease
-mount (it runs the pinned `main` copy, so it reflects a change only after it merges); run
-`~/.local/bin/dotfiles-sanctioned pr:ship --preflight` in the guest to see it. The Tart VM
+`pr:ship` ran before 895. The doctor check `guest-ship-gh-preflight` exercises that path in every guest that has
+the launcher, with or without its lease mount (it runs the pinned `main` copy, so it reflects a change only after it
+merges); run `~/.local/bin/dotfiles-sanctioned pr:ship --preflight` in the guest to see it. The Tart VM
 ships through the same sanctioned `pr:ship` path as every other environment (proven on 2026-12-13).
 
 All targets follow the same D103 shipping contract through `~/.local/bin/dotfiles-sanctioned --slot pr:ship`
