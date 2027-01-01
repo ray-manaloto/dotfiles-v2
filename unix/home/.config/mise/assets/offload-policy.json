@@ -17,7 +17,7 @@
     "pc": ["*/worktrees/*/*/.planning", "*/research"],
     "include": "[.](md|tsv|txt)\\Z|^(plan|worktree-evidence)[.]json\\Z",
     "notes": "[.](md|tsv|txt)\\Z",
-    "exclude": "[.]env([.].*)?|age[.]txt|((?=[^/]*[.](txt|tsv)\\Z)([^/]*[-_. ])?|[.]?)(credentials?|more-credentials|auth|oauth2?|tokens?|key-token|(access|refresh|id)[-_]?token|secrets?|client[-_]?secret|passwords?|sign[-_]?in|login|cookies?|session[-_]?log|transcript|service[-_]?account|(private|access|api)[-_]?key|keyfile)((?=[^/]*[.](txt|tsv)\\Z)[-_. ][^/]*)?[.][^.]+",
+    "exclude": "[.]env([.].*)?|age[.]txt|((?=[^/]*[.](txt|tsv)\\Z)([^/]*[-_. ])?|[.]?)(credentials?|more-credentials|auth|oauth2?|tokens?|key-token|(access|refresh|id)([-_]|(?=[^/]*[.](txt|tsv)\\Z)[. ])?token|secrets?|client([-_]|(?=[^/]*[.](txt|tsv)\\Z)[. ])?secret|passwords?|sign([-_]|(?=[^/]*[.](txt|tsv)\\Z)[. ])?in|login|cookies?|session([-_]|(?=[^/]*[.](txt|tsv)\\Z)[. ])?log|transcript|service([-_]|(?=[^/]*[.](txt|tsv)\\Z)[. ])?account|(private|access|api)([-_]|(?=[^/]*[.](txt|tsv)\\Z)[. ])?key|keyfile)((?=[^/]*[.](txt|tsv)\\Z)[-_. ][^/]*)?[.][^.]+",
     "exclude_roots": "^[.]|[.]noindex\\Z|^(node_modules|__pycache__)\\Z",
     "exclude_dirs": "[.]noindex\\Z|^([.](git|ssh|aws|config|venv|claude|codex|gemini)|sessions?|chats?|__pycache__|node_modules|downloads?|tools|vendor|out|src|apm-1-0-1|ci-1464|six|six-scratch-4d)\\Z",
     "known": [

@@ -198,7 +198,7 @@ def test_credential_words_in_plan_names(policy):
 def test_credential_word_inside_a_text_file_name(policy, capsys):
     notes = [
         write(work_notes() / name)
-        for name in ("github-token.md", "authority.txt", "tokenizer.tsv")
+        for name in ("github-token.md", "api key.md", "authority.txt", "tokenizer.tsv")
     ]
     for name in (
         "github-token.txt",
@@ -206,12 +206,15 @@ def test_credential_word_inside_a_text_file_name(policy, capsys):
         "credentials-backup.txt",
         "claude-login.txt",
         "google-service-account.old.tsv",
+        "api key.txt",
+        "private key.txt",
+        "api.key.txt",
     ):
         write(work_notes() / name)
     assert set(contents(packed(policy, Path.home(), "mac"))) == {
         str(p.relative_to(Path.home())) for p in notes
     }
-    assert "(left out: name=5 new-name=5)" in capsys.readouterr().err
+    assert "(left out: name=8 new-name=8)" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("host", ["mac", "pc"])
