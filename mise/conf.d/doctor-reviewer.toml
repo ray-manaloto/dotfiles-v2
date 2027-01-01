@@ -26,13 +26,29 @@ hint = "Restore the executable task script at unix/home/.config/mise/tasks/boots
 
 [doctor.checks.bootstrap-reviewer-plugins-order]
 description = "Full bootstrap orders bootstrap:reviewer-plugins after bootstrap:agy via wait_for without adding bootstrap:agy to depends"
-run = '''sh -c '
-  f="unix/home/.config/mise/tasks/bootstrap/reviewer-plugins"
-  grep -Eq "^#MISE[[:space:]]+wait_for=\[[^]]*\"bootstrap:agy\"[^]]*\]" "$f" || { echo "bootstrap-reviewer-plugins-order: $f must declare #MISE wait_for containing \"bootstrap:agy\"" >&2; exit 1; }
-  ! grep -Eq "^#MISE[[:space:]]+depends=\[[^]]*\"bootstrap:agy\"[^]]*\]" "$f" || { echo "bootstrap-reviewer-plugins-order: $f must keep \"bootstrap:agy\" out of #MISE depends so standalone sync stays independent" >&2; exit 1; }
-' '''
+run = '''
+set -eu
+unset MISE_GLOBAL_CONFIG_FILE
+export MISE_CONFIG_DIR="$PWD/unix/home/.config/mise" MISE_CEILING_PATHS="$PWD/unix/home"
+export MISE_ENV= MISE_OFFLINE=1 MISE_AUTO_INSTALL=0 MISE_NOT_FOUND_AUTO_INSTALL=0
+cd "$MISE_CONFIG_DIR"
+full=$(mise tasks deps --dot bootstrap)
+alone=$(mise tasks deps --dot bootstrap:reviewer-plugins)
+# A wait_for edge appears only when both tasks are scheduled. DOT edges use numeric node IDs.
+printf '%s\n' "$full" | awk '
+  /"bootstrap:reviewer-plugins"/ { plugins = $1 }
+  /"bootstrap:agy"/ { agy = $1 }
+  $2 == "->" { edge[$1, $3] = 1 }
+  END { exit !edge[plugins, agy] }
+' || { echo "Full bootstrap must order bootstrap:reviewer-plugins after bootstrap:agy" >&2; exit 1; }
+printf '%s\n' "$alone" | awk '
+  /"bootstrap:reviewer-plugins"/ { plugins = 1 }
+  /"bootstrap:agy[ "]/ { agy = 1 }
+  END { exit (!plugins || agy) }
+' || { echo "Standalone bootstrap:reviewer-plugins must leave bootstrap:agy out" >&2; exit 1; }
+'''
 timeout = "30s"
-hint = "Declare #MISE wait_for=[\"bootstrap:agy\"] in unix/home/.config/mise/tasks/bootstrap/reviewer-plugins and keep bootstrap:agy out of #MISE depends."
+hint = "Include both tasks in [tasks.bootstrap] depends and use wait_for for bootstrap:agy in bootstrap:reviewer-plugins. Keep agy out of standalone dependencies."
 
 # Advisory tier (mise has no native warn severity; a check only passes or fails): exits 0 so an
 # owner-only `/mcp` sign-in never fails doctor, and `mise doctor project` hides a passing check's
