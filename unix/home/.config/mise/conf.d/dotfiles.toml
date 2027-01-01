@@ -104,6 +104,7 @@ exclude = ["*"]
 "~/.config/dcg/packs/ship-protocol.yaml" = { main_checkout = true }
 "~/.config/dcg/packs/background-lease.yaml" = { main_checkout = true }
 "~/.config/dcg/packs/background-waiter.yaml" = { main_checkout = true }
+"~/.config/dcg/packs/probe-hermetic.yaml" = { main_checkout = true }
 "~/.config/fnox/agents.toml" = { main_checkout = true }
 "~/.config/fnox/land/guest-linux.toml" = { main_checkout = true }
 "~/.config/fnox/land/guest-proxy.toml" = { main_checkout = true }

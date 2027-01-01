@@ -29,6 +29,16 @@ run = '''for d in /run/agent-secrets "/Volumes/My Shared Files/agent-secrets"; d
 hint = "Open a new login shell in the guest (~/.config/agent-secrets/env.sh writes the onboarding cache), or run container:sync. Never click through the Terms & Data Use screen with the box ticked: data sharing is saved with the account."
 timeout = "15s"
 
+# #1176: a probe that overrode HOME only kept inheriting absolute state variables (CLAUDE_CONFIG_DIR in guests, any
+# XDG_* or MISE_* set by the caller) and wrote into live ~/.claude, ~/.local/bin and mise dotfiles state. This row runs
+# the sanctioned entry point's canary on every target: each state variable must be set and point into scratch, and gets
+# one file written through it. The dcg pack custom.probe_hermetic sends agents to the same task.
+[doctor.checks.probe-hermetic]
+description = "mise run probe:hermetic isolates a probe: HOME, TMPDIR, CLAUDE_CONFIG_DIR, CODEX_HOME, every XDG base dir and the mise dirs are set and point into scratch"
+run = 'mise -C ~ run -q --skip-tools probe:hermetic --self-test'
+hint = "Read the lines that name a variable as unset or outside scratch: probe:hermetic (unix/home/.config/mise/tasks/probe/hermetic) no longer points it into scratch; fix the envv table there. Run probes with `mise run probe:hermetic -- <cmd>`, never with a bare HOME= override (#1176)."
+timeout = "60s"
+
 # Each agent process starts its own copy of every stdio MCP server. 71 copies of one hardly used server held 9 GB on pc
 # before anyone noticed (#1634). A server has `mcp` as a word in one of its first three words (flags left out): as the
 # word itself, or in its file name or the two folders above. Copies are counted by names without the folders before that,

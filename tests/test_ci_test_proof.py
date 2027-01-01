@@ -88,6 +88,67 @@ def test_rejects_stale_partial_or_unexpected_results(tmp_path, attempt, before, 
         gate.verify(tmp_path, PROOF)
 
 
+def move(path, old, new):
+    """Give a report the identity that another attempt or job would have uploaded."""
+    folder = path.parent.with_name(path.parent.name.replace(old, new))
+    path.parent.rename(folder)
+    moved = folder / path.name
+    moved.write_text(moved.read_text().replace(old, new))
+    return moved
+
+
+def test_restarted_shard_counts_with_the_reports_kept_from_attempt_one(
+    tmp_path, attempt, capsys
+):
+    collection, paths = attempt
+    for path in [collection, *paths[:3]]:
+        move(path, "-42-2", "-42-1")
+    gate.verify(tmp_path, PROOF)
+    assert "Verified 4 unique tests over 4 shards" in capsys.readouterr().out
+
+
+def test_newest_attempt_of_a_shard_replaces_the_older_one(tmp_path, attempt):
+    _, paths = attempt
+    old = tmp_path / paths[0].parent.name.replace("-42-2", "-42-1")
+    old.mkdir()
+    good = paths[0].read_text()
+    bad = good.replace('failures="0"', 'failures="1"')
+    (old / "pytest.xml").write_text(bad.replace("-42-2", "-42-1"))
+    gate.verify(tmp_path, PROOF)
+
+    (old / "pytest.xml").write_text(good.replace("-42-2", "-42-1"))
+    paths[0].write_text(bad)
+    with pytest.raises(ValueError, match="incomplete results"):
+        gate.verify(tmp_path, PROOF)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("a" * 40, "b" * 40),  # another commit
+        ("-42-2", "-22-2"),  # another run
+        ("-42-2", "-42-3"),  # an attempt after this one
+        ("-42-2", "-42-0"),
+        ("-42-2-4", "-42-2-04"),
+        ("-42-2-4", "-42-2-5"),  # shard 4 is missing
+        ("-42-2-4", "-42-2-extra"),
+    ],
+)
+def test_rejects_a_foreign_or_misnumbered_report(tmp_path, attempt, old, new):
+    _, paths = attempt
+    move(paths[-1], old, new)
+    with pytest.raises(ValueError, match="report"):
+        gate.verify(tmp_path, PROOF)
+
+
+def test_rejects_a_missing_collection(tmp_path, attempt):
+    collection, _ = attempt
+    collection.unlink()
+    collection.parent.rmdir()
+    with pytest.raises(ValueError, match="collection"):
+        gate.verify(tmp_path, PROOF)
+
+
 def test_duplicate_cannot_hide_a_missing_parameter(tmp_path, attempt):
     _, paths = attempt
     paths[1].write_text(paths[1].read_text().replace("c.d", "a.b"))

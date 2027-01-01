@@ -105,6 +105,9 @@ FREE_RUNS = {
     "echo push",
     'echo "a; git push origin topic"',
     "pushd /tmp",
+    "mise run probe:hermetic --self-test",
+    "mise run probe:hermetic -- bash install.sh",
+    "mise run probe:hermetic --timeout 60 -- sh -c 'mise dot apply'",
 }
 
 
@@ -266,6 +269,7 @@ def test_every_gh_command_on_claudes_allow_list_runs() -> None:
         "flock /tmp/l $(which gh) secret set N",
         "GH=gh; flock /tmp/l $GH secret set N",
         "mise run gate:slot -- $(which gh) secret set N",
+        "mise run probe:hermetic --timeout 60 -- $GIT push origin x",
         "fnox proxy run -- $(which gh) secret set N",
         "flock /tmp/l $(which git) push origin x",
         # command output in published text

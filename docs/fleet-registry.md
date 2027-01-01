@@ -124,6 +124,17 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
   `tasks/py/build_cache_cleanup.py`: `buildx prune --max-used-space` (pc: `build_cache_max_used_gb` with
   `exec.cachemount` records kept, skipped while any record is in use; Mac: 20 GB as before), then `image rm` of the
   image the build replaced, only when it is dangling and no container uses it.
+- **The image a container was started from stays.** With containerd's image store a build that names its image drops
+  the one that had the name until then, even while a container uses it (moby/moby#48907, closed without a fix). So
+  `container:up` builds without a name and moves the tag with `docker tag`, which keeps the old image untagged. Then,
+  and again after a replaced container is gone, it removes the old image as `moby-dangling@<image ID>` without force:
+  Docker refuses while a container was started from it, and an image with a name isn't found that way.
+  `moby-dangling` is Docker's own, undocumented name. If it changes, `container:up` warns and old images stay longer.
+  Each image gets one chance to be removed. An untagged one stays if a run is cut off after the build, if Docker
+  doesn't answer at that moment, or if its container is a failed candidate that is removed later. Until #1927 is done
+  `host:reclaim` neither lists nor removes those on the containerd store (`docker image ls --filter dangling=true`
+  shows them).
+  The row `guest-image-present` reports a container without its image.
 - **Declared GC.** `config.pc.toml` declares `/etc/docker/daemon.json` with `builder.gc` (reserve 30GB, max 80GB =
   the registry cap, min-free 100GB). It is runner-affecting: apply it with
   `mise run pc:apply-system --apply --allow-runner-change` while the slots are idle; dockerd reads it at start, so

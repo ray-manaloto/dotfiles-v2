@@ -1403,6 +1403,7 @@ WRAPPED_HOST_DOCTOR_CHECKS = (
     "mise-host-floor",
     "mise-sanctioned-path",
     "guest-mise-not-below-pin",
+    "guest-image-present",
 )
 # Python checks that mix committed-file assertions with live-host probes: they skip
 # only the live-host part in repo scope (doctor_checks._live_host_skipped).
