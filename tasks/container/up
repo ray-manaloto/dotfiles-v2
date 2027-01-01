@@ -599,7 +599,7 @@ name_built_image() {
 	shift 2
 	placeholder="$(jq -r '."image.name" // "nothing"' "${metadata}")" || placeholder=unreadable
 	[[ ${placeholder} == "moby-dangling@${image}" ]] ||
-		echo "container:up: WARN Docker named the untagged build ${placeholder}, not moby-dangling@<image ID>: replaced images stay until the daily clean-up; fix drop_untagged_image (#1937)." >&2
+		echo "container:up: WARN Docker named the untagged build ${placeholder}, not moby-dangling@<image ID>: replaced images now stay and take up space; fix drop_untagged_image (#1937)." >&2
 	previous="$("$@" image ls --no-trunc --quiet "${tag}")" || previous=""
 	"$@" tag "${image}" "${tag}" || {
 		echo "container:up: could not tag the built image ${image} as ${tag}; the container stays as it is." >&2

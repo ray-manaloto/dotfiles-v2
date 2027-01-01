@@ -130,8 +130,10 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
   and again after a replaced container is gone, it removes the old image as `moby-dangling@<image ID>` without force:
   Docker refuses while a container was started from it, and an image with a name isn't found that way.
   `moby-dangling` is Docker's own, undocumented name. If it changes, `container:up` warns and old images stay longer.
-  A run cut off between the build and the tag leaves one untagged image. Until #1927 is done `host:reclaim` neither
-  lists nor removes untagged images on the containerd store (`docker image ls --filter dangling=true` shows them).
+  Each image gets one chance to be removed. An untagged one stays if a run is cut off after the build, if Docker
+  doesn't answer at that moment, or if its container is a failed candidate that is removed later. Until #1927 is done
+  `host:reclaim` neither lists nor removes those on the containerd store (`docker image ls --filter dangling=true`
+  shows them).
   The row `guest-image-present` reports a container without its image.
 - **Declared GC.** `config.pc.toml` declares `/etc/docker/daemon.json` with `builder.gc` (reserve 30GB, max 80GB =
   the registry cap, min-free 100GB). It is runner-affecting: apply it with
