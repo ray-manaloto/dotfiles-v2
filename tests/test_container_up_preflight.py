@@ -77,6 +77,7 @@ if [ "${1:-} ${2:-}" = "image ls" ]; then
   [ "${TAG_EXISTS:-false}" != true ] || echo "$OLD_IMAGE_ID"
   exit 0
 fi
+if [ "${1:-} ${3:-} ${4:-}" = "inspect {{.Image}} $OLD_CONTAINER_ID" ]; then echo "$OLD_IMAGE_ID"; exit 0; fi
 if [ "${1:-}" = tag ]; then [ "${TAG_FAIL:-false}" != true ] || exit 1; exit 0; fi
 # Without force Docker refuses to remove an image that a container was started from.
 if [ "${1:-} ${2:-}" = "image rm" ]; then [ "${IMAGE_RM_FAIL:-false}" != true ] || exit 1; exit 0; fi
@@ -98,7 +99,8 @@ case " $* " in
     esac
     shift
   done
-  printf '{}\\n' >"$metadata"
+  # Without -t Docker names the image after its own ID.
+  printf '{"image.name":"%s"}\\n' "${BUILT_NAME:-moby-dangling@$image_id}" >"$metadata"
   printf '%s\\n' "$image_id" >"$iidfile"
   if [ "${BUILD_ORDER_MODE:-false}" = true ] && [ -n "${DOCKER_HOST:-}" ]; then
     if [ "$image_id" = "$PC_STANDARD_IMAGE_ID" ]; then
@@ -469,7 +471,6 @@ def test_only_an_acknowledged_missing_codex_mount_can_migrate(
         from test_project_containers import _with_replacement_that_starts
 
         _with_replacement_that_starts(env, hostname="dotfiles-v2-pc")
-        env["TAG_EXISTS"] = "true"
     result = _run(target, env)
     assert (result.returncode == 0) == migrate, result.stderr
     if case in {"missing", "same-image"}:
@@ -480,8 +481,8 @@ def test_only_an_acknowledged_missing_codex_mount_can_migrate(
         )
         # Other fake daemons refuse the replacement launch and must restore the old guest.
         if migrate:
-            # The second name of the old image goes only after the container that used it.
-            assert commands[-1].endswith(f"image rm {PREVIOUS}")
+            # The old image goes only after the container that used it.
+            assert commands[-1].endswith(f"image rm moby-dangling@{OLD_IMAGE_ID}")
             assert commands[-2].endswith("rm existing-container-id")
         else:
             assert commands[-1].endswith("start existing-container-id")
@@ -704,7 +705,7 @@ def test_recreate_defers_for_a_guest_with_live_sessions(
         assert data["exec_sessions"] + data["ssh_logins"] > 0
 
 
-PREVIOUS = "dotfiles-v2:dev-kept-by-container-up"
+BUILT = {"pc": PC_STANDARD_IMAGE_ID, "mac": MAC_IMAGE_ID}
 
 
 def _image_steps(log: Path) -> list[str]:
@@ -713,12 +714,15 @@ def _image_steps(log: Path) -> list[str]:
     for _, args in _records(log):
         args = args.removeprefix("--context desktop-linux ")
         if "buildx build" in args:
+            # #1937: with containerd's image store a build with a name drops the image that had it, even one in use.
+            assert not {"-t", "--tag"}.intersection(args.split())
             steps.append("build")
-        elif args == f"tag dotfiles-v2:dev {PREVIOUS}":
-            steps.append("name")
+        elif args.startswith("tag "):
+            steps.append(args)
         elif args.startswith("image rm"):
-            assert args == f"image rm {PREVIOUS}"  # never with force
-            steps.append("drop")
+            # Never with force, and never by ID alone: that deletes an image somebody named by hand as well.
+            assert args.startswith("image rm moby-dangling@sha256:")
+            steps.append(f"drop {args.split('@')[1]}")
         elif args == "rm existing-container-id":
             steps.append("remove old container")
     return steps
@@ -726,58 +730,71 @@ def _image_steps(log: Path) -> list[str]:
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
 @pytest.mark.parametrize("in_use", [False, True])
-def test_the_replaced_image_keeps_a_name_from_before_the_build(
+def test_the_tag_moves_after_the_build_and_the_old_image_goes_without_force(
     tmp_path: Path, target: str, in_use: bool
 ) -> None:
-    # #1937: with containerd's image store a build drops the image its tag named, even one in use.
     env, log = _harness(tmp_path)
     extra = {"SIMULATE_EXISTING": "true", "TAG_EXISTS": "true"}
     if in_use:
         extra |= {"ACTIVE_SESSIONS": "true", "IMAGE_RM_FAIL": "true"}
     result = _run(target, {**env, **extra})
-    assert _image_steps(log)[:3] == ["name", "build", "drop"], result.stderr
+    assert _image_steps(log)[:3] == [
+        "build",
+        f"tag {BUILT[target]} dotfiles-v2:dev",
+        f"drop {OLD_IMAGE_ID}",
+    ], result.stderr
+    assert "WARN Docker named" not in result.stderr
     if in_use:
         assert result.returncode == 0, result.stderr
         assert "recreate deferred" in result.stderr
 
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
-def test_a_first_build_has_nothing_to_keep(tmp_path: Path, target: str) -> None:
-    env, log = _harness(tmp_path)
-    _run(target, {**env, "SIMULATE_EXISTING": "true"})
-    steps = _image_steps(log)
-    assert steps[0] == "build"
-    assert "drop" not in steps  # only a name this run gave may go
-
-
-@pytest.mark.parametrize("target", ["pc", "mac"])
-@pytest.mark.parametrize("tag_exists", ["true", "false"])
-def test_an_image_somebody_named_previous_is_left_alone(
-    tmp_path: Path, target: str, tag_exists: str
-) -> None:
-    env, log = _harness(tmp_path)
-    _run(target, {**env, "SIMULATE_EXISTING": "true", "TAG_EXISTS": tag_exists})
-    assert "build" in _image_steps(log)
-    assert not any("dotfiles-v2:dev-previous" in args for _, args in _records(log))
-
-
-@pytest.mark.parametrize("target", ["pc", "mac"])
 @pytest.mark.parametrize("unreadable", [False, True])
-def test_no_build_when_the_old_image_cannot_be_named(
+def test_no_image_goes_when_the_tag_had_none_or_cannot_be_read(
     tmp_path: Path, target: str, unreadable: bool
 ) -> None:
     env, log = _harness(tmp_path)
-    extra = {"TAG_EXISTS": "true", "TAG_FAIL": "true"}
-    if unreadable:
-        extra["IMAGE_LS_FAIL"] = "true"
+    env |= {"SIMULATE_EXISTING": "true", "IMAGE_LS_FAIL": str(unreadable).lower()}
+    result = _run(target, env)
+    assert _image_steps(log) == [
+        "build",
+        f"tag {BUILT[target]} dotfiles-v2:dev",
+    ], result.stderr
+    assert "create" in _verbs(log), result.stderr
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_a_build_that_cannot_be_tagged_changes_nothing(
+    tmp_path: Path, target: str
+) -> None:
+    env, log = _harness(tmp_path)
+    extra = {"SIMULATE_EXISTING": "true", "TAG_EXISTS": "true", "TAG_FAIL": "true"}
     result = _run(target, {**env, **extra})
     assert result.returncode != 0
-    assert "not building" in result.stderr
-    assert _image_steps(log) == ["name"]
+    assert "could not tag the built image" in result.stderr
+    assert _image_steps(log) == ["build", f"tag {BUILT[target]} dotfiles-v2:dev"]
+    assert not {"pause", "stop", "create", "rm"}.intersection(_verbs(log))
 
 
-# Keeps images, names and the container's image in a file, like the containerd store: a build drops the image its tag
-# named, moving a name leaves the old image untagged, and an image in use can't lose its last name.
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_another_placeholder_than_expected_is_reported(
+    tmp_path: Path, target: str
+) -> None:
+    # Docker's own name for an untagged image isn't documented. If it changes, old images stay and somebody must know.
+    env, log = _harness(tmp_path)
+    extra = {"SIMULATE_EXISTING": "true", "BUILT_NAME": "moby-untagged@sha256:1"}
+    result = _run(target, {**env, **extra})
+    assert "WARN Docker named the untagged build moby-untagged@sha256:1" in (
+        result.stderr
+    )
+    assert _image_steps(log)[1] == f"tag {BUILT[target]} dotfiles-v2:dev"
+    assert "create" in _verbs(log), result.stderr
+
+
+# Keeps the names and the container's image in a file, like the containerd store (moby 29.10 daemon/containerd
+# image_tag.go, soft_delete.go and image_delete.go): an image is there as long as a name points to it. A named build
+# takes the name from the old image, `docker tag` leaves that one untagged, and an image in use can't lose its last name.
 IMAGE_STORE = """#!/usr/bin/python3
 import json, os, sys
 args = sys.argv[1:]
@@ -785,52 +802,73 @@ if args[:2] == ["--context", "desktop-linux"]:
     args = args[2:]
 path = os.environ["IMAGE_STORE"]
 store = json.load(open(path))
-names, images = store["names"], store["images"]
+names = store["names"]
 def done(code=0, out=""):
     json.dump(store, open(path, "w"))
     sys.stdout.write(out)
     sys.exit(code)
+def untagged(image):
+    return "moby-dangling@" + image
 if args[:2] == ["image", "ls"]:
-    if os.environ.get("KEPT_UNREADABLE") and "kept" in args[-1]:
-        done(1)
-    done(0, names.get(args[-1], "") + "\\n" if args[-1] in names else "")
+    done(0, names[args[-1]] + "\\n" if args[-1] in names else "")
 if args[0] == "tag":
-    names[args[2]] = names[args[1]]
+    image, name = names.get(args[1], args[1]), args[2]
+    if image not in names.values():
+        done(1)
+    old = names.get(name)
+    if old != image:
+        if old and list(names.values()).count(old) == 1:
+            names[untagged(old)] = old
+        names[name] = image
+        names.pop(untagged(image), None)
     done()
 if args[:2] == ["image", "rm"]:
-    image = names.get(args[-1])
-    last = list(names.values()).count(image) == 1
-    if image is None or (last and image == store["container"]):
+    ref = args[-1]
+    image = names.get(ref, ref)
+    of_image = [n for n in names if names[n] == image]
+    going = [ref] if ref in names else of_image
+    tagged = [n for n in of_image if n != untagged(image)]
+    # By ID alone an image with a single name goes together with that name.
+    if not going or (ref not in names and len(tagged) > 1):
         done(1)
-    del names[args[-1]]
-    if last:
-        images.remove(image)
+    if image == store["container"] and len(going) == len(of_image):
+        done(1)
+    for n in going:
+        del names[n]
     done()
 if args[0] == "inspect" and "{{.Image}}" in args:
+    if os.environ.get("IMAGE_UNREADABLE"):
+        done(1)
     done(0, store["container"] + "\\n")
 if args[:2] == ["rm", "existing-container-id"]:
     store["container"] = names["dotfiles-v2:dev"]
 if args[:2] == ["buildx", "build"]:
-    old, new = names["dotfiles-v2:dev"], os.environ["MAC_IMAGE_ID"]
-    names["dotfiles-v2:dev"] = new
-    if old not in names.values():
-        images.remove(old)
-    images.append(new)
+    new = os.environ["PC_STANDARD_IMAGE_ID" if os.environ.get("DOCKER_HOST") else "MAC_IMAGE_ID"]
+    names["dotfiles-v2:dev" if "-t" in args else untagged(new)] = new
 json.dump(store, open(path, "w"))
 os.execv(__file__ + "-without-images", [__file__, *args])
 """
+NEXT, LAST = "sha256:" + "8" * 64, "sha256:" + "9" * 64
 
 
-def _mac_with_images(tmp_path: Path) -> tuple[dict[str, str], Path]:
-    """A Mac guest on image A whose replacement by image B is put off: both images are there, A under the kept name."""
+def _build(target: str, image: str) -> dict[str, str]:
+    """The next run builds this image."""
+    built = "MAC_IMAGE_ID" if target == "mac" else "PC_STANDARD_IMAGE_ID"
+    return {built: image, "DOTFILES_LOCKSTEP_BUILD_METADATA": ""}
+
+
+def _with_images(
+    tmp_path: Path, target: str = "mac"
+) -> tuple[dict[str, str], Path, dict[str, str]]:
+    """A guest on image A whose replacement by image B is put off: both images are there, A untagged."""
     from test_project_containers import _with_replacement_that_starts
 
     env, _ = _harness(tmp_path)
-    _with_replacement_that_starts(env, hostname="dotfiles-v2-mac")
+    _with_replacement_that_starts(env, hostname=f"dotfiles-v2-{target}")
     tools, store = tmp_path / "bin", tmp_path / "images.json"
     (tools / "docker").rename(tools / "docker-without-images")
     _write_executable(tools / "docker", IMAGE_STORE)
-    # The lock-step sync names the finished image B, so a later run doesn't build.
+    # The lock-step sync names the finished image B, so a later Mac run doesn't build.
     _write_executable(
         tools / "python3",
         """#!/bin/sh
@@ -852,67 +890,83 @@ exec "$0-base" "$@"
     )
     store.write_text(
         json.dumps(
-            {
-                "names": {"dotfiles-v2:dev": OLD_IMAGE_ID},
-                "images": [OLD_IMAGE_ID],
-                "container": OLD_IMAGE_ID,
-            }
+            {"names": {"dotfiles-v2:dev": OLD_IMAGE_ID}, "container": OLD_IMAGE_ID}
         )
     )
     env |= {"IMAGE_STORE": str(store), "SIMULATE_EXISTING": "true"}
-    put_off = _run("mac", {**env, "ACTIVE_SESSIONS": "true"})
+    put_off = _run(target, {**env, "ACTIVE_SESSIONS": "true"})
     assert "recreate deferred" in put_off.stderr, put_off.stderr
-    assert json.loads(store.read_text()) == {
-        "names": {"dotfiles-v2:dev": MAC_IMAGE_ID, PREVIOUS: OLD_IMAGE_ID},
-        "images": [OLD_IMAGE_ID, MAC_IMAGE_ID],
-        "container": OLD_IMAGE_ID,
+    names = {
+        "dotfiles-v2:dev": BUILT[target],
+        f"moby-dangling@{OLD_IMAGE_ID}": OLD_IMAGE_ID,
     }
-    retry = {
-        "usage_allow_drift": "false",
-        "usage_ref": "main",
-        "DOTFILES_LOCKSTEP_BUILD_METADATA": str(tmp_path / "metadata.json"),
-    }
-    return env | retry, store
+    assert json.loads(store.read_text()) == {"names": names, "container": OLD_IMAGE_ID}
+    if target == "mac":
+        env |= {
+            "usage_allow_drift": "false",
+            "usage_ref": "main",
+            "DOTFILES_LOCKSTEP_BUILD_METADATA": str(tmp_path / "metadata.json"),
+        }
+    return env, store, names
+
+
+def _finished(result: subprocess.CompletedProcess[str], store: Path) -> dict[str, str]:
+    """The names after a run that replaced the container with the tag's image."""
+    assert result.returncode == 0, result.stderr
+    after = json.loads(store.read_text())
+    assert after["container"] == after["names"]["dotfiles-v2:dev"]
+    return after["names"]
 
 
 def test_a_postponed_mac_replacement_leaves_no_image_behind(tmp_path: Path) -> None:
-    # #1937: the later run replaces the container without a build, so it gave no name itself.
-    env, store = _mac_with_images(tmp_path)
-    result = _run("mac", env)
-    assert result.returncode == 0, result.stderr
-    after_retry = json.loads(store.read_text())
+    # #1937: the later run replaces the container without a build.
+    env, store, _ = _with_images(tmp_path)
+    assert _finished(_run("mac", env), store) == {"dotfiles-v2:dev": MAC_IMAGE_ID}
     # The next build, with the container on image B.
-    newest = "sha256:" + "9" * 64
     (tmp_path / "singleton-state").write_text(
         f"existing-container-id|false|true|{MAC_IMAGE_ID}\n"
     )
+    result = _run("mac", env | _build("mac", LAST))
+    assert _finished(result, store) == {"dotfiles-v2:dev": LAST}
+
+
+@pytest.mark.parametrize(
+    ("target", "last"), [("mac", None), ("mac", LAST), ("pc", NEXT), ("pc", LAST)]
+)
+def test_two_postponed_replacements_leave_no_image_behind(
+    tmp_path: Path, target: str, last: str | None
+) -> None:
+    # The last run uses the second image without a build (Mac), builds the same one again, or builds another.
+    env, store, names = _with_images(tmp_path, target)
+    again = env | _build(target, NEXT)
+    result = _run(target, again | {"ACTIVE_SESSIONS": "true"})
+    assert "recreate deferred" in result.stderr, result.stderr
+    # Image B is gone, the container still has image A.
+    assert json.loads(store.read_text())["names"] == names | {"dotfiles-v2:dev": NEXT}
+    final = again | _build(target, last) if last else env | {"MAC_IMAGE_ID": NEXT}
+    assert _finished(_run(target, final), store) == {"dotfiles-v2:dev": last or NEXT}
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_images_named_by_hand_stay(tmp_path: Path, target: str) -> None:
+    # One is the container's image, the other the one the tag had before this build.
+    env, store, names = _with_images(tmp_path, target)
+    by_hand = {"mine:old": OLD_IMAGE_ID, "mine:new": BUILT[target]}
+    del names[f"moby-dangling@{OLD_IMAGE_ID}"]
+    store.write_text(json.dumps({"names": names | by_hand, "container": OLD_IMAGE_ID}))
+    result = _run(target, env | _build(target, LAST))
+    assert _finished(result, store) == by_hand | {"dotfiles-v2:dev": LAST}
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_the_replaced_image_stays_when_it_cannot_be_read(
+    tmp_path: Path, target: str
+) -> None:
+    env, store, names = _with_images(tmp_path, target)
     result = _run(
-        "mac", {**env, "MAC_IMAGE_ID": newest, "DOTFILES_LOCKSTEP_BUILD_METADATA": ""}
+        target, env | _build(target, BUILT[target]) | {"IMAGE_UNREADABLE": "true"}
     )
-    assert result.returncode == 0, result.stderr
-    assert json.loads(store.read_text()) == {
-        "names": {"dotfiles-v2:dev": newest},
-        "images": [newest],
-        "container": newest,
-    }
-    assert after_retry["images"] == [MAC_IMAGE_ID]
-
-
-@pytest.mark.parametrize("case", ["another image", "unreadable"])
-def test_a_mac_retry_keeps_a_name_it_cannot_match(tmp_path: Path, case: str) -> None:
-    env, store = _mac_with_images(tmp_path)
-    data = json.loads(store.read_text())
-    if case == "unreadable":
-        env["KEPT_UNREADABLE"] = "true"
-    else:
-        data["images"].append("sha256:" + "7" * 64)
-        data["names"][PREVIOUS] = "sha256:" + "7" * 64
-        store.write_text(json.dumps(data))
-    result = _run("mac", env)
-    assert result.returncode == 0, result.stderr
-    after = json.loads(store.read_text())
-    assert after["container"] == MAC_IMAGE_ID
-    assert after["names"] == data["names"] and after["images"] == data["images"]
+    assert _finished(result, store) == names
 
 
 def test_a_pending_recreate_completes_on_a_later_idle_run(tmp_path: Path) -> None:
@@ -937,7 +991,7 @@ def test_a_pending_recreate_completes_on_a_later_idle_run(tmp_path: Path) -> Non
     from test_project_containers import _with_replacement_that_starts
 
     _with_replacement_that_starts(env, hostname="dotfiles-v2-pc")
-    result = _run("pc", {**env, "SIMULATE_EXISTING": "true", "TAG_EXISTS": "true"})
+    result = _run("pc", {**env, "SIMULATE_EXISTING": "true"})
     assert result.returncode == 0, result.stderr
     assert _verbs(log)[-6:] == [
         "inspect",
@@ -1220,8 +1274,10 @@ def test_overlapping_pc_builds_keep_each_invocations_image_id(tmp_path: Path) ->
     assert len(builds) == 2
     standard_build = next(args for args in builds if "--target pc-cuda" not in args)
     cuda_build = next(args for args in builds if "--target pc-cuda" in args)
-    assert "-t dotfiles-v2:dev" in standard_build
-    assert "-t dotfiles-v2:dev" in cuda_build
+    assert [args for args in records if args.startswith("tag ")] == [
+        f"tag {PC_IMAGE_ID} dotfiles-v2:dev",
+        f"tag {PC_STANDARD_IMAGE_ID} dotfiles-v2:dev",
+    ]
     standard_iid = standard_build.split("--iidfile ", 1)[1].split()[0]
     cuda_iid = cuda_build.split("--iidfile ", 1)[1].split()[0]
     assert standard_iid != cuda_iid

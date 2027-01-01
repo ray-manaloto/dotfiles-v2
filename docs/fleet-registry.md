@@ -124,17 +124,15 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
   `tasks/py/build_cache_cleanup.py`: `buildx prune --max-used-space` (pc: `build_cache_max_used_gb` with
   `exec.cachemount` records kept, skipped while any record is in use; Mac: 20 GB as before), then `image rm` of the
   image the build replaced, only when it is dangling and no container uses it.
-- **Before every image build.** With containerd's image store a build drops the image its tag named until then, even
-  while a container uses it (moby/moby#48907, closed without a fix). So `container:up` first names that image
-  `<tag>-kept-by-container-up` and doesn't build if that fails. After the build, and again after a replaced container
-  is gone, it takes the name away, but only if it gave it in the same run, and without force: Docker refuses while a
-  container was started from the image. So an image in use stays, with that name or untagged. On the Mac a postponed
-  replacement can finish in a later run without a build: that run takes the name away only from exactly the image of the
-  container it replaced.
-  For a project on pc `container:up` also removes the untagged image of the container it replaced. Other untagged images stay
-  until #1927 is done: until then `host:reclaim` neither lists nor removes them on the containerd store
-  (`docker image ls --filter dangling=true` shows them). The row `guest-image-present` reports a container without
-  its image. A second `container:up` for the same tag that builds at the same time isn't covered.
+- **The image a container was started from stays.** With containerd's image store a build that names its image drops
+  the one that had the name until then, even while a container uses it (moby/moby#48907, closed without a fix). So
+  `container:up` builds without a name and moves the tag with `docker tag`, which keeps the old image untagged. Then,
+  and again after a replaced container is gone, it removes the old image as `moby-dangling@<image ID>` without force:
+  Docker refuses while a container was started from it, and an image with a name isn't found that way.
+  `moby-dangling` is Docker's own, undocumented name. If it changes, `container:up` warns and old images stay longer.
+  A run cut off between the build and the tag leaves one untagged image. Until #1927 is done `host:reclaim` neither
+  lists nor removes untagged images on the containerd store (`docker image ls --filter dangling=true` shows them).
+  The row `guest-image-present` reports a container without its image.
 - **Declared GC.** `config.pc.toml` declares `/etc/docker/daemon.json` with `builder.gc` (reserve 30GB, max 80GB =
   the registry cap, min-free 100GB). It is runner-affecting: apply it with
   `mise run pc:apply-system --apply --allow-runner-change` while the slots are idle; dockerd reads it at start, so

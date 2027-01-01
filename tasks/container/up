@@ -591,36 +591,30 @@ require_build_platform() {
 	fi
 }
 
-# With containerd's image store a build drops the image its tag named until then, even one that a container uses, and
-# the container can't be made again from it (#1937). So that image gets a second name before each build, one that
-# nobody would give an image by hand.
-kept_image=""
-name_previous_image() {
-	local image name="${tag}-kept-by-container-up"
-	image="$("$@" image ls --no-trunc --quiet "${tag}")" || image=unknown
-	[[ -n ${image} ]] || return 0
-	"$@" tag "${tag}" "${name}" || {
-		echo "container:up: could not name the current image ${name}, and the build would take it from its containers; not building." >&2
+# With containerd's image store a build that names its image drops the one that had the name until then, even one that a
+# container uses, and the container can't be made again from it (#1937). `docker tag` keeps that image, untagged. So the
+# build gives no name, and the tag moves right after it.
+name_built_image() {
+	local image="$1" metadata="$2" placeholder previous
+	shift 2
+	placeholder="$(jq -r '."image.name" // "nothing"' "${metadata}")" || placeholder=unreadable
+	[[ ${placeholder} == "moby-dangling@${image}" ]] ||
+		echo "container:up: WARN Docker named the untagged build ${placeholder}, not moby-dangling@<image ID>: replaced images stay until the daily clean-up; fix drop_untagged_image (#1937)." >&2
+	previous="$("$@" image ls --no-trunc --quiet "${tag}")" || previous=""
+	"$@" tag "${image}" "${tag}" || {
+		echo "container:up: could not tag the built image ${image} as ${tag}; the container stays as it is." >&2
 		return 1
 	}
-	kept_image="${name}"
+	drop_untagged_image "${previous}" "$@"
 }
 
-# Without force Docker refuses this while a container, running or stopped, was started from the image: then the name
-# stays until the next build or replacement. The next build moves it, and an older image in use stays, untagged.
-# Any other failure is ignored on purpose as well: a name left over costs only space, and the next build moves it.
-# Only a name this run gave is removed, or one that find_name_of_replaced_image has matched.
-drop_unused_previous_image() {
-	[[ -z ${kept_image} ]] || "$@" image rm "${kept_image}" >/dev/null 2>&1 || true
-}
-
-# A postponed replacement can finish in a later run without a build (Mac, retry), which gave no name itself. That run
-# may take the name from exactly the image of the container it replaced; the next build would leave it untagged.
-find_name_of_replaced_image() {
-	local image="$1" name="${tag}-kept-by-container-up" named
+# `moby-dangling@<image ID>` is Docker's own name for an untagged image. By that name Docker removes nothing that has
+# another name; by ID alone it deletes an image with one name together with that name. Without force it refuses while a
+# container, running or stopped, was started from the image. A failure is ignored on purpose: it costs only space.
+drop_untagged_image() {
+	local image="$1"
 	shift
-	named="$("$@" image ls --no-trunc --quiet "${name}" 2>/dev/null)" || return 0
-	[[ -n ${kept_image} || -z ${image} || ${named} != "${image}" ]] || kept_image="${name}"
+	[[ -z ${image} ]] || "$@" image rm "moby-dangling@${image}" >/dev/null 2>&1 || true
 }
 
 # `docker rm -f` and `docker stop` kill every process in the guest. Tailscale SSH logins and
@@ -1007,7 +1001,7 @@ inventory_state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/invento
 # The Docker exporter is --load with zstd for new layers. Lock-step reads provenance even without a local SBOM.
 build_args=(docker buildx build --progress=plain
 	"--output=type=docker,compression=zstd" --sbom=false --provenance=mode=max
-	-t "${tag}" -f "${root}/docker/ubuntu/Dockerfile")
+	-f "${root}/docker/ubuntu/Dockerfile")
 if [[ -n ${apt_cache_url} ]]; then
 	build_args+=(--build-arg "DOTFILES_APT_CACHE=${apt_cache_url}")
 fi
@@ -1099,7 +1093,6 @@ up_pc() {
 	# A project guest keeps its own build record so env:inventory still describes the dotfiles-v2 build.
 	meta_file="${inventory_state_dir}/buildx-pc.metadata.json"
 	[[ -z ${project_repo} ]] || meta_file="${inventory_state_dir}/buildx-${name}.metadata.json"
-	name_previous_image "${pc_docker[@]}" || return 1
 	meta_tmp="$(mktemp "${inventory_state_dir}/.buildx-pc.metadata.XXXXXX")"
 	iid_tmp="$(mktemp "${inventory_state_dir}/.buildx-pc.iid.XXXXXX")"
 	build_succeeded=0
@@ -1114,7 +1107,7 @@ up_pc() {
 	}
 	chmod 0644 "${meta_tmp}"
 	rm -f "${iid_tmp}"
-	drop_unused_previous_image "${pc_docker[@]}"
+	name_built_image "${want_image}" "${meta_tmp}" "${pc_docker[@]}" || return 1
 	require_build_platform "${want_image}" linux/amd64 "${pc_docker[@]}" || return 1
 
 	if [[ -z ${project_repo} ]]; then
@@ -1243,7 +1236,7 @@ up_pc() {
 	if [[ ${old_id} != none ]]; then
 		old_image="$("${pc_docker[@]}" inspect --format '{{.Image}}' "${old_id}" 2>/dev/null)" || old_image=""
 		"${pc_docker[@]}" rm "${old_id}" >/dev/null || return 1
-		drop_unused_previous_image "${pc_docker[@]}"
+		drop_untagged_image "${old_image}" "${pc_docker[@]}"
 	fi
 	mv -f "${meta_tmp}" "${meta_file}" || return 1
 	meta_tmp=""
@@ -1342,7 +1335,6 @@ up_mac() {
 		local apt_mirror_image
 		# G26: the digest-pinned apt mirror when this docker client can pull it, else the pinned snapshot.
 		apt_mirror_image="$(apt_mirror_image env -u DOCKER_HOST docker --context desktop-linux)" || return 1
-		name_previous_image env -u DOCKER_HOST docker --context desktop-linux || return 1
 		iid_tmp="$(mktemp "${inventory_state_dir}/.buildx-mac.iid.XXXXXX")"
 		# Every Mac build is disk-gated (#649): >= 40 GiB free to start, stopped under 25 GiB (tasks/py/mac_build_guard.py).
 		local build_rc=0
@@ -1356,7 +1348,7 @@ up_mac() {
 			exit 1
 		}
 		rm -f "${iid_tmp}"
-		drop_unused_previous_image env -u DOCKER_HOST docker --context desktop-linux
+		name_built_image "${want_image}" "${meta_tmp}" env -u DOCKER_HOST docker --context desktop-linux || return 1
 	fi
 	require_build_platform "${want_image}" linux/arm64 env -u DOCKER_HOST docker --context desktop-linux || return 1
 	chmod 0644 "${meta_tmp}"
@@ -1417,8 +1409,7 @@ up_mac() {
 		old_image="$("${pc_docker[@]}" inspect --format '{{.Image}}' "${old_id}" 2>/dev/null)" || old_image=""
 		promote_candidate || return 1
 		"${pc_docker[@]}" rm "${old_id}" >/dev/null || return 1
-		find_name_of_replaced_image "${old_image}" "${pc_docker[@]}"
-		drop_unused_previous_image "${pc_docker[@]}"
+		drop_untagged_image "${old_image}" "${pc_docker[@]}"
 	fi
 	mv -f "${meta_tmp}" "${meta_file}" || return 1
 	meta_tmp=""
