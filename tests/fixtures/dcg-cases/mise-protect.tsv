@@ -33,3 +33,5 @@ allow	fnox list
 allow	fnox --non-interactive proxy run -- gh auth status
 allow	doppler secrets --only-names --json
 allow	brew list
+deny	mise run probe:hermetic -- rm /usr/local/bin/mise	core-bin-clobber
+allow	mise run probe:hermetic -- apm install

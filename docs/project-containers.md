@@ -454,6 +454,36 @@ both, and `theme` is not needed (first runs captured in a scratch copy of a gues
 
 The image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`, so guest Claude reads `~/.claude/.claude.json` and ignores
 `~/.claude.json`. The container config renders the onboarding flag and the MCP servers into that file.
+It stays because `~/.claude` is the persistent volume and `~/.claude.json` sits outside it, in the container layer a
+recreate discards; Claude Code's own development-container guide sets `CLAUDE_CONFIG_DIR` to the volume path for this
+reason (code.claude.com/docs/en/devcontainer). A symlink `~/.claude.json -> .claude/.claude.json` would persist it without the variable (Claude Code
+2.1.353 writes through a one-level link and keeps it), but `mise dot apply` refuses to merge into a symlinked target
+(mise 2026.12.14: "target is a symlink; replace it with a copy of the real file before merging"), and every target merges
+the `~/.claude.json/*` entries in `config.toml` (checked in a throwaway guest container, #1176). <!-- env-policy: ok the volume layout is a mechanism; probe:hermetic and its doctor row are the one check -->
+So a probe that overrides only `HOME` still writes the live volume in a guest, and on any target where the caller set
+`XDG_*`, `CODEX_HOME` or a `MISE_*` dir. Run probes with `mise run probe:hermetic -- <cmd>`: it starts the command under
+`env -i` with HOME, every XDG base dir, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `TMPDIR` and the mise dirs in one scratch
+dir, and exits 70 when a listed live file changed. The `probe-hermetic` doctor row runs its canary on every target, and
+the dcg pack `custom.probe_hermetic` refuses a bare `HOME=` override in Claude, Codex and agy.
+
+- **Call it exactly like that**, from any folder. Claude's rules refuse `mise -C <dir> run`, `mise run -q`, `mise r` and
+  `mise probe:hermetic`, even around a harmless command. To run in a certain folder:
+  `mise run probe:hermetic --cwd <dir> -- <cmd>`.
+- **Right after `--`** Claude's rules refuse a full path, `mise x`, `mise exec`, `git`, `gh`, `fnox`, `doppler` and
+  wrappers such as `env`, `timeout`, `nice` or `sudo`. Run a script by its path with `-- bash <path>`, use the task's own
+  `--timeout <seconds>`, and set a variable inside: `-- sh -c 'NAME=value <cmd>'`.
+- **It is no sandbox.** The command runs as the same user and can read any file whose full path it knows, real sign-in
+  files included. It gets no ssh agent and no `gh` login, but a direct `ssh` still uses the live `~/.ssh`. It guards
+  against accidents, not against hostile code.
+- `--pass GH_TOKEN` hands the command that token, and it can use it as freely as any command in the calling shell. Pass a
+  token only to a command you would trust with it.
+- **Exit 0 does not prove that an installer left live state alone.** The guest's `/etc` login files and `/etc/zsh/zshenv`
+  export the live values again, so the scratch home has a `.profile`, `.bashrc`, `.zshenv` and `.zprofile` that restore
+  the scratch ones. That holds only while a shell reads those files; one that skips them gets the live folders and the
+  guest's sign-ins back. A login bash does so once the command has created `.bash_profile` or `.bash_login`, and every
+  zsh once it has replaced `.zshenv`. A new skill or mise tool written that way ends with exit 70, but a write to a live
+  file that is not listed ends with exit 0 and goes unnoticed (#1187).
+
 Every sync path (`container:up`, `container:sync`, `pc:sync`, `vm:up`, `vm:sync` and `pr:land` on the Mac host) runs
 `host:trust` and then `codex:hook-trust --repair --managed-plugins-only` (D37, D103). The repair trusts managed
 Codex plugin hooks and repo-declared user hooks in `hooks.json`. Other modified or untrusted hooks require

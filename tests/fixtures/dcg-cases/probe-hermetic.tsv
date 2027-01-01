@@ -1,0 +1,62 @@
+# Expected dcg verdicts for packs/probe-hermetic.yaml: <deny|allow><TAB><command line>. Run by tasks/py/dcg_pack_cases.py.
+deny	HOME=/tmp/probe apm install -g	home-override-without-env-i
+deny	HOME=$(mktemp -d) mise dot apply	home-override-without-env-i
+deny	cd /tmp && HOME=/tmp/h packslip install	home-override-without-env-i
+deny	XDG_CONFIG_HOME=/tmp/h/.config HOME=/tmp/h apm install	home-override-without-env-i
+deny	env HOME=/tmp/h apm install	home-override-without-env-i
+deny	env -u CODEX_HOME HOME=/tmp/h codex exec x	home-override-without-env-i
+deny	export HOME=/tmp/h; apm install	home-override-without-env-i
+deny	T=$(mktemp -d); HOME=$T apm install	home-override-without-env-i
+deny	(HOME=/tmp/h apm install)	home-override-without-env-i
+allow	env -i PATH=/usr/bin:/bin HOME=/tmp/h CLAUDE_CONFIG_DIR=/tmp/h/.claude apm install
+allow	env --ignore-environment HOME=/tmp/h /bin/true
+allow	mise run probe:hermetic -- apm install -g
+allow	docker run --rm -e HOME=/home/dev img true
+allow	XDG_CONFIG_HOME=/tmp/c mise ls
+allow	CODEX_HOME=/tmp/c codex --version
+allow	echo "$HOME"
+allow	grep -n HOME= docs/x.md
+deny	timeout 60 env HOME=/tmp/h apm install -g	home-override-without-env-i
+deny	timeout -k 5 60 HOME=/tmp/h apm install	home-override-without-env-i
+deny	sudo HOME=/tmp/h apm install	home-override-without-env-i
+deny	command env HOME=/tmp/h apm install	home-override-without-env-i
+deny	nohup HOME=/tmp/h apm install	home-override-without-env-i
+deny	nice -n 10 HOME=/tmp/h apm install	home-override-without-env-i
+deny	time HOME=/tmp/h apm install	home-override-without-env-i
+allow	timeout 60 env -i PATH=/usr/bin HOME=/tmp/h apm install
+allow	timeout 60 mise run probe:hermetic -- apm install
+deny	env -i true; HOME=/tmp/h apm install	home-override-without-env-i
+deny	HOME=/tmp/h apm install; mise run probe:hermetic -- true	home-override-without-env-i
+deny	echo probe:hermetic && HOME=/tmp/h apm install	home-override-without-env-i
+deny	HOME=/tmp/h apm install probe:hermetic	home-override-without-env-i
+deny	HOME=/tmp/h apm install | env -i cat	home-override-without-env-i
+deny	for t in apm packslip; do HOME=$T $t install; done	home-override-without-env-i
+deny	if true; then HOME=/tmp/h apm install; else HOME=/tmp/i apm install; fi	home-override-without-env-i
+deny	[ -d /x ] || { HOME=/tmp/h apm install; }	home-override-without-env-i
+deny	while HOME=/tmp/h apm install; do true; done	home-override-without-env-i
+deny	! HOME=/tmp/h apm install	home-override-without-env-i
+deny	sudo -u dev HOME=/tmp/h apm install	home-override-without-env-i
+deny	env --unset=CODEX_HOME HOME=/tmp/h apm install	home-override-without-env-i
+deny	timeout -s KILL 30 HOME=/tmp/h apm install	home-override-without-env-i
+deny	declare -x HOME=/tmp/h; apm install	home-override-without-env-i
+allow	for t in a b; do env -i PATH=/usr/bin HOME=/tmp/h $t install; done
+allow	sudo -u dev env -i PATH=/usr/bin HOME=/tmp/h apm install
+allow	for t in a b; do echo do $t; done
+deny	T=$(mktemp -d) HOME=$T apm install	home-override-without-env-i
+deny	FOO="a b" HOME=/tmp/h apm install	home-override-without-env-i
+deny	env --chdir=/tmp HOME=/tmp/h apm install	home-override-without-env-i
+deny	env --ignore-signal=INT HOME=/tmp/h apm install	home-override-without-env-i
+allow	env --ignore-environment PATH=/usr/bin HOME=/tmp/h apm install
+allow	env -i \\n  PATH=/usr/bin \\n  HOME=/tmp/h apm install
+deny	FOO=1 \\n  HOME=/tmp/h apm install	home-override-without-env-i
+deny	apm list\nHOME=/tmp/h apm install	home-override-without-env-i
+deny	/usr/bin/env HOME=/tmp/h apm install	home-override-without-env-i
+deny	exec env HOME=/tmp/h apm install	home-override-without-env-i
+deny	case $x in a) HOME=/tmp/h apm install ;; esac	home-override-without-env-i
+deny	f() { HOME=/tmp/h apm install; }	home-override-without-env-i
+allow	/usr/bin/env -i PATH=/usr/bin HOME=/tmp/h apm install
+deny	mise x -- env HOME=/tmp/h apm install	home-override-without-env-i
+deny	mise exec node@22 -- env HOME=/tmp/h apm install	home-override-without-env-i
+deny	setsid -w env HOME=/tmp/h apm install	home-override-without-env-i
+deny	stdbuf -oL env HOME=/tmp/h apm install	home-override-without-env-i
+allow	mise x -- env -i PATH=/usr/bin HOME=/tmp/h apm install
