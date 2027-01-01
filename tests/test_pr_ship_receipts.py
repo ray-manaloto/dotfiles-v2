@@ -529,6 +529,19 @@ def test_ship_stops_for_a_blocker_and_for_no_other_review_result(repo, tmp_path)
     install(tmp_path / "ai")
     _, went, err = ship()
     assert went == "gate=off" and "the review step failed (exit 1)" in err
+    # An AI left out by hand (#1935): a refusal stops before the push; the name and the reason get to the receipt.
+    receipt.rmdir()
+    assert ship(usage_without="")[:2] == (3, "stopped")
+    both = ship(usage_without="codex why", usage_no_ai="quota is empty")
+    assert both[:2] == (1, "stopped") and "cannot go with it" in both[2]
+    assert not stale.exists()  # refused before the waiver is written
+    assert ship(usage_without="codex 'it'\\''s \"stopped\"'")[1] == "gate=1"
+    (rnd,) = json.loads(receipt.read_text())["rounds"]
+    assert [(p["ai"], p["ok"]) for p in rnd["passes"]] == [
+        ("codex", False),
+        ("claude", True),
+    ]
+    assert rnd["passes"][0]["reason"] == 'left out (it\'s "stopped")'
 
 
 @pytest.mark.parametrize(

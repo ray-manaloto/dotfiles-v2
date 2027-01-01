@@ -3,8 +3,10 @@
 #USAGE flag "--base <branch>" help="Branch the PR targets (default: .shipkit.toml base_branch, else main)"
 #USAGE flag "--repo <dir>" help="Worktree of the repository being shipped" default="."
 #USAGE flag "--answer <why>" help="Why the blocker of the last stop is wrong"
+#USAGE flag "--without <ai> <reason>" help="Do not ask this AI to review, because its provider stopped the work; the reason goes into the public PR comment"
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 args=(--repo "${usage_repo:-.}" --answer="${usage_answer:-}")
 [[ -n ${usage_base:-} ]] && args+=(--base "${usage_base}")
+[[ -n ${usage_without+x} ]] && args+=(--without="${usage_without}")
 exec python3 -I -B "${here}/../py/prepush_review.py" "${args[@]}" </dev/null

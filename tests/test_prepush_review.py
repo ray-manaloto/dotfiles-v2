@@ -195,6 +195,84 @@ def test_reading_comes_from_env_quota_and_a_failed_one_is_unknown(
     assert "every AI counts as unknown" in capsys.readouterr().err
 
 
+# --- one AI left out by hand (#1935) ---
+
+WHY = "codex 'its provider stopped the work'"
+
+
+def stopped(repo: Path, capsys, *args: str) -> str:
+    """The step ended with the one exit code that stops pr:ship. Returns what it said."""
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as end:
+        run(repo, *args)
+    assert end.value.code == 3
+    return capsys.readouterr().err
+
+
+def test_an_ai_left_out_by_hand_is_not_asked_and_the_pr_says_so(repo, tmp_path, gh):
+    args = install(tmp_path)
+    assert run(repo, *args, f"--without={WHY}") == 0
+    assert asked(repo) == [(X, False), (A, True)] and calls(tmp_path, X) == []
+    assert refused(repo) == []
+    left = "left out (its provider stopped the work)"
+    assert last(repo)["passes"][0]["reason"] == left
+    (said,) = gh()
+    assert f"- Codex did not review: {left}." in said
+    assert "- Claude reviewed, the same AI that wrote it." in said
+    edit(repo, 3)
+    private = "codex 'see /Users/som" + "eone/x'"
+    assert run(repo, *args, f"--without={private}") == 0
+    assert last(repo)["passes"][0]["reason"] == "left out (see ~/x)"
+
+
+@pytest.mark.parametrize(
+    ("text", "claude", "said"),
+    [
+        ("", "yes", "one AI and a reason"),
+        ("codex", "yes", "one AI and a reason"),
+        ("codex ' '", "yes", "one AI and a reason"),
+        ("codex why claude why", "yes", "one AI and a reason"),
+        ("gemini why", "yes", "codex, claude"),
+        (WHY, "no", "claude: no allowance"),
+    ],
+)
+def test_leaving_out_an_unknown_or_the_last_ai_is_refused(
+    repo, tmp_path, monkeypatch, capsys, text, claude, said
+):
+    readings(monkeypatch, claude=claude)
+    args = install(tmp_path)
+    assert said in stopped(repo, capsys, *args, f"--without={text}")
+    assert calls(tmp_path, X) == calls(tmp_path, A) == []
+    assert not (repo / ".git/prepush-review").exists()
+
+
+def test_with_an_ai_left_out_a_failed_review_by_the_other_stops(repo, tmp_path, capsys):
+    args = install(tmp_path, claude=[{"damage": "crash"}])
+    said = stopped(repo, capsys, *args, f"--without={WHY}")
+    assert "claude: failed (exit 1)" in said and calls(tmp_path, X) == []
+    assert not (repo / ".git/prepush-review").exists()
+
+
+def test_with_an_ai_left_out_a_risky_change_needs_two_of_the_others(
+    repo, tmp_path, capsys
+):
+    edit(repo, 3, name="hk.pkl")
+    said = stopped(repo, capsys, *install(tmp_path), f"--without={WHY}")
+    assert "2 review(s)" in said and "the lead decides" in said
+    assert "hk.pkl" in said and "a.py" not in said
+    assert calls(tmp_path, A) == []  # no review is paid for and then thrown away
+
+
+def test_an_earlier_review_by_the_ai_left_out_stays_valid(repo, tmp_path, gh):
+    args = install(tmp_path, codex=[P0])
+    assert run(repo, *args) == 3
+    assert run(repo, *args, f"--without={WHY}") == 3  # its blocker too
+    assert run(repo, *args, "--answer=Meant so", f"--without={WHY}") == 0
+    assert asked(repo) == [(X, True)] and calls(tmp_path, A) == []
+    (said,) = gh()
+    assert "- Codex reviewed." in said and "Deletes the settings" in said
+
+
 # --- what counts as a review ---
 
 BOTH = {

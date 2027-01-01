@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import sys
 import tomllib
 from pathlib import Path
@@ -171,7 +172,9 @@ def check(
     return reasons, facts
 
 
-def ship_argv(trusted: Path, title: str, body_file: str, base: str = "") -> list[str]:
+def ship_argv(
+    trusted: Path, title: str, body_file: str, base: str = "", without: str = ""
+) -> list[str]:
     argv = ["mise", "-C", str(trusted), "run", "pr:ship", "--skip-local-gates"]
     if base:  # an open PR's own target, main included; else pr:ship resolves it
         argv += ["--base", base]
@@ -179,6 +182,8 @@ def ship_argv(trusted: Path, title: str, body_file: str, base: str = "") -> list
         argv += ["--title", title]
     if body_file:
         argv += ["--body-file", os.path.realpath(body_file)]
+    if without:  # mise hands on both values as one shell-quoted text
+        argv += ["--without", *shlex.split(without)]
     return argv
 
 
@@ -208,6 +213,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("worktree")
     parser.add_argument("--title", default="")
     parser.add_argument("--body-file", default="")
+    parser.add_argument("--without", default="")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     trusted = os.environ.get("DOTFILES_TRUSTED_ROOT", "")
@@ -225,7 +231,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.writelines(f"pr:reship: refused: {r}\n" for r in reasons)
         return EX_REFUSED
     pr = facts["pr"]
-    command = ship_argv(REPO, args.title, args.body_file, pr["base"] if pr else "")
+    base = pr["base"] if pr else ""
+    command = ship_argv(REPO, args.title, args.body_file, base, args.without)
     sys.stdout.write(
         f"pr:reship: {facts['branch']} at {facts['head'][:8]} is finished (Stage 1, Stage 2 and local gates at HEAD"
         + (

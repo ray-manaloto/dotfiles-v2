@@ -3,6 +3,7 @@
 #USAGE arg "<worktree>" help="Path of the finished wt/* worktree"
 #USAGE flag "--title <title>" help="PR title (only when the branch has no open PR yet)"
 #USAGE flag "--body-file <file>" help="PR body file (only when the branch has no open PR yet)"
+#USAGE flag "--without <ai> <reason>" help="Do not ask this AI to review, because its provider stopped the work; the reason goes into the public PR comment"
 #USAGE flag "--dry-run" help="Check every precondition and print the pr:ship command without running it"
 set -euo pipefail
 # Thin facade: all logic is tasks/py/pr_reship.py (docs/shipping/reship.md).
@@ -10,5 +11,6 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 args=("${usage_worktree:?}")
 [[ -n ${usage_title:-} ]] && args+=(--title "${usage_title}")
 [[ -n ${usage_body_file:-} ]] && args+=(--body-file "${usage_body_file}")
+[[ -n ${usage_without+x} ]] && args+=(--without="${usage_without}")
 [[ ${usage_dry_run:-false} == "true" ]] && args+=(--dry-run)
 exec python3 -I -B "${here}/../py/pr_reship.py" "${args[@]}"

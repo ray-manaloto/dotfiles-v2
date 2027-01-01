@@ -9,6 +9,7 @@
 #USAGE flag "--author-email <email>" help="Override noreply author email for the merge hint (under a guest GitHub App lease, defaults from guest git identity)"
 #USAGE flag "--preflight" help="Resolve gh, prove gh and git credentials authenticate, then stop (no gates, push or PR)"
 #USAGE flag "--blocker-answer <why>" help="Why the blocker that stopped the last run is wrong; it goes into the public PR comment"
+#USAGE flag "--without <ai> <reason>" help="Do not ask this AI to review, because its provider stopped the work; the reason goes into the public PR comment"
 #USAGE flag "--no-ai <reason>" help="Owner only: ship this exact commit without any AI review; the reason goes into a public PR comment"
 #USAGE flag "--head-wait <seconds>" help="Seconds to wait for the PR head to catch up after the push (1-600; shipkit rejects values outside it)" default="300"
 set -euo pipefail
@@ -165,6 +166,10 @@ fi
 # becomes ready and in pr:finish; hk, the leak scans and CI still run. dcg refuses the flag in an agent's command.
 no_ai="${usage_no_ai-}"
 if [[ -n ${usage_no_ai+x} ]]; then
+	[[ -z ${usage_without+x} ]] || {
+		echo 'pr:ship: --no-ai asks no AI at all, so --without cannot go with it' >&2
+		exit 1
+	}
 	python3 -I -B "${here}/../py/pr_ship_receipts.py" --repo . --record-no-ai="${no_ai}" </dev/null || {
 		echo 'pr:ship: --no-ai needs a reason and a wt/* branch' >&2
 		exit 1
@@ -185,7 +190,7 @@ if [[ -n ${no_ai} ]]; then
 else
 	# A record left by a failed --no-ai ship of this commit no longer holds: this ship reviews it.
 	rm -f "$(git rev-parse --path-format=absolute --git-common-dir)/prepush-review/no-ai-$(git rev-parse HEAD).json" || exit 1
-	"${prepush[@]}" --answer="${usage_blocker_answer:-}" </dev/null &
+	"${prepush[@]}" --answer="${usage_blocker_answer:-}" ${usage_without+"--without=${usage_without}"} </dev/null &
 	review_pid=$!
 	trap 'kill "${review_pid}" 2>/dev/null || true' EXIT
 	trap 'exit 130' INT
@@ -204,7 +209,7 @@ else
 		echo "pr:ship: the review step failed (exit ${review_rc}). Git still requires proof of review or an allowed exception." >&2
 	fi
 fi
-unset usage_blocker_answer
+unset usage_blocker_answer usage_without
 
 # Shipkit has no post-push callback. On a direct gate:slot-owned ship invocation,
 # resolve its one top-level push through a tiny Git adapter. The adapter restores PATH before
