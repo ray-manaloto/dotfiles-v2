@@ -178,12 +178,13 @@ elif [ -e /.dockerenv ]; then echo "SKIP $row: inside a guest, not a Docker host
 elif [ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ]; then echo "SKIP $row: the Tart VM runs no Docker daemon"; exit 0
 elif ! command -v docker >/dev/null 2>&1; then echo "SKIP $row: no docker on this host"; exit 0; fi
 unset DOCKER_HOST DOCKER_CONTEXT
-guests=$("$docker" ps --all --no-trunc --format "{{.ID}}/{{.Names}}") || { echo "$row: docker ps failed" >&2; exit 1; }
+# mise reads a double opening brace as its own template, so each one for docker is split by two quotes.
+guests=$("$docker" ps --all --no-trunc --format "{""{.ID}}/{""{.Names}}") || { echo "$row: docker ps failed" >&2; exit 1; }
 bad=0
 for g in $guests; do
   id=${g%%/*} name=${g#*/}
   case "$name" in dotfiles-v2* | proj-*) ;; *) continue ;; esac
-  seen=$("$docker" inspect --format "{{.Image}} {{index .Config.Labels \"io.dotfiles-v2.image-kept\"}}" "$id" 2>/dev/null) || seen=
+  seen=$("$docker" inspect --format "{""{.Image}} {""{index .Config.Labels \"io.dotfiles-v2.image-kept\"}}" "$id" 2>/dev/null) || seen=
   # Listed after the container was read, so the image of a container made meanwhile is in it.
   images=$("$docker" image ls --all --no-trunc --quiet) || { echo "$row: docker image ls failed" >&2; exit 1; }
   if [ -n "$seen" ] && printf "%s\n" "$images" | grep -q -x -F -- "${seen%% *}"; then continue; fi

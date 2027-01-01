@@ -1,11 +1,13 @@
 #!/bin/sh
 # One container with its image, one from before #1937 without, and one marked container without: only the last fails.
+# Only the exact formats get an answer: the row splits their braces so that mise does not read them as its own.
+label='{{index .Config.Labels "io.dotfiles-v2.image-kept"}}'
 case "$*" in
 "ps --all --quiet"*) echo there ;;
-"ps "*) printf '%s\n' a1/dotfiles-v2 b2/proj-old c3/proj-marked d4/some-service ;;
+"ps --all --no-trunc --format {{.ID}}/{{.Names}}") printf '%s\n' a1/dotfiles-v2 b2/proj-old c3/proj-marked d4/some-service ;;
 "image ls "*) echo sha256:aaa ;;
-*a1) echo "sha256:aaa 1" ;;
-*b2) echo "sha256:bbb " ;;
-*c3) echo "sha256:ccc 1" ;;
+"inspect --format {{.Image}} $label a1") echo "sha256:aaa 1" ;;
+"inspect --format {{.Image}} $label b2") echo "sha256:bbb " ;;
+"inspect --format {{.Image}} $label c3") echo "sha256:ccc 1" ;;
 *) exit 1 ;;
 esac
