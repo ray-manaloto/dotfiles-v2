@@ -682,6 +682,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
         "unix/home/.agents/skills/*/scripts/*.py",
         "unix/home/.config/mise/lib/project_harness_overrides.py",
         "unix/home/.config/mise/lib/codex_catalog_warm.py",
+        "unix/home/.config/mise/lib/existing_solutions.py",
         "unix/home/.config/mise/lib/stream_state.py",
         "unix/home/.config/mise/lib/agents_launch.py",
         "tasks/py/metadata_gate_lint.py",
@@ -846,8 +847,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     tests = new Mapping {}
   }
   ["betterleaks-config"] = new Step {
-    glob = List(".betterleaks.toml")
-    check = "betterleaks config check .betterleaks.toml"
+    glob = List(".betterleaks.toml", ".github/ai-pr/betterleaks.toml")
+    check = "for f in {{files}}; do betterleaks config check \"$f\" || exit 1; done"
   }
   ["mcp-policy"] = new Step {
     glob =
@@ -874,7 +875,7 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     glob = List("unix/home/.config/mise/assets/opencode/common.json", "hk.pkl")
     check =
       #"""
-      jq -rs '
+      jq -rs --rawfile raw unix/home/.config/mise/assets/opencode/common.json '
         def lacks($keys): . as $o | all($keys[]; in($o) | not);
         def caps($in; $reasoning): .capabilities | .input == $in and .output == ["text"] and .reasoning == $reasoning;
         def native($env; $url): .package == "@opencode/ai/providers/openai-compatible/responses" and .env == [$env]
@@ -886,6 +887,20 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
             "websearch is only the failover mode": ($c.websearch == {provider: "random"}),
             "no value of a search key in the file": ([env.EXA_API_KEY, env.FIRECRAWL_API_KEY, env.PARALLEL_API_KEY, env.TAVILY_API_KEY, env.TINYFISH_API_KEY]
               | map(select(. // "" | . != "")) | all(.[]; . as $key | $c | tojson | contains($key) | not)),
+            # jq keeps only the last value of a repeated field, so a repeated one could hide a key from the other facts.
+            "no repeated field": ([$raw | scan("\"(?:[^\"\\\\]|\\\\.)*\"\\s*:?") | select(endswith(":"))] | length == ([$c | .. | objects | keys[]] | length)),
+            # A credential can stand in a field with any name, so every text and number counts (D517). Add a new harmless one here.
+            "every text is an env reference or on the list of known texts": ([$c | .. | strings
+              | select(test("^(Bearer )?\\{env:[A-Z0-9_]+\\}$") | not) | select(IN(
+              "https://opencode.ai/config.json", "opencode/deepseek-v4.1-flash-free", "disabled", "disable",
+              "random", "Experiential Labs", "EXPERIENTIAL_API_KEY",
+              "@opencode/ai/providers/openai-compatible/responses", "https://api.experientiallabs.ai/v1",
+              "GPT-6.3 Astra (free)", "text", "image", "pdf", "Meta Model API", "MUSE_API_KEY",
+              "https://api.meta.ai/v1", "Muse Spark 1.3", "video", "high", "auto", "reasoning.encrypted_content",
+              "Muse Wonder 1.0", "~/.agents/AGENTS.md", "~/.config/opencode/AGENTS.md",
+              "graphify-opencode@1.1.1", "local", "mise", "x", "npm:@opencode/browse", "--", "browse", "mcp",
+              "off", "repowise", "1") | not)] == []),
+            "every number is a model limit": ([$c | paths(numbers) | select(.[-2] != "limit" or (.[-1] | IN("context", "input", "output") | not))] == []),
             "meta is native v2": ($meta | native("MUSE_API_KEY"; "https://api.meta.ai/v1")),
             "meta models": ($meta.models | keys == ["muse-spark-1.3", "muse-wonder-1.0"] and all(.[];
               caps(["text", "image", "pdf", "video"]; {supported: true, effort: ["high"]}) and .settings.reasoningEffort == "high"
@@ -986,8 +1001,8 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       c never tasks/py/pr_finish.py '^\s*exec /usr/bin/python3|DEFAULT_REPO' 'no system python and no built-in repository'
       c never tasks/pr/finish '^\s*exec /usr/bin/python3' 'no system python'
       c never tasks/pc/sync '--only (?!dotfiles,tools,task(?![a-z,-]))[a-z]' 'system parts belong to pc:apply-system'
-      c must tasks/pc/sync '^\s*--config-dir (?=.*--only dotfiles,tools,task(?![a-z,-])).*--force-dotfiles' 'the bootstrap stays away from services and firewall'
-      c must tasks/vm/sync '^\s*--only dotfiles,tools,task(?![a-z,-])(?:.*\\\n)+?.*--force-dotfiles' 'the bootstrap stays away from services and firewall'
+      c must tasks/pc/sync '^\s*/usr/local/bin/mise bootstrap (?=(?:[^\n]*\\\n)*[^\n]*--only dotfiles,tools,task(?![a-z,-]))(?:[^\n]*\\\n)*[^\n]*--force-dotfiles' 'the bootstrap stays away from services and firewall'
+      c must tasks/vm/sync '^\s*/usr/local/bin/mise -E macos,vm bootstrap (?=(?:[^\n]*\\\n)*[^\n]*--only dotfiles,tools,task(?![a-z,-]))(?:[^\n]*\\\n)*[^\n]*--force-dotfiles' 'the bootstrap stays away from services and firewall'
       c must tasks/pc/sync '^ssh_opts=.*ConnectTimeout=10' 'an unreachable pc must not hang the sync'
       c never tasks/pc/up '--only' 'pc:up only installs mise and hands over to pc:sync'
       c must tasks/pc/up 'tasks/host/mise-install' 'pc:up installs mise through the shared installer'
@@ -1006,12 +1021,13 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*WARM_SERVICE_ROUND=\$managed_service_round warm' 'a service round marks its warm step'
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*"\$\{OWNER_ARGS\[@\]\}"' 'the job container carries the owner labels'
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*\[\[ \$\(</proc/self/cgroup\) == \*/"gha-slot@\$SLOT\.service" \]\](?:(?!^test_run\(\)).)*if \[\[ "\$managed_service_round" == 1 \]\]; then(?:(?!^test_run\(\)).)*args\+=\(--label "gha-slot\.service-slot=\$SLOT"\)' 'the slot label needs the cgroup check first'
-      c never unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!"gha-slot@\$SLOT\.service"|^test_run\(\)).)*args\+=\(--label "gha-slot\.service-slot=' 'the slot label needs the cgroup check first'
+      c never unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!\[\[ \$\(</proc/self/cgroup\) == \*/"gha-slot@\$SLOT\.service" \]\]|^test_run\(\)).)*args\+=\(--label "gha-slot\.service-slot=' 'the slot label needs the cgroup check first'
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^once\(\) \{(?:(?!^test_run\(\)).)*elif \[\[ "\$REPO" == toolchains \]\]; then' 'toolchains has its own branch'
       c never unix/home/.config/mise/assets/pc/gha-slot '(?s)^memory_bytes\(\) \{(?:(?!^once\(\)).)*systemctl start' 'the budget check only reads'
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^memory_bytes\(\) \{(?:(?!^once\(\)).)*systemctl show --property=MemoryMax --value ghajobs\.slice' 'the budget check reads the limit of the slice'
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^volume_helper_limits\(\) \{(?=(?:(?!^\}).)*--memory 512m --memory-swap 512m)(?:(?!^\}).)*--pids-limit 64' 'volume helpers have limits'
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)^ensure_volumes\(\) \{(?:(?:(?!^wipe\(\)).)*--cgroup-parent ghajobs\.slice "\$\{helper_limits\[@\]\}"){2}' 'both volume helpers use the limits and the slice'
+      c never unix/home/.config/mise/assets/pc/gha-slot '(?s)^ensure_volumes\(\) \{(?:(?!^wipe\(\)).)*docker run (?!(?:[^\n]*\\\n)*[^\n]*--cgroup-parent ghajobs\.slice "\$\{helper_limits\[@\]\}")' 'every volume helper uses the limits and the slice'
       c never unix/home/.config/mise/assets/pc/gha-slot '(?s)\A(?:(?!^set -euo pipefail).)*gha-slot compiler-once' 'the help names the qualification task instead'
       c must unix/home/.config/mise/assets/pc/gha-slot '(?s)\A(?=.*warms legacy slots; toolchains must be warmed and qualified separately).*mise run pc:qualify-once toolchains' 'the help gives the qualification order'
       c must unix/home/.config/mise/tasks/bootstrap/reviewer-plugins '^[^#\n]*exec python3 -I -B' 'a failure reaches the caller'
@@ -1384,7 +1400,14 @@ hooks {
   ["pre-commit"] {
     fix = true
     stash = "git"
-    steps = (fastSteps) { ["plugin-load-health"] = pluginLoadHealthOnChange }
+    steps = (fastSteps) {
+      ["plugin-load-health"] = pluginLoadHealthOnChange
+      // #1292: the edit guard sees edit tools only; this sees every staged change. Not at push or in CI: the plan is
+      // not in git. It runs the worktree's own copy, so a check that is broken on main can be repaired and committed.
+      ["existing-solutions"] = new Step {
+        check = "python3 -I -B unix/home/.gemini/config/hooks/agy-pwf-guard.py --check-commit"
+      }
+    }
   }
   ["commit-msg"] {
     steps {

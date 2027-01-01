@@ -26,8 +26,11 @@ from test_container_up_preflight import (
     _write_executable,
 )
 
+from mise_config_files import global_config
+
 GH_WRAPPER = REPO_ROOT / "unix/home/.config/agent-secrets/bin/gh"
 CONTAINER_DOWN = REPO_ROOT / "tasks/container/down"
+LAUNCHER = REPO_ROOT / "unix/home/.local/bin/dotfiles-sanctioned"
 # Split so secret scanners never see a token-shaped literal.
 FAKE_TOKEN = "ghs" + "_" + "not-a-real-one"
 
@@ -69,6 +72,71 @@ def test_guest_check_distinguishes_missing_from_empty_lists(tmp_path: Path, mode
         state["home_binds"] = ["store"]
     stale = probe()
     assert stale.returncode == 1 and b"container:project-up" in stale.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux guest doctor")
+@pytest.mark.parametrize("name", ["dirs", "ignored", "port"])
+def test_guest_state_checks_skip_only_in_the_push_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The launcher drops the guest's variables: the hook's repo scope must skip, a full run must stay red (#1853)."""
+    assets, home, state = (tmp_path / d for d in ("docker/ubuntu", "home", "state"))
+    lib = home / ".config/mise/lib"
+    for directory in (assets, lib, state / "db", tmp_path / "store"):
+        directory.mkdir(parents=True)
+    source = REPO_ROOT / "docker/ubuntu"
+    (assets / "guest-ports.jq").symlink_to(source / "guest-ports.jq")
+    renderer = (source / "guest-state.jq").read_text()
+    (assets / "guest-state.jq").write_text(
+        renderer.replace("/home/dev/.local/state/guest-state", str(state))
+    )
+    ports = {"guest": "proj-x", "udp": 2345, "proxy": 3456, "tcp": {"PORT": 1234}}
+    entry = {"guest": "proj-x", "home_binds": ["store"], "state_dirs": {"DATA": "db"}}
+    (assets / "guest-ports.json").write_text(json.dumps([ports]))
+    (assets / "guest-state.json").write_text(json.dumps([entry]))
+    render = ["jq", "--arg", "guest", "proj-x", "--arg", "home", str(tmp_path)]
+    render += ["--argjson", "ports", json.dumps(ports)]
+    render += ["-f", "guest-state.jq", "guest-state.json"]
+    session = json.loads(subprocess.check_output(render, cwd=assets))["env"]
+    env_file = tmp_path / "env.sh"
+    env_file.write_text("".join(f"export {k}='{v}'\n" for k, v in session.items()))
+    _write_executable(tmp_path / "findmnt", '#!/bin/bash\necho "${@: -1}"\n')
+    _write_executable(
+        tmp_path / "mise", '#!/bin/bash\necho "$MISE_IGNORED_CONFIG_PATHS"\n'
+    )
+    config = REPO_ROOT / "unix/home/.config/mise"
+    etc = "/etc/dotfiles-v2-guest/env.sh"
+    check = (config / "lib/guest-state-check.sh").read_text()
+    for table in ("tcp", "tcp6"):  # no listeners: not this machine's socket tables
+        (tmp_path / table).touch()
+    check = check.replace(etc, str(env_file)).replace("/proc/net", str(tmp_path))
+    (lib / "guest-state-check.sh").write_text(check)
+    checks = global_config(config)["doctor"]["checks"]
+    run = checks[f"guest-state-{name}"]["run"].replace(etc, str(env_file))
+
+    for key, value in session.items():
+        monkeypatch.setenv(key, value)
+    build_env = runpy.run_path(str(LAUNCHER))["build_env"]
+    hook = build_env(tmp_path / "export", "/x/mise", tmp_path / "worktree", home)
+    assert not {"DOTFILES_GUEST_NAME", "DATA", "PORT"} & hook.keys()
+    fixture = {
+        "HOME": str(home),
+        "DOTFILES_V2_ROOT": str(tmp_path),
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+    }
+
+    def doctor(env: dict[str, str]) -> tuple[int, str]:
+        proc = subprocess.run(
+            ["sh", "-c", run], env=env | fixture, capture_output=True, text=True
+        )
+        return proc.returncode, proc.stdout + proc.stderr
+
+    skip = "SKIP: live guest check (DOTFILES_DOCTOR_SCOPE=repo)\n"
+    assert doctor(hook | {"DOTFILES_DOCTOR_SCOPE": "repo"}) == (0, skip)
+    rc, out = doctor(hook)
+    assert rc == 1 and "SKIP" not in out
+    rc, out = doctor(session)
+    assert rc == 0 and "SKIP" not in out, out
 
 
 @pytest.mark.parametrize("stall", ["where", "list", "add", "start", "none"])

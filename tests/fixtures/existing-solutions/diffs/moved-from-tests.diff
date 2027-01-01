@@ -1,0 +1,4 @@
+diff --git a/tests/helper.py b/tasks/py/helper.py
+similarity index 100%
+rename from tests/helper.py
+rename to tasks/py/helper.py

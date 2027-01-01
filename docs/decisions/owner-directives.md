@@ -138,3 +138,15 @@ Source: owner messages of 2026-12-13, relayed by the lead. The owner then select
 > Also action SHAs
 
 Source: owner's pick in Claude Duet, 2026-12-07, for how much the apt-mirror pin ignores on Renovate bumps. Only the option label is the owner's selection; the option text and the reading in the decisions-log row are inferred.
+
+## 2026-12-26 (D343)
+
+> aren't we supposed to be using the openai api credits to setup github actions code review and pr fixer agents?
+
+Source: owner message of 2026-12-26, recorded in the gha-review-fixer brief. It amends D10 and the "without a replacement on GitHub" clause of D259. Public repositories only and the other guardrails are from the lead's briefs.
+
+## 2026-12-27 (D343)
+
+> where are the pr reviews on api credits for github actions?
+
+Source: owner message of 2026-12-27, recorded in the gha-review-claude brief, which adds the Claude credit to D343.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Prune stale mise tools, shims, plugins, wrappers, retired pitchfork daemons, dead symlinks, and unmanaged host leftovers"
 #USAGE flag "--apply" help="Execute host prune and cleanup (default: dry-run preview)"
-#USAGE flag "--staging-only" help="Only check or remove unreferenced mise staging directories"
+#USAGE flag "--staging-only" help="Only untrack ignored and scratch configs and remove unreferenced mise staging directories"
 #USAGE flag "--allow-prune-skip" help="Exit 0 when the native mise prune probe fails (provisioning paths); the default fails closed"
 set -euo pipefail
 
@@ -25,6 +25,104 @@ if [[ -L "${home_dir}/.agents/skills/antigravity-session-history" || -e "${home_
 	echo "KEEP  ~/.agents/skills/antigravity-session-history (explicitly preserved)"
 fi
 
+# 0. Untrack what must not count as in use before `mise prune` reads the list: configs under miserc.toml
+#    ignored_config_paths, so retired/offline repos stop pinning legacy tools, and copies in scratch folders. One mise
+#    command in a copy of this repo records about 27 configs, and `mise doctor` and `mise prune` read each one (#1563).
+#    Only the record goes: a copy keeps its mise.toml and is recorded again when mise runs there. A copy that declares a
+#    tool, version or wrapper of its own keeps its record: the steps below, `mise prune` and host-hygiene judge by it.
+#    So does a file that isn't mise's own TOML, such as .tool-versions, or can't be read: nobody can tell what it names.
+#    Every land runs this too (--staging-only).
+python3 -I -B - "${apply}" "${home_dir}" <<'PY'
+import os
+import re
+import sys
+import tomllib
+from collections import Counter
+from pathlib import Path
+
+apply = sys.argv[1] == "true"
+home = Path(sys.argv[2]).resolve()
+xdg_state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state")
+state_dir = Path(os.environ.get("MISE_STATE_DIR") or xdg_state / "mise")
+tracked_dir = state_dir / "tracked-configs"
+if not tracked_dir.is_dir():
+    sys.exit(0)
+
+try:
+    raw = tomllib.loads((home / ".config/mise/miserc.toml").read_text(encoding="utf-8")).get("ignored_config_paths")
+except (OSError, tomllib.TOMLDecodeError):
+    raw = None
+ignored = tuple(
+    Path(entry).expanduser().resolve(strict=False)
+    for entry in (raw if isinstance(raw, list) else ())
+    if isinstance(entry, str) and entry.strip()
+)
+# A home inside one of these folders (a test's) makes that folder no scratch folder. Not tempfile.gettempdir(): it
+# writes a test file and fails on a full disk, which is when this task is needed.
+scratch = tuple(
+    root
+    for root in {Path(p).resolve() for p in (home / "dev/tmp", "/tmp", "/dev/shm", os.environ.get("TMPDIR") or "/tmp")}
+    if not home.is_relative_to(root)
+)
+gate_copies = f"{home}/.cache/gate-remote."
+
+
+def scratch_folder(config: Path) -> Path | None:
+    """The folder directly below a scratch root that holds *config*, or None when it is not scratch."""
+    root = next((r for r in scratch if config.is_relative_to(r)), None)
+    if root is None and str(config).startswith(gate_copies):
+        root = home / ".cache"
+    return root / config.relative_to(root).parts[0] if root else None
+
+
+def declares(config: Path) -> set[tuple[str, str]] | None:
+    """The tools with their versions and the wrappers *config* names, or None when it cannot be read or parsed."""
+    try:
+        data = tomllib.loads(config.read_text(encoding="utf-8"))
+        tools = {(name, repr(version)) for name, version in (data.get("tools") or {}).items()}
+        return tools | {("wrappers", name) for name in (data.get("wrappers") or {}).keys()}
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def is_mise_config(config: Path) -> bool:
+    """Other TOML files that mise reads, such as rust-toolchain.toml, name tools in a way declares() doesn't know."""
+    return config.suffix == ".toml" and (
+        config.parent.name == "conf.d" or bool(re.fullmatch(r"(\.?mise|config)(\..+)?\.toml", config.name))
+    )
+
+
+mise_dir = home / ".config/mise"
+declared = {  # only what every host loads: config.pc.toml and its like protect nothing on another machine
+    entry
+    for config in (mise_dir / "config.toml", *(mise_dir / "conf.d").glob("*.toml"))
+    for entry in declares(config) or ()
+}
+copies: Counter[Path] = Counter()
+for link in sorted(tracked_dir.iterdir()):
+    try:
+        target = link.resolve(strict=True)
+        config = Path(os.readlink(link))
+        config = config.parent.resolve() / config.name  # where it lies, not where a linked config points
+    except OSError:
+        continue
+    if any(target == prefix or prefix in target.parents for prefix in ignored):
+        print(f"{'UNTRACKED' if apply else 'WOULD UNTRACK'} ignored config: {link.name} -> {target}")
+    elif (
+        is_mise_config(config)
+        and (folder := scratch_folder(config))
+        and (own := declares(config)) is not None
+        and own <= declared
+    ):
+        copies[folder] += 1
+    else:
+        continue
+    if apply:
+        link.unlink(missing_ok=True)
+for folder, count in copies.most_common():
+    print(f"{'UNTRACKED' if apply else 'WOULD UNTRACK'} scratch configs: {count} in {folder}")
+PY
+
 if [[ ${usage_staging_only:-false} == true ]]; then
 	exec python3 -I -B - "${apply}" "${home_dir}" "${installs_dir}" "${lib_dir}" <<'PYTHON'
 import sys
@@ -35,63 +133,33 @@ sys.exit(prune_staging(Path(sys.argv[3]), Path(sys.argv[2]), sys.argv[1] == "tru
 PYTHON
 fi
 
-# 0. Untrack tracked-configs symlinks pointing under miserc.toml ignored_config_paths
-#    before running `mise prune` so retired/offline repos stop pinning legacy tools.
-python3 - "${apply}" "${home_dir}" <<'PY'
-import os
-import sys
-import tomllib
-from pathlib import Path
-
-apply = sys.argv[1] == "true"
-home = Path(sys.argv[2])
-miserc = home / ".config" / "mise" / "miserc.toml"
-state_dir = Path(os.environ.get("MISE_STATE_DIR", str(home / ".local" / "state" / "mise")))
-tracked_dir = state_dir / "tracked-configs"
-
-if not miserc.is_file() or not tracked_dir.is_dir():
-    sys.exit(0)
-
-try:
-    data = tomllib.loads(miserc.read_text(encoding="utf-8"))
-except (OSError, tomllib.TOMLDecodeError):
-    sys.exit(0)
-
-raw = data.get("ignored_config_paths")
-if not isinstance(raw, list):
-    sys.exit(0)
-
-ignored = tuple(
-    Path(entry).expanduser().resolve(strict=False)
-    for entry in raw
-    if isinstance(entry, str) and entry.strip()
-)
-if not ignored:
-    sys.exit(0)
-
-for link in sorted(tracked_dir.iterdir()):
-    try:
-        target = link.resolve(strict=True)
-    except OSError:
-        continue
-    if any(target == prefix or prefix in target.parents for prefix in ignored):
-        if apply:
-            link.unlink()
-            print(f"UNTRACKED ignored config: {link.name} -> {target}")
-        else:
-            print(f"WOULD UNTRACK ignored config: {link.name} -> {target}")
-PY
-
-# 0b. Report a Trash failure after the remaining cleanup steps have run.
+# 0b. Report a Trash/scratch retention failure after the remaining cleanup steps have run.
 trash_rc=0
-if [[ "$(uname -s)" != "Linux" ]]; then
-	echo "SKIP  Trash retention: only the freedesktop Trash on Linux is managed (macOS Trash is out of scope)"
-else
-	trash_mode=--dry-run
-	if [[ ${apply} == "true" ]]; then
-		trash_mode=--apply
+trash_mode=--dry-run
+if [[ ${apply} == "true" ]]; then
+	trash_mode=--apply
+fi
+python3 -I -B "${lib_dir}/trash_retention.py" "${trash_mode}" || trash_rc=$?
+if [[ -f "${home_dir}/.config/mise/config.toml" ]]; then
+	# shellcheck source=unix/home/.config/mise/lib/maintenance-containers.sh
+	source "${lib_dir}/maintenance-containers.sh"
+	prune_role="$(host_role host:prune)" || {
+		prune_role=""
+		((trash_rc)) || trash_rc=1
+	}
+	if [[ ${prune_role} == "pc" || ${prune_role} == "mac" ]]; then
+		# shellcheck disable=SC2329 # run_container_checks calls it by name, through past_a_freeze
+		run_guest_check() {
+			local cname="$1" timeout_s="$2"
+			local -a env_args=()
+			if [[ -n ${DOTFILES_TRASH_RETENTION_DAYS:-} ]]; then
+				env_args+=(-e "DOTFILES_TRASH_RETENTION_DAYS=${DOTFILES_TRASH_RETENTION_DAYS}")
+			fi
+			run_local_docker "${timeout_s}" exec "${env_args[@]}" "${cname}" \
+				python3 -I -B /home/dev/.config/mise/lib/trash_retention.py "${trash_mode}" </dev/null
+		}
+		run_container_checks host:prune "Trash and scratch retention (${trash_mode})" 600 "${prune_role}" || ((trash_rc)) || trash_rc=$?
 	fi
-	python3 -I -B "${lib_dir}/trash_retention.py" "${trash_mode}" || trash_rc=$?
 fi
 
 configs_failed=false
@@ -149,10 +217,11 @@ from mise_staging_prune import (
     prune_staging,
     install_reference_reasons,
 )
-from project_wrappers import config_wrappers, ownership
+from project_wrappers import NOT_OWNED, UNKNOWN, config_wrappers, is_foreign_checkout, ownership
 
 mise_dir = home / ".config" / "mise"
-state_dir = Path(os.environ.get("MISE_STATE_DIR", str(home / ".local" / "state" / "mise")))
+xdg_state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state")
+state_dir = Path(os.environ.get("MISE_STATE_DIR") or xdg_state / "mise")
 resolved_mise_dir = mise_dir.resolve(strict=False)
 ts_tag = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
 
@@ -336,7 +405,7 @@ if apply:
         else:
             print(
                 "HINT  mise cache prune: a 'Permission denied' above means entries in the mise cache are not yours "
-                "(doctor row mise-cache-writable prints the one-line `sudo chown -R` fix)"
+                "(`mise -C ~ run host:harden-bins --full` looks for them and prints the one-line `sudo chown -R` fix)"
             )
     run_step("mise reshim", ["mise", "-C", str(home), "reshim", "--force"])
 
@@ -381,9 +450,10 @@ def _collect_tools_from_toml(cfg_path: Path, used_tools: set[str], declared_wrap
             used_tools.add(str(tool_name))
 
 
-def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str]]:
+def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str], list[tuple[Path, set[str]]]]:
     declared_wrappers: set[str] = set()
     used_tools: set[str] = set()
+    foreign: list[tuple[Path, set[str]]] = []  # not ours: config, wrappers
     for cfg_path in sorted(mise_dir.glob("config*.toml")):
         _collect_tools_from_toml(cfg_path, used_tools, declared_wrappers)
     conf_d = mise_dir / "conf.d"
@@ -408,17 +478,52 @@ def load_declared_wrappers_and_plugins() -> tuple[set[str], set[str]]:
             if not names:
                 continue
             state = ownership(target)
-            if state == "unknown":
+            if state == UNKNOWN:
                 # Never delete on an undecided state: keep the wrappers of a config whose origin git cannot read.
                 print(f"SKIP  wrapper ownership unknown (git could not read the origin of {target}); keeping {sorted(names)}")
-            if state != "not-owned":
+            if state != NOT_OWNED:
                 declared_wrappers.update(names)
-    return declared_wrappers, used_tools
+            else:
+                foreign.append((target, names))
+    return declared_wrappers, used_tools, foreign
 
 
-declared_wrappers, used_tools = load_declared_wrappers_and_plugins()
+declared_wrappers, used_tools, foreign_wrappers = load_declared_wrappers_and_plugins()
 
 # 2. Orphaned command-wrappers/bin/*
+# Every reshim writes the wrappers of all tracked configs, so removing the file alone brings it back (#1606). mise's
+# own ignore list takes a clone out of that for good; a trusted_config_paths entry for its folder undoes that for good
+# (after a plain `mise trust <config>` the next prune ignores it again). The config stays as it is, and only the
+# wrapper file goes until the next reshim, when the tree may be an export or copy of our own repo (no origin, or a
+# remote outside GitHub), when a remote names an account of ours (somebody works there, #1716), and when
+# trusted_config_paths covers it, because that overrides the list. Never remove its tracked link instead: `mise prune`
+# counts a tree's tools by that link and would uninstall them the next night.
+def trusted_roots() -> list[Path] | None:
+    try:
+        cmd = ["mise", "-C", str(home), "settings", "get", "trusted_config_paths"]
+        raw = subprocess.check_output(cmd, text=True, timeout=120)
+        return [Path(os.path.expanduser(p)).resolve() for p in json.loads(raw)]
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError) as exc:
+        failures.append(f"trusted_config_paths: {exc}")
+        print(f"ERROR cannot read trusted_config_paths, so no config is ignored: {exc}")
+        return None
+
+
+restoring = [
+    (config, orphans)
+    for config, names in foreign_wrappers
+    if (orphans := sorted(n for n in names - declared_wrappers if os.path.lexists(wrappers_dir / n)))
+]
+roots = trusted_roots() if restoring else None
+for config, orphans in restoring:
+    ignore = roots is not None and not any(config.is_relative_to(r) for r in roots) and is_foreign_checkout(config)
+    detail = f"{config} (wrappers {orphans})"  # no remote: it may name a private host
+    if not ignore:
+        print(f"SKIP  mise config: {detail}; it may be ours or is trusted, so the next reshim writes them again")
+    elif not apply:
+        print(f"WOULD IGNORE mise config: {detail}")
+    elif run_step("mise trust --ignore", ["mise", "-C", str(home), "trust", "--ignore", str(config)], timeout=120):
+        print(f"IGNORED mise config: {detail}; to use mise there: MISE_TRUSTED_CONFIG_PATHS={config.parent} mise ...")
 if wrappers_dir.is_dir():
     for entry in sorted(wrappers_dir.iterdir()):
         if entry.name in declared_wrappers:

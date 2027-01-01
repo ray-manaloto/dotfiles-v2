@@ -29,6 +29,32 @@ grep -q 'needs a 40-hex value' tasks/container/sync
 '''
 hint = "Only the container:sync --target pc --sha forms may be allowed; never container:up, --target mac or all, or a broader wildcard."
 
+[doctor.checks.container-home-folder-owner]
+description = "Every folder below the home that conf.d/dotfiles.toml declares for Linux has the owner dev and the same mode in config.container.toml"
+timeout = "30s"
+run = """
+python3 -I -B - <<'PY'
+import sys
+import tomllib
+from pathlib import Path
+
+cfg = Path("unix/home/.config/mise")
+shared, guest = (
+    tomllib.loads((cfg / name).read_text(encoding="utf-8"))["bootstrap"]["directories"]
+    for name in ("conf.d/dotfiles.toml", "config.container.toml")
+)
+homes = {k: v for k, v in shared.items() if k.startswith("~/") and v.get("os", "linux") != "macos"}
+bad = [
+    key
+    for key, want in homes.items()
+    if (have := guest.get("/home/dev" + key[1:], {})).get("owner") != "dev" or have.get("mode") != want.get("mode")
+]
+if bad or not homes:
+    sys.exit("container-home-folder-owner: " + (", ".join(bad) or "no folder found in conf.d/dotfiles.toml"))
+PY
+"""
+hint = 'mise creates a folder without an owner through sudo, so it belongs to root in every guest. Add [bootstrap.directories."/home/dev/<path>"] with owner and group "dev" and the same mode to unix/home/.config/mise/config.container.toml.'
+
 [doctor.checks.dockerignore-secret-guard]
 description = ".dockerignore excludes *.local.*, __pycache__, *.pyc, and .DS_Store from Docker build context"
 timeout = "60s"

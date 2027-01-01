@@ -59,7 +59,7 @@ def _publish_answers(**over):
             "local\tgit@github.com:ray-manaloto/dotfiles-v2.git\n",
             "",
         ),
-        "hook list": (0, "global\thk-pre-push\n", ""),
+        "hook list": (0, "global\thk-pre-push\nglobal\treview-pre-push\n", ""),
         "graphql": (
             0,
             '{"data":{"repository":{"branchProtectionRules":{"pageInfo":{"hasNextPage":false},"nodes":[{"pattern":"main"}]}}}}',
@@ -261,6 +261,23 @@ def test_publish_refuses_without_the_managed_pre_push_hook(listed) -> None:
 
 
 @pytest.mark.parametrize(
+    "listed",
+    [
+        "global\thk-pre-push\n",
+        "global\thk-pre-push\nglobal\tdisabled\treview-pre-push\n",
+        "global\thk-pre-push\nlocal\treview-pre-push\n",
+    ],
+)
+def test_publish_refuses_without_the_review_pre_push_hook(listed) -> None:
+    # The upload review is its own hook; hk alone does not check it.
+    answers = _publish_answers(**{"hook list": (0, listed, "")})
+    with pytest.raises(
+        rp.Refused, match="managed pre-push hook 'review-pre-push' is not enabled"
+    ):
+        rp.publish("/w", "g17-proof", run=FakeRun(answers))
+
+
+@pytest.mark.parametrize(
     ("listed", "reason"),
     [
         (
@@ -349,6 +366,28 @@ def test_every_call_carries_the_pinned_environment(monkeypatch) -> None:
         assert env is not None
         assert env["HOME"] != "/tmp/attacker-home"
         assert not any(k.startswith("GIT_") for k in env)
+
+
+def test_a_guest_publishes_through_the_lease_wrapper_or_not_at_all(
+    tmp_path, monkeypatch
+) -> None:
+    shim = _tool(tmp_path / ".config/agent-secrets/bin/gh")
+    _resolver_home(tmp_path, monkeypatch, lambda home: "/nowhere")
+    monkeypatch.setenv("DOTFILES_GUEST_GH", str(shim))
+    run = FakeRun(_publish_answers())
+    rp.publish("/w", "g17-proof", run=run)
+    # By its path, so a wrapper lost on the way fails instead of a gh further down PATH answering. Its folder is the
+    # guest agent's, so it stays off PATH, where it could also replace git.
+    assert {c[0] for c in run.calls} == {"git", str(shim)}
+    for env in run.envs:
+        assert env is not None
+        assert env["DOTFILES_GH_REQUIRE_LEASE"] == "1"
+        assert "PATH" not in env  # as _sanitized_env gave it
+    shim.chmod(0o600)
+    run = FakeRun(_publish_answers())
+    with pytest.raises(rp.Refused, match="lease wrapper"):
+        rp.publish("/w", "g17-proof", run=run)
+    assert run.calls == []
 
 
 def test_release_tag_pins_host_and_injects_only_the_lease_token(monkeypatch) -> None:
@@ -552,6 +591,14 @@ def test_resolve_tool_needs_a_trusted_mise(tmp_path, monkeypatch) -> None:
         rp._resolve_tool("gh")
 
 
+def test_the_tool_lookup_uses_the_callers_runner(tmp_path, monkeypatch) -> None:
+    good = _tool(tmp_path / ".local/share/mise/installs/gh/1/bin/gh")
+    _resolver_home(tmp_path, monkeypatch, lambda home: str(good))
+    run = FakeRun({"which gh": (0, f"{good}\n", "")})
+    rp.github_api("tok", run=run)
+    assert run.calls[0][-2:] == ["which", "gh"]
+
+
 def test_mint_token_runs_the_resolved_fnox_with_a_controlled_path() -> None:
     run = FakeRun({"lease create": (0, "export GH_TOKEN='tok'\n", "")})
     assert rp.mint_token("lease-x", run=run) == "tok"
@@ -565,7 +612,7 @@ def test_mint_token_runs_the_resolved_fnox_with_a_controlled_path() -> None:
 def _split_resolver(monkeypatch, missing: str | None = None) -> None:
     """Each tool in its own install dir, as in the real mise tree; `missing` fails like an untrusted answer."""
 
-    def resolve(name: str) -> str:
+    def resolve(name: str, **_) -> str:
         if name == missing:
             raise rp.Refused(
                 f"{name} resolves to '', outside the trusted install roots"
@@ -797,11 +844,15 @@ def test_resolve_tool_uses_only_the_exact_guest_lease_shim_for_lease_callers(
     # release:tag mints a more privileged token and never takes the agent-writable shim.
     with pytest.raises(rp.Refused):
         rp._resolve_tool("gh")
-    # A forged variable naming another program is ignored.
+    # An unusable shim is refused: the lookup never goes on to the real gh.
+    shim.chmod(0o600)
+    with pytest.raises(rp.Refused, match="lease wrapper"):
+        rp._resolve_tool("gh", guest_lease=True)
+    # So is a forged variable naming another program.
     other = _tool(tmp_path / "other/gh")
     monkeypatch.setenv("DOTFILES_GUEST_GH", str(other))
     monkeypatch.setattr(rp, "_resolved", {})
-    with pytest.raises(rp.Refused):
+    with pytest.raises(rp.Refused, match="lease wrapper"):
         rp._resolve_tool("gh", guest_lease=True)
 
 
@@ -816,6 +867,7 @@ def test_tool_env_gives_the_guest_shim_mise_and_the_guest_data_dir(
         "/usr/local/bin",
     ]
     assert env["MISE_DATA_DIR"] == "/opt/mise"
+    assert env["DOTFILES_GH_REQUIRE_LEASE"] == "1"
     assert "MISE_DATA_DIR" not in rp._tool_env({}, "/opt/mise/installs/gh/1/bin/gh")
 
 
@@ -910,6 +962,7 @@ def real_clone(tmp_path: Path) -> RealClone:
     # hk installs its hooks as global `hook.<name>` config, so a clone has no hooks/pre-push file.
     gitconfig.write_text(
         '[hook "hk-pre-push"]\n\tevent = pre-push\n\tcommand = true\n'
+        '[hook "review-pre-push"]\n\tevent = pre-push\n\tcommand = true\n'
         "[user]\n\tname = T\n\temail = t@example.invalid\n"
     )
     env = {

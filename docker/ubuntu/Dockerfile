@@ -3,9 +3,9 @@
 # pinned with `mise run deps:apt-mirror pin`; the tag must equal APT::Snapshot (doctor apt-mirror-pin).
 # Builds without package access (forks) pass APT_MIRROR_IMAGE=scratch and install from the pinned
 # snapshot instead (docker/ubuntu/apt-mirror-image.sh decides); never from an unpinned archive.
-ARG APT_MIRROR_IMAGE=ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:20261225T052747Z@sha256:69827fed8ff552a2447b0ac440643f8795445ca71324dec8a0dcdf7d5161a277
+ARG APT_MIRROR_IMAGE=ghcr.io/ray-manaloto/dotfiles-v2-apt-mirror:20261229T143553Z@sha256:f4d8c2b492a4fa5f6e21b82ad091430b3b3ae88640d550d6f88e2d6a882f33cb
 
-FROM ghcr.io/jdx/mise:2026.12.19@sha256:8e23abcdcdf40603b71e82b49dd31b6f139e5a62b8fb669cfda07e4a121693f1 AS mise
+FROM ghcr.io/jdx/mise:2026.12.23@sha256:dd4b1599cfb3b0d7c06ce8bb91e1bae6d54a871c9734daab45143dfcd176f8b9 AS mise
 
 # hadolint ignore=DL3006
 FROM ${APT_MIRROR_IMAGE} AS apt-mirror

@@ -16,7 +16,15 @@ from pathlib import Path
 
 import pytest
 from tasks_py_loader import load_module
-from test_pr_finish import NO_NEW, env_for, git, make_fx, pf, seed_review_receipt
+from test_pr_finish import (
+    NO_NEW,
+    env_for,
+    git,
+    make_fx,
+    pf,
+    queue_facts,
+    seed_review_receipt,
+)
 
 gm = load_module("pr_finish_guest")
 
@@ -114,6 +122,10 @@ def test_transport_names_follow_the_lockstep_targets():
 # ------------------------------------------------------------------ the flow against a fake transport
 
 
+def red_doctor(check: str) -> str:
+    return f"echo 'FAIL {check}: x'; echo '{pf.LAND_ONLY_DOCTOR_RED}' >&2; exit 1;"
+
+
 def guest_fx(tmp_path: Path):
     f = make_fx(tmp_path)
     guest_main = f.main
@@ -124,6 +136,7 @@ def guest_fx(tmp_path: Path):
     (mac / "tasks/pr").mkdir(parents=True)
     (mac / "tasks/pr/land-after").write_text(
         f'#!/bin/sh\necho "land-after $*" >> "{f.calls}"\n'
+        f'[ ! -e "{f.fx}/red-host" ] || {{ {red_doctor("host-red")} }}\n'
     )
     (mac / "tasks/pr/land-dotfiles").write_text(
         f'#!/bin/sh\necho "land-dotfiles $*" >> "{f.calls}"\n'
@@ -167,7 +180,8 @@ case "$*" in
     mkdir -p "$XDG_STATE_HOME/agy-learn"
     echo '{{"plan_id": "PID", "worktree_slug": "fixture", "outcome": "no_new_proposals", "timestamp_unix_ns": 4102444800000000000}}' >> "$XDG_STATE_HOME/agy-learn/reviews.jsonl" ;;
   *pr:land*)
-    git -C '{guest_main}' worktree remove --force "$PWD" && git -C '{guest_main}' branch -D wt/fixture >/dev/null ;;
+    git -C '{guest_main}' worktree remove --force "$PWD" && git -C '{guest_main}' branch -D wt/fixture >/dev/null
+    [ ! -e '{f.fx}/red-guest' ] || {{ {red_doctor("guest-red")} }} ;;
 esac
 """
     )
@@ -244,7 +258,7 @@ def test_watcher_excludes_guest_finish_on_the_shared_checkout(tmp_path):
     f, mac = guest_fx(tmp_path)
     with pf.land_claim(mac, 42, watcher=True):
         result = guest_finish(f, mac, *NO_NEW)
-    assert result.returncode == 1 and "already claimed main" in result.stderr
+    assert result.returncode == 12 and "already claimed main" in result.stderr
     assert not f.log() and f.wt.exists()
 
 
@@ -355,6 +369,20 @@ def test_guest_real_run_merges_then_records_and_lands_in_the_guest_then_the_main
     assert f"main checkout on main at {f.sha}" in r.stdout
 
 
+def test_a_red_doctor_in_the_guest_and_on_the_host_are_both_listed(tmp_path):
+    f, mac = guest_fx(tmp_path)
+    for name in ("red-guest", "red-host"):
+        (f.fx / name).write_text("")
+    r = guest_finish(f, mac, *NO_NEW)
+    assert r.returncode == pf.EXIT_CHECKS_RED, r.stdout + r.stderr
+    row = json.loads(r.stdout.splitlines()[-1].removeprefix(pf.RESULT_PREFIX))
+    assert [(c["check"], c["where"]) for c in row["live_checks"]] == [
+        ("guest-red", "vm"),
+        ("host-red", "host"),
+    ]
+    assert not f.wt.exists() and f"main checkout on main at {f.sha}" in r.stdout
+
+
 @pytest.mark.parametrize(
     ("setup", "needle"),
     [
@@ -419,6 +447,8 @@ def test_guest_refusals_happen_before_the_merge(tmp_path, setup, needle):
         (f.wt / ".planning/PID/task_plan.md").chmod(0)
     elif setup == "foreign-mac-checkout":
         git(mac, "config", "remote.origin.url", "https://github.com/o/elsewhere.git")
+        merged = {"state": "MERGED", "merged": True, "mergeCommit": {"oid": "c" * 40}}
+        f.put("graphql.json", queue_facts(headRefOid=sha, **merged))
     if setup == "dirty":
         subprocess.run(["git", "-C", str(f.wt), "add", "-N", "tracked"], check=True)
     r = guest_finish(f, mac, *NO_NEW, sha=sha)
@@ -470,7 +500,10 @@ def test_a_vanished_worktree_without_a_landed_merge_is_refused(tmp_path):
     view["mergeCommit"] = {"oid": "a" * 40}
     (f.fx / "view_merged.json").write_text(json.dumps(view))
     r = guest_finish(f, mac, *NO_NEW)
-    assert r.returncode == 1 and "has no worktree on wt/fixture" in r.stderr
+    assert (
+        r.returncode == pf.EXIT_LATER_STEP
+        and "has no worktree on wt/fixture" in r.stderr
+    )
     assert "land-after" not in f.log()
 
 
@@ -500,7 +533,10 @@ def test_a_worktree_that_changes_after_the_merge_is_not_landed(tmp_path):
     f, mac = guest_fx(tmp_path)
     (f.fx / "dirty-after-record").write_text("")
     r = guest_finish(f, mac, *NO_NEW)
-    assert r.returncode == 1 and "changed since it was verified" in r.stderr
+    assert (
+        r.returncode == pf.EXIT_LATER_STEP
+        and "changed since it was verified" in r.stderr
+    )
     assert "run pr:land" not in f.log() and f.wt.exists()
 
 
@@ -508,7 +544,10 @@ def test_a_worktree_switched_to_another_branch_after_the_merge_is_not_landed(tmp
     f, mac = guest_fx(tmp_path)
     (f.fx / "switch-after-record").write_text("")
     r = guest_finish(f, mac, *NO_NEW)
-    assert r.returncode == 1 and "changed since it was verified" in r.stderr
+    assert (
+        r.returncode == pf.EXIT_LATER_STEP
+        and "changed since it was verified" in r.stderr
+    )
     assert "run pr:land" not in f.log()
 
 

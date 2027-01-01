@@ -122,7 +122,7 @@ def dialogs(agent: str, status: str | None, screen: str) -> list[Signal]:
         control = "┃ ctrl+k approve · alt+j manage"
         for i, line in enumerate(panel):
             if line == control and all(
-                s.startswith(("┃", "─", "● ", "> Auto mode")) for s in panel[i + 1 :]
+                s.startswith(("┃", "─", "> Auto mode")) for s in panel[i + 1 :]
             ):
                 for header in reversed(panel[:i]):
                     if request := _APPROVAL.fullmatch(header):

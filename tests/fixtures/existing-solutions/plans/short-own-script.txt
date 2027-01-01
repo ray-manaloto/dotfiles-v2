@@ -1,0 +1,10 @@
+# Task Plan: #1 Example
+
+## Existing solutions
+
+- Small change: one more option for the existing task
+- Owner requests: #1292
+- Release notes: none, it is our own script
+- Earlier work: Searched: closed pull requests for "example", none
+
+## Phases

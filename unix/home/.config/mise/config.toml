@@ -51,19 +51,22 @@ fzf = "0.77.0"
 # Keep one asset_pattern per GitHub tool. In merge mode, mise reorders separate platform
 # patterns when a project installs a missing tool. The raw blocks defer OS and architecture
 # selection to the GitHub backend so cross-platform locks use each target's binaries.
+# A tool postinstall that links into a shared folder ($s) starts with the same `case`: only the install folder that belongs
+# to $s, or /opt/mise in containers, may change the links. A throwaway install (own MISE_DATA_DIR or XDG_DATA_HOME) would
+# point the links of the whole machine at itself (#1657). Not in [vars]: mise expands `$` there.
 # codebase-memory-mcp on every environment (mac host, pc host, mac/pc containers, Tart VM). Linux uses the portable
 # (static) tarball, the same asset pc's hub:up used to curl by hand. The agent hooks and MCP entries written by the
 # tool's own `install` command call ~/.local/share/codebase-memory-mcp/bin/codebase-memory-mcp, so the postinstall keeps
 # that path a symlink to the mise-managed binary; it survives upgrades and the doctor check codebase-memory-mcp-hook-bin
 # fails when it dangles after a prune. Releases ship per-arch tarballs with the bare binary at the archive root.
-"github:DeusData/codebase-memory-mcp" = { version = "0.13.0", minimum_release_age = "0s", asset_pattern = '{% raw %}codebase-memory-mcp-{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% if os() == "linux" %}-portable{% endif %}.tar.gz{% endraw %}', postinstall = { when = "always", run = '''d="$HOME/.local/share/codebase-memory-mcp/bin"; b="$MISE_TOOL_INSTALL_PATH/codebase-memory-mcp"; [ -x "$b" ] || b="$(find "$MISE_TOOL_INSTALL_PATH" -type f -name codebase-memory-mcp | head -n 1)"; [ -n "$b" ] || { echo "codebase-memory-mcp binary not found under $MISE_TOOL_INSTALL_PATH" >&2; exit 1; }; mkdir -p "$d" && ln -sfn "$b" "$d/codebase-memory-mcp"''' } }
+"github:DeusData/codebase-memory-mcp" = { version = "0.13.0", minimum_release_age = "0s", asset_pattern = '{% raw %}codebase-memory-mcp-{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% if os() == "linux" %}-portable{% endif %}.tar.gz{% endraw %}', postinstall = { when = "always", run = '''s="${HOME%/}/.local/share"; case "$MISE_TOOL_INSTALL_PATH" in "$s"/mise/installs/* | /opt/mise/installs/*) ;; *) echo "throwaway install: shared links under $s left alone" >&2; exit 0 ;; esac; d="$HOME/.local/share/codebase-memory-mcp/bin"; b="$MISE_TOOL_INSTALL_PATH/codebase-memory-mcp"; [ -x "$b" ] || b="$(find "$MISE_TOOL_INSTALL_PATH" -type f -name codebase-memory-mcp | head -n 1)"; [ -n "$b" ] || { echo "codebase-memory-mcp binary not found under $MISE_TOOL_INSTALL_PATH" >&2; exit 1; }; mkdir -p "$d" && ln -sfn "$b" "$d/codebase-memory-mcp"''' } }
 "github:Dicklesworthstone/destructive_command_guard" = { version = "0.18.1", bin = "dcg", asset_pattern = '{% raw %}dcg-{% if os() == "macos" %}aarch64-apple-darwin{% elif arch() == "arm64" %}aarch64-unknown-linux-gnu{% else %}x86_64-unknown-linux-musl{% endif %}.tar.xz{% endraw %}' }
 "github:agent-sh/agnix" = { version = "0.68.0", minimum_release_age = "0s" }
 # gh extensions: mise owns the pinned binary; the postinstall hook links it into gh's extension dir with a pinned
 # manifest (what `gh extension install --pin` writes), so `gh extension upgrade` leaves it alone and `mise upgrade --pr` bumps
 # the version here. Releases ship bare per-platform binaries, so select by OS and architecture and rename the executable.
-"github:github/gh-actions-lock" = { version = "0.5.1", rename_exe = "gh-actions-lock", asset_pattern = '{% raw %}{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% endraw %}', postinstall = { when = "always", run = '''n=gh-actions-lock; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
-"github:github/gh-stack" = { version = "0.3.0", rename_exe = "gh-stack", asset_pattern = '{% raw %}{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% endraw %}', postinstall = { when = "always", run = '''n=gh-stack; d="${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
+"github:github/gh-actions-lock" = { version = "0.5.1", rename_exe = "gh-actions-lock", asset_pattern = '{% raw %}{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% endraw %}', postinstall = { when = "always", run = '''s="${XDG_DATA_HOME:-${HOME%/}/.local/share}"; s="${s%/}"; case "$MISE_TOOL_INSTALL_PATH" in "$s"/mise/installs/* | /opt/mise/installs/*) ;; *) echo "throwaway install: shared links under $s left alone" >&2; exit 0 ;; esac; n=gh-actions-lock; d="$s/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
+"github:github/gh-stack" = { version = "0.3.0", rename_exe = "gh-stack", asset_pattern = '{% raw %}{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% endraw %}', postinstall = { when = "always", run = '''s="${XDG_DATA_HOME:-${HOME%/}/.local/share}"; s="${s%/}"; case "$MISE_TOOL_INSTALL_PATH" in "$s"/mise/installs/* | /opt/mise/installs/*) ;; *) echo "throwaway install: shared links under $s left alone" >&2; exit 0 ;; esac; n=gh-stack; d="$s/gh/extensions/$n"; mkdir -p "$d" && ln -sfn "$MISE_TOOL_INSTALL_PATH/$n" "$d/$n" && printf 'owner: github\nname: %s\nhost: github.com\ntag: v%s\nispinned: true\npath: %s/%s\n' "$n" "$(basename "$MISE_TOOL_INSTALL_PATH")" "$d" "$n" > "$d/manifest.yml"''' } }
 "github:google-gemini/gemini-api-cli" = { version = "0.8.0", bin = "gemini-api" }
 "github:kenn-io/agentsview" = { version = "0.52.0", minimum_release_age = "0s" }
 "github:openai/openai-cli" = { version = "1.66.1", bin = "openai", asset_pattern = '{% raw %}openai_*_{{ os() }}_{{ arch(x64="amd64") }}.{{ os(macos="zip", linux="tar.gz") }}{% endraw %}' }
@@ -95,6 +98,7 @@ osv-scanner = "2.8.1"
 oxfmt = "0.84.0"
 packslip = { version = "1.13.0", minimum_release_age = "0s", identity_prefix = "https://github.com/jdx/packslip/.github/workflows/release.yml@", issuer = "https://token.actions.githubusercontent.com", list_identity_prefix = "https://github.com/jdx/packslip/.github/workflows/packslip-releases.yml@" }
 pinact = "5.0.2"
+"pypi:check-jsonschema" = "0.40.0"
 "pypi:gcovr" = { version = "8.9", python = "3.14" }
 "pypi:google-colab-cli" = { version = "0.8.1", python = "3.13" }
 "pypi:graphifyy" = { version = "0.9.135", python = "3.14" }
@@ -133,7 +137,7 @@ zoxide = "0.11.0"
 [tools."aqua:docker/buildx"]
 version = "0.39.1"
 os = ["macos"]
-postinstall = { when = "always", run = '''d="$HOME/.local/share/docker/cli-plugins" f="$HOME/.docker/config.json"; mkdir -p "$d" "$HOME/.docker"; ln -sfn "$MISE_TOOL_INSTALL_PATH/docker-cli-plugin-docker-buildx" "$d/docker-buildx"; [ -s "$f" ] || echo '{}' > "$f"; if command -v jq >/dev/null 2>&1; then jq -e --arg d "$d" '.cliPluginsExtraDirs[0] == $d' "$f" >/dev/null || { jq --arg d "$d" '.cliPluginsExtraDirs = [$d] + ((.cliPluginsExtraDirs // []) - [$d])' "$f" > "$f.new" && mv "$f.new" "$f"; }; fi''' }
+postinstall = { when = "always", run = '''s="${HOME%/}/.local/share"; case "$MISE_TOOL_INSTALL_PATH" in "$s"/mise/installs/* | /opt/mise/installs/*) ;; *) echo "throwaway install: shared links under $s left alone" >&2; exit 0 ;; esac; d="$s/docker/cli-plugins" f="$HOME/.docker/config.json"; mkdir -p "$d" "$HOME/.docker"; ln -sfn "$MISE_TOOL_INSTALL_PATH/docker-cli-plugin-docker-buildx" "$d/docker-buildx"; [ -s "$f" ] || echo '{}' > "$f"; if command -v jq >/dev/null 2>&1; then jq -e --arg d "$d" '.cliPluginsExtraDirs[0] == $d' "$f" >/dev/null || { umask 077; rm -f "$f.new"; jq --arg d "$d" '.cliPluginsExtraDirs = [$d] + ((.cliPluginsExtraDirs // []) - [$d])' "$f" > "$f.new" && mv "$f.new" "$f"; }; fi''' }
 
 [tools.aube]
 version = "2.14.0"

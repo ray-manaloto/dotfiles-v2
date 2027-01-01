@@ -5,7 +5,11 @@
 #USAGE flag "--follow" help="Stream changes as JSON lines (default)"
 #USAGE flag "--scheduled" help="Scan this host's tabs and queues once and record progress"
 #USAGE flag "--check" help="Check the last scheduled scan on the Mac host or pc"
+#USAGE flag "--listen" help="Receive one line per alarm in the lead's Monitor"
+#USAGE flag "--listen-pc" help="Receive pc's alarms in the lead's Monitor on the Mac"
+#USAGE flag "--listen-confirmed" help="The part of --listen-pc that it starts on pc"
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 exec .venv/bin/python -I -B -c 'import sys; sys.path.insert(0, "unix/home/.config/mise/lib"); from fleet.watch import main; raise SystemExit(main(*(arg == "true" for arg in sys.argv[1:])))' \
-	"${usage_once:-false}" "${usage_follow:-false}" "${usage_scheduled:-false}" "${usage_check:-false}"
+	"${usage_once:-false}" "${usage_follow:-false}" "${usage_scheduled:-false}" "${usage_check:-false}" "${usage_listen:-false}" \
+	"${usage_listen_pc:-false}" "${usage_listen_confirmed:-false}"

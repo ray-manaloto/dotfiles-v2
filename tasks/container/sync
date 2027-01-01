@@ -208,16 +208,35 @@ bootstrap_phase2() {
 				echo "container:sync: WARN could not link ~/.config/agents/private-patterns.txt (doctor agent-private-patterns)" >&2
 		fi
 		mise_floor_guard mise /workspace/unix/home/.config/mise/config.toml "container:up $4" self-update
+		# files: the declared system files and folders of the selected commit, which an older image lacks (#1606).
+		# A commit without the link script also declares home folders without an owner, which mise would create as root.
+		bootstrap_parts=dotfiles,tools,task
+		if [ -f /workspace/tasks/lib/link-mise-fallback.sh ]; then
+			bootstrap_parts="files,${bootstrap_parts}"
+			# The apply prints only a count, so name each change first.
+			if preview="$(timeout -k 5 60 mise -E container,linux bootstrap --from "$1" --from-dir /workspace \
+				--config-dir unix/home/.config/mise --only files --dry-run --yes </dev/null 2>&1)"; then
+				grep "would " <<<"${preview}" || true
+			else
+				printf "%s\n" "${preview}" "container:sync: WARN could not list the system file changes" >&2
+			fi
+		fi
 		bootstrap_rc=0
 		MISE_LOCKED=1 /bin/bash -c "$3" bash /bin/bash /workspace/unix/home/.config/mise/lib/retry-on-download-mismatch.sh mise -E container,linux bootstrap \
 			--from "$1" \
 			--from-dir /workspace \
 			--config-dir unix/home/.config/mise \
-			--only dotfiles,tools,task \
+			--only "${bootstrap_parts}" \
 			--force-dotfiles --yes || bootstrap_rc=$?
+		# A guest from an older image still has an empty folder where ~/.local/share/mise is now a link (#1606).
+		# Also after a failed bootstrap: its dotfiles part may already have named a program below that folder.
+		if [ -f /workspace/tasks/lib/link-mise-fallback.sh ]; then
+			/bin/sh /workspace/tasks/lib/link-mise-fallback.sh ||
+				echo "container:sync: WARN could not repair ~/.local/share/mise (doctor mise-fallback-dir)" >&2
+		fi
 		# host:trust writes Claude folder trust only under a trust root. New images list /project in
-		# the ENV and profile.d; /etc/profile.d is rendered only at image build, so an older-image
-		# guest still lacks it: append /project here (both host:trust calls below) so sync grants it on every image.
+		# the ENV and profile.d; the ENV of an older image still lacks it: append /project here
+		# (both host:trust calls below) so sync grants it on every image.
 		case ":${MISE_TRUSTED_CONFIG_PATHS:-}:" in
 		*:/project:*) ;;
 		*) MISE_TRUSTED_CONFIG_PATHS="${MISE_TRUSTED_CONFIG_PATHS:+${MISE_TRUSTED_CONFIG_PATHS}:}/project" ;;
@@ -230,6 +249,9 @@ bootstrap_phase2() {
 		fi
 		# Existing guests need a first complete pass even when no tool triggered the postinstall hook.
 		mise -E container,linux -C "${HOME}" run host:harden-bins --quiet </dev/null
+		# The doctor only reads what the last pass over the owners in the mise cache found (#1861).
+		timeout 300 python3 -I -B "${HOME}/.config/mise/lib/mise_cache_owner.py" </dev/null ||
+			echo "container:sync: WARN no pass over the owners in the mise cache (doctor mise-cache-writable)" >&2
 		# Seed agy login, onboarding cache and move aside stale unified files now, not only on a login shell.
 		if [ -r "${HOME}/.config/agent-secrets/env.sh" ]; then
 			(set +eu +o pipefail; . "${HOME}/.config/agent-secrets/env.sh") ||

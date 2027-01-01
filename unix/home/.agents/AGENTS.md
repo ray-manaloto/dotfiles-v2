@@ -26,8 +26,8 @@ hosts, Linux containers, and macOS VMs.
   checks in `docs/project-containers.md` pass inside it (D45).
 - **Environment parity (D103):** The environment an agent runs in (Mac host, pc, a container, the VM) never changes
   which rules, privileges, workflows, tools or review policies apply; guests exist only for reproducible environments.
-  Every task agent ships with `pr:ship`, records its `post-task-learn` review at READY and stops. The lead merges with
-  `pr:finish` (or the repo's equivalent). A mounted GitHub App lease authenticates the lead's merge request (D167).
+  Record `post-task-learn` before final review and tests. List the review ID and proposal outcomes in the PR.
+  Agents ship with `pr:ship` and stop at READY. Leads merge with `pr:finish` or its equivalent via a mounted GitHub App lease (D167).
   A real technical difference (a GitHub App lease, userspace Tailscale, no Docker
   on the VM) is a mechanism with one owner and one check, not a policy. `mise run doctor project` check
   `env-policy-language` fails on policy keyed to an environment.
@@ -189,12 +189,12 @@ findings.
 - **Scope:** For every reviewer (pre-push Codex and Claude `/code-review`, bots, Stage 1): review the diff from the merge base; report only consequences the patch introduces, exposes or worsens.
 - **Findings:** State a supported trigger and a concrete consequence. Omit speculative defects, style and cleanup; leave what lint or tests catch to CI.
 - **Recurring classes:** identity or ownership decided by heuristic; state changed before a step that can fail; a parse, lookup or check that fails open; a secret or private path printed or logged; behaviour that differs between environments.
-- **Blocks the push:** a P0 only (Claude `/code-review`: the `BLOCKER:` mark that `REVIEW.md` defines), once. Every other finding is listed on the PR and in the READY report for the independent reader; settled items are not raised again.
+- **Before upload** run the independent review. Only a Claude `BLOCKER:` stops a push, once (D237, D295). Codex findings stay advisory (D259).
+- **Before READY** list every finding on the PR and in the READY report. Answer each P1 on the PR with `fixed` and the commit or a reason it does not apply. Say why if no AI reviewed the change. Leave settled items closed.
 
 ## Context7 docs lookup
 
-When looking up library, framework, SDK, API, or CLI syntax/configuration, use
-the `find-docs` skill: resolve the library with the `ctx7` CLI
-(`ctx7 library <name>`) first, then run focused `ctx7 docs <id> "<topic>"` calls
-per concept rather than relying on stale memory or generic web search. The
-Context7 MCP servers are denied by `unix/home/.config/mise/assets/mcp-policy.json`.
+When looking up library, framework, SDK, API, or CLI syntax/configuration, use the `find-docs` skill: resolve the
+library with the `ctx7` CLI (`ctx7 library <name>`) first, then run focused `ctx7 docs <id> "<topic>"` calls per concept
+rather than relying on stale memory or generic web search. The Context7 MCP servers are denied by
+`unix/home/.config/mise/assets/mcp-policy.json`.

@@ -1,0 +1,231 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+# Reusable PR reviewer and fixer on plan credit (D343): Claude first, OpenAI for risky files or as stand-in.
+# D568 permits Claude alone in approved private repositories. OpenAI and the fixer stay public-only (D347).
+# Claude needs no stored key: the job trades its GitHub identity for a 10-minute token. Each provider's own monthly
+# spend limit bounds the cost. A job with a model credential never checks out PR code; `verify` runs PR code and has
+# no credential; only `publish` can write to the branch, and it has no model credential.
+name: AI PR Agent (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      mode: {required: true, type: string, description: review or fix}
+      pr_number: {required: false, type: string, default: ''}
+      finding_id: {required: false, type: string, default: ''}
+      claude_model: {required: false, type: string, default: claude-sonnet-5-6}
+      openai_model: {required: false, type: string, default: gpt-6.2-sol}
+      review_environment: {required: false, type: string, default: openai-pr-review}
+      fix_environment: {required: false, type: string, default: openai-pr-fix}
+      required_checks: {required: false, type: string, default: '', description: 'Names of the CI jobs the fixer works on, separated by |'}
+      fix_files: {required: false, type: string, default: '', description: 'Patterns of the files the fixer may change, separated by |; * also matches /. Only files that verify_command tests, and nothing that judges a fix.'}
+      verify_command: {required: false, type: string, default: ''}
+      autofix_app_client_id: {required: false, type: string, default: ''}
+    secrets:
+      OPENAI_REVIEW_API_KEY: {required: false}
+      OPENAI_FIX_API_KEY: {required: false}
+      AUTOFIX_APP_PRIVATE_KEY: {required: false}
+
+permissions: {}
+
+defaults:
+  run: {shell: bash}
+
+jobs:
+  # The event selects a runner and its permissions. Both jobs check the live PR through GitHub's API.
+  review:
+    name: Advisory AI review
+    if: ${{ inputs.mode == 'review' && github.event.repository.visibility == 'public' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    environment: ${{ inputs.review_environment }}
+    permissions:
+      contents: read
+      pull-requests: read # the PR and its diff
+      id-token: write # sign in to Anthropic without a stored key
+    outputs: {review: '${{ steps.run.outputs.review }}'}
+    steps:
+      - &engine
+        name: Get the engine from the commit of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ray-manaloto/dotfiles-v2
+          ref: ${{ job.workflow_sha }}
+          path: engine
+          persist-credentials: false
+          sparse-checkout: |
+            .github/ai-pr
+            tasks/py
+            unix/home/.config/mise
+      # The engine sends, posts and commits nothing without betterleaks, so a failed install is no red check.
+      - &mise
+        name: Set up mise
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: 2026.12.23
+          min_version: 2026.12.19
+          cache: false
+          install: false
+          env: false
+          add_shims_to_path: false
+      - &betterleaks
+        name: Install locked betterleaks
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          MISE_CONFIG_DIR: ${{ github.workspace }}/engine/unix/home/.config/mise
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}/engine
+        # Without hooks: the config's postinstall hook would install every global tool.
+        run: |
+          MISE_YES=1 MISE_LOCKED=1 MISE_NO_HOOKS=1 MISE_HTTP_RETRIES=12 mise -C "${MISE_CONFIG_DIR}" install --locked betterleaks
+          dirname "$(mise -C "${MISE_CONFIG_DIR}" which betterleaks)" >> "${GITHUB_PATH}"
+      - id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_REVIEW_API_KEY }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.AI_PR_ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.AI_PR_ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.AI_PR_ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.AI_PR_ANTHROPIC_WORKSPACE_ID }}
+          CLAUDE_MODEL: ${{ inputs.claude_model }}
+          OPENAI_MODEL: ${{ inputs.openai_model }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
+          FIX_FILES: ${{ inputs.fix_files }} # the comment offers a fix only for these
+        run: python3 -I -B engine/.github/ai-pr/agent.py review
+
+  private-review:
+    name: Advisory Claude review
+    if: ${{ inputs.mode == 'review' && github.event.repository.visibility == 'private' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    # No environment, OpenAI key or job outputs. Post directly so the comment never enters a runner log.
+    permissions:
+      contents: read
+      pull-requests: write # the PR, its diff and the one review comment
+      id-token: write # sign in to Anthropic without a stored key
+    steps:
+      - *engine
+      - *mise
+      - *betterleaks
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.AI_PR_ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.AI_PR_ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.AI_PR_ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.AI_PR_ANTHROPIC_WORKSPACE_ID }}
+          CLAUDE_MODEL: ${{ inputs.claude_model }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number }}
+        run: python3 -I -B engine/.github/ai-pr/agent.py review
+
+  comment:
+    name: Update the review comment
+    needs: review
+    if: ${{ needs.review.outputs.review != '' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write # the one review comment
+    steps:
+      - *engine
+      - *mise
+      - *betterleaks
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW: ${{ needs.review.outputs.review }}
+        run: python3 -I -B engine/.github/ai-pr/agent.py comment
+
+  propose:
+    name: Propose a fix (no PR code)
+    if: >-
+      ${{ inputs.mode == 'fix' && github.event.repository.visibility == 'public' &&
+      inputs.fix_files != '' && inputs.verify_command != '' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    environment: ${{ inputs.fix_environment }}
+    permissions:
+      contents: read
+      pull-requests: read # the PR, its files and its review comment
+      actions: read # the log of the failed job
+      id-token: write # sign in to Anthropic without a stored key
+    outputs: {fix: '${{ steps.run.outputs.fix }}'}
+    steps:
+      - *engine
+      - *mise
+      - *betterleaks
+      - id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_FIX_API_KEY }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.AI_PR_ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.AI_PR_ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.AI_PR_ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.AI_PR_ANTHROPIC_WORKSPACE_ID }}
+          CLAUDE_MODEL: ${{ inputs.claude_model }}
+          OPENAI_MODEL: ${{ inputs.openai_model }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ACTOR: ${{ github.event.workflow_run.triggering_actor.login }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          FINDING_ID: ${{ inputs.finding_id }}
+          REQUIRED_CHECKS: ${{ inputs.required_checks }}
+          FIX_FILES: ${{ inputs.fix_files }}
+        run: python3 -I -B engine/.github/ai-pr/agent.py propose
+
+  verify:
+    name: Test the fix (no secrets)
+    needs: propose
+    if: ${{ needs.propose.outputs.fix != '' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    # The outcome of the step, not an output: PR code runs in it and could write an output itself.
+    outputs: {result: '${{ steps.test.outcome }}'}
+    steps:
+      - *engine
+      - *mise
+      - *betterleaks
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {ref: '${{ fromJSON(needs.propose.outputs.fix).head }}', path: pr, persist-credentials: false}
+      - id: test
+        continue-on-error: true # a fix that fails its test is dropped, not reported as a red check
+        env:
+          PR_DIR: ${{ github.workspace }}/pr
+          FIX: ${{ needs.propose.outputs.fix }}
+          FIX_FILES: ${{ inputs.fix_files }}
+          VERIFY_COMMAND: ${{ inputs.verify_command }}
+        run: |
+          python3 -I -B engine/.github/ai-pr/agent.py apply
+          cd pr
+          timeout 300 bash -eo pipefail -c "${VERIFY_COMMAND}"
+
+  publish:
+    name: Commit the fix through the App
+    needs: [propose, verify]
+    if: ${{ needs.verify.outputs.result == 'success' && inputs.autofix_app_client_id != '' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    environment: ${{ inputs.fix_environment }}
+    permissions:
+      contents: read
+    steps:
+      - *engine
+      - *mise
+      - *betterleaks
+      - id: app
+        continue-on-error: true # without the App's key the fix is dropped quietly
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ inputs.autofix_app_client_id }}
+          private-key: ${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
+      - if: ${{ steps.app.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          FIX: ${{ needs.propose.outputs.fix }}
+          FIX_FILES: ${{ inputs.fix_files }}
+        run: python3 -I -B engine/.github/ai-pr/agent.py publish

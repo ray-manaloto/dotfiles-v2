@@ -262,6 +262,8 @@ def finish(record, binary, log, path):
         f"Verified merge {record['merge']} on main at {git(main, 'rev-parse', 'HEAD')}",
         file=log,
     )
+    if doctor.returncode:
+        print(pr_finish.LAND_ONLY_DOCTOR_RED, file=log)
     doctor.check_returncode()
 
 

@@ -1,0 +1,8 @@
+diff --git a/scripts/docs b/scripts/docs
+new file mode 120000
+index 000000000..111111111
+--- /dev/null
++++ b/scripts/docs
+@@ -0,0 +1 @@
++../docs
+\ No newline at end of file

@@ -263,8 +263,9 @@ def gate(
 def first_errors(receipt: dict) -> list[str]:
     """One line per failed target: the rollout step that failed, then the name of the first FAIL row in its log.
 
-    The row comes second and is labelled: the log also holds health rows, which can be unrelated. Only a plain check
-    name is taken, because the message passes through a public service and the rest of the row is free text."""
+    The row comes second and is labelled: the log also holds health rows, which can be unrelated. Only a declared
+    check or target name is taken (#1767): the message passes through a public service and the row is free text."""
+    root = Path(__file__).resolve().parents[2]
     rows: list[str] = []
     for name in failed_targets(receipt):
         res = receipt["targets"][name]
@@ -276,7 +277,7 @@ def first_errors(receipt: dict) -> list[str]:
         except (KeyError, OSError, TypeError):
             text = ""
         if check := FAIL_ROW.search(text):
-            row += f", first FAIL in the log: {check[1]}"
+            row += f", first FAIL in the log: {lockstep_sync.row_name(check[1], root)}"
         rows.append(row)
     return rows
 

@@ -63,8 +63,19 @@ def _real_tool_dirs(
     Always ask `mise which` (the pin), never trust the first match on PATH: a shell started in a
     worktree that still pins an older release exports that release's real bin dir first, and the
     stale binary would hide the pinned one (shipkit 0.1.1 vs 0.1.2 failed 12 test_gates cases).
+
+    mise gets a throwaway state folder: in the real one each checkout would leave about 27 records of config files,
+    which every later `mise doctor` and `mise prune` reads (#1563). That folder also holds the trust, hence the path.
     """
     dirs: list[str] = []
+    state = tempfile.TemporaryDirectory(prefix="dotfiles-test-mise-state-")
+    trusted = os.environ.get("MISE_TRUSTED_CONFIG_PATHS", "")
+    env = os.environ | {
+        "MISE_STATE_DIR": state.name,
+        "MISE_TRUSTED_CONFIG_PATHS": os.pathsep.join(
+            p for p in (str(REPO_ROOT), trusted) if p
+        ),
+    }
     for tool in tools:
         if not shutil.which("mise"):
             continue
@@ -76,6 +87,7 @@ def _real_tool_dirs(
                 timeout=10,
                 check=True,
                 stdin=subprocess.DEVNULL,
+                env=env,
                 cwd=REPO_ROOT / "unix/home/.config/mise"
                 if tool in ("shipkit", "betterleaks")
                 else REPO_ROOT,
@@ -86,6 +98,7 @@ def _real_tool_dirs(
             parent = str(Path(found).parent)
             if parent not in dirs:
                 dirs.append(parent)
+    state.cleanup()
     return dirs
 
 
@@ -579,6 +592,9 @@ _SCRUBBED_ENV = (launcher_pinned_env() - _KEPT_LAUNCHER_ENV) | {
     # DOTFILES_DOCTOR_SCOPE=repo belongs on the `mise doctor project` command line only. Inherited from a shell
     # that exported it, it flips host-scope assertions and failed 14 tests (#332).
     "DOTFILES_DOCTOR_SCOPE",
+    # build_env sets it only in a guest whose wrapper exists, so the call above never lists it. Inherited, it names
+    # the real home's wrapper, and pr:ship and gh:reply refuse it under a test's own HOME (#990).
+    "DOTFILES_GUEST_GH",
     # Synthetic receipts must opt into the Codex review route themselves.
     "CODEX_THREAD_ID",
     "CODEX_SESSION_ID",

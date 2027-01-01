@@ -1,0 +1,530 @@
+{
+  "full form covers a new script": {
+    "plan": "plans/full.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 0,
+    "needed": "full",
+    "missing": []
+  },
+  "a missing point": {
+    "plan": "plans/point-missing.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Verdict"]
+  },
+  "a new script with the short form": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "pull request 1254 with the short form": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/pr-1254.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "docs, tests and lock files need nothing": {
+    "plan": "plans/no-section.txt",
+    "diff": "diffs/docs-tests-locks.diff",
+    "exit": 0,
+    "needed": "none",
+    "missing": []
+  },
+  "50 lines with the short form": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/small.diff",
+    "exit": 0,
+    "needed": "short",
+    "missing": []
+  },
+  "50 lines with the full form": {
+    "plan": "plans/full.txt",
+    "diff": "diffs/small.diff",
+    "exit": 0,
+    "needed": "short",
+    "missing": []
+  },
+  "50 lines without the section": {
+    "plan": "plans/no-section.txt",
+    "diff": "diffs/small.diff",
+    "exit": 1,
+    "needed": "short",
+    "missing": ["Existing solutions"]
+  },
+  "51 lines with the short form": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/over-limit.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "51 lines where the project allows 100": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/over-limit.diff",
+    "exit": 0,
+    "needed": "short",
+    "missing": [],
+    "settings": "settings/limit-100.json"
+  },
+  "content that looks like a header still counts": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/header-in-content.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new workflow job": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-job.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a job that moves to another runner": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/changed-job.diff",
+    "exit": 0,
+    "needed": "short",
+    "missing": []
+  },
+  "a new mise task": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-task.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new service": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-service.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new hk step": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-step.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a moved script is not a new one": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/moved-script.diff",
+    "exit": 0,
+    "needed": "short",
+    "missing": []
+  },
+  "a placeholder": {
+    "plan": "plans/placeholder.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Ready-made solutions"]
+  },
+  "our own script is no reason": {
+    "plan": "plans/own-script.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Ready-made solutions"]
+  },
+  "not applicable without a reason": {
+    "plan": "plans/not-applicable.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Ready-made solutions"]
+  },
+  "not applicable with a reason": {
+    "plan": "plans/not-applicable-reason.txt",
+    "diff": "diffs/over-limit.diff",
+    "exit": 0,
+    "needed": "full",
+    "missing": []
+  },
+  "one link and no search": {
+    "plan": "plans/one-link.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Ready-made solutions"]
+  },
+  "a new script without a word on mise": {
+    "plan": "plans/no-mise.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Own tools"]
+  },
+  "a grown script without a word on mise": {
+    "plan": "plans/no-mise.txt",
+    "diff": "diffs/over-limit.diff",
+    "exit": 0,
+    "needed": "full",
+    "missing": []
+  },
+  "no version in use": {
+    "plan": "plans/no-version.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Own tools"]
+  },
+  "no owner requests": {
+    "plan": "plans/no-owner-requests.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Owner requests"]
+  },
+  "a short form without owner requests": {
+    "plan": "plans/short-line-missing.txt",
+    "diff": "diffs/small.diff",
+    "exit": 1,
+    "needed": "short",
+    "missing": ["Owner requests"]
+  },
+  "a section inside a code block does not count": {
+    "plan": "plans/in-code-block.txt",
+    "diff": "diffs/small.diff",
+    "exit": 1,
+    "needed": "short",
+    "missing": ["Existing solutions"]
+  },
+  "the section twice": {
+    "plan": "plans/twice.txt",
+    "diff": "diffs/small.diff",
+    "exit": 2,
+    "needed": "short",
+    "missing": ["input"]
+  },
+  "no such plan": {
+    "plan": "plans/does-not-exist.txt",
+    "diff": "diffs/small.diff",
+    "exit": 2,
+    "needed": "short",
+    "missing": ["input"]
+  },
+  "a diff that is cut off": {
+    "plan": "plans/full.txt",
+    "diff": "diffs/cut-off.diff",
+    "exit": 2,
+    "needed": "none",
+    "missing": ["input"]
+  },
+  "settings with an unknown key": {
+    "plan": "plans/full.txt",
+    "diff": "diffs/small.diff",
+    "exit": 2,
+    "needed": "none",
+    "missing": ["input"],
+    "settings": "settings/unknown-key.json"
+  },
+  "settings of another version": {
+    "plan": "plans/full.txt",
+    "diff": "diffs/small.diff",
+    "exit": 2,
+    "needed": "none",
+    "missing": ["input"],
+    "settings": "settings/wrong-version.json"
+  },
+  "settings that are not JSON": {
+    "plan": "plans/full.txt",
+    "diff": "diffs/small.diff",
+    "exit": 2,
+    "needed": "none",
+    "missing": ["input"],
+    "settings": "settings/not-json.json.txt"
+  },
+  "a pattern with [!a]": {
+    "plan": "plans/no-section.txt",
+    "diff": "diffs/small.diff",
+    "exit": 1,
+    "needed": "short",
+    "missing": ["Existing solutions"],
+    "settings": "settings/not-a.json"
+  },
+  "a backslash in a pattern is no escape": {
+    "plan": "plans/no-section.txt",
+    "diff": "diffs/small.diff",
+    "exit": 0,
+    "needed": "none",
+    "missing": [],
+    "settings": "settings/backslash.json"
+  },
+  "a verdict that says neither taken nor not taken": {
+    "plan": "plans/no-verdict.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Verdict"]
+  },
+  "nothing named that is left to build": {
+    "plan": "plans/nothing-left.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Left to build"]
+  },
+  "own tools without a page read": {
+    "plan": "plans/no-link.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Own tools"]
+  },
+  "the same point twice": {
+    "plan": "plans/point-twice.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 2,
+    "needed": "full",
+    "missing": ["input"]
+  },
+  "a section that is commented out": {
+    "plan": "plans/commented-out.txt",
+    "diff": "diffs/small.diff",
+    "exit": 1,
+    "needed": "short",
+    "missing": ["Existing solutions"]
+  },
+  "a short form whose earlier work names nothing": {
+    "plan": "plans/short-no-reference.txt",
+    "diff": "diffs/small.diff",
+    "exit": 1,
+    "needed": "short",
+    "missing": ["Earlier work"]
+  },
+  "a short form with a placeholder": {
+    "plan": "plans/short-placeholder.txt",
+    "diff": "diffs/small.diff",
+    "exit": 1,
+    "needed": "short",
+    "missing": ["Release notes"]
+  },
+  "a file that becomes executable": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/now-executable.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "settings with a wrong type": {
+    "plan": "plans/full.txt",
+    "diff": "diffs/small.diff",
+    "exit": 2,
+    "needed": "none",
+    "missing": ["input"],
+    "settings": "settings/wrong-type.json"
+  },
+  "settings with a negative limit": {
+    "plan": "plans/full.txt",
+    "diff": "diffs/small.diff",
+    "exit": 2,
+    "needed": "none",
+    "missing": ["input"],
+    "settings": "settings/negative-limit.json"
+  },
+  "settings with a date that is none": {
+    "plan": "plans/full.txt",
+    "diff": "diffs/small.diff",
+    "exit": 2,
+    "needed": "none",
+    "missing": ["input"],
+    "settings": "settings/bad-date.json"
+  },
+  "a new hk step from a builtin": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-builtin-step.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "51 more lines in an executable without a known name": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/grown-executable.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a test helper that becomes a script": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/moved-from-tests.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new job that calls another workflow": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-reusable-job.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new hk step that names a builtin": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-step-by-name.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new hk step in a constant": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-step-constant.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a text value in the hk file": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/changed-step-reason.diff",
+    "exit": 0,
+    "needed": "short",
+    "missing": []
+  },
+  "a known script that becomes executable": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/known-script-executable.diff",
+    "exit": 0,
+    "needed": "short",
+    "missing": []
+  },
+  "a link in a script folder": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/link-in-bin.diff",
+    "exit": 0,
+    "needed": "none",
+    "missing": []
+  },
+  "a template that becomes a script": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/moved-from-template.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "the printed form, filled in thinly": {
+    "plan": "plans/skeleton-filled-thinly.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Own tools", "Ready-made solutions", "Verdict", "Left to build"]
+  },
+  "a table below an existing task": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/task-sub-table.diff",
+    "exit": 0,
+    "needed": "short",
+    "missing": []
+  },
+  "a hk step named in a comment": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/step-in-comment.diff",
+    "exit": 0,
+    "needed": "short",
+    "missing": []
+  },
+  "a new hk step that amends": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-step-amended.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new mise hook": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-mise-hook.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new compose service in mise": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-mise-compose.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new unit file": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-unit.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new pitchfork daemon": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-daemon.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new container service": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-container-service.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new hook in a hooks file": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-json-hook.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "not applicable said in passing": {
+    "plan": "plans/not-applicable-in-passing.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Own tools", "Own tools", "Own tools"]
+  },
+  "answers that wrap before a link or a search, about our own check": {
+    "plan": "plans/short-wrapped.txt",
+    "diff": "diffs/small.diff",
+    "exit": 0,
+    "needed": "short",
+    "missing": []
+  },
+  "a verdict that names our own tool": {
+    "plan": "plans/verdict-own-tool.txt",
+    "diff": "diffs/new-script.diff",
+    "exit": 0,
+    "needed": "full",
+    "missing": []
+  },
+  "our own script as the reason for no release notes": {
+    "plan": "plans/short-own-script.txt",
+    "diff": "diffs/small.diff",
+    "exit": 1,
+    "needed": "short",
+    "missing": ["Release notes"]
+  },
+  "a new key in the mise hooks table": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-hook-key.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "a new git hook": {
+    "plan": "plans/short.txt",
+    "diff": "diffs/new-git-hook.diff",
+    "exit": 1,
+    "needed": "full",
+    "missing": ["Existing solutions"]
+  },
+  "settings with a month that doesn't exist": {
+    "plan": "plans/full.txt",
+    "diff": "diffs/small.diff",
+    "exit": 2,
+    "needed": "none",
+    "missing": ["input"],
+    "settings": "settings/no-such-month.json"
+  }
+}

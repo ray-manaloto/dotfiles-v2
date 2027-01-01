@@ -508,17 +508,98 @@ copy started; anything added or replaced afterwards is left and reported as `not
 verified copy`. A concurrent writer can still race the single unlink of an entry between its
 check and its removal; the source tree is not isolated during the copy.
 
-On Linux, `maintenance:daily` runs `host:prune --apply`. Set `DOTFILES_TRASH_RETENTION_DAYS` in the global mise config
-to choose the retention period (default 30 days). Preview removals with `mise run host:prune`. Age starts at the later
-of the deletion date in the `.trashinfo` file and the timestamp in the entry name. Entries with no usable date or
-a different owner stay in place. Orphan records must also be older than the retention period by modification time.
+`maintenance:daily` runs `host:prune --apply` on the Mac, pc host and VM, and `host:prune` runs the same retention
+script sequentially inside running `dotfiles-v2` and `proj-*` containers (via `lib/maintenance-containers.sh`). Set
+`DOTFILES_TRASH_RETENTION_DAYS` in the global mise config (`unix/home/.config/mise/conf.d/dotfiles.toml`) to choose the
+single retention period (default `7` days, D191 / #1348) for both the Trash (Linux freedesktop Trash and macOS
+`~/.Trash`) and unused scratch (`DOTFILES_SCRATCH_ROOT`, `~/.cache/gate-remote.*`, and dev-owned container `/tmp`
+entries including `/tmp/gate-*`). Preview removals with `mise run host:prune`. Age starts at the later of the deletion
+date in the `.trashinfo` file (on macOS the date the file system gives an entry when it comes into a folder, because
+Spotlight has none for `~/.Trash`) and the timestamp in the entry name. Entries with no usable
+date or a different owner stay in place. Orphan records must also be older than the retention period by modification
+time. Unused scratch folders are moved to Trash only when their deepest entry mtime is older than the limit and no
+backup/protected name, `.planning`, `.keep`/`.retain` opt-out marker, key/bundle/`.env` marker, registered worktree,
+dirty/ignored/stashed/unpushed Git repo, active flock, Unix socket, process, lease or Docker container holds them.
+The later of mtime and ctime counts, but for a hard-linked file below `.venv` or `node_modules` only its mtime, because
+each new installation from the package cache renews the ctime in all old copies.
+A Git repo with files marked `assume-unchanged` or `skip-worktree` (also a sparse checkout) stays, because `git status`
+hides changes in them. In `~/.cache/gate-remote.*`, its own `head.bundle` and `*.pem` or `.keep` files inside
+`.venv` or `node_modules` do not count as markers. In its `repo`, ignored folders that can be rebuilt (such as `.venv` or
+`__pycache__`) may lie at any depth, but `target` and `.cache` only at the top. The commit named by `head=` in
+`results/result.txt` counts as pushed. If that line is missing or does not name `HEAD`, the copy stays.
 
-Before moving an expired entry into `Trash/.prune-staging/payload`, the task writes a recovery record in
+Where a `docker` command exists, each run reads the bind mount sources of all containers, running or stopped, and every
+local folder that the options of a volume name (a bind, or the layers of an overlay). One rule decides which engines are
+asked: every Docker connection this machine knows must answer. A connection is a context (also one in the folder
+`DOCKER_CONFIG` names), `DOCKER_HOST`, or a socket where engines put theirs. If one does not answer within 10 seconds
+per call, or its answer cannot be read, every scratch entry stays and the run names it, without the user part of an
+address; the run fails once no run could ask for three days. A context without an address, or a list of contexts without `default`, keeps everything too. The only
+connections left out are computers named in the code: on macOS the `ssh` context `pc`. A Mac with only the
+command also goes on: the built-in `default` context alone, no file or link at its socket path and nothing else that
+points at an engine. An entry that is a mounted
+folder, holds one or lies inside one stays. On macOS, names that differ only in case or in how accents are stored count
+as the same folder. To let the cleanup run again, start the engine or remove the context or the left-over socket.
+
+A machine without a `docker` command goes on as if there were no Docker only when nothing points at an engine:
+`DOCKER_HOST` and `DOCKER_CONTEXT` unset, no context, no engine socket and no engine data folder. Anything else keeps
+every scratch entry, and the run names it. If an engine was uninstalled, remove what it left there. A scratch root must be a
+folder named `tmp`, also behind a link, and may not be or contain `HOME`, `DOTFILES_REPOS_ROOT` or
+`DOTFILES_WORKTREE_ROOT`.
+
+### What is saved first
+
+Before the task moves a scratch or container `/tmp` entry, it copies what people or agents wrote there (reports,
+notes, tables, scripts, patches, small programs; a README or NOTES without a suffix too; at most 5 MB a file) to plain
+folders that can be searched: `~/dev/saved-research.noindex/cleanup/<scratch|tmp>/<entry>.<time>/`, in a container
+`/build/research/saved` on the `/build` volume, or where `DOTFILES_RESEARCH_DIR` points (never inside a Trash). Every file or folder that is
+not copied is named with the reason, in the run's output and in `NOT-SAVED.txt` beside the copy: cloned repositories
+(an entry only moves when they are clean and pushed), content that a remote branch of a checkout beside dotfiles-v2
+holds, second copies, installed packages and toolchains, caches, build trees, hidden files and folders, and other
+kinds of file (logs and program output among them). Cookie jars, saved browser state and netrc files are never
+copied, nor is a file that betterleaks or its name marks as holding a key or password; in reports and notes only the
+line with it is cut. If the copy or the scan fails, the entry stays and the run fails; free space or fix what the
+warning names. An entry with more than 500 MB or 100,000 files to save stays without failing the run. Entries that
+other tools put into the Trash are not saved.
+
+The filter can be wrong, so what it refuses or cuts is never moved: if our list beside the copy names a file as
+`possible key, password or cookie`, `sign-in or cookie file`, `not plain text` or with lines removed, the whole entry
+stays where it is (#1855). Each run then prints one `KEEP` line with the name of our list and does not fail. The name is
+`NOT-SAVED.1.txt` and so on when the entry brings a `NOT-SAVED.txt` itself. Line 1 of our list holds a code of its copy
+and the number of files that the filter refused or cut; that number counts, so deleting lines below it frees nothing. If
+no list there has such a line 1 (copies made before #1855 have none), the entry stays and the run fails. Create the
+folder `aside` beside `scratch` and `tmp`, where the cleanup never looks, and move that copy into it; the
+next run saves the entry again. To let an entry go, look at the originals that our list names, copy elsewhere what you
+need, and delete those originals and their second copies (`same content as`); the rest is moved 7 days later. Where it
+says `(a name that holds a key or password)`, look in the entry for a file with such a name, or delete the entry. A file
+left out for its name (`name of a secret`), its kind or its size does not hold the entry back. `--dry-run` does not run
+the filter, so it lists such an entry under `WOULD TRASH`.
+
+An old entry stays if anything in its folders was added or removed in the last 7 days, for example by
+`mv build ~/.Trash/build`. On the Mac this also holds after a removal that stopped half way: the rest goes 7 days later.
+
+Only one applying run works at a time. A second one touches nothing, the Trash included, and fails only when the
+first has been at it for more than a day.
+
+After each move the task looks once more for processes, leases, containers and new writes, by the same rules as before
+the move, and puts the entry back if a use began in between. If the old place is taken again by then, the entry stays in the Trash and the run fails.
+
+Before moving an expired Linux Trash entry into `Trash/.prune-staging/payload`, the task writes a recovery record in
 `Trash/.prune-staging/meta` with the selected object's identity, its record's identity and the deletion time.
 The original `.trashinfo` stays in place until removal. Neither staging nor rollback can overwrite another file.
 A later run retries an interrupted removal only with a matching recovery record. Inspect any unpaired objects manually.
-The `trash-retention` doctor check uses the same scanner without writing. It fails on unfinished staging, an unsafe
-layout or clock, inspection errors, or a live entry more than two days past retention.
+The `trash-retention` doctor check uses the same scanner without writing. It fails on unfinished staging (Linux), an
+unsafe layout or clock, inspection errors, or a live Trash entry more than two days past retention. On Linux an entry
+without a deletion date is named in a warning and does not fail the check. On macOS it fails, because the file system
+dates every entry, also one put into the Trash by hand.
+
+On the Mac, macOS lets a program started in the background move things into `~/.Trash` but not open or list it (#1793).
+The nightly run therefore only moves. Entries are deleted by a run that may list the folder: a landing
+(`tasks/pr/land-after`, which never fails the land) or `mise run host:prune --apply` from a terminal. After a purge
+that went through, landings leave the Trash alone for 20 hours. A landing's purge stops between two entries after 60
+seconds and the next one goes on; a removal that is cut off half way (300 second limit) counts as new again. An entry
+whose move still waits for its second look is kept. Two deleting runs do not overlap: the second finds the lock on
+`~/.Trash` and says that another purge is running. A run that may not list says so, with the time of the last purge;
+the check fails only when no purge run has finished for three days. Every other error fails as before.
 
 Quote the path. If your shell expands `~` to the local home, the
 task maps it back to the remote home. Add `--dry-run` to preview the move.

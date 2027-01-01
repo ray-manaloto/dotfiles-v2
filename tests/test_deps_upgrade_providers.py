@@ -117,6 +117,33 @@ def test_commits_plan_apply_and_refuse_two_different_pins():
         )
 
 
+def test_marketplace_coverage_finds_unmanaged_and_retired_pins(tmp_path, monkeypatch):
+    site = prov.MARKETPLACES
+    path = tmp_path / site
+    path.parent.mkdir(parents=True)
+    sites = [(site, "org/pinned", "main")]
+    monkeypatch.setitem(prov.COMMIT_SITES, "codex-marketplaces", sites)
+    sources = {"first": f"org/pinned@{'a' * 40}", "second": "org/floating"}
+    data = {
+        "codex": {"marketplaces": sources},
+        "claude": {"marketplaces": {"other": "org/other@tag"}},
+    }
+    path.write_text(json.dumps(data))
+    assert prov.marketplace_pin_errors(tmp_path) == []
+    sources["second"] += "@" + "b" * 40
+    path.write_text(json.dumps(data))
+    assert prov.marketplace_pin_errors(tmp_path) == [
+        "second: no updater for pinned Codex marketplace"
+    ]
+    sites.append((site, "org/floating", "master"))
+    assert prov.marketplace_pin_errors(tmp_path) == []
+    del sources["first"]
+    path.write_text(json.dumps(data))
+    assert prov.marketplace_pin_errors(tmp_path) == [
+        "org/pinned: no Codex marketplace pin for updater"
+    ]
+
+
 def test_marketplace_pins_match_only_the_named_repo():
     path = "unix/home/.config/mise/assets/reviewer-plugins.json"
     text = json.dumps(
@@ -258,6 +285,15 @@ def test_apm_catalog_moves_each_file_that_names_the_catalog():
     assert prov.apm_catalog_plan(done, latest) == []
     with pytest.raises(RuntimeError, match="expected one pinned tag"):
         prov.apm_catalog_plan({prov.APM_CATALOG_FILE: "dependencies: {}\n"}, latest)
+
+
+@pytest.mark.parametrize(
+    "pin", ["#main", "#v1.2", "", "#main #was ray-manaloto/skills/catalog-live#v1.1.0"]
+)
+def test_apm_catalog_refuses_a_live_pin_it_cannot_read(pin):
+    texts = {prov.APM_LIVE_FILE: f"    - ray-manaloto/skills/catalog-live{pin}\n"}
+    with pytest.raises(RuntimeError, match="expected one pinned tag"):
+        prov.apm_catalog_plan(texts, ("1.2.0", "2026-12-27T00:00:00Z"))
 
 
 def test_macos_images_plan_and_apply_cover_tart_tag_digest_and_runner_label():

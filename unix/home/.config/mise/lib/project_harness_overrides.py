@@ -772,7 +772,10 @@ def remote_owner(url: str) -> str | None:
         return None
     if match.group("repo") in {".", ".."} or any(c.isspace() for c in url.strip()):
         return None
-    if scheme not in {"https", "http", "ssh", "git"} or host not in TRUSTED_HOSTS:
+    if (
+        scheme not in {"https", "http", "ssh", "git+ssh", "git"}
+        or host not in TRUSTED_HOSTS
+    ):
         return None
     return owner.lower() if _OWNER_NAME.match(owner) else None
 

@@ -37,6 +37,8 @@ def collect(harnesses: Sequence[EnvSmokeHarness]) -> EnvQuotaResponse:
         try:
             if harness == EnvSmokeHarness.AGY:
                 found = quota.probe_agy(binary)
+            elif harness == EnvSmokeHarness.CODEX:
+                found = [quota.probe_codex(binary, configured_model=True)]
             else:
                 found = [default_probe(harness, binary, quota.now_utc())]
         except Exception as exc:  # one odd reply must not hide the other AIs

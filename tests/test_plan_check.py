@@ -7,10 +7,11 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
-from test_pr_ship_receipts import EMPTY_TABLE, PLAN, ROOT, Repo
+from test_pr_ship_receipts import EMPTY_TABLE, PLAN, ROOT, Repo, seed_learn
 
 HOME_FILES = ROOT / "unix/home"
 LEARN = ".config/mise/assets/hooks/portable-learn-hook.py"
@@ -63,6 +64,7 @@ def lane(tmp_path):
     sign(folder)
     (folder / "findings.md").write_text(TEMPLATE)
     (folder / "progress.md").write_text("## Session\n")
+    seed_learn(repo.env, repo.work, timestamp_unix_ns=time.time_ns())
     return repo, folder, pkg
 
 
@@ -415,3 +417,24 @@ def test_named_decisions_log_and_markdown_lists(lane):
     assert "3 missing decisions" in repo.gate().stderr
     requests.write_text(requests.read_text() + "| D203-205 | addressed |\n")
     assert repo.gate().returncode == 0
+
+
+def test_finished_rows_moved_to_requests_done_still_count(lane):
+    repo, folder, _ = lane
+    (folder / "findings.md").write_text(POINTER)
+    (folder / "decisions-log.md").write_text("- D202-205 next\n")
+    (folder / "requests.md").write_text("See [log](decisions-log.md)\n| D202 | open |")
+    done = folder / "requests-done.md"
+    done.write_text("| D203-204 | done, see D205 |\n")
+    red = repo.gate()
+    assert red.returncode == 1 and "1 missing decisions" in red.stderr
+    done.write_text("| D203-204 | done |\n| D205-2 | part 2 |\n")
+    assert repo.gate().returncode == 0
+    done.unlink()
+    done.symlink_to(folder / "gone.md")
+    broken = repo.gate()
+    assert broken.returncode == 1 and "Plan check failed" in broken.stderr
+    fire(repo, "claude", "SessionStart")
+    repo.commit("new.txt", "changed")
+    stop = fire(repo, "claude", "Stop", raw=True)
+    assert not json.loads(stop.stdout) and "Plan check skipped" in stop.stderr

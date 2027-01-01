@@ -30,11 +30,23 @@ if [[ ${2:-} != --doctor-only ]]; then
 		(cd "${HOME}" && mise -C "${HOME}" run -q bootstrap:apm </dev/null) ||
 			echo "pr:land: WARNING: bootstrap:apm failed; run 'mise run bootstrap:apm'" >&2
 
+		# The Mac's compose services (#1821), for the doctor check mac-compose-current; it skips elsewhere.
+		(cd "${HOME}" && mise -C "${HOME}" run -q host:compose </dev/null) ||
+			echo "pr:land: WARNING: host:compose failed; run 'mise run host:compose'" >&2
+
 		# Every OS and guest (#869, owner ruling 2026-12-20; the Darwin-only gate from #975 fixed a Mac host-hygiene
 		# failure and had no Linux reason). The landed worktree's config is gone, so forget it and every other missing
 		# tracked config now: the daily `mise prune` can then drop versions only that worktree pinned.
 		mise -C "${main_root}" run host:prune --staging-only --apply </dev/null || echo "pr:land: WARNING: staging prune failed; checking live state" >&2
 		(cd "${HOME}" && mise prune --configs --yes </dev/null) || echo "pr:land: WARNING: 'mise prune --configs' failed; run it by hand" >&2
+
+		# The Mac's Trash is purged here (D191, D527): macOS does not let the nightly background run list it (#1793).
+		# Not again for 20 hours after a purge that went through. It stops between entries after a minute (timeout is the
+		# backstop) and never fails the land; the trash-retention row shows what stays.
+		if [[ ${OSTYPE} == darwin* ]]; then
+			(cd "${HOME}" && timeout -k 10 300 mise -C "${HOME}" exec -- python3 -I -B "${main_root}/unix/home/.config/mise/lib/trash_retention.py" --apply --trash-only --if-due </dev/null) ||
+				echo "pr:land: WARNING: the Trash purge failed or ran over 300s; run 'mise run host:prune --apply' from a terminal" >&2
+		fi
 	fi
 
 	# D20: sync every target lock-step to the merged main. Detached, coalesced (one more run at most while one is going) and
@@ -85,5 +97,7 @@ fi
 # shipkit downgrades a failing land-post to a warning, so verify dotfile drift here (read-only) and fail the land.
 if [[ ${2:-} != --doctor-only ]]; then
 	bash "${main_root}/tasks/pr/land-dotfiles" --check "${main_root}"
+	# pr:finish reads this line: nothing but the live doctor stands between this land and a clean end (#1847).
+	((doctor_rc == 0)) || echo "pr:land: landed; only the live doctor is red" >&2
 fi
 exit "${doctor_rc}"

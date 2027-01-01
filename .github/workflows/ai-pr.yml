@@ -1,0 +1,82 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+# Starts the reusable PR reviewer and fixer (ai-pr-agent.yml, D343). Advice only: it never blocks a merge.
+name: AI PR Review & Fix
+
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] Loads trusted main; review never checks out or runs PR code.
+    types: [opened, ready_for_review, synchronize]
+    branches: [main]
+    paths: ['**', '!docs/**', '!**/*.md', '**/AGENTS.md', '**/SKILL.md', '**/CLAUDE.md', '**/REVIEW.md']
+  workflow_run: # zizmor: ignore[dangerous-triggers] Only the job without secrets runs PR code.
+    workflows: [CI]
+    types: [completed]
+  issue_comment: {types: [created]}
+  workflow_dispatch:
+    inputs:
+      mode: {description: review or fix, required: true, type: choice, options: [review, fix], default: review}
+      pr_number: {description: Open same-repo PR number, required: true, type: string}
+      finding_id: {description: Optional finding ID (e.g. F1), required: false, type: string, default: ''}
+
+permissions: {}
+
+# Both callers grant what any job of the reusable workflow asks for: GitHub compares the two before it looks at a
+# job's `if`. Each job there takes only its own part.
+jobs:
+  review:
+    name: AI PR Review
+    # Update PRs are reviewed once, when they open: their bot rebuilds the branch many times a day.
+    if: >-
+      ${{ (github.event_name == 'pull_request_target' && !github.event.pull_request.draft &&
+      !(github.event.action == 'synchronize' && startsWith(github.event.pull_request.head.ref, 'mise/upgrade-')) &&
+      github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'review') }}
+    concurrency: # a new push replaces the review of the old one
+      group: ai-pr-review-${{ github.event.pull_request.number || inputs.pr_number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      actions: read # the log of the failed job
+      pull-requests: write # the one review comment
+      id-token: write # sign in to Anthropic without a stored key
+    uses: $/.github/workflows/ai-pr-agent.yml
+    with:
+      mode: review
+      pr_number: ${{ inputs.pr_number }}
+      # Only folders that no gate, doctor check or CI job uses, so the fixer cannot weaken what judges its fix. Only
+      # Python, because verify_command tests nothing else.
+      fix_files: &fix_files >-
+        unix/home/.config/mise/lib/deps_release_delta/*.py|unix/home/.config/mise/lib/env_stats/*.py
+    secrets: {OPENAI_REVIEW_API_KEY: '${{ secrets.OPENAI_REVIEW_API_KEY }}'}
+
+  fix:
+    name: AI PR Fixer
+    # The engine checks that a commenter is an admin or one of our Apps. The list here only keeps strangers from
+    # starting a runner: GitHub reports the owner of this organization repository as CONTRIBUTOR, not OWNER.
+    if: >-
+      ${{ (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      !startsWith(github.event.workflow_run.head_branch, 'mise/upgrade-')) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+      github.event.issue.state == 'open' && startsWith(github.event.comment.body, '/ai-fix') &&
+      (contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]'), github.event.comment.author_association) ||
+      github.event.comment.user.login == 'ray-manaloto-agents[bot]')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'fix') }}
+    concurrency:
+      group: ai-pr-fix-${{ github.event.workflow_run.head_branch || github.event.issue.number || inputs.pr_number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read # the log of the failed job
+      pull-requests: write # the one review comment
+      id-token: write # sign in to Anthropic without a stored key
+    uses: $/.github/workflows/ai-pr-agent.yml
+    with:
+      mode: fix
+      pr_number: ${{ inputs.pr_number }}
+      finding_id: ${{ inputs.finding_id }}
+      required_checks: Lint and gates|Pytest shard 1|Pytest shard 2|Pytest shard 3|Pytest shard 4
+      fix_files: *fix_files
+      verify_command: python3 -I -B tasks/py/isolated_import_lint.py && find unix/home/.config/mise/lib -name '*.py' -exec python3 -I -B tasks/py/schema_first_ast.py {} + && python3 -I -B -m compileall -q unix/home/.config/mise/lib
+      autofix_app_client_id: ${{ vars.AUTOFIX_APP_CLIENT_ID }}
+    secrets: {OPENAI_FIX_API_KEY: '${{ secrets.OPENAI_FIX_API_KEY }}', AUTOFIX_APP_PRIVATE_KEY: '${{ secrets.AUTOFIX_APP_PRIVATE_KEY }}'}

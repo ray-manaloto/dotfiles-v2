@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import runpy
@@ -5,11 +6,13 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 import types
 from pathlib import Path
 
 import pytest
+from test_opencode_paid import assert_gone
 
 from mise_config_files import global_config
 
@@ -743,6 +746,10 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         if doctor_fails:
             assert "ERROR: live doctor on main failed" in result.stderr
             assert "FAIL fake-check: boom" in result.stdout
+            assert (
+                "pr:land: landed; only the live doctor is red"
+                in result.stdout + result.stderr
+            )
         if case == "plan-close":
             kept = main / ".planning" / env["PLAN_ID"]
             landing = f"- Landed: PR #1 merged {merged} (plan closed by pr:land)"
@@ -1549,3 +1556,235 @@ def test_strict_dotfiles_check_is_an_allowlist_and_fails_on_orphans(tmp_path) ->
     assert (
         _land_dotfiles_strict(tmp_path / "stateless", stateless).returncode == 1
     )  # fail closed
+
+
+def _prep_land_post_env(
+    tmp_path: Path, *, mise_body: str | None
+) -> tuple[Path, Path, dict[str, str]]:
+    """Build a scratch main checkout and environment for exercising land-post's dep runner."""
+    main = tmp_path / "main"
+    home = tmp_path / "home"
+    bin_dir = tmp_path / "bin"
+    for d in (main / "tasks/pr", home / ".config", bin_dir):
+        d.mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(
+        HOME=str(home),
+        PATH=f"{bin_dir}{os.pathsep}{env['PATH']}",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL=os.devnull,
+        XDG_STATE_HOME=str(tmp_path / "state"),
+        XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_DATA_HOME=str(home / ".local/share"),
+        MISE_DATA_DIR=str(home / "mise-data"),
+        MISE_CONFIG_DIR=str(home / "mise-cfg"),
+        MISE_STATE_DIR=str(home / "mise-state"),
+        SHIPKIT_MAIN_ROOT=str(main),
+        SHIPKIT_PLAN_ID="fixture",
+        VIRTUAL_ENV=str(tmp_path / "caller-venv"),
+        DOTFILES_DOCTOR_SCOPE="repo",
+        MISE_PROJECT_ROOT=str(tmp_path / "caller-root"),
+        MISE_CONFIG_ROOT=str(tmp_path / "caller-cfg"),
+    )
+    subprocess.run(["git", "init", "-q", "-b", "main", str(main)], check=True, env=env)
+    (main / "tasks/pr/land-dotfiles").write_text(
+        "#!/bin/sh\nexit 0\n", encoding="utf-8"
+    )
+    (main / "tasks/pr/land-dotfiles").chmod(0o755)
+    (main / "tasks/py").mkdir(parents=True)
+    (main / "tasks/py/plan_close.py").write_text(
+        "import sys; sys.exit(0)\n", encoding="utf-8"
+    )
+    (main / "tasks/py/doctor_checks.py").write_text(
+        "import sys; sys.exit(0)\n", encoding="utf-8"
+    )
+    if mise_body is not None:
+        mise = bin_dir / "mise"
+        mise.write_text("#!/bin/sh\n" + mise_body, encoding="utf-8")
+        mise.chmod(0o755)
+    return main, bin_dir, env
+
+
+def test_land_post_deps_order_env_failures_and_continuation(tmp_path: Path) -> None:
+    """Failed uv still runs bun; failed bun warns with one-line detail; env/cwd/stdin stay clean."""
+    log = tmp_path / "mise.log"
+    mise_body = f"""
+if [ "$1" = "deps" ]; then
+  stdin_bytes=$(wc -c | tr -d ' ')
+  printf '%s|cwd=%s|yes=%s|data=%s|venv=%s|scope=%s|proot=%s|croot=%s|stdin=%s\\n' \\
+    "$*" "$PWD" "${{MISE_YES:-}}" "${{MISE_DATA_DIR:-}}" "${{VIRTUAL_ENV:-}}" \\
+    "${{DOTFILES_DOCTOR_SCOPE:-}}" "${{MISE_PROJECT_ROOT:-}}" "${{MISE_CONFIG_ROOT:-}}" "$stdin_bytes" >> '{log}'
+  if [ "$2 $3" = "uv --explain" ]; then exit 1; fi
+  if [ "$2" = "uv" ]; then printf 'uv first noise\\nuv tail error\\n'; exit 2; fi
+  if [ "$2" = "bun" ]; then printf 'bun first noise\\nbun tail error\\n'; exit 3; fi
+fi
+exit 0
+"""
+    main, _, env = _prep_land_post_env(tmp_path, mise_body=mise_body)
+    proc = subprocess.run(
+        ["bash", str(LAND_POST)],
+        cwd=tmp_path,
+        env=env,
+        input="caller-stdin-should-not-reach-mise\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    entries = log.read_text(encoding="utf-8").splitlines()
+    assert [e.split("|", 1)[0] for e in entries] == [
+        "deps uv --explain",
+        "deps uv",
+        "deps bun",
+    ]
+    expected_ctx = (
+        f"cwd={main.resolve()}|yes=1|data={env['MISE_DATA_DIR']}"
+        "|venv=|scope=|proot=|croot=|stdin=0"
+    )
+    assert all(e.split("|", 1)[1] == expected_ctx for e in entries), entries
+    assert (
+        "WARNING: could not verify or sync main's .venv; 'mise deps uv' failed (rc 2): uv tail error"
+        in proc.stderr
+    )
+    assert "uv first noise" not in proc.stderr
+    assert "WARNING: 'mise deps bun' failed (rc 3): bun tail error" in proc.stderr
+    assert "bun first noise" not in proc.stderr
+
+
+def test_land_post_deps_handles_missing_mise_without_extra_attempt(
+    tmp_path: Path,
+) -> None:
+    """Missing mise on PATH produces bounded rc 124 warnings for both uv and bun and continues."""
+    main, bin_dir, env = _prep_land_post_env(tmp_path, mise_body=None)
+    # Build a minimal PATH without `mise` while retaining real binaries (never a mise shim for python3).
+    (bin_dir / "python3").symlink_to(Path(sys.executable).resolve())
+    for tool in ("bash", "sh", "env", "readlink", "git"):
+        resolved = shutil.which(tool)
+        assert resolved, f"missing {tool}"
+        (bin_dir / tool).symlink_to(resolved)
+    env["PATH"] = str(bin_dir)
+    proc = subprocess.run(
+        ["bash", str(LAND_POST)],
+        cwd=main,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert (
+        "WARNING: could not verify or sync main's .venv; 'mise deps uv' failed (rc 124): did not complete:"
+        in proc.stderr
+    )
+    assert "WARNING: 'mise deps bun' failed (rc 124): did not complete:" in proc.stderr
+
+
+def test_land_post_deps_timeout_kills_term_resistant_child_after_leader_exits(
+    tmp_path: Path,
+) -> None:
+    """Explain timeout skips extra uv attempt; bun timeout SIGKILLs a TERM-resistant orphan holding stdout."""
+    script = tmp_path / "land-post-fast"
+    text = LAND_POST.read_text(encoding="utf-8")
+    for literal in ("timeout=300", "timeout=60", "grace=5.0"):
+        assert literal in text, f"missing expected literal {literal} in land-post"
+    patched = (
+        text.replace("timeout=300", "timeout=1.0")
+        .replace("timeout=60", "timeout=1.0")
+        .replace("grace=5.0", "grace=0.3")
+    )
+    script.write_text(patched, encoding="utf-8")
+    script.chmod(0o755)
+
+    log = tmp_path / "calls.log"
+    child_pid_file = tmp_path / "orphan.pid"
+    mise_body = f"""
+if [ "$1" = "deps" ]; then
+  printf '%s\\n' "$*" >> '{log}'
+  if [ "$2 $3" = "uv --explain" ]; then
+    exec sleep 30
+  fi
+  if [ "$2" = "bun" ]; then
+    # Wait until the TERM-resistant child installs its trap and writes its PID atomically, then let the leader exit first.
+    sh -c 'trap "" TERM; printf "%s\\n" "$$" > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 30' sh '{child_pid_file}' &
+    i=0
+    while [ ! -f '{child_pid_file}' ] && [ "$i" -lt 40 ]; do
+      sleep 0.05
+      i=$((i + 1))
+    done
+    exit 0
+  fi
+fi
+exit 0
+"""
+    main, _, env = _prep_land_post_env(tmp_path, mise_body=mise_body)
+    try:
+        started = time.monotonic()
+        proc = subprocess.run(
+            ["bash", str(script)],
+            cwd=main,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        elapsed = time.monotonic() - started
+        assert proc.returncode == 0, proc.stderr
+        assert elapsed < 10.0, f"unbounded wait: {elapsed:.2f}s"
+        calls = log.read_text(encoding="utf-8").splitlines()
+        # Explain timeout must not trigger a second `deps uv` call, and `deps bun` still runs.
+        assert calls == ["deps uv --explain", "deps bun"], calls
+        assert "'mise deps uv' failed (rc 124): did not complete:" in proc.stderr
+        assert "'mise deps bun' failed (rc 124): did not complete:" in proc.stderr
+        assert child_pid_file.is_file()
+        orphan_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+        # The new parent may not have reaped the killed child yet.
+        assert_gone(orphan_pid)
+    except BaseException:
+        if child_pid_file.is_file():
+            raw = child_pid_file.read_text(encoding="utf-8").strip()
+            if raw.isdigit():
+                with contextlib.suppress(OSError):
+                    os.kill(int(raw), 9)
+        raise
+
+
+@pytest.mark.parametrize(("ostype", "purges"), [("darwin27", 1), ("linux-gnu", 0)])
+def test_land_after_purges_the_trash_on_the_mac_only_and_never_fails_for_it(
+    tmp_path: Path, ostype: str, purges: int
+) -> None:
+    main = tmp_path / "main"
+    (main / "tasks/py").mkdir(parents=True)
+    (main / "tasks/py/mise_host_floor.py").write_text("", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "mise.log"
+    (bin_dir / "mise").write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log}\n"
+        'case "$*" in *trash_retention*) exit 1 ;; esac\n',
+        encoding="utf-8",
+    )
+    (bin_dir / "mise").chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "OSTYPE": ostype,
+    }
+    done = subprocess.run(
+        ["bash", str(LAND.parent / "land-after"), str(main), "--sync-only"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    calls = [c for c in log.read_text().splitlines() if "trash_retention" in c]
+    assert len(calls) == purges, done.stderr
+    if purges:
+        assert calls[0].endswith("trash_retention.py --apply --trash-only --if-due")
+        assert "the Trash purge failed" in done.stderr
+    # --sync-only ends non-zero here only because this fixture has no lock-step script.
+    assert "missing" in done.stderr

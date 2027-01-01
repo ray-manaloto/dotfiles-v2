@@ -14,7 +14,8 @@ It then:
   dotfiles scratch root (DOTFILES_SCRATCH_ROOT), and gh is the first command on the line;
 * denies, on those verbs, any word the shell could turn into a flag (unquoted `$`, globs, brace
   expansion, `~` forms), except a double-quoted expansion that is the value of a string flag;
-* denies a gh command whose command name, noun or verb is computed by the shell.
+* denies a gh command whose command name, noun or verb is computed by the shell;
+* denies a merge (`gh pr merge`, `pr:finish`) whose exit code a later part of the line hides (#1847).
 
 gh is found anywhere in a simple command (after `env`, `nice -n 5`, `xargs -n 1`, `eval`, `{`, `!`),
 and shell, `eval` and substitution bodies are checked recursively. It fails closed: a command that
@@ -940,6 +941,146 @@ def check(command: str, cwd: str, depth: int = 0) -> None:
                 continue
 
 
+# Commands that only name another command in their arguments.
+MENTIONS = {"echo", "printf", "grep", "rg", "git", "man", "which"}
+HIDDEN_MERGE = (
+    "this line hides whether the merge worked: its exit code must be the exit code of the line. Run the merge as the last "
+    "command, or join single commands with `&&` only (no group, no `else`). For a log use `> file 2>&1`, for a long wait the tool's own background "
+    "option, never `;`, a new line, `|`, `||`, `&`, `!` or `$(...)` around it"
+)
+
+
+def _is_merge(words: list[Word]) -> bool:
+    """`gh pr merge` or `pr:finish`, after any wrapper. Not a dry run, a help call or a dequeue."""
+    texts = [w.text for w in words]
+    names = [os.path.basename(t) for t in texts]
+    if {"--dry-run", "--help", "-h", "--disable-auto"} & set(texts):
+        return False
+    if "gh" in names:
+        k = names.index("gh")
+        if _next_noun(words, k) == "pr":
+            return _next_noun(words, texts.index("pr", k)) == "merge"
+    if "pr:finish" in texts:
+        before = names[: texts.index("pr:finish")]
+        if "dotfiles-sanctioned" in before:
+            return True
+        if "mise" not in before:
+            return False
+        # `mise run pr:finish` or `mise pr:finish`, with only flags in between; `run other-task pr:finish` names a word
+        between = before[len(before) - before[::-1].index("mise") :]
+        return before[-1] == ":::" or all(
+            w.startswith("-")
+            or w in ("run", "r")
+            or (k and between[k - 1] in ("-C", "--cd", "-E", "--env"))
+            for k, w in enumerate(between)
+        )
+    script = "pr_finish.py" in names[1:] or any(
+        t.endswith("tasks/pr/finish") for t in texts
+    )
+    return script and "--pr" in texts
+
+
+def _inner_scripts(words: list[Word], targets: list[Word]) -> list[str]:
+    """The command strings that a shell, `eval` or a string runner in this command runs."""
+    for k, word in enumerate(words):
+        name = os.path.basename(word.text)
+        rest = words[k + 1 :]
+        if name == "eval":
+            return [" ".join(w.text for w in rest)]
+        if name in SHELLS:
+            found, script = shell_script(rest)
+            if found:
+                return [script.text] if script is not None else []
+            return [t.text for t in targets if t.quoted]
+        if name in STRING_RUNNERS:
+            # `ssh host 'one string'` is that string; joined with the host it would read as another command
+            joined = [" ".join(w.text for w in rest)] if len(rest) > 2 else []
+            stdin = [t.text for t in targets if t.quoted]  # a heredoc body
+            return [*joined, *(w.text for w in rest), *stdin]
+    return []
+
+
+def check_merge_result(command: str, depth: int = 0) -> bool:
+    """Whether `command` merges. Refuses when something on the line can hide the exit code of the merge. This guards
+    against a mistake, not against a disguise, and it cannot see into a script file."""
+    if depth > MAX_DEPTH or not re.search(
+        r"merge|pr:finish|pr_finish|pr/finish", command
+    ):
+        return False
+    try:
+        items = lex(command)
+    except LexError:  # check() has already judged a line that names gh
+        # only a line that starts with the merge: a commit message or a document may quote one
+        if re.search(
+            r"(?m)^\s*(?:env\s|timeout\s|nohup\s|cd\s[^\n]*&&|\w+=\S*\s)?[^\n`'\"]*\b(?:dotfiles-sanctioned|mise)\s"
+            r"[^\n`]*\bpr:finish\b[^\n]*\s--pr\b",
+            command,
+        ) and not re.match(r"\s*(?:git|cat)\s", command):
+            raise Refuse(
+                "this merge command could not be read; write it as one plain line"
+            ) from None
+        return False
+    merged = False
+    argv: list[Word] = []
+    targets: list[Word] = []
+    gap: list[str] = []  # the operators since the last command
+    redirect = False
+
+    def nothing_hides_it() -> None:
+        if merged and gap and (gap[0] != "&&" or set(gap) - {"&&", "\n"}):
+            raise Refuse(HIDDEN_MERGE)
+
+    for item in [*items, ""]:
+        if isinstance(item, Word):
+            if any(check_merge_result(sub, depth + 1) for sub in item.subs):
+                raise Refuse(HIDDEN_MERGE)
+            if redirect:
+                nothing_hides_it()  # `merge; > file` ends with the exit code of the redirect
+                targets.append(item)
+                redirect = False
+                continue
+            if (
+                merged
+                and gap
+                and not argv
+                and item.text in ("}", "fi")
+                and set(gap) <= {";", "\n"}
+            ):  # closes the group around the merge and keeps its exit code
+                gap = []
+                continue
+            nothing_hides_it()
+            gap = []
+            argv.append(item)
+            continue
+        op = str(item)
+        if not set(op) <= set(";&|()\n"):
+            redirect = True
+            continue
+        words = list(argv)
+        while words and (
+            ASSIGN.match(words[0].text)
+            or words[0].text in ("{", "then", "do", "else", "time")
+        ):
+            words = words[1:]
+        if words and os.path.basename(words[0].text) not in MENTIONS:
+            inner = [
+                check_merge_result(s, depth + 1) for s in _inner_scripts(words, targets)
+            ]
+            if any(inner) or _is_merge(words):
+                if words[0].text in ("!", "if", "elif", "while", "until") or any(
+                    os.path.basename(w.text) in ("tmux", "screen") for w in words
+                ):  # inverted, a condition, or detached
+                    raise Refuse(HIDDEN_MERGE)
+                merged = True
+        argv, targets = [], []
+        op = op.replace("(", "").replace(")", "")
+        if op:
+            gap.append(op)
+    if merged and "&" in gap:
+        raise Refuse(HIDDEN_MERGE)
+    return merged
+
+
 def _extract_command(payload: dict) -> str | None:
     """Extract the shell command from either a Claude (`tool_input.command`) or agy (`toolCall.args.CommandLine`) payload."""
     tool_call = payload.get("toolCall")
@@ -1034,6 +1175,7 @@ def decide(payload: dict, harness: str = "claude") -> dict:
         )
     try:
         check(command, cwd)
+        check_merge_result(command)
     except (Refuse, RecursionError) as exc:
         return _deny(str(exc) or type(exc).__name__, harness)
     return _allow(harness)
@@ -1127,6 +1269,7 @@ def main(argv: list[str] | None = None) -> int:
                     and isinstance(exc, (json.JSONDecodeError, OutOfTime))
                 )
                 or GH_WORD.search(_squash(raw))
+                or re.search(r"pr[:_/]finish", _squash(raw))
                 or _raw_mentions_gh(raw)
             )
             else _allow(harness)

@@ -32,6 +32,16 @@ Every start through a mise shim reads all config files and resolves the whole to
   in one step on every install or upgrade, so a running session uses the new version at its next hook.
 - `TE_PYTHON` and `PWF_TRUSTED_PYTHON` in `env-common.json.tera` give the tokeneconomizer and planning-with-files
   plugins the same link for python.
+- Codex reads `~/.codex/.env` at start and hands it to its hooks. mise keeps one block there with `TE_PYTHON`, and leaves
+  the rest of the file alone. Codex sets each name in that file even when its environment already has one, so this
+  value also replaces the `TE_PYTHON=python3` of the guest launcher. planning-with-files names `python3` itself in its
+  Codex hooks, so those still use the shim, except where Codex was started through `mise exec`.
+- The `agentsview`, `vb` and `board` wrappers in `~/.local/bin` run the tool through the same link. mise drops the link
+  while the selected version is not installed, for example when its download failed or another tool was installed first.
+  The wrappers then run mise's `latest` link, the newest installed version, and say so on stderr.
+- mise makes and moves the `global` link after the `postinstall` hook. So `agentsview` first asks `mise which` when the link
+  is missing, which `bootstrap:skills` needs on a first install, and right after an agentsview update `bootstrap:skills`
+  still writes the previous version's skill text; `mise run bootstrap:skills` refreshes it.
 - A shim also passes mise's `[env]` on. The only value a managed Claude hook needs from it is `DOTFILES_SCRATCH_ROOT`
   (`gh-flag-guard`), so the same file sets it.
 - The dcg hooks start dcg once and treat every exit code except 0 and 2 as a broken dcg, which blocks the command.
@@ -56,6 +66,25 @@ and fails when any of them starts mise, whichever folder led there. The other ho
 UserPromptSubmit, PostToolUse) are checked by their text only, because running them has side effects.
 Remove the links and the check when a shim start on pc costs under 20 ms, or when a harness can load `mise env` for its
 hooks.
+
+### When the dcg hook itself fails
+
+Claude Code runs the command anyway when a PreToolUse hook cannot start, exits with a code other than 0 and 2, or reaches
+its timeout, unless the hook sets [`onFailure: "block"`](https://code.claude.com/docs/en/hooks) (2.1.295 or later). The dcg
+hook sets it (#817), so a dcg that hangs for 10 s blocks the command instead of letting it through. The matcher names
+`Monitor` besides `Bash`, so dcg gets the Monitor call's own input. The check `claude-dcg-fails-closed` holds both.
+
+dcg's own limit is separate: when its verdict takes longer than 1000 ms, dcg answers with a refusal (#1784).
+
+If the hook blocks everything:
+
+- With dcg missing or crashing, the session can still run a plain `mise install`, `mise doctor` or
+  `mise self-update <version> --yes`.
+- When the hook cannot start, or dcg hangs until the timeout, no command of the session gets through. Repair it from
+  an ordinary terminal (`mise dot apply` for the hook,
+  `mise install --force github:Dicklesworthstone/destructive_command_guard` for a bad dcg), or start one session
+  without hooks:
+  `claude --settings '{"disableAllHooks": true}'`. That session has no guard, so use it for the repair only.
 
 ### Claude Code compaction
 
@@ -200,6 +229,14 @@ for a commit-pinned marketplace, installs its plugins again, so that the hook ap
 version. The `reviewer-plugins` doctor check fails on different folders, and when a plugin's folder moved upstream,
 where Codex keeps the old plugin version without a warning. It does not see a moved catalog folder: Codex then keeps
 the old clone and warns at every start.
+
+For a commit-pinned marketplace, both also look at what is installed, not only at the marketplace (#1916). The
+installed copy must carry an install receipt (`.codex-marketplace-install.json`) with the pinned commit. Codex writes
+that file only into the root of a clone that it has upgraded itself, so a plugin in a subfolder has none; such a copy
+must have the same files as the clone, and the clone must be at the pin. Not covered is a plugin that the pinned
+catalog takes from another repository, because the pin says nothing about it; none is declared. If a copy or clone
+doesn't match, the check fails and names both commits or the first differing file, and every sync installs the plugin
+again until it matches.
 
 The `session-takeover` plugin is not an npm package: `bootstrap:session-takeover`
 copies the opencode-utils-owned `packages/typescript/src/plugin/session-takeover/*.ts`
@@ -356,7 +393,8 @@ after a stop. If the guest starts later, the pc tab waits. A replacement contain
 For Claude, Codex and Antigravity, the guest runs [`mise exec --no-deps`](https://mise.jdx.dev/cli/exec.html)
 once in the launch directory when starting a client or resuming a stopped conversation. Hooks inherit the
 checkout's tool directories and project settings. TokenEconomizer defaults to `TE_PYTHON=python3` there,
-which skips its interpreter probe. An explicit setting still wins. Reattaching to a live client keeps
+which skips its interpreter probe. An explicit setting still wins, except in Codex, which takes the value from
+`~/.codex/.env` (see "Hooks skip the mise shims"). Reattaching to a live client keeps
 its existing environment. Start a fresh client to pick up changed tool versions or a different checkout.
 Before the launch the guest checks the configuration with `mise config ls`. If that check fails or the
 guest still has the older recovery hook, Herdr warns and starts the original command with all its

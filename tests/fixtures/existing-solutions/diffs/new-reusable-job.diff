@@ -1,0 +1,6 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 000000000..111111111 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -9,0 +10,1 @@
++    uses: ./.github/workflows/scan.yml

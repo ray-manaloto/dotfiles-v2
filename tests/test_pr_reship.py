@@ -167,6 +167,12 @@ def test_ship_argv_skips_gates_and_takes_no_slot() -> None:
     assert "gate:slot" not in argv
 
 
+def test_ship_argv_keeps_an_open_pr_base_even_when_it_is_main() -> None:
+    # pr:ship fills a missing base from .shipkit.toml, which may differ from the PR's target.
+    argv = pr_reship.ship_argv(Path("/export"), "", "", "main")
+    assert argv[-2:] == ["--base", "main"]
+
+
 def _cli(
     repo: dict, tmp_path: Path, *args: str, trusted: str
 ) -> subprocess.CompletedProcess:

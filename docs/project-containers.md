@@ -67,7 +67,10 @@ start `start-tailscaled` runs `guest-daemons` in the background: it waits (bound
 registers each daemon config with `pitchfork config add` and runs `pitchfork start <daemon>`; the supervisor it starts
 inherits the container env. A missing daemon config is skipped, so the guest can land before the project's daemon does.
 The user-global doctor checks `guest-state-binds`, `guest-state-dirs`, `guest-state-ignored` and `guest-state-port`
-verify it from inside the guest (they skip elsewhere).
+verify it from inside the guest (they skip elsewhere). `guest-state-dirs`, `guest-state-ignored` and `guest-state-port`
+read the variables of the live session, which the push hook does not have (`dotfiles-sanctioned` passes on only an
+allowlist), so they also skip under `DOTFILES_DOCTOR_SCOPE=repo`. A full `mise doctor project` in the guest and the
+health check after a rollout still judge them.
 
 proj-knowledge-base-v2 (owner, 2026-12-19: "KB owns all; hub runs in its container"): the store `~/dev/kb.noindex`;
 `KB_STATE`, `OPENWIKI_CONFIG_DIR`, `CBM_CACHE_DIR`, `QMD_CONFIG_DIR` and qmd's `INDEX_PATH` (its `-wal` and `-shm`
@@ -80,10 +83,12 @@ files sit beside it) in the state bind; `KB_QMD_PORT`, `QMD_HOST=127.0.0.1` and 
 Guests keep every tool in `/opt/mise` (`MISE_DATA_DIR`, image `ENV`, profile.d). A launcher that rebuilds the env
 from an allowlist (shipkit's land hooks, Codex plugin MCP servers) drops `MISE_DATA_DIR` and `MISE_ENV`. The image
 links mise's fallback data dir `~/.local/share/mise` to `/opt/mise`, and `/etc/mise/miserc.toml` selects
-`env = ["container"]`, so such a process resolves the same toolset and configuration. Images from before this keep an
-empty read-only fallback dir; there `tasks/pr/land-post` uses `/opt/mise` when `MISE_DATA_DIR` is still unset (and
-stops with the cause anywhere the default data dir is not writable).
-`mise-fallback-dir` checks both.
+`env = ["container"]`, so such a process resolves the same toolset and configuration. A guest from an image before
+this had an empty read-only fallback dir and no `/etc/mise/miserc.toml`: `container:sync` writes the file (bootstrap
+part `files`) and then makes the link (`tasks/lib/link-mise-fallback.sh`); a folder with content is left alone and
+reported. Until that sync, `tasks/pr/land-post` uses `/opt/mise` when `MISE_DATA_DIR` is unset (and stops with the
+cause anywhere the default data dir is not writable). `mise-fallback-dir` checks the link, the file, and that the
+Python named by `TE_PYTHON` and `PWF_TRUSTED_PYTHON` exists.
 
 Container builds and guest bootstrap install the locked Tailscale stable release.
 `config.container.toml` lists versions from the stable channel's JSON index, which names only a version whose
@@ -220,9 +225,9 @@ scrubbed environment, like an ssh login. A project's own `mise.toml` `[env]` sti
 selects its pinned vcpkg wherever mise resolves it, for example through a shim. A running guest gets the git
 identity (a symlink into its `/workspace`) when
 `container:sync --project ray-manaloto/<repo> --ref <ref>` moves its workspace. `container:sync` runs bootstrap with
-`--only dotfiles,tools,task`, so it does not reinstall the profile.d file: the profile.d export and the image `ENV`
-both need `container:up --project ray-manaloto/<repo>` to recreate the guest (volumes stay). Check every project
-guest with `mise run doctor:guest-identity-env`.
+`--only files,dotfiles,tools,task`, so it also updates the declared system files and folders (the profile.d files,
+`/etc/mise/miserc.toml`). Only the image `ENV` still needs `container:up --project ray-manaloto/<repo>` to recreate
+the guest (volumes stay). Check every project guest with `mise run doctor:guest-identity-env`.
 
 A mise bump alone does not need a recreate or end a session: when the guest's `mise` is older than the `min_version` floor of the
 checkout being synced (the Dockerfile `FROM ghcr.io/jdx/mise` tag, the installed version, may be newer than the floor; the sync
@@ -252,7 +257,10 @@ time is at least as recent as the start of the last complete hardening pass. Onl
 pass records that time. A missing or day-old record forces a full scan. `maintenance:daily` runs a full pass
 on the host and in each running development guest. To check an older installation immediately, use
 `mise run host:harden-bins --full --dry-run`, then omit `--dry-run` to repair it. The separate
-`mise-cache-writable` check still checks every owner because cache entries can change inside existing directories.
+`mise-cache-writable` check never looks into the cache, because opening every folder there took up to two minutes under
+load (#1861). It reads what the last pass over all owners found, and fails when that is over 36 hours old.
+`maintenance:daily` makes a pass on the host and in each running guest. `container:up` and `container:sync` make one before the
+guest's doctor when there is none, or the last one found something or is over 12 hours old, for at most 300 seconds. So a new foreign entry shows within about a day.
 
 ## Recording with rr on pc
 
@@ -365,9 +373,9 @@ Nous login exists for a guest yet, so `env:smoke` there reports SKIP_MISSING (bi
 Proven so far (issue 895): `pr:ship --preflight`, which runs the launcher, the task, the lease `gh`, `gh repo view` and
 the `gh auth git-credential` helper (no gates, push or PR), and a `git push --dry-run` through the pre-push hooks.
 `guest-ship-route` and PR 652 checked configuration and `gh` on the interactive PATH only; no real guest
-`pr:ship` ran before 895. The doctor check `guest-ship-gh-preflight` exercises that path in a guest with a lease
-mount (it runs the pinned `main` copy, so it reflects a change only after it merges); run
-`~/.local/bin/dotfiles-sanctioned pr:ship --preflight` in the guest to see it. The Tart VM
+`pr:ship` ran before 895. The doctor check `guest-ship-gh-preflight` exercises that path in every guest that has
+the launcher, with or without its lease mount (it runs the pinned `main` copy, so it reflects a change only after it
+merges); run `~/.local/bin/dotfiles-sanctioned pr:ship --preflight` in the guest to see it. The Tart VM
 ships through the same sanctioned `pr:ship` path as every other environment (proven on 2026-12-13).
 
 All targets follow the same D103 shipping contract through `~/.local/bin/dotfiles-sanctioned --slot pr:ship`
@@ -437,7 +445,7 @@ both, and `theme` is not needed (first runs captured in a scratch copy of a gues
 - `hasCompletedOnboarding: true`, rendered from `assets/claude/onboarding.json` on every target;
 - `projects["/project"].hasTrustDialogAccepted: true`, written by `host:trust`, because `/project` is a trust
   root (`MISE_TRUSTED_CONFIG_PATHS` in docker/ubuntu/Dockerfile and the profile.d file). `container:up` and
-  `container:sync` also append `/project` before `host:trust`, because `/etc/profile.d` is rendered only at image
+  `container:sync` also append `/project` before `host:trust`, because the image `ENV` is set only at image
   build, so a guest on an older image gets the trust at its next sync. The cost: a trust root also lets mise load
   `/project`'s own `mise.toml` (its `[env]`, hooks and tasks) without asking, so whoever can change that checkout,
   including a branch an agent checks out, runs code in the guest. `/project` is only ever a clone of the guest's own
@@ -684,7 +692,10 @@ requested name. If the label has a numeric suffix, sign out the node still holdi
 
 Owner-only steps, once per repository:
 
-1. Create the repository on GitHub.
+1. Create the repository on GitHub with a first commit on its `main` (`gh repo create ... --add-readme`).
+   If it exists already but is empty, create that commit on GitHub, run `git fetch origin`, and rebase
+   the branch onto `origin/main`. If the base branch has another name, set `[ship] base_branch` in
+   `.shipkit.toml` and commit it.
 2. Add it to the `ray-manaloto-agents` GitHub App installation (Settings → GitHub Apps → Configure →
    Repository access).
 3. Doppler: nothing new when the guest needs only the App token and the Claude login, which every guest
