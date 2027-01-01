@@ -6,6 +6,8 @@ import importlib.util
 import os
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -87,3 +89,21 @@ def test_no_launcher_pin_reaches_a_test() -> None:
     """Under `dotfiles-sanctioned pr:ship` the suite inherits these; the autouse fixture must have removed them."""
     conftest = _load_conftest()
     assert not {name for name in conftest._SCRUBBED_ENV if name in os.environ}
+
+
+@pytest.mark.parametrize(
+    "home", ["isolated", pytest.param("real", marks=pytest.mark.real_home)]
+)
+def test_no_test_gets_the_real_mise_data_folder(
+    home: str, request: pytest.FixtureRequest
+) -> None:
+    # `mise install` from a throwaway HOME removes every installs/<tool>/global link there (#1918).
+    # The running conftest, not a fresh copy: a copy would read the value this test already sees.
+    running = request.config.pluginmanager.get_plugin(
+        str(Path(__file__).with_name("conftest.py"))
+    )
+    assert running
+    real = Path(running._REAL_DATA).resolve()
+    data = Path(os.environ["MISE_DATA_DIR"]).resolve()
+    assert data != real
+    assert not data.is_relative_to(real) and not real.is_relative_to(data)

@@ -3,8 +3,10 @@
 Tests drive real tasks (`worktree:rm` calls `mise -C ~ run host:trust`, mise postinstall hooks run
 `bootstrap:skills`), so a test that inherits the real HOME can rewrite ~/.agents/skills, agy and
 Codex trust, or other live state. On 2026-11-28 a full `hk check` deleted the real
-~/.agents/skills/.mise-skills.json this way. Each test gets a throwaway HOME; mise keeps the real
-data and cache dirs (read-mostly installs, no re-download) and trusts the repo checkout.
+~/.agents/skills/.mise-skills.json this way. Each test gets a throwaway HOME and an empty mise data dir:
+any `mise install` that reads other config than the owner's removes the `global` link of every tool in the
+real one (#1918). The real tools stay reachable through PATH (_REAL_TOOL_DIRS). mise keeps the real cache
+dir, which no installed tool needs: losing an entry costs a download. mise trusts the repo checkout.
 """
 
 from __future__ import annotations
@@ -621,6 +623,8 @@ def _isolated_home(
     tmp_path_factory: pytest.TempPathFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # `real_home` tests too: nothing under test may write to the real installs (#1918).
+    monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path_factory.mktemp("mise-data")))
     if request.node.get_closest_marker("real_home"):
         return
     home = tmp_path_factory.mktemp("home")
@@ -638,8 +642,10 @@ def _isolated_home(
         "CLAUDE_CONFIG_DIR",
     ):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("MISE_DATA_DIR", _REAL_DATA)
     monkeypatch.setenv("MISE_CACHE_DIR", _REAL_CACHE)
+    # A checkout under the real home finds ~/.config/mise in a parent folder, and mise would install every tool it names
+    # into the empty data dir.
+    monkeypatch.setenv("MISE_CEILING_PATHS", str(REPO_ROOT.parent))
     if _REAL_TOOL_DIRS:
         monkeypatch.setenv(
             "PATH", os.pathsep.join([*_REAL_TOOL_DIRS, os.environ.get("PATH", "")])
