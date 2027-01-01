@@ -469,6 +469,7 @@ def test_only_an_acknowledged_missing_codex_mount_can_migrate(
         from test_project_containers import _with_replacement_that_starts
 
         _with_replacement_that_starts(env, hostname="dotfiles-v2-pc")
+        env["TAG_EXISTS"] = "true"
     result = _run(target, env)
     assert (result.returncode == 0) == migrate, result.stderr
     if case in {"missing", "same-image"}:
@@ -703,7 +704,7 @@ def test_recreate_defers_for_a_guest_with_live_sessions(
         assert data["exec_sessions"] + data["ssh_logins"] > 0
 
 
-PREVIOUS = "dotfiles-v2:dev-previous"
+PREVIOUS = "dotfiles-v2:dev-kept-by-container-up"
 
 
 def _image_steps(log: Path) -> list[str]:
@@ -743,8 +744,21 @@ def test_the_replaced_image_keeps_a_name_from_before_the_build(
 @pytest.mark.parametrize("target", ["pc", "mac"])
 def test_a_first_build_has_nothing_to_keep(tmp_path: Path, target: str) -> None:
     env, log = _harness(tmp_path)
-    _run(target, env)
-    assert _image_steps(log)[0] == "build"
+    _run(target, {**env, "SIMULATE_EXISTING": "true"})
+    steps = _image_steps(log)
+    assert steps[0] == "build"
+    assert "drop" not in steps  # only a name this run gave may go
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+@pytest.mark.parametrize("tag_exists", ["true", "false"])
+def test_an_image_somebody_named_previous_is_left_alone(
+    tmp_path: Path, target: str, tag_exists: str
+) -> None:
+    env, log = _harness(tmp_path)
+    _run(target, {**env, "SIMULATE_EXISTING": "true", "TAG_EXISTS": tag_exists})
+    assert "build" in _image_steps(log)
+    assert not any("dotfiles-v2:dev-previous" in args for _, args in _records(log))
 
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
@@ -784,7 +798,7 @@ def test_a_pending_recreate_completes_on_a_later_idle_run(tmp_path: Path) -> Non
     from test_project_containers import _with_replacement_that_starts
 
     _with_replacement_that_starts(env, hostname="dotfiles-v2-pc")
-    result = _run("pc", {**env, "SIMULATE_EXISTING": "true"})
+    result = _run("pc", {**env, "SIMULATE_EXISTING": "true", "TAG_EXISTS": "true"})
     assert result.returncode == 0, result.stderr
     assert _verbs(log)[-6:] == [
         "inspect",

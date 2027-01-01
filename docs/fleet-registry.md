@@ -126,10 +126,10 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
   image the build replaced, only when it is dangling and no container uses it.
 - **Before every image build.** With containerd's image store a build drops the image its tag named until then, even
   while a container uses it (moby/moby#48907, closed without a fix). So `container:up` first names that image
-  `<tag>-previous` and doesn't build if that fails. After the build, and again after a replaced container is gone,
-  it takes the name away without force: Docker refuses while a container was started from the image. So
-  `<tag>-previous` and untagged images in use stay as long as their containers do. Afterwards `container:up` removes
-  the name, and for a project on pc also the untagged image of the container it replaced. Other untagged images stay
+  `<tag>-kept-by-container-up` and doesn't build if that fails. After the build, and again after a replaced container
+  is gone, it takes the name away, but only if it gave it in the same run, and without force: Docker refuses while a
+  container was started from the image. So that name and untagged images in use stay as long as their containers do.
+  For a project on pc `container:up` also removes the untagged image of the container it replaced. Other untagged images stay
   until #1927 is done: until then `host:reclaim` neither lists nor removes them on the containerd store
   (`docker image ls --filter dangling=true` shows them). The row `guest-image-present` reports a container without
   its image. A second `container:up` for the same tag that builds at the same time isn't covered.

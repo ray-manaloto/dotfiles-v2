@@ -592,21 +592,26 @@ require_build_platform() {
 }
 
 # With containerd's image store a build drops the image its tag named until then, even one that a container uses, and
-# the container can't be made again from it (#1937). So that image gets a second name before each build.
+# the container can't be made again from it (#1937). So that image gets a second name before each build, one that
+# nobody would give an image by hand.
+kept_image=""
 name_previous_image() {
-	local image
+	local image name="${tag}-kept-by-container-up"
 	image="$("$@" image ls --no-trunc --quiet "${tag}")" || image=unknown
-	[[ -z ${image} ]] || "$@" tag "${tag}" "${tag}-previous" || {
-		echo "container:up: could not name the current image ${tag}-previous, and the build would take it from its containers; not building." >&2
+	[[ -n ${image} ]] || return 0
+	"$@" tag "${tag}" "${name}" || {
+		echo "container:up: could not name the current image ${name}, and the build would take it from its containers; not building." >&2
 		return 1
 	}
+	kept_image="${name}"
 }
 
 # Without force Docker refuses this while a container, running or stopped, was started from the image: then the name
 # stays until the next build or replacement. The next build moves it, and an older image in use stays, untagged.
 # Any other failure is ignored on purpose as well: a name left over does no harm, and the next build moves it.
+# Only a name this run gave is removed. A replacement without a build of its own (Mac, retry) leaves it to the next build.
 drop_unused_previous_image() {
-	"$@" image rm "${tag}-previous" >/dev/null 2>&1 || true
+	[[ -z ${kept_image} ]] || "$@" image rm "${kept_image}" >/dev/null 2>&1 || true
 }
 
 # `docker rm -f` and `docker stop` kill every process in the guest. Tailscale SSH logins and
