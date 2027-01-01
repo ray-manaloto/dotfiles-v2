@@ -405,12 +405,13 @@ on the PR with `fixed` and the commit or a reason it does not apply. Include eve
   container or clone. Nothing remembers it, and a run without it asks the AI again.
 - **It's public:** the name and the reason are in the receipt and in the PR comment ("did not review: left out (...)"). Use general words,
   without a private project or what was stopped. Secrets, home folders and tailnet names are masked as in other answers.
-- **Another AI must review.** With `--without`, a change needs its full number of reviews from the other AIs: one, or two for risky files.
+- **Another AI must review.** When `--without` starts a new review, the change needs its full number of reviews from the other AIs: one, or two for risky files.
   If they can't give them, or their review fails, it stops (exit 3) before the upload, names the risky files, and the lead decides.
   Without the option, a missing second review is only named in the PR, as before.
 - **Refused as well:** an unknown name, a missing or empty reason, and `--without` together with `--no-ai`.
 - **An earlier review stays valid,** also one by the AI that is now left out: the same tree isn't reviewed again, its findings stay in the PR
-  and its blocker still needs an answer. The PR then shows that review, not the option.
+  and its blocker still needs an answer. That holds for a risky change with only one earlier review too, as without the option.
+  The PR then shows that review, not the option.
 
 ### Shipping without any AI (`--no-ai`)
 
