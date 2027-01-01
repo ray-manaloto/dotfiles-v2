@@ -1175,8 +1175,21 @@ def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, fa
             plans.main()
         with pytest.raises(SystemExit, match=f"with pc since {date.today():%Y%m%d}"):
             plans.main("check")
+        # A full disk must not turn the mark into an empty file.
+        with monkeypatch.context() as disk:
+
+            def full(path, text):
+                path.open("w").close()
+                raise OSError(errno.ENOSPC, "full")
+
+            disk.setattr(Path, "write_text", full)
+            with pytest.raises(OSError):
+                plans.record(mac / relative / ".owned", "exchange", ())
+        with pytest.raises(SystemExit, match="no completed exchange"):
+            plans.main("check")
+        # The hourly job clears the mark, although today was already exchanged.
         failure = "none"
-        plans.main()
+        plans.main("scheduled")
         plans.main("check")
         return
     if failure == "none":
@@ -1253,4 +1266,7 @@ def test_unreadable_receipts_do_not_stop_the_exchange(policy, monkeypatch, capsy
     plans.main("scheduled")
     plans.main("scheduled")
     assert sent == [(), ()] and len(uploads) == 2 and plans.owned(old)
+    monkeypatch.setattr(plans, "drive", lambda **_: None)
+    with pytest.raises(SystemExit, match="unreadable Drive upload receipts"):
+        plans.main("check")
     assert "unreadable Drive upload receipts" in capsys.readouterr().err

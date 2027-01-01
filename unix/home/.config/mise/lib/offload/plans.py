@@ -160,12 +160,14 @@ def receipts(policy, rule, files, *, max_age_seconds=None):
 
 def record(directory, side, lines):
     text = "".join(f"{s}\n" for s in dict.fromkeys(lines or ()))
-    (directory / f"left-out-{side}").write_text(text)
+    tmp = directory / f".left-out-{side}"
+    tmp.write_text(text)
+    tmp.replace(directory / f"left-out-{side}")
 
 
 def exchange(own, tmp, since, verified, specs):
     # Stays until an exchange succeeds, so a failed one turns the check red.
-    record(own.parent, "pc", [f"no completed exchange with pc since {since}"])
+    record(own.parent, "exchange", [f"no completed exchange with pc since {since}"])
     pc = resolve_target(FleetHost.PC, FleetHost.MAC)
     cmd = ["/usr/local/bin/mise", "run", "-qr", "backup:plans", "exchange"]
     with own.open("rb") as src, tmp.open("x+b") as reply:
@@ -177,6 +179,7 @@ def exchange(own, tmp, since, verified, specs):
         core._durable_sync(reply.fileno())
     peer = publish(tmp, own.parent, "pc", expected)
     record(own.parent, "pc", lost)
+    record(own.parent, "exchange", ())
     return peer
 
 
@@ -240,7 +243,12 @@ def main(mode="run", incoming="", since="00000000", *verified):
         if mode == "check":
             if host == "mac":
                 latest = {"latest": newest.values()}
-                recent = receipts(policy, rule, latest, max_age_seconds=FRESH_SECONDS)
+                try:
+                    recent = receipts(
+                        policy, rule, latest, max_age_seconds=FRESH_SECONDS
+                    )
+                except ValueError:
+                    sys.exit("WARN unreadable Drive upload receipts")
                 if len(recent) != len(newest):
                     sys.exit(
                         "WARN each plan origin needs a matching Drive receipt within 48h"
@@ -292,6 +300,8 @@ def main(mode="run", incoming="", since="00000000", *verified):
                 settle(min(sent, key(peer)[:8]))
             else:
                 done = since == today and len(current) == 2 and mode == "scheduled"
+                failed = directory / "left-out-exchange"
+                done = done and not (failed.is_file() and failed.read_text())
                 candidates = {"today": current.values()} if done else files
                 age = FRESH_SECONDS if done else None
                 try:
