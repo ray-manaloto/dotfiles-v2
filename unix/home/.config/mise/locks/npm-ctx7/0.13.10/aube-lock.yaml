@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       ctx7:
-        specifier: 0.13.9
-        version: 0.13.9
+        specifier: 0.13.10
+        version: 0.13.10
 
 packages:
 
@@ -172,8 +172,8 @@ packages:
     resolution: {integrity: sha512-/Ce6KNm3vIbWdMlNna6RVIZ/ICQxnJxCicet5LBKK9ZffBkqzDw0xh9EiKSljdRtiIQ1S1z4YgcscUUGzNCWrA==}
     engines: {node: '>=22'}
 
-  chardet@2.2.2:
-    resolution: {integrity: sha512-ILYW2ZVr90VO4vzm8H1/0lz3fR/gx3qzqa2lWLox/cCjbEppuNlhxay1E28O/QgB+yRmk+0UbagDRj8s3AkDLQ==}
+  chardet@2.2.3:
+    resolution: {integrity: sha512-UB6D/2JZKb4nm80yAIxutimuzzAVbujZSxxjMHhNI3OlLItLAfbiBat/ueMage7BPXDeif9GEf36B5XJaULCrg==}
 
   cli-boxes@4.0.1:
     resolution: {integrity: sha512-5IOn+jcCEHEraYolBPs/sT4BxYCe2nHg374OPiItB1O96KZFseS2gthU4twyYzeDcFew4DaUM/xwc5BQf08JJw==}
@@ -199,8 +199,8 @@ packages:
     resolution: {integrity: sha512-cgnQ88TRrWcC7pVq46RzJVRMktu3W2RcbnoidnfBsl1bmDCBwJS/udcIZpKoCrbAYYaCqsz1yZCVIgbIaU3ddQ==}
     engines: {node: '>=22.12.0'}
 
-  ctx7@0.13.9:
-    resolution: {integrity: sha512-DXfjb0+p9fi8DUWdTN3OCo4CzWkulvluxazEN1RqQ90TTpbKwQIe0Jq+EWR3FLnzAq3cmetbTcGM6uX5fmLAsw==}
+  ctx7@0.13.10:
+    resolution: {integrity: sha512-IYunbBHdXjWbq0PrlxQZp2hlGfWcnXL6n+66FvgFf3TQlxctUfU5a+kagGdDMNWMoCzFKMUXpPwwO+S6nGeBoA==}
     engines: {node: '>=22.13.0'}
     hasBin: true
 
@@ -225,8 +225,8 @@ packages:
   fast-wrap-ansi@0.2.4:
     resolution: {integrity: sha512-JOeD2reFcbgF7Qz7OXH6wZ+BQUGGJYvMBjYl6wGJHhAe2sLahOawXXMYdoV37pGZnjp/RY5d5XFijOgO20CWMw==}
 
-  figlet@1.13.2:
-    resolution: {integrity: sha512-8ZIa2T1vkK5eyt7CfJbJmoixdhiQ0XoYplCoR0sU/vINkNdCzxTVKH7nYECzMeP9hHF7D4Qb/BFcPMbwcdx1/g==}
+  figlet@1.13.3:
+    resolution: {integrity: sha512-lGn/33WmAAxbIzKgXG6ZvzDxOVrd8nJEsmwsvNrLWHSh7HeDNoR4+1bMAtUpsxVjL9Uzbd6CHCuAVhNmo+ERgA==}
     engines: {node: '>= 17.0.0'}
     hasBin: true
 
@@ -234,8 +234,8 @@ packages:
     resolution: {integrity: sha512-XjH1AECxf0giL2V1aU8vKyRR2ppRUb5c0EvT7zuJTokQ74bNo52zOtghqdWIqrhUD79fo3x0WfKZdOqxF6LG1Q==}
     engines: {node: '>=18'}
 
-  iconv-lite@0.7.3:
-    resolution: {integrity: sha512-IKXpvIzjnC9XTAUbVBcMfGS0EPaIXtW6v+zr+RRp+hqULEpo0owZax6wyRwPOJbWbzjYspQwusTsfVr0ifh4uQ==}
+  iconv-lite@0.7.4:
+    resolution: {integrity: sha512-JIWRI772uq3lLY2dGXobofJrNapseScFiTWtnDpC4PP+QnoFjP6AFx0xgTofV5NWnK8U3ZxapTj7HV6jOumurA==}
     engines: {node: '>=0.10.0'}
 
   is-docker@3.0.0:
@@ -405,8 +405,8 @@ snapshots:
 
   '@inquirer/external-editor@3.1.2':
     dependencies:
-      chardet: 2.2.2
-      iconv-lite: 0.7.3
+      chardet: 2.2.3
+      iconv-lite: 0.7.4
 
   '@inquirer/figures@2.1.1': {}
 
@@ -481,7 +481,7 @@ snapshots:
 
   chalk@6.0.1: {}
 
-  chardet@2.2.2: {}
+  chardet@2.2.3: {}
 
   cli-boxes@4.0.1: {}
 
@@ -497,12 +497,12 @@ snapshots:
 
   commander@15.1.0: {}
 
-  ctx7@0.13.9:
+  ctx7@0.13.10:
     dependencies:
       '@inquirer/prompts': 8.8.2
       boxen: 9.0.0
       commander: 15.1.0
-      figlet: 1.13.2
+      figlet: 1.13.3
       jsonc-parser: 3.3.1
       open: 11.0.4
       ora: 9.4.1
@@ -531,13 +531,13 @@ snapshots:
     dependencies:
       fast-string-width: 3.0.2
 
-  figlet@1.13.2:
+  figlet@1.13.3:
     dependencies:
       commander: 14.0.3
 
   get-east-asian-width@1.7.0: {}
 
-  iconv-lite@0.7.3:
+  iconv-lite@0.7.4:
     dependencies:
       safer-buffer: 2.1.2
 

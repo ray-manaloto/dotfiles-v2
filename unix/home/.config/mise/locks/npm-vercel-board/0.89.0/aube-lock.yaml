@@ -9,13 +9,13 @@ importers:
   .:
     dependencies:
       '@vercel/board':
-        specifier: 0.88.0
-        version: 0.88.0
+        specifier: 0.89.0
+        version: 0.89.0
 
 packages:
 
-  '@vercel/board@0.88.0':
-    resolution: {integrity: sha512-pxwaBqJG8ubzU4FZl0bsJVC7LmuYj7zgycNSUqAsHWOJmL88MUXh3Uue888DTgwyVr624qH3+39fITrZeZ6Zng==}
+  '@vercel/board@0.89.0':
+    resolution: {integrity: sha512-zRrL7Sq7n8PzF+OBbPjtwb6rrZYc83OYmq3O+VciObqLFzxVFKkg7BUcSlQNRoV/Npoy3Q/XXPISfcn3IbHdAA==}
     engines: {node: '>=22.18'}
     hasBin: true
     peerDependencies:
@@ -45,15 +45,15 @@ packages:
       pg:
         optional: true
 
-  '@vercel/cli-config@0.6.4':
-    resolution: {integrity: sha512-uzzTXQs08K3hrLRXQyk1d2D/5vc8+X4huEpi+p1q4kOka815Cruj2cuaQYeRqTOoxGSU6Vyzl7qTgEWq160g/Q==}
+  '@vercel/cli-config@0.6.6':
+    resolution: {integrity: sha512-0EThHc5czDZUj0b4Bs4x3kKFjYwFVhn+F8Una27b34AZAkRnUiS46+d6/gfqjXQuUUoiLqXKitVEVtbHeNtubg==}
 
   '@vercel/cli-exec@2.0.4':
     resolution: {integrity: sha512-Fxduw9HQo3egHqXGwLKhHLFJDFpAyAqaCRVMo8X5iCqgeMvX6YUYVhXz9pelvGlnFi/izO0x8Bh8NyvBt3/qDw==}
     engines: {node: '>= 22'}
 
-  '@vercel/oidc@6.0.8':
-    resolution: {integrity: sha512-bP/o0Uv2viZ8hy9sz+aRDszVC49Jr9Z1gGfpBuRLCJSmXVHuXa2GOE1R+zgHjw9NTEd0KwFm6GPK7KXEdWitCg==}
+  '@vercel/oidc@6.0.10':
+    resolution: {integrity: sha512-WaxtP1mzQ02U7ltq3U/8HGZw7Aj4rfw/ecgLK5OD8oUv0qzqCYEs8aLWjSR75TO6vlFSQ92zGp4IB8KF3DsIBA==}
     engines: {node: '>= 22'}
 
   cross-spawn@7.1.2:
@@ -138,13 +138,13 @@ packages:
 
 snapshots:
 
-  '@vercel/board@0.88.0':
+  '@vercel/board@0.89.0':
     dependencies:
-      '@vercel/oidc': 6.0.8
+      '@vercel/oidc': 6.0.10
       jose: 6.3.1
       zod: 4.6.7
 
-  '@vercel/cli-config@0.6.4':
+  '@vercel/cli-config@0.6.6':
     dependencies:
       xdg-app-paths: 5.1.0
       zod: 4.6.7
@@ -153,9 +153,9 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/oidc@6.0.8':
+  '@vercel/oidc@6.0.10':
     dependencies:
-      '@vercel/cli-config': 0.6.4
+      '@vercel/cli-config': 0.6.6
       '@vercel/cli-exec': 2.0.4
 
   cross-spawn@7.1.2:
