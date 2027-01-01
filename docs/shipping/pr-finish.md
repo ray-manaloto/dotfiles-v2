@@ -216,7 +216,8 @@ mise pass the exit code on unchanged.
 | 13 | `merged-checks-red` | merged and landed; only live doctor checks are red | fix the checks in `live_checks`; the merge is done |
 
 Any other code comes from the launcher (2) or [`gate:slot`](gate-slots.md) (64, 70, 73, 75, 126, 127): `pr:finish` did not run and there is no result line.
-Without a result line nothing is known about the merge.
+Without a result line nothing is known about the merge. One case keeps its exit code: when nobody reads the output of a stopped run for two seconds,
+the run ends with the code from the table, and its result line is cut off or missing.
 
 `merge_commit` is set only from a read of GitHub. `live_checks` lists each red check, where it ran, and its state `before_merge`: `red`, `flaky`
 (green on a second run), `not red`, or `unknown`. That state comes from this host's last lock-step sync record, read before the merge request. A check that timed out counts as red. A doctor
