@@ -123,7 +123,7 @@ class LockstepVerdict(BaseModel):
     claude_mirrors: ClaudeMirrorChanges | None = None
     reason: StrictStr | None = None
     """
-    Rollout only. Why the Mac mirror step failed.
+    Rollout only. Why the Mac mirror step failed, or, on a passed rollout, which mise `global` links it had to repair.
     """
     not_run: list[StrictStr] | None = None
     """
