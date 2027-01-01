@@ -19,6 +19,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import agy_resume
 import event_source
 import lockstep_sync
 import tell_owner
@@ -215,6 +216,7 @@ def check(
             sys.stderr.write(f"allowance-watch: no reading: {type(exc).__name__}\n")
             now = {}
         ais, found = state["ais"], any(map(counted, now.values()))
+        again = now  # agreed() can keep the earlier reading for notifications
         if any(changes(ais.get(name), new) for name, new in now.items()):
             sleep(CONFIRM_SECONDS)
             try:
@@ -230,9 +232,19 @@ def check(
             now = {name: new for name, new in pairs.items() if new}
         if found:
             state["last"] = time.time()
+        ready = set()
         for name, new in now.items():
             told = changes(ais.get(name), new)
             sys.stdout.write(f"allowance-watch: {name}: {', '.join(told) or 'no change'}\n")  # fmt: skip
+            pending = name in agy_resume.GROUPS and (
+                "is back" in told or ais.get(name, {}).get("resume") is True
+            )
+            if pending and new["answer"] == again[name]["answer"] == "yes":
+                left = min(new["left"] or 0, again[name]["left"] or 0)
+                if agy_resume.MIN_LEFT <= left <= 100:
+                    ready.add(name)
+                else:
+                    sys.stdout.write(f"agy-resume: holding {name} for allowance\n")
             if dry_run:
                 continue
             if told:
@@ -244,11 +256,17 @@ def check(
                         {"text": describe(name, loud, new), "shown": False}
                     )
             ais[name] = store(ais.get(name), new, told)
+            if pending and new["answer"] != "no":
+                ais[name]["resume"] = True
             # After each AI and before the send: a run that is cut off repeats one event at worst and loses no message.
             lockstep_sync.write_json(path, state)
         if not dry_run:
             lockstep_sync.write_json(path, state)
             deliver(path, state, send, phone)
+        if ready and agy_resume.wake(ready, dry_run, sleep) and not dry_run:
+            for name in ready:
+                del ais[name]["resume"]
+            lockstep_sync.write_json(path, state)
         return 0 if found else 1
 
 

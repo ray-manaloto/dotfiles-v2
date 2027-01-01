@@ -10,6 +10,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tasks_py_loader import load_module
 
+import agents_launch
+
 aw = load_module("allowance_watch")
 
 
@@ -62,6 +64,140 @@ class Watch:
 @pytest.fixture
 def watch() -> Watch:
     return Watch()
+
+
+GEMINI = "agy Gemini Models"
+BAR = "Gemini Neon (XHigh) | ctx 0/~508k (0% · ~508k left) | q:0%"
+UPGRADE = "You can upgrade to a higher Google AI Ultra plan to receive the highest rate limits."
+WARNING = f"""⚠ You've reached your Google AI Ultra quota limit. Resets 6:08 AM.
+{UPGRADE}
+Upgrade your plan:
+https://antigravity.google/plans
+Error ID: fa01-12
+────────────────
+>
+────────────────
+"""
+PROMPT = WARNING + BAR
+MENU = f"""{WARNING}Antigravity CLI  quota limit reached
+Quota limit reached  (Google AI Ultra)
+> Upgrade your plan
+  {UPGRADE}
+  Add AI credits
+  Purchase top-up credits in your browser
+  Switch model
+  Continue with another available model (/model)
+  Not now
+  Wait until quota resets 6:08 AM
+Keyboard: ↑/↓ Navigate  enter Select  esc Close
+{BAR}"""
+
+
+@pytest.fixture
+def replay(tmp_path, monkeypatch):
+    actions, screens, records, live, gates = [], {}, [], {}, []
+    monkeypatch.setenv("DOTFILES_AGENT_STREAMS_STATE", str(tmp_path))
+
+    def add(tab, *frames, slug="task", state="error", **overrides):
+        row = dict(terminal=tab, worktree="/w", slug=slug, verified=True, harness="agy", plan_id="p")  # fmt: skip
+        records.append(json.dumps(row | overrides))
+        (tmp_path / "launches.jsonl").write_text("\n".join(records))
+        screens[tab] = list(frames)
+        prompt = agents_launch.FOOTER.format(**row)
+        live[tab] = dict(
+            address=tab, state="live", status=dict(app="antigravity", state=state),
+            foreground=dict(cwd="/w", argv=["agy", "-i", prompt]),
+        )  # fmt: skip
+        return live[tab]
+
+    def run(args, timeout):
+        if list(args[-2:]) == ["--status", "--json"]:
+            gates.append(list(args[:4]))
+            return int(bool(hold)), json.dumps({"admit": not hold})
+        assert args[0] == "hc"
+        _, cmd, tab, *rest = args
+        if cmd == "ls":
+            return 0, json.dumps({"terminals": list(live.values())})
+        if cmd == "get":
+            return 0, json.dumps(live[tab])
+        if cmd == "read":
+            assert rest == ["--lines", "0"]
+            frames = screens[tab]
+            return 0, frames.pop(0) if len(frames) > 1 else frames[0]
+        actions.append((cmd, tab, *rest))
+        return 0, ""
+
+    monkeypatch.setattr(agents_launch, "run", run)
+    hold = []
+    return add, actions, hold, gates
+
+
+def agy(left=30):
+    return {GEMINI: reading("yes" if left else "no", left)["codex"]}
+
+
+def test_confirmed_return_wakes_reviewers_first(watch, replay):
+    add, actions, _, gates = replay
+    pauses = []
+    add("t1", PROMPT + " | plan:p")
+    busy = MENU.replace(BAR, "[working] | " + BAR)
+    add("pc/t2", busy, busy, PROMPT, state="working", slug="guest-reviewer-3")
+    watch(agy(0))
+    aw.check(agy, pauses.append, watch.send)
+    assert actions == [
+        ("keys", "pc/t2", "esc"), ("send", "pc/t2", "continue"), ("send", "t1", "continue"),
+    ]  # fmt: skip
+    assert pauses == [aw.CONFIRM_SECONDS, 2, 20]
+    assert len(gates) == 2 and gates[0] == ["hc", "exec", "--on", "pc"]
+
+
+def test_only_the_live_menu_gets_esc_and_never_a_selection(watch, replay):
+    add, actions, _, _ = replay
+    draft = PROMPT.replace("\n>\n", "\n> unfinished\n")
+    add("t1", MENU + "\nRun this command?\n> Yes")
+    add("t2", MENU, draft)  # changed after admission, before esc
+    add("t3", MENU, MENU, draft)
+    add("t4", MENU)  # still open after esc
+    add("t5", MENU.replace("\n>\n", "\n> draft\n"))
+    add("t6", PROMPT.replace("Gemini", "Claude"))
+    add("t7", PROMPT + " | plan:another")
+    add("t8", MENU, state="blocked")
+    add("t9", MENU, worktree="/other")
+    add("ta", MENU)["foreground"]["argv"] = ["agy", "-i", "owner"]
+    add("tb", MENU)
+    add("tb", MENU, verified=False)
+    add("tc", MENU, harness="codex")
+    add("td", MENU, MENU, PROMPT + "\nPermission required")
+    add("te", MENU)["status"] = None
+    add("tf", MENU, terminal="tg")["name"] = "task"  # same name, no launch for tf
+    add("th", MENU)["address"] = "ti"  # address changed after ls
+    watch(agy(0))
+    watch(agy(), agy())
+    assert actions == [("keys", tab, "esc") for tab in ("t3", "t4", "td")]
+    assert aw.load(aw.tell_owner.notices() / "allowance.json")["ais"][GEMINI]["resume"]
+
+
+def test_dry_run_and_deferral_until_fresh_and_admitted(watch, replay, capsys):
+    add, actions, hold, gates = replay
+    add("t1", PROMPT)
+    watch(agy(0))
+    aw.check(agy, lambda _: None, dry_run=True)
+    assert "would send continue" in capsys.readouterr().out
+    assert watch(agy(7), agy(7))[0] == ["is back"]
+    assert not actions and len(gates) == 1
+    hold.append(True)
+    held = agy(15) | reading("no", 0)
+    watch(held, held)
+    assert not actions and len(gates) == 2
+    hold.clear()
+    watch({}, rc=1)
+    # Confirming a different AI caught agy running out again.
+    watch(agy(15) | reading("yes", 50), agy(0) | reading("yes", 50))
+    assert not actions
+    add("t1", MENU, PROMPT, MENU, MENU, "", PROMPT)
+    for _ in range(4):  # changed at admission, redrawing after Esc, resumed, steady
+        watch(agy(15))
+    assert actions == [("keys", "t1", "esc"), ("send", "t1", "continue")]
 
 
 def test_the_fourteen_cases_of_the_draft(watch):
