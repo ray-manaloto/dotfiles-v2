@@ -1141,11 +1141,13 @@ esac
     # Verify container dispatch filters running dotfiles-v2/proj-* guests via maintenance-containers.sh.
     assert proc.returncode == 0, proc.stdout + proc.stderr
     logged = calls.read_text(encoding="utf-8")
-    limits = (
-        "exec -e DOTFILES_TRASH_RETENTION_DAYS=30 -e DOTFILES_SCRATCH_RETENTION_DAYS=7"
-    )
-    assert f"{limits} dotfiles-v2 python3 -I -B" in logged
-    assert f"{limits} proj-demo python3 -I -B" in logged
+    # A guest's python3 shim would overwrite docker exec -e with its old seven-day setting.
+    for guest in ("dotfiles-v2", "proj-demo"):
+        assert (
+            f"exec -e MISE_AUTO_INSTALL=0 {guest} mise -C / exec -- /usr/bin/env MISE_NO_ENV=1 "
+            "DOTFILES_TRASH_RETENTION_DAYS=30 DOTFILES_SCRATCH_RETENTION_DAYS=7 "
+            "python3 -I -B "
+        ) in logged
     assert "proj-demo-candidate-1" not in logged
     assert "proj-demo-failed-1" not in logged
 

@@ -510,7 +510,8 @@ check and its removal; the source tree is not isolated during the copy.
 
 `maintenance:daily` runs `host:prune --apply` on the Mac, pc host and VM, and `host:prune` runs the same retention
 script sequentially inside running `dotfiles-v2` and `proj-*` containers (via `lib/maintenance-containers.sh`).
-The host passes both limits from `unix/home/.config/mise/conf.d/dotfiles.toml` to each guest.
+The host applies both limits from `unix/home/.config/mise/conf.d/dotfiles.toml` after mise loads each guest's
+configuration. Until a guest gets the updated script, its daily cleanup uses the host's 30 days for both stages.
 `DOTFILES_SCRATCH_RETENTION_DAYS` keeps the 7-day wait (D191 / #1348) before moving unused scratch
 (`DOTFILES_SCRATCH_ROOT`, `~/.cache/gate-remote.*`, and dev-owned container `/tmp` entries including `/tmp/gate-*`).
 `DOTFILES_TRASH_RETENTION_DAYS` gives each entry another 30 days in the Linux freedesktop Trash or macOS

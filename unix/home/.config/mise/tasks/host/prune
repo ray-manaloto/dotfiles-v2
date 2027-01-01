@@ -151,14 +151,16 @@ if [[ -f "${home_dir}/.config/mise/config.toml" ]]; then
 		# shellcheck disable=SC2329 # run_container_checks calls it by name, through past_a_freeze
 		run_guest_check() {
 			local cname="$1" timeout_s="$2"
-			local -a env_args=()
+			local -a limits=()
 			if [[ -n ${DOTFILES_TRASH_RETENTION_DAYS+x} ]]; then
-				env_args+=(-e "DOTFILES_TRASH_RETENTION_DAYS=${DOTFILES_TRASH_RETENTION_DAYS}")
+				limits+=("DOTFILES_TRASH_RETENTION_DAYS=${DOTFILES_TRASH_RETENTION_DAYS}")
 			fi
 			if [[ -n ${DOTFILES_SCRATCH_RETENTION_DAYS+x} ]]; then
-				env_args+=(-e "DOTFILES_SCRATCH_RETENTION_DAYS=${DOTFILES_SCRATCH_RETENTION_DAYS}")
+				limits+=("DOTFILES_SCRATCH_RETENTION_DAYS=${DOTFILES_SCRATCH_RETENTION_DAYS}")
 			fi
-			run_local_docker "${timeout_s}" exec "${env_args[@]}" "${cname}" \
+			# Load guest roots first. Even a stale python3 shim must not reload the old 7-day limit (#2002).
+			run_local_docker "${timeout_s}" exec -e MISE_AUTO_INSTALL=0 "${cname}" \
+				mise -C / exec -- /usr/bin/env MISE_NO_ENV=1 "${limits[@]}" \
 				python3 -I -B /home/dev/.config/mise/lib/trash_retention.py "${trash_mode}" </dev/null
 		}
 		run_container_checks host:prune "Trash and scratch retention (${trash_mode})" 600 "${prune_role}" || ((trash_rc)) || trash_rc=$?
