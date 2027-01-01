@@ -767,6 +767,19 @@ def test_retry_when_disk_fills_after_private_link(local, monkeypatch, origin):
     assert marker.read_bytes() == b"changed marker"
 
 
+@pytest.mark.parametrize("origin", ["mac", "pc"])
+def test_damaged_received_copy_is_replaced_every_time(policy, tmp_path, origin):
+    marker = archive(Path.home(), origin, date.today())
+    good = write(tmp_path / "incoming", marker.read_bytes())
+    for count in (1, 2):
+        marker.write_bytes(b"bad")
+        new = write(tmp_path / str(count), good.read_bytes())
+        assert plans.publish(new, marker.parent, origin, plans.key(marker)) == marker
+        assert plans.owned(marker) and plans.intact(marker)
+        kept = list(marker.parent.glob("damaged-*"))
+        assert [p.read_bytes() for p in kept] == [b"bad"] * count
+
+
 def test_checksum_failure_and_symlink_destination(local, tmp_path):
     root, _ = local
     tmp = write(tmp_path / "cut.age", b"cut")
@@ -1036,10 +1049,12 @@ def test_expired_sign_in_sanitized_before_rclone_stderr_is_shortened(
     "failure",
     [
         *("none", "down", "cut", "expired", "full", "torn", "catchup", "damaged", "io"),
-        "lost",
+        *("lost", "aside-mac", "aside-pc"),
     ],
 )
-def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, failure):
+def test_mac_and_pc_exchange_without_live_keys(
+    policy, monkeypatch, tmp_path, failure, capsys
+):
     mac, pc = Path.home(), tmp_path / "pc"
     key, recipient = disposable()
     policy = policy.model_copy(update={"age_recipient": recipient})
@@ -1122,7 +1137,7 @@ def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, fa
     monkeypatch.setattr(plans, "run", transport)
     monkeypatch.setattr(plans, "pack", prepare)
     monkeypatch.setattr(core, "default_offload_runner", drive)
-    if failure in {"catchup", "damaged", "io"}:
+    if failure in {"catchup", "damaged", "io", "aside-mac", "aside-pc"}:
         today = date.today()
         corrupt = []
         if failure in {"damaged", "io"}:
@@ -1141,9 +1156,22 @@ def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, fa
             monkeypatch.setattr(core, "sha256_file", read_error)
         old_pc = archive(pc, "pc", today - timedelta(days=3))
         old_mac = archive(mac, "mac", today - timedelta(days=2))
+        if failure.startswith("aside"):
+            # Received before an interrupted exchange, then damaged on disk.
+            home, origin, days = (
+                (mac, "pc", 3) if failure == "aside-mac" else (pc, "mac", 2)
+            )
+            archive(home, origin, today - timedelta(days=days)).write_bytes(b"bad")
         for _ in range(4):
             plans.main("scheduled")
         assert visits == ["ssh", "Drive"] * 3
+        if failure.startswith("aside"):
+            (kept,) = (home / relative / ".owned").glob("damaged-*")
+            assert kept.read_bytes() == b"bad" and kept.stat().st_nlink == 1
+            assert "copies set aside: 1" in capsys.readouterr().err
+            plans.main("check")
+            warned = "copies set aside: 1" in capsys.readouterr().err
+            assert warned == (home == mac)
         for broken in corrupt:
             assert plans.owned(broken) and broken.read_bytes() == b"damaged"
             assert (

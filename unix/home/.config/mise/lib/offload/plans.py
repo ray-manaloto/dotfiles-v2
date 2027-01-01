@@ -6,6 +6,7 @@ import select
 import shutil
 import sys
 import tempfile
+import time
 from datetime import date
 from pathlib import Path
 from subprocess import DEVNULL, PIPE, CalledProcessError, Popen, check_output, run
@@ -24,6 +25,8 @@ def run_with_coverage(cmd, specs, **options):
     lost = []
     for line in (proc.stderr or b"").decode(errors="replace").splitlines():
         label, _, state = line.partition(": ")
+        if re.fullmatch(r"WARN damaged plan copies set aside: [0-9]+", line):
+            sys.stderr.write(f"{line}\n")
         if label.removeprefix("plan source ") in specs and re.fullmatch(
             r"(optional )?(present|empty|missing|unreadable|git root refused)"
             r"( \(symlink refused\))?( \(left out:( [a-z-]+=[0-9]+)+\))?",
@@ -97,11 +100,21 @@ def intact(p):
         return False
 
 
+def report_aside(directory):
+    if count := len(list(directory.glob("damaged-*"))):
+        sys.stderr.write(f"WARN damaged plan copies set aside: {count}\n")
+
+
 def publish(tmp, directory, host, expected):
     stamp, _, sha = expected.partition("-")
     if not tmp.stat().st_size or core.sha256_file(tmp) != sha:
         sys.exit("checksum mismatch")
     link = directory / f"{host}-{date.fromisoformat(stamp):%Y%m%d}-{sha}.tar.zst.age"
+    if link.is_file(follow_symlinks=False) and owned(link) and not intact(link):
+        # Keep the damaged copy under one name that nothing takes for an archive.
+        (directory.parent / link.name).unlink()
+        link.rename(directory / f"damaged-{time.time_ns()}-{link.name}")
+        report_aside(directory)
     # An interrupted publish can leave only the private link.
     if not link.is_file(follow_symlinks=False) or core.sha256_file(link) != sha:
         link.hardlink_to(tmp)
@@ -241,6 +254,7 @@ def main(mode="run", incoming="", since="00000000", *verified):
             elif mode == "check":
                 sys.exit(f"WARN no verified {side} plan backup")
         if mode == "check":
+            report_aside(directory)
             if host == "mac":
                 latest = {"latest": newest.values()}
                 try:

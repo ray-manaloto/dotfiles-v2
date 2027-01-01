@@ -157,7 +157,7 @@ On a required source they turn `backup:plans check` red until the next snapshot 
 A hard-linked note is saved once if all its names are inside the source. With a name elsewhere it could be a foreign file, so it stays out.
 The pc backup container disables Docker logging before streaming data to age. Notes can still contain sensitive text, so every archive is encrypted.
 
-The pc receiver refuses terminal input, more than 1 GiB or 60 seconds without data. Both senders keep damaged pending archives and skip them when selecting the next day. The Mac also skips archives over 1 GiB. They stay on the Mac and in Drive, and pc's check turns red if no smaller one follows.
+The pc receiver refuses terminal input, more than 1 GiB or 60 seconds without data. Both senders keep damaged pending archives and skip them when selecting the next day. A damaged received copy moves to `.owned/damaged-*` and the good one takes its place. Nothing uploads, counts or deletes the moved file. The run and the check say how many there are. The Mac also skips archives over 1 GiB. They stay on the Mac and in Drive, and pc's check turns red if no smaller one follows.
 Only intact copies count for the daily and monthly retention.
 
 Owner only, with Python 3.15, age and age-keygen. Use a local archive, an exact relative file or folder and a new destination.
