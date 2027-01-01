@@ -183,5 +183,5 @@ before its next push, or `ship-protocol` refuses the changed hk defaults.
     `.git/` neither to list nor to upgrade the plugin and brings it back only with a new install, which a sync repairs.
     The removal changes the hash once. So a copy whose approval is still valid keeps its `.git/` while a Codex process
     of the user runs on this host or in this guest, and gets it back when no new approval was written. All copies are
-    verified before the first removal, and managed repairs wait for each other. The output says `[.git removed]` or
+    verified before the first removal, and managed repairs wait for each other, at most 5 minutes. The output says `[.git removed]` or
     `[.git kept]` with the reason.

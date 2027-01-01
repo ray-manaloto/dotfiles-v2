@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import difflib
-import fcntl
 import hashlib
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 from collections.abc import Callable, Generator, Sequence
@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import orjson
+from filelock import FileLock, Timeout
 
 from codex_trust.rpc import (
     CodexAppServerClient,
@@ -72,6 +73,9 @@ _MANAGED_MANIFEST = (
 )
 _CODEX_INSTALL_ARTIFACT = ".codex-marketplace-install.json"
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+# A repair takes seconds, or a few minutes when it has to fetch the pinned commits.
+REPAIR_WAIT_S = 300.0
 
 
 def _decl_hash_from_current(current_hash: str) -> str:
@@ -480,12 +484,34 @@ def repair_hook_trust(
     whose installed cache tree matches the marketplace's pinned 40-char commit byte-for-byte.
     """
     home = (codex_home or default_codex_home()).resolve(strict=False)
-    alone = (
-        _one_repair_at_a_time(home)
-        if managed_plugins_only
-        else contextlib.nullcontext()
-    )
-    with alone:
+    with contextlib.ExitStack() as alone:
+        if managed_plugins_only:
+            try:
+                alone.enter_context(_one_repair_at_a_time(home))
+            except OSError as exc:
+                ts, ns = now_ns_pair()
+                why = (
+                    f"another repair did not finish within {REPAIR_WAIT_S:.0f} s"
+                    if isinstance(exc, Timeout)
+                    else f"could not lock the repair: {type(exc).__name__}"
+                )
+                return CodexTrustResponse(
+                    command=CodexTrustCommand.HOOK_TRUST,
+                    rc=1,
+                    codex_home=str(home),
+                    cwd=str(cwd or Path.cwd()),
+                    applied=False,
+                    timestamp=ts,
+                    timestamp_unix_ns=ns,
+                    errors=[
+                        CodexTrustErrorEntry(
+                            code=CodexTrustErrorCode.ERR_IO_FAILURE, message=why
+                        )
+                    ],
+                    returns=[
+                        CodexTrustReturnEntry(code=CodexTrustReturnCode.RET_FAILED)
+                    ],
+                )
         return _run_hook_trust(
             repair=True,
             managed_plugins_only=managed_plugins_only,
@@ -905,12 +931,25 @@ def _stored_approval(config_path: Path, plugin_id: str) -> dict[str, Any] | None
 
 @contextlib.contextmanager
 def _one_repair_at_a_time(codex_home: Path) -> Generator[None]:
-    """Two managed repairs at once could each approve a hash that the other one just made void."""
+    """Two managed repairs at once could each approve a hash that the other one just made void.
+
+    Raises OSError; its subclass filelock.Timeout means that the other repair took longer than REPAIR_WAIT_S.
+    """
     path = codex_home / ".tmp/hook-trust-repair.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    lock = FileLock(path)
+    try:
+        lock.acquire(timeout=0)
+    except Timeout:
+        sys.stderr.write(
+            f"codex:hook-trust: waiting for another repair, at most {REPAIR_WAIT_S:.0f} s\n"
+        )
+        sys.stderr.flush()
+        lock.acquire(timeout=REPAIR_WAIT_S)
+    try:
         yield
+    finally:
+        lock.release()
 
 
 def _approve_without_git_data(
@@ -988,6 +1027,8 @@ def _approve_without_git_data(
         list_again = False
         try:
             for n, (pid, root, approved) in enumerate(proven):
+                if approved:  # noted before the move, so that a signal right after it can't lose the way back
+                    back.append((pid, root / ".git", held / str(n)))
                 try:
                     # One rename, so a failure leaves the copy and its hash as they were.
                     os.replace(root / ".git", held / str(n))
@@ -998,13 +1039,13 @@ def _approve_without_git_data(
                     continue
                 else:
                     removed.append(pid)
-                    if approved:
-                        back.append((pid, root / ".git", held / str(n)))
                 list_again = True
             if list_again:
                 resp = approve()
         finally:
             for pid, git_dir, moved in back:
+                if not moved.exists():
+                    continue  # never moved
                 if _stored_approval(config_path, pid) not in (None, before[pid]):
                     continue  # the new approval is written
                 try:
@@ -1012,7 +1053,7 @@ def _approve_without_git_data(
                 except OSError as exc:
                     failed(pid, "put .git back into", exc)
                 else:
-                    removed.remove(pid)
+                    removed = [other for other in removed if other != pid]
                     kept.append((pid, "no new approval was written"))
             shutil.rmtree(held, ignore_errors=True)
     notes = [

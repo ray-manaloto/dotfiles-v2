@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -1493,6 +1494,62 @@ def test_managed_repairs_run_one_after_the_other(tmp_path: Path) -> None:
     case["client"]._hooks_rows_fn = rows
     _managed_repair(case, tmp_path)
     assert free == [False, False]
+
+
+def test_a_repair_behind_a_hanging_one_gives_up_with_a_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case, approved = _approved_with_git(tmp_path)
+    monkeypatch.setattr("codex_trust.trust.REPAIR_WAIT_S", 0.1, raising=False)
+    path = case["codex_home"] / ".tmp/hook-trust-repair.lock"
+    path.parent.mkdir(exist_ok=True)
+    with path.open("a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        resp = _managed_repair(case, tmp_path)
+    assert resp.rc == 1
+    assert ["another repair" in (e.message or "") for e in resp.errors] == [True]
+    assert "waiting for another" in capsys.readouterr().err
+    assert _trusted_content(case) == approved == plugin_content_hash(case["cache_root"])
+
+
+def test_a_stopped_repair_puts_the_git_data_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sync at its time limit sends SIGTERM, often twice (to the group, and again through mise)."""
+    from codex_trust import cli
+
+    case, approved = _approved_with_git(tmp_path)
+    listed = case["client"]._hooks_rows_fn
+    replace = os.replace
+
+    def rows() -> list[dict[str, Any]]:
+        if not (case["cache_root"] / ".git").exists():
+            os.kill(os.getpid(), signal.SIGTERM)
+        return listed()
+
+    def stop_again(src: Any, dst: Any) -> None:
+        if Path(dst).name == ".git":
+            os.kill(os.getpid(), signal.SIGTERM)
+        replace(src, dst)
+
+    def unhandled(*_args: Any) -> None:
+        """Without a handler of the command the signal would end pytest."""
+
+    case["client"]._hooks_rows_fn = rows
+    monkeypatch.setattr("codex_trust.trust.os.replace", stop_again)
+    monkeypatch.setattr(
+        cli, "repair_hook_trust", lambda **_: _managed_repair(case, tmp_path)
+    )
+    monkeypatch.setattr(cli, "_restart_stale", lambda r: r)
+    before = signal.signal(signal.SIGTERM, unhandled)
+    try:
+        with pytest.raises(SystemExit) as stopped:
+            cli.main(["hook-trust", "--repair", "--managed-plugins-only"])
+        assert signal.getsignal(signal.SIGTERM) is unhandled
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert stopped.value.code == 143
+    assert _trusted_content(case) == approved == plugin_content_hash(case["cache_root"])
 
 
 def test_managed_plugins_only_skips_checkout_when_already_trusted(

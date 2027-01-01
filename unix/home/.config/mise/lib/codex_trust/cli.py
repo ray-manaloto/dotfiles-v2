@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import shlex
+import signal
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
 from pathlib import Path
 from typing import Annotated
 
@@ -37,6 +39,21 @@ def _emit_json(model_obj: BaseModel) -> None:
     sys.stdout.write(
         orjson.dumps(model_obj.model_dump(mode="json")).decode("utf-8") + "\n"
     )
+
+
+@contextlib.contextmanager
+def _stop_through_python() -> Generator[None]:
+    """SIGTERM (a sync at its time limit) ends the repair through its cleanup; a second one can't cut that short."""
+
+    def stop(*_: object) -> None:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        sys.exit(128 + signal.SIGTERM)
+
+    before = signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
 
 
 def _restart_stale(resp: CodexTrustResponse) -> CodexTrustResponse:
@@ -160,11 +177,12 @@ def _build_app() -> cyclopts.App:
         if stale_sessions:
             resp = list_stale_sessions(cwd=cwd, codex_home=codex_home)
         elif repair:
-            resp = repair_hook_trust(
-                cwd=cwd,
-                codex_home=codex_home,
-                managed_plugins_only=managed_plugins_only,
-            )
+            with _stop_through_python():
+                resp = repair_hook_trust(
+                    cwd=cwd,
+                    codex_home=codex_home,
+                    managed_plugins_only=managed_plugins_only,
+                )
         else:
             resp = inspect_hook_trust(
                 cwd=cwd, codex_home=codex_home, declared_dir=declared_dir
