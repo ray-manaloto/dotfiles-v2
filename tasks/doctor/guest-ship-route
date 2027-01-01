@@ -119,6 +119,13 @@ LAUNCHER_ENV_CHECK = (
 # git_credential: the helper answers even for a public origin, where a fetch never asks it. No credential is printed.
 # land_names: commands the land or its hooks resolve by name must exist outside mise's command-wrappers.
 LAND_ROUTE = r"""
+# Resolve as pr:land does. During rollout, guests still on 0.1.10 drop five more names.
+sk=$(mise which shipkit </dev/null) && sk_version=$("$sk" --version </dev/null) || sk_version=
+case "$sk_version" in
+    0.1.10) unset MISE_DATA_DIR MISE_CONFIG_DIR MISE_CACHE_DIR MISE_STATE_DIR SHIPKIT_LOG ;;
+    0.2.0) ;;
+    *) for key in land_fetch git_credential land_names; do echo "$key=fail:shipkit-version"; done; exit 1 ;;
+esac
 set --
 for n in MISE_ENV MISE_DATA_DIR MISE_CONFIG_DIR MISE_CACHE_DIR MISE_STATE_DIR container HOME USER LOGNAME PATH TMPDIR LANG LC_ALL XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME HC_SESSION HC_SOCKET HC_TERMINAL_ID HERDR_TERMINAL SHIPKIT_LAND_PARENT SHIPKIT_LAND_WORKTREE SHIPKIT_LOG PLAN_ID GH_HOST GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_SSH SSH_AUTH_SOCK SSL_CERT_FILE NODE_EXTRA_CA_CERTS; do
     v="$(printenv "$n")" && test -n "$v" && set -- "$@" "$n=$v"
@@ -222,7 +229,7 @@ if test -z "$land_bad"; then
 else echo "land=fail:$land_bad"; fi
 
 # The land's real path. `mise run pr:land` activates mise, which puts $MISE_DATA_DIR/command-wrappers/bin first on
-# PATH. Shipkit passes through both PATH and MISE_DATA_DIR when set, so
+# PATH. Shipkit keeps PATH, but only 0.2.0 keeps MISE_DATA_DIR during rollout.
 # LAND_ROUTE runs through `mise exec` from the project checkout, never on this login shell's PATH (a login-shell
 # probe passed while the real land was refused on 2026-12-19). GIT_CONFIG_OVERLAY (--git-config) stands in for an
 # unmerged ~/.config/git/config through GIT_CONFIG_GLOBAL, a name shipkit keeps.
@@ -314,11 +321,11 @@ def judge(report: str, agents: dict, reg_repo: str | None = None) -> list[str]:
         ("land", "shipkit-land-gh check failed ({val})"),
         (
             "land_fetch",
-            "inside a mise task, under shipkit pr land's environment (PATH and MISE_DATA_DIR kept when set), git cannot reach origin: the land's `git pull --ff-only` would be refused ({val})",
+            "inside a mise task, under the guest's shipkit pr land environment (0.1.10 drops MISE_DATA_DIR), git cannot reach origin: the land's `git pull --ff-only` would be refused ({val})",
         ),
         (
             "git_credential",
-            "inside a mise task, `git credential fill` returns no password under shipkit pr land's environment (MISE_DATA_DIR kept when set) ({val})",
+            "inside a mise task, `git credential fill` returns no password under the guest's shipkit pr land environment (0.1.10 drops MISE_DATA_DIR) ({val})",
         ),
         (
             "land_names",

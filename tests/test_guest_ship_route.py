@@ -60,6 +60,34 @@ def test_green_report_has_no_problems() -> None:
     assert judge(GREEN, AGENTS) == []
 
 
+@pytest.mark.parametrize(
+    ("version", "fetch"),
+    [("0.1.10", "fail"), ("0.2.0", "ok"), ("unknown", "fail:shipkit-version")],
+)
+def test_land_fetch_uses_guest_shipkit(
+    tmp_path: Path, version: str, fetch: str
+) -> None:
+    """A fetch that depends on MISE_DATA_DIR must fail on a guest still on 0.1.10."""
+    git = tmp_path / "git"
+    git.write_text('#!/bin/sh\ntest "$1" = -c && test "$MISE_DATA_DIR" = /opt/mise\n')
+    git.chmod(0o755)
+    probe = """
+mise() { test "$*" = "which shipkit" && echo shipkit; }
+shipkit() { test "$1" = --version && echo "$VERSION"; }
+"""
+    result = subprocess.run(
+        ["/bin/sh", "-c", probe + DOCTOR["LAND_ROUTE"]],
+        env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "VERSION": version,
+            "MISE_DATA_DIR": "/opt/mise",
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert f"land_fetch={fetch}" in result.stdout.splitlines()
+
+
 @pytest.mark.parametrize("key", ["land_fetch", "git_credential", "land_names"])
 def test_each_land_route_failure_inside_a_mise_task_is_named(key: str) -> None:
     """A missing verdict (the probe never ran under mise) fails too, never passes."""
