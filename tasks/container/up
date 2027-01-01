@@ -591,6 +591,32 @@ require_build_platform() {
 	fi
 }
 
+# With containerd's image store a build that names its image drops the one that had the name until then, even one that a
+# container uses, and the container can't be made again from it (#1937). `docker tag` keeps that image, untagged. So the
+# build gives no name, and the tag moves right after it.
+name_built_image() {
+	local image="$1" metadata="$2" placeholder previous
+	shift 2
+	placeholder="$(jq -r '."image.name" // "nothing"' "${metadata}")" || placeholder=unreadable
+	[[ ${placeholder} == "moby-dangling@${image}" ]] ||
+		echo "container:up: WARN Docker named the untagged build ${placeholder}, not moby-dangling@<image ID>: replaced images now stay and take up space; fix drop_untagged_image (#1937)." >&2
+	previous="$("$@" image ls --no-trunc --quiet "${tag}")" || previous=""
+	"$@" tag "${image}" "${tag}" || {
+		echo "container:up: could not tag the built image ${image} as ${tag}; the container stays as it is." >&2
+		return 1
+	}
+	drop_untagged_image "${previous}" "$@"
+}
+
+# `moby-dangling@<image ID>` is Docker's own name for an untagged image. By that name Docker removes nothing that has
+# another name; by ID alone it deletes an image with one name together with that name. Without force it refuses while a
+# container, running or stopped, was started from the image. A failure is ignored on purpose: it costs only space.
+drop_untagged_image() {
+	local image="$1"
+	shift
+	[[ -z ${image} ]] || "$@" image rm "moby-dangling@${image}" >/dev/null 2>&1 || true
+}
+
 # `docker rm -f` and `docker stop` kill every process in the guest. Tailscale SSH logins and
 # `docker exec` sessions are not children the operator sees, so a recreate silently ended a running
 # lease check. Guests host long-lived sessions, so live ones DEFER the recreate (status 10, see
@@ -975,7 +1001,7 @@ inventory_state_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/dotfiles-v2/invento
 # The Docker exporter is --load with zstd for new layers. Lock-step reads provenance even without a local SBOM.
 build_args=(docker buildx build --progress=plain
 	"--output=type=docker,compression=zstd" --sbom=false --provenance=mode=max
-	-t "${tag}" -f "${root}/docker/ubuntu/Dockerfile")
+	-f "${root}/docker/ubuntu/Dockerfile")
 if [[ -n ${apt_cache_url} ]]; then
 	build_args+=(--build-arg "DOTFILES_APT_CACHE=${apt_cache_url}")
 fi
@@ -1081,6 +1107,7 @@ up_pc() {
 	}
 	chmod 0644 "${meta_tmp}"
 	rm -f "${iid_tmp}"
+	name_built_image "${want_image}" "${meta_tmp}" "${pc_docker[@]}" || return 1
 	require_build_platform "${want_image}" linux/amd64 "${pc_docker[@]}" || return 1
 
 	if [[ -z ${project_repo} ]]; then
@@ -1133,6 +1160,7 @@ up_pc() {
 		fi
 		guest_id="$("${pc_docker[@]}" "${launch[@]}" \
 			"${guest_flags[@]}" \
+			--label io.dotfiles-v2.image-kept=1 \
 			${gpu_flags[@]+"${gpu_flags[@]}"} \
 			--name "${launch_name}" \
 			-e "DOTFILES_TS_UDP_PORT=${ts_udp_port}" \
@@ -1208,6 +1236,7 @@ up_pc() {
 	if [[ ${old_id} != none ]]; then
 		old_image="$("${pc_docker[@]}" inspect --format '{{.Image}}' "${old_id}" 2>/dev/null)" || old_image=""
 		"${pc_docker[@]}" rm "${old_id}" >/dev/null || return 1
+		drop_untagged_image "${old_image}" "${pc_docker[@]}"
 	fi
 	mv -f "${meta_tmp}" "${meta_file}" || return 1
 	meta_tmp=""
@@ -1319,6 +1348,7 @@ up_mac() {
 			exit 1
 		}
 		rm -f "${iid_tmp}"
+		name_built_image "${want_image}" "${meta_tmp}" env -u DOCKER_HOST docker --context desktop-linux || return 1
 	fi
 	require_build_platform "${want_image}" linux/arm64 env -u DOCKER_HOST docker --context desktop-linux || return 1
 	chmod 0644 "${meta_tmp}"
@@ -1340,6 +1370,7 @@ up_mac() {
 		}
 		guest_id="$("${pc_docker[@]}" "${launch[@]}" \
 			"${guest_flags[@]}" \
+			--label io.dotfiles-v2.image-kept=1 \
 			--name "${launch_name}" \
 			-e "DOTFILES_TS_UDP_PORT=${ts_udp_port}" \
 			-e "DOTFILES_TS_PROXY_PORT=${ts_proxy_port}" \
@@ -1374,8 +1405,11 @@ up_mac() {
 	finish_guest_setup env -u DOCKER_HOST docker --context desktop-linux
 	[[ "$(env -u DOCKER_HOST docker --context desktop-linux inspect --format '{{.State.Running}}' "${guest_id}")" == true ]] || return 1
 	if [[ ${old_id} != none ]]; then
+		local old_image
+		old_image="$("${pc_docker[@]}" inspect --format '{{.Image}}' "${old_id}" 2>/dev/null)" || old_image=""
 		promote_candidate || return 1
 		"${pc_docker[@]}" rm "${old_id}" >/dev/null || return 1
+		drop_untagged_image "${old_image}" "${pc_docker[@]}"
 	fi
 	mv -f "${meta_tmp}" "${meta_file}" || return 1
 	meta_tmp=""

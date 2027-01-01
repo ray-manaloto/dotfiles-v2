@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from test_container_up_preflight import (
     CONTAINER_UP,
+    PC_STANDARD_IMAGE_ID,
     REPO_ROOT,
     _function_source,
     _harness,
@@ -382,7 +383,8 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     build = next(args for args in pc if "buildx build" in args)
     launch = next(args for args in pc if args.startswith("create --init"))
     name = "proj-cpp-core"
-    assert "-t dotfiles-v2:proj-cpp-core " in build
+    assert " -t " not in build  # #1937: the tag moves after the build
+    assert f"tag {PC_STANDARD_IMAGE_ID} dotfiles-v2:proj-cpp-core" in pc
     assert f"--name {name} " in launch
     assert f"--hostname {name}-pc " in launch
     assert "-e container=docker" in launch
@@ -468,9 +470,8 @@ def test_default_run_is_still_the_dotfiles_v2_container(tmp_path: Path) -> None:
 
     assert result.returncode != 0
     pc = [args for host, args in _records(log) if host == "ssh://pc"]
-    build = next(args for args in pc if "buildx build" in args)
     launch = next(args for args in pc if "run -d" in args)
-    assert "-t dotfiles-v2:dev " in build
+    assert f"tag {PC_STANDARD_IMAGE_ID} dotfiles-v2:dev" in pc
     assert "--name dotfiles-v2 " in launch
     assert "/project" not in launch
     assert "io.dotfiles-v2.project" not in launch
@@ -1711,6 +1712,8 @@ def test_project_reuse_keeps_rollback_through_setup(
             require_persistent_mounts() { :; }
             apt_mirror_image() { echo scratch; }
             needs_recreate() { return 1; }
+            name_built_image() { :; }
+            drop_untagged_image() { :; }
             read_build_image_id() { echo image; }
             require_build_platform() { :; }
             cleanup_build_metadata() { :; }

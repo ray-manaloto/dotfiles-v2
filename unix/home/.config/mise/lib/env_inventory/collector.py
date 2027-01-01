@@ -738,7 +738,10 @@ def _metadata_matches_inspected_image(
     inspected_digests: set[str],
 ) -> tuple[bool, str | None]:
     raw_names = meta.get("image.name")
-    if isinstance(raw_names, str) and raw_names.strip():
+    # container:up builds without a name and tags afterwards (#1937). Docker then records its placeholder, and only a
+    # matching digest ties the record to the image.
+    unnamed = isinstance(raw_names, str) and raw_names.startswith("moby-dangling@")
+    if isinstance(raw_names, str) and raw_names.strip() and not unnamed:
         meta_names = {
             _normalize_image_ref(part) for part in raw_names.split(",") if part.strip()
         }
@@ -762,7 +765,8 @@ def _metadata_matches_inspected_image(
         if d:
             meta_digests.add(d)
 
-    if meta_digests and inspected_digests and not (meta_digests & inspected_digests):
+    comparable = unnamed or (meta_digests and inspected_digests)
+    if comparable and not (meta_digests & inspected_digests):
         return (
             False,
             "buildx metadata digest does not intersect inspected image digests",

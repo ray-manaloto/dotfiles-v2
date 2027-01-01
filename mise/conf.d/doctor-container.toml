@@ -168,6 +168,35 @@ run = "python3 -I -B tasks/py/doctor_checks.py pc-cdi-userns-proc"
 timeout = "60s"
 hint = "Keep unix/home/.config/mise/assets/pc/nvidia-cdi-refresh.env declared in config.pc.toml, enforced in pc_stack_doctor.py gpu_cdi(), and probed with --mount-proc in ubuntu-probes.sh V2."
 
+[doctor.checks.guest-image-present]
+description = "Every dev container on this Docker host (dotfiles-v2* and proj-*, running or stopped) still has the image it was started from. Without it the container runs on, but it can't be made again from that image, and docker commit can fail (#1937). container:up keeps the image since #1937 and marks each new container with the label io.dotfiles-v2.image-kept: a missing image fails for a marked container and only warns for an older one. Live host only, skipped in repo scope, inside a guest and on the Tart VM"
+timeout = "60s"
+run = '''sh tasks/py/host_check.sh sh -eu -c '
+row=guest-image-present docker=docker
+if [ "${DOTFILES_DOCTOR_CANARY:-}" = 1 ]; then docker=./fake-docker
+elif [ -e /.dockerenv ]; then echo "SKIP $row: inside a guest, not a Docker host"; exit 0
+elif [ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ]; then echo "SKIP $row: the Tart VM runs no Docker daemon"; exit 0
+elif ! command -v docker >/dev/null 2>&1; then echo "SKIP $row: no docker on this host"; exit 0; fi
+unset DOCKER_HOST DOCKER_CONTEXT
+# mise reads a double opening brace as its own template, so each one for docker is split by two quotes.
+guests=$("$docker" ps --all --no-trunc --format "{""{.ID}}/{""{.Names}}") || { echo "$row: docker ps failed" >&2; exit 1; }
+bad=0
+for g in $guests; do
+  id=${g%%/*} name=${g#*/}
+  case "$name" in dotfiles-v2* | proj-*) ;; *) continue ;; esac
+  seen=$("$docker" inspect --format "{""{.Image}} {""{index .Config.Labels \"io.dotfiles-v2.image-kept\"}}" "$id" 2>/dev/null) || seen=
+  # Listed after the container was read, so the image of a container made meanwhile is in it.
+  images=$("$docker" image ls --all --no-trunc --quiet) || { echo "$row: docker image ls failed" >&2; exit 1; }
+  if [ -n "$seen" ] && printf "%s\n" "$images" | grep -q -x -F -- "${seen%% *}"; then continue; fi
+  there=$("$docker" ps --all --quiet --no-trunc --filter "id=$id") || { echo "$row: docker ps failed" >&2; exit 1; }
+  [ -n "$there" ] || continue # replaced while this check ran
+  if [ -z "$seen" ]; then echo "$row: $name cannot be inspected" >&2; bad=1
+  elif [ "${seen#* }" = 1 ]; then echo "$row: $name lost its image, although container:up should have kept it" >&2; bad=1
+  else echo "WARN $row: $name lost its image before container:up kept it (#1937); save its files outside the volumes and check the copy before you replace it"; fi
+done
+exit $bad' '''
+hint = "The image can't be brought back. Save the container's files outside its volumes (docker cp, docker export), check the copy, then replace it with `mise run container:up` (project guests: `--project ray-manaloto/<repo>`). For a marked container also find what removed the image: a build or `docker rmi` outside container:up. Details: `mise run doctor:explain guest-image-present`."
+
 [doctor.checks.guest-mise-not-below-pin]
 description = "Every running dotfiles guest on this Docker host (dotfiles-v2, and proj-* containers carrying the io.dotfiles-v2.project label that container:up sets; an unlabelled proj-* container, such as a probe, is noted and not checked) runs a mise that is not below the pin (min_version); live host only, skipped in repo scope and on the Tart VM (vm-env.sh marker), which runs no Docker daemon. A guest ahead of the pin passes (never downgrade). A crash-looping guest fails: State.Restarting (read with docker inspect, never exec'd), or started under a minute ago after 3 or more restarts and unreachable by docker exec (a just-recovered guest that answers is version-checked as usual). A guest paused by a project container:sync (it pauses the guest for the workspace checkout; a paused guest is selected, and a docker exec that reports the pause counts as paused even if the guest resumes before docker inspect) is waited for up to 60s per guest (100s per row, inside the 120s timeout), then fails as a stuck pause whose hint says to verify the checkout helper and /workspace before any unpause; any other unreadable version fails with the docker exec output"
 timeout = "120s"
