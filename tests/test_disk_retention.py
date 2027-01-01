@@ -1,4 +1,4 @@
-"""Hermetic unit tests for 7-day Trash, scratch, container /tmp and cache retention (#1348)."""
+"""Hermetic unit tests for Trash, scratch, container /tmp and cache retention (#1348, #2002)."""
 
 from __future__ import annotations
 
@@ -256,6 +256,42 @@ class _OnAnotherDevice:
     @property
     def st_dev(self) -> int:
         return self._st.st_dev + 1
+
+
+def test_scratch_and_trash_have_separate_clocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    old = home / "dev/tmp/old"
+    old.mkdir(parents=True)
+    limits = {
+        "DOTFILES_TRASH_RETENTION_DAYS": "30",
+        "DOTFILES_SCRATCH_RETENTION_DAYS": "7",
+    }
+
+    def run(mode: str, day: int) -> subprocess.CompletedProcess[str]:
+        return _run_inproc(
+            mod, monkeypatch, home, mode, now_offset_days=day, env_extra=limits
+        )
+
+    moved = run("--apply", 10)
+    assert moved.returncode == 0 and "TRASHED scratch/old" in moved.stdout, moved
+    (entry,) = _trash_places(home)[0].iterdir()
+    assert run("--check", 20).returncode == 0
+    assert run("--apply", 20).returncode == 0 and entry.exists()
+    assert "WOULD REMOVE" not in run("--dry-run", 39).stdout
+    assert "older than 30 days" in run("--dry-run", 41).stdout
+    assert run("--check", 41).returncode == 0
+    overdue = run("--check", 43)
+    assert overdue.returncode == 1 and "older than 32 days" in overdue.stderr
+    assert entry.exists()
+    assert run("--apply", 43).returncode == 0 and not entry.exists()
+
+    limits["DOTFILES_SCRATCH_RETENTION_DAYS"] = "0"
+    invalid = run("--dry-run", 43)
+    assert (
+        invalid.returncode == 1 and "DOTFILES_SCRATCH_RETENTION_DAYS" in invalid.stderr
+    )
 
 
 def test_single_setting_lifecycle_scratch_to_trash_and_fail_closed(
@@ -1070,6 +1106,10 @@ def test_host_prune_and_container_dispatch_filters_running_guests(
         "mise",
         'case " $* " in *" ls --installed "*|*" doctor "*) echo "{}";; esac\nexit 0\n',
     )
+    # Exercise the task's actual guest dispatch even when the test runs inside a container.
+    stub("uname", "echo Darwin\n")
+    stub("sysctl", "echo 0\n")
+    stub("timeout", 'shift 2\nexec "$@"\n')
     stub(
         "docker",
         f"""printf '%s\\n' "$*" >> '{calls}'
@@ -1091,7 +1131,8 @@ esac
             "HOME": str(home),
             "MISE_DATA_DIR": str(home / ".local/share/mise"),
             "MISE_STATE_DIR": str(home / ".local/state/mise"),
-            "DOTFILES_TRASH_RETENTION_DAYS": "7",
+            "DOTFILES_TRASH_RETENTION_DAYS": "30",
+            "DOTFILES_SCRATCH_RETENTION_DAYS": "7",
         },
         capture_output=True,
         text=True,
@@ -1099,31 +1140,12 @@ esac
     )
     # Verify container dispatch filters running dotfiles-v2/proj-* guests via maintenance-containers.sh.
     assert proc.returncode in (0, 1), proc.stdout + proc.stderr
-    mc = ROOT / "unix/home/.config/mise/lib/maintenance-containers.sh"
-    harness = tmp_path / "mc-test.sh"
-    harness.write_text(
-        f"""set -euo pipefail
-source '{mc}'
-role=pc
-run_guest_check() {{
-  run_local_docker "$2" exec -e "DOTFILES_TRASH_RETENTION_DAYS=7" "$1" \\
-    python3 -I -B /home/dev/.config/mise/lib/trash_retention.py --dry-run </dev/null
-}}
-run_container_checks host:prune "Trash and scratch retention (--dry-run)" 600 pc
-""",
-        encoding="utf-8",
-    )
-    res = subprocess.run(
-        ["bash", str(harness)],
-        env={"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(home)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res.returncode == 0, res.stdout + res.stderr
     logged = calls.read_text(encoding="utf-8")
-    assert "exec -e DOTFILES_TRASH_RETENTION_DAYS=7 dotfiles-v2 python3 -I -B" in logged
-    assert "exec -e DOTFILES_TRASH_RETENTION_DAYS=7 proj-demo python3 -I -B" in logged
+    limits = (
+        "exec -e DOTFILES_TRASH_RETENTION_DAYS=30 -e DOTFILES_SCRATCH_RETENTION_DAYS=7"
+    )
+    assert f"{limits} dotfiles-v2 python3 -I -B" in logged
+    assert f"{limits} proj-demo python3 -I -B" in logged
     assert "proj-demo-candidate-1" not in logged
     assert "proj-demo-failed-1" not in logged
 
