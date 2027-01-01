@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -163,7 +164,7 @@ CODEX_CATALOGS = (
     ".claude-plugin/marketplace.json",
     ".cursor-plugin/marketplace.json",
 )
-# Codex writes these into the installed copy, from the plugin's commands.
+# Codex writes these into the installed copy, from the commands of a plugin that brings none of them itself.
 CODEX_COMMAND_SKILLS = ".codex-plugin/migrated-command-skills/"
 CODEX_MANIFESTS = (
     ".codex-plugin/plugin.json",
@@ -261,11 +262,40 @@ def _codex_plugin_source(clone: Path, name: str) -> Path | None:
     raise ValueError(f"{name} is not in the catalog of the marketplace clone")
 
 
-def _codex_version_key(copy: Path) -> tuple[bool, tuple[int, ...], bool, str]:
-    """Orders version folders as Codex does: `local` wins, else the highest version; older ones may be kept."""
-    found = re.match(r"(\d+)\.(\d+)\.(\d+)(-)?", copy.name)
-    numbers = tuple(int(n) for n in found.groups()[:3]) if found else ()
-    return copy.name == "local", numbers, not (found and found[4]), copy.name
+_SEMVER = re.compile(
+    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+)
+
+
+def compare_codex_versions(left: str, right: str) -> int:
+    """Codex's `compare_plugin_versions`: semver order when both names are semver, else plain name order.
+
+    https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core-plugin-common/src/installed.rs#L45-L50
+    """
+
+    def key(name: str) -> tuple[Any, ...] | None:
+        found = _SEMVER.fullmatch(name)
+        if found is None:
+            return None
+        pre = [
+            (0, int(part), "") if part.isdigit() else (1, 0, part)
+            for part in (found[4] or "").split(".")
+            if part
+        ]
+        return int(found[1]), int(found[2]), int(found[3]), not pre, pre, name
+
+    ours, theirs = key(left), key(right)
+    if ours is None or theirs is None:
+        return (left > right) - (left < right)
+    return (ours > theirs) - (ours < theirs)
+
+
+def _codex_copy_in_use(copies: list[Path]) -> Path:
+    """The version folder that Codex uses: `local`, else the highest; `codex:plugin-update` keeps older ones."""
+    by_version = functools.cmp_to_key(compare_codex_versions)
+    return max(copies, key=lambda d: (d.name == "local", by_version(d.name)))
 
 
 def codex_install_drift(pid: str, src: str, home: Path) -> str:
@@ -283,7 +313,7 @@ def codex_install_drift(pid: str, src: str, home: Path) -> str:
         copies = [d for d in sorted(cache.glob("*")) if d.is_dir()]
         if not copies:
             return "no installed copy in the Codex plugin cache"
-        copy = max(copies, key=_codex_version_key)
+        copy = _codex_copy_in_use(copies)
         if (copy / CODEX_RECEIPT).exists():
             try:
                 have_src, have = _codex_receipt(copy)
@@ -302,10 +332,12 @@ def codex_install_drift(pid: str, src: str, home: Path) -> str:
         if not theirs.keys() & set(CODEX_MANIFESTS):
             # Codex generates a manifest in the copy when the plugin brings none.
             ours.pop(CODEX_MANIFESTS[0], None)
+        if not any(f.startswith(CODEX_COMMAND_SKILLS) for f in theirs):
+            ours = {
+                f: v for f, v in ours.items() if not f.startswith(CODEX_COMMAND_SKILLS)
+            }
         differ = sorted(
-            f
-            for f in ours.keys() | theirs.keys()
-            if ours.get(f) != theirs.get(f) and not f.startswith(CODEX_COMMAND_SKILLS)
+            f for f in ours.keys() | theirs.keys() if ours.get(f) != theirs.get(f)
         )
         if differ:
             more = f" and {len(differ) - 1} more" if len(differ) > 1 else ""
@@ -491,19 +523,23 @@ FAIL = "FAIL: "
 OPENCODE_LIST_TRIES = 6
 
 
-def _result(label: str, rc: int, out: str) -> str:
-    """Keep the original Git error, which Claude's SSH fallback can bury."""
-    if rc == 0:
-        return f"{label}: rc=0"
-    message = f"{FAIL}{label}: rc={rc} {out.strip()}".rstrip()
-    message = re.sub(
+def _redacted(text: str) -> str:
+    """*text* without credentials, private host names and the home path."""
+    return re.sub(
         r"(?i)(?<=://)[^/\s]+@|\?\S+|[\w.-]{1,253}\.ts\.net\b|"
         r"(?:authorization|password|token|secret(?:[_-]?(?:access[_-]?)?key)?|"
         r"api[_-]?key|cookie)[\"']?\s*[:=][^\r\n]*|"
         r"\b(?:bearer\s+|basic\s+|gh[pousr]_|github_pat_|sk-)\S+",
         "<redacted>",
-        message.replace(str(Path.home()), "<home>"),
+        text.strip().replace(str(Path.home()), "<home>"),
     )
+
+
+def _result(label: str, rc: int, out: str) -> str:
+    """Keep the original Git error, which Claude's SSH fallback can bury."""
+    if rc == 0:
+        return f"{label}: rc=0"
+    message = _redacted(f"{FAIL}{label}: rc={rc} {out.strip()}")
     if __name__ == "__main__":
         sys.stdout.write(message + "\n")
         sys.stdout.flush()  # A later stall may end the build.
@@ -1332,12 +1368,20 @@ def _sync_codex(
             # installs its plugins again, which voids the hook approval that follows this sync (#1916).
             rc, out = _run([codex, "plugin", "marketplace", "upgrade", name])
             label = f"codex marketplace upgrade {name}"
-            log.append(
-                f"{DEGRADED}{label}: no receipt (rc={rc}); Codex tries again at its next start, "
-                "which can void hook approvals until the next sync"
-                if _codex_receipt_missing(clone, want)
-                else _result(label, 0, out)
-            )
+            missing = _codex_receipt_missing(clone, want)
+            if missing or rc:
+                effect = (
+                    "no receipt, so Codex tries again at its next start, which can void hook approvals until the next sync"
+                    if missing
+                    else "the receipt is written, but Codex reported an error"
+                )
+                log.append(
+                    f"{DEGRADED}{label}: rc={rc}; {effect}: {_redacted(out)}".rstrip(
+                        ": "
+                    )
+                )
+            else:
+                log.append(_result(label, 0, out))
     unverified: dict[str, list[str]] = {}
     drift = {
         pid: why

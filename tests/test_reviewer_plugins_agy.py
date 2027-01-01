@@ -967,6 +967,7 @@ def _codex_runs(
     add_rcs: list[int],
     *,
     upgrade_works: bool = True,
+    upgrade_out: tuple[int, str] = (0, ""),
     folder: Path | None = None,
 ) -> Any:
     """Return (sync, check, calls); `plugin add` copies the clone, as Codex does, unless its rc says it failed."""
@@ -984,8 +985,10 @@ def _codex_runs(
             if argv[3] == "add":  # a fresh clone, and Codex writes no receipt here
                 (clone / ".git/HEAD").write_text(SHA + "\n", encoding="utf-8")
                 receipt.unlink(missing_ok=True)
-            if argv[3] == "upgrade" and upgrade_works:
-                _write_receipt(clone, SHA)
+            if argv[3] == "upgrade":
+                if upgrade_works:
+                    _write_receipt(clone, SHA)
+                return upgrade_out
             return 0, ""
         rc = next(left)
         if rc == 0:
@@ -1105,7 +1108,16 @@ def test_a_manifest_that_codex_generated_is_not_drift(monkeypatch, tmp_path) -> 
 
 
 @pytest.mark.parametrize(
-    ("kept", "drift"), [("0.9.0", 0), ("0.10.0", 0), ("1.0.0-rc.1", 0), ("1.10.0", 1)]
+    ("kept", "drift"),
+    [
+        ("0.9.0", 0),
+        ("0.10.0", 0),
+        ("1.0.0-rc.1", 0),
+        ("1.10.0", 1),
+        ("2.0", 1),  # no semver: plain name order
+        ("1.0.0.1", 1),
+        ("0.9", 0),
+    ],
 )
 def test_only_the_version_that_codex_uses_is_compared(
     monkeypatch, tmp_path, kept: str, drift: int
@@ -1119,6 +1131,16 @@ def test_only_the_version_that_codex_uses_is_compared(
     assert len(check()) == drift
     sync()
     assert len(calls) == drift
+
+
+def test_prereleases_are_ordered_as_codex_orders_them(monkeypatch, tmp_path) -> None:
+    lib = _lib()
+    _, copy = _codex_home_with_plugin(tmp_path, receipt=SHA, installed="new")
+    for name, revision in (("1.0.1-rc.9", OLD), ("1.0.1-rc.10", SHA)):
+        shutil.copytree(copy, copy.parent / name)
+        _write_receipt(copy.parent / name, revision)
+    _, check, _ = _codex_runs(lib, monkeypatch, tmp_path, [])
+    assert check() == []
 
 
 def test_a_local_copy_wins_over_every_version(monkeypatch, tmp_path) -> None:
@@ -1158,12 +1180,18 @@ def test_skills_that_codex_generated_from_commands_are_not_drift(
 ) -> None:
     """Codex writes them into the copy at every install, so a reinstall would never settle it."""
     lib = _lib()
-    _, copy = _codex_home_with_plugin(tmp_path, receipt=None, installed="new")
+    clone, copy = _codex_home_with_plugin(tmp_path, receipt=None, installed="new")
     _, check, _ = _codex_runs(lib, monkeypatch, tmp_path, [])
     skill = copy / ".codex-plugin/migrated-command-skills/source-command-x/SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("x", encoding="utf-8")
     assert check() == []
+    shipped = clone / ".codex-plugin/migrated-command-skills/own/SKILL.md"
+    shipped.parent.mkdir(parents=True)
+    shipped.write_text("y", encoding="utf-8")
+    errs = check()  # a plugin that brings the folder itself is compared in full
+    assert len(errs) == 1, errs
+    assert "migrated-command-skills/own" in errs[0]
 
 
 @pytest.mark.parametrize("clone_at", [OLD, "ref: refs/heads/main", ""])
@@ -1200,6 +1228,24 @@ def test_sync_has_codex_write_the_receipt_of_a_pinned_clone(
     assert calls == ["upgrade m"]
     assert sync() == []
     assert calls == ["upgrade m"]
+
+
+@pytest.mark.parametrize("upgrade_works", [True, False])
+def test_a_failed_upgrade_says_why(monkeypatch, tmp_path, upgrade_works) -> None:
+    """Codex can write the receipt and still fail to install a plugin from it."""
+    lib = _lib()
+    clone, _ = _codex_home_with_plugin(tmp_path, receipt=SHA, installed="new")
+    (clone / ".codex-marketplace-install.json").unlink()
+    out = (1, "no access to https://user" + "@example.com/r")
+    sync, _, _ = _codex_runs(
+        lib, monkeypatch, tmp_path, [], upgrade_works=upgrade_works, upgrade_out=out
+    )
+    log = sync()
+    assert not lib.sync_failed(log)
+    assert len(log) == 1
+    assert log[0].startswith(lib.DEGRADED)
+    assert "rc=1" in log[0]
+    assert "no access to https://<redacted>example.com/r" in log[0]
 
 
 def test_a_receipt_that_codex_did_not_write_is_reported_and_tried_again(

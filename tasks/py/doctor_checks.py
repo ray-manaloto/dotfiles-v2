@@ -7700,36 +7700,17 @@ def _mcp_live_plugins(home: Path, harness: str, names: set[str]) -> set[str]:
                     for path in versions.glob("*/")
                     if re.fullmatch(r"[\w.+-]+", path.name)
                 ),
-                key=cmp_to_key(_compare_codex_cache_versions),
+                key=cmp_to_key(
+                    lambda a, b: _mise_lib("reviewer_plugins").compare_codex_versions(
+                        a.name, b.name
+                    )
+                ),
                 default=None,
             )
         )
         if root is not None and _mcp_plugin_declares_server(root, harness):
             plugins.add(name)
     return plugins
-
-
-def _compare_codex_cache_versions(left: Path, right: Path) -> int:
-    def semver(name: str):
-        match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-([\w.-]+))?(?:\+[\w.-]+)?", name)
-        if match is None:
-            return None
-        major, minor, patch, pre = match.groups()
-        prerelease = (
-            tuple(
-                (0, int(item)) if item.isdigit() else (1, item)
-                for item in pre.split(".")
-            )
-            if pre
-            else ()
-        )
-        return int(major), int(minor), int(patch), not pre, prerelease
-
-    # Codex prefers local and otherwise compares SemVer pairs or sorts lexically.
-    left_version, right_version = semver(left.name), semver(right.name)
-    if left_version is not None and right_version is not None:
-        return (left_version > right_version) - (left_version < right_version)
-    return (left.name > right.name) - (left.name < right.name)
 
 
 def _mcp_config_names(

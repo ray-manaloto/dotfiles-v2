@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import difflib
+import fcntl
 import hashlib
 import os
 import re
@@ -10,7 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import tomllib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -477,16 +479,23 @@ def repair_hook_trust(
     `managed_plugins_only` limits automatic plugin repairs to plugins declared in `reviewer-plugins.json`
     whose installed cache tree matches the marketplace's pinned 40-char commit byte-for-byte.
     """
-    return _run_hook_trust(
-        repair=True,
-        managed_plugins_only=managed_plugins_only,
-        manifest_path=manifest_path,
-        stage_checkout_fn=stage_checkout_fn,
-        cwd=cwd or Path.cwd(),
-        codex_home=codex_home,
-        client=client,
-        ps_runner=ps_runner,
+    home = (codex_home or default_codex_home()).resolve(strict=False)
+    alone = (
+        _one_repair_at_a_time(home)
+        if managed_plugins_only
+        else contextlib.nullcontext()
     )
+    with alone:
+        return _run_hook_trust(
+            repair=True,
+            managed_plugins_only=managed_plugins_only,
+            manifest_path=manifest_path,
+            stage_checkout_fn=stage_checkout_fn,
+            cwd=cwd or Path.cwd(),
+            codex_home=codex_home,
+            client=client,
+            ps_runner=ps_runner,
+        )
 
 
 def list_stale_sessions(
@@ -884,18 +893,42 @@ def _verify_managed_plugin_pin(
     return True, ""
 
 
-def _remove_verified_git_data(
+def _stored_approval(config_path: Path, plugin_id: str) -> dict[str, Any] | None:
+    """The `[hooks.state]` entries of *plugin_id*, None when they can't be read."""
+    try:
+        state = (_read_codex_config(config_path)[0].get("hooks") or {}).get("state")
+    except (OSError, ValueError):  # fmt: skip
+        return None
+    rows = state if isinstance(state, dict) else {}
+    return {k: v for k, v in rows.items() if _is_plugin_state_key(k)[1] == plugin_id}
+
+
+@contextlib.contextmanager
+def _one_repair_at_a_time(codex_home: Path) -> Generator[None]:
+    """Two managed repairs at once could each approve a hash that the other one just made void."""
+    path = codex_home / ".tmp/hook-trust-repair.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def _approve_without_git_data(
     rows: list[Any],
     managed: tuple[frozenset[str], dict[str, str]] | None,
     verify: Callable[[str, Path], tuple[bool, str]],
     resolved_home: Path,
     ps_runner: PsRunner | None,
-) -> tuple[list[CodexTrustReturnEntry], list[CodexTrustErrorEntry], bool]:
-    """Remove the root `.git` of installed copies whose content *verify* proves to be at the pin.
+    approve: Callable[[], CodexTrustResponse],
+) -> tuple[
+    list[CodexTrustReturnEntry], list[CodexTrustErrorEntry], CodexTrustResponse | None
+]:
+    """Move the root `.git` out of installed copies that *verify* proves to be at the pin, then run *approve*.
 
     Codex counts `.git` as plugin content, so a plain `git status` there rewrites `.git/index` and voids the hook
     approval (#1916, openai/codex#56793). Codex needs it neither to list nor to upgrade the plugin. The removal
-    changes the hash once too, so a valid approval is left alone while a Codex session could still be using it.
+    changes the hash once too. So a valid approval is left alone while a Codex session could still be using it, and
+    `.git` comes back when no new approval was written. The response is None when nothing changed.
     """
     plugins, marketplaces = managed or (frozenset(), {})
     trusted: dict[tuple[str, Path], bool] = {}
@@ -911,48 +944,91 @@ def _remove_verified_git_data(
             continue
         ok = str(row.get("trustStatus") or "").lower() == "trusted"
         trusted[pid, root] = trusted.get((pid, root), False) or ok
-    notes: list[CodexTrustReturnEntry] = []
+    in_use = "Codex is running and the approval is still valid"
+    removed: list[str] = []
+    kept: list[tuple[str, str]] = []
     errors: list[CodexTrustErrorEntry] = []
-    removed = False
-    for (pid, root), approved in trusted.items():
-        kept = in_use = "Codex is running and the approval is still valid"
-        if not approved or not codex_is_running(ps_runner):
-            proven, kept = verify(pid, root)
-            # The check above used the network: ask again right before the removal.
-            if proven and approved and codex_is_running(ps_runner):
-                proven, kept = False, in_use
-            if proven:
-                try:
-                    trash = resolved_home / ".tmp"
-                    trash.mkdir(exist_ok=True)
-                    with tempfile.TemporaryDirectory(
-                        prefix="plugin-git-", dir=trash, ignore_cleanup_errors=True
-                    ) as gone:
-                        # One rename, so a failure leaves the copy and its hash as they were.
-                        os.replace(root / ".git", Path(gone) / "git")
-                except OSError as exc:
-                    errors.append(
-                        CodexTrustErrorEntry(
-                            code=CodexTrustErrorCode.ERR_IO_FAILURE,
-                            message=f"could not remove .git from the installed copy of {pid}: {type(exc).__name__}",
-                        )
-                    )
-                    continue
-                removed = True
-                notes.append(
-                    CodexTrustReturnEntry(
-                        code=CodexTrustReturnCode.RET_GIT_DATA_REMOVED,
-                        message=f"[.git removed] {pid}: a git command there can no longer void the hook approval",
-                    )
-                )
-                continue
-        notes.append(
-            CodexTrustReturnEntry(
-                code=CodexTrustReturnCode.RET_GIT_DATA_KEPT,
-                message=f"[.git kept] {pid}: {kept}; the next sync tries again",
+
+    def failed(pid: str, what: str, exc: OSError) -> None:
+        errors.append(
+            CodexTrustErrorEntry(
+                code=CodexTrustErrorCode.ERR_IO_FAILURE,
+                message=f"could not {what} the installed copy of {pid}: {type(exc).__name__}",
             )
         )
-    return notes, errors, removed
+
+    # Checks can use the network for minutes, so nothing is moved before the last one is done.
+    proven: list[tuple[str, Path, bool]] = []
+    for (pid, root), approved in trusted.items():
+        ok, why = False, in_use
+        if not approved or not codex_is_running(ps_runner):
+            ok, why = verify(pid, root)
+        if ok:
+            proven.append((pid, root, approved))
+        else:
+            kept.append((pid, why))
+    if any(approved for *_, approved in proven) and codex_is_running(ps_runner):
+        kept += [(pid, in_use) for pid, _, approved in proven if approved]
+        proven = [entry for entry in proven if not entry[2]]
+
+    resp: CodexTrustResponse | None = None
+    held: Path | None = None
+    if proven:
+        try:
+            held = Path(
+                tempfile.mkdtemp(prefix="plugin-git-", dir=resolved_home / ".tmp")
+            )
+        except OSError as exc:
+            for pid, *_ in proven:
+                failed(pid, "remove .git from", exc)
+    if held is not None:
+        config_path = resolved_home / "config.toml"
+        before = {pid: _stored_approval(config_path, pid) for pid, *_ in proven}
+        back: list[tuple[str, Path, Path]] = []
+        list_again = False
+        try:
+            for n, (pid, root, approved) in enumerate(proven):
+                try:
+                    # One rename, so a failure leaves the copy and its hash as they were.
+                    os.replace(root / ".git", held / str(n))
+                except FileNotFoundError:
+                    pass  # gone meanwhile, so the hash listed above is void
+                except OSError as exc:
+                    failed(pid, "remove .git from", exc)
+                    continue
+                else:
+                    removed.append(pid)
+                    if approved:
+                        back.append((pid, root / ".git", held / str(n)))
+                list_again = True
+            if list_again:
+                resp = approve()
+        finally:
+            for pid, git_dir, moved in back:
+                if _stored_approval(config_path, pid) not in (None, before[pid]):
+                    continue  # the new approval is written
+                try:
+                    os.replace(moved, git_dir)
+                except OSError as exc:
+                    failed(pid, "put .git back into", exc)
+                else:
+                    removed.remove(pid)
+                    kept.append((pid, "no new approval was written"))
+            shutil.rmtree(held, ignore_errors=True)
+    notes = [
+        CodexTrustReturnEntry(
+            code=CodexTrustReturnCode.RET_GIT_DATA_REMOVED,
+            message=f"[.git removed] {pid}: a git command there can no longer void the hook approval",
+        )
+        for pid in removed
+    ] + [
+        CodexTrustReturnEntry(
+            code=CodexTrustReturnCode.RET_GIT_DATA_KEPT,
+            message=f"[.git kept] {pid}: {why}; the next sync tries again",
+        )
+        for pid, why in kept
+    ]
+    return notes, errors, resp
 
 
 def _run_hook_trust(
@@ -1111,13 +1187,14 @@ def _run_hook_trust(
             )
             return pin_cache[pid, root]
 
-        git_notes, git_errors, removed = _remove_verified_git_data(
-            live_hooks, managed_spec, verify, resolved_home, ps_runner
-        )
-        errors.extend(git_errors)
-        if removed:
-            # The hashes listed above are void: list again, and approve only what matches the pinned files now.
-            resp = _run_hook_trust(
+        git_notes, git_errors, resp = _approve_without_git_data(
+            live_hooks,
+            managed_spec,
+            verify,
+            resolved_home,
+            ps_runner,
+            # The hashes listed above are void then: list again, and approve only what matches the pinned files now.
+            lambda: _run_hook_trust(
                 repair=True,
                 cwd=cwd,
                 codex_home=codex_home,
@@ -1127,13 +1204,19 @@ def _run_hook_trust(
                 manifest_path=manifest_path,
                 stage_checkout_fn=stage_checkout_fn,
                 pinned_trees=pinned_trees,
+            ),
+        )
+        if resp is not None:
+            listed = {n.message for n in resp.returns}
+            new = [n for n in git_notes if n.message not in listed]
+            return resp.model_copy(
+                update={
+                    "returns": [*resp.returns, *new],
+                    "errors": [*resp.errors, *git_errors],
+                    "rc": int(bool(resp.rc or git_errors)),
+                }
             )
-            done = [
-                n
-                for n in git_notes
-                if n.code is CodexTrustReturnCode.RET_GIT_DATA_REMOVED
-            ]
-            return resp.model_copy(update={"returns": [*resp.returns, *done]})
+        errors.extend(git_errors)
 
     for row in live_hooks:
         if not isinstance(row, dict):

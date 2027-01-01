@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import shutil
 import stat
 import subprocess
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -1368,8 +1371,9 @@ def test_managed_repair_verifies_the_content_again_after_the_removal(
     assert _trusted_content(case) == approved
 
 
+@pytest.mark.parametrize("fails", ["folder", "move"])
 def test_a_failed_removal_is_an_error_and_changes_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
     case, approved = _approved_with_git(tmp_path)
     replace = os.replace
@@ -1379,11 +1383,116 @@ def test_a_failed_removal_is_an_error_and_changes_nothing(
             raise PermissionError("x")
         replace(src, dst)
 
-    monkeypatch.setattr("codex_trust.trust.os.replace", fail)
+    make = tempfile.mkdtemp
+
+    def no_folder(suffix: Any = None, prefix: Any = None, dir: Any = None) -> str:
+        if prefix == "plugin-git-":
+            raise OSError("no space")
+        return make(suffix, prefix, dir)
+
+    if fails == "folder":
+        monkeypatch.setattr("codex_trust.trust.tempfile.mkdtemp", no_folder)
+    else:
+        monkeypatch.setattr("codex_trust.trust.os.replace", fail)
     resp = _managed_repair(case, tmp_path)
     assert resp.rc == 1
     assert any(".git" in (e.message or "") for e in resp.errors)
     assert _trusted_content(case) == approved == plugin_content_hash(case["cache_root"])
+
+
+@pytest.mark.parametrize("fails", ["listing", "interrupt", "write"])
+def test_a_valid_approval_survives_when_no_new_one_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """The removal voids the approval, so a later failure must bring `.git` back."""
+    case, approved = _approved_with_git(tmp_path)
+    listed = case["client"]._hooks_rows_fn
+
+    def rows() -> list[dict[str, Any]]:
+        if (case["cache_root"] / ".git").exists() or fails == "write":
+            return listed()
+        raise KeyboardInterrupt if fails == "interrupt" else CodexRpcError("gone")
+
+    def no_write(*_args: Any, **_kwargs: Any) -> None:
+        raise CodexRpcError("no write")
+
+    case["client"]._hooks_rows_fn = rows
+    monkeypatch.setattr("codex_trust.trust._apply_hook_trust_edits", no_write)
+    if fails == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            _managed_repair(case, tmp_path)
+    else:
+        resp = _managed_repair(case, tmp_path)
+        assert resp.rc == 1
+        assert CodexTrustReturnCode.RET_GIT_DATA_KEPT in _codes(resp)
+        assert CodexTrustReturnCode.RET_GIT_DATA_REMOVED not in _codes(resp)
+    assert _trusted_content(case) == approved == plugin_content_hash(case["cache_root"])
+
+
+def test_every_copy_is_verified_before_the_first_git_data_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check can use the network for minutes. Until the last one is done, every valid approval must hold."""
+    case, _ = _approved_with_git(tmp_path)
+    other = case["cache_root"].with_name("3.28.0")
+    shutil.copytree(case["cache_root"], other)
+    roots = [case["cache_root"], other]
+    listed = case["client"]._hooks_rows_fn
+    case["client"]._hooks_rows_fn = lambda: [
+        *listed(),
+        listed()[0]
+        | {
+            "key": case["hook_key"] + "9",
+            "sourcePath": str(other / "hooks/hooks.json"),
+        },
+    ]
+    seen: list[list[bool]] = []
+
+    def verify(*_args: Any, **_kwargs: Any) -> tuple[bool, str]:
+        seen.append([(root / ".git").is_dir() for root in roots])
+        return True, ""
+
+    monkeypatch.setattr("codex_trust.trust._verify_managed_plugin_pin", verify)
+    _managed_repair(case, tmp_path)
+    assert seen[:2] == [[True, True], [True, True]]
+    assert not any((root / ".git").exists() for root in roots)
+
+
+def test_managed_repair_lists_again_when_git_data_vanished_meanwhile(
+    tmp_path: Path,
+) -> None:
+    """Else it would approve the hash that was listed while `.git` still existed."""
+    case, _ = _approved_with_git(tmp_path)
+    (case["cache_root"] / ".git/index").write_bytes(b"after git status")
+    stage = case["stage_fn"]
+
+    def stage_fn(*args: Any) -> tuple[Path, str]:
+        shutil.rmtree(case["cache_root"] / ".git", ignore_errors=True)
+        return stage(*args)
+
+    case["stage_fn"] = stage_fn
+    resp = _managed_repair(case, tmp_path)
+    assert resp.rc == 0, resp.errors
+    assert _trusted_content(case) == plugin_content_hash(case["cache_root"])
+
+
+def test_managed_repairs_run_one_after_the_other(tmp_path: Path) -> None:
+    case, _ = _approved_with_git(tmp_path)
+    listed = case["client"]._hooks_rows_fn
+    free: list[bool] = []
+
+    def rows() -> list[dict[str, Any]]:
+        with (case["codex_home"] / ".tmp/hook-trust-repair.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                free.append(True)
+            except BlockingIOError:
+                free.append(False)
+        return listed()
+
+    case["client"]._hooks_rows_fn = rows
+    _managed_repair(case, tmp_path)
+    assert free == [False, False]
 
 
 def test_managed_plugins_only_skips_checkout_when_already_trusted(
