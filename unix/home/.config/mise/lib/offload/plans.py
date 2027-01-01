@@ -277,9 +277,12 @@ def main(mode="run", incoming="", since="00000000", *verified):
                 with tmp.open("xb") as dest:
                     lost = pack(host, policy, dest)
                     core._durable_sync(dest.fileno())
-                record(directory, host, lost)
+                record(directory, "next", lost)
                 stamp = f"{today}-{core.sha256_file(tmp)}"
                 current[host] = publish(tmp, directory, host, stamp)
+            # Until the new copy is published, the check reads the old list as well.
+            if (lost := directory / "left-out-next").is_file():
+                lost.replace(directory / f"left-out-{host}")
             if host == "pc" and mode != "exchange":
                 return
             synced = directory / "exchanged"

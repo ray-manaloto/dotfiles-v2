@@ -1298,3 +1298,44 @@ def test_unreadable_receipts_do_not_stop_the_exchange(policy, monkeypatch, capsy
     with pytest.raises(SystemExit, match="unreadable Drive upload receipts"):
         plans.main("check")
     assert "unreadable Drive upload receipts" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("stop", ["before", "after"])
+@pytest.mark.parametrize("new", [[], ["new loss"]])
+@pytest.mark.parametrize("host", list(core.OffloadHost))
+def test_loss_counts_until_its_copy_is_replaced(local, monkeypatch, host, new, stop):
+    monkeypatch.setattr(core, "detect_offload_host", lambda _: host)
+    monkeypatch.setattr(core, "default_offload_runner", lambda *_: (0, "{}", ""))
+    for side in ("mac", "pc"):
+        link = archive(Path.home(), side, date.today() - timedelta(days=1))
+        receipt(link)
+    plans.record(link.parent, host, ["old loss"])
+    publish = plans.publish
+
+    def pack_new(side, rules, dest):
+        dest.write(b"new")
+        return new
+
+    def stopped(*args):
+        if stop == "after":
+            publish(*args)
+        raise OSError(errno.ENOSPC, "full")
+
+    def check():
+        for path in link.parent.glob(f"{host}-*"):
+            receipt(path)
+        try:
+            plans.main("check")
+        except SystemExit as red:
+            return sorted(str(red.code).splitlines()[1:])
+        return []
+
+    monkeypatch.setattr(plans, "pack", pack_new)
+    assert check() == ["old loss"]
+    with monkeypatch.context() as disk:
+        disk.setattr(plans, "publish", stopped)
+        with pytest.raises(OSError):
+            plans.main()
+    assert check() == [*new, "old loss"]
+    plans.main()
+    assert check() == new
