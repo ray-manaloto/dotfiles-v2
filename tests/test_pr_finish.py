@@ -7,6 +7,7 @@ PLAN_ID lookup and the post-land main-checkout check all run for real; only `gh`
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -1550,6 +1551,69 @@ def test_a_stopped_run_still_says_what_github_confirmed(
     row = outcome(subprocess.CompletedProcess(argv, proc.returncode, out))
     assert (row["result"], row["exit"]) == (result, code)
     assert why in row["reason"]
+
+
+@pytest.mark.parametrize(
+    "where, reader",
+    [
+        ("in the wait", "silent"),
+        ("at the last line", "silent"),
+        ("at the last line", "late"),
+    ],
+)
+def test_a_stop_ends_a_run_whose_output_nobody_reads(tmp_path, where, reader):
+    """The pipe is full and its reader stays connected (#1865). A reader that comes back in time still gets the result."""
+    f = make_fx(tmp_path)
+    queued = queue_facts(headRefOid=f.sha, mergeQueueEntry={"state": "QUEUED"})
+    f.put("graphql.json", queued)
+    (f.fx / "hang").write_text("")
+    if where == "at the last line":
+        (f.wt / "dirty").write_text("")
+    read, write = os.pipe()
+
+    def fill() -> None:
+        os.set_blocking(write, False)
+        for size in (4096, 1):
+            with contextlib.suppress(BlockingIOError):
+                while True:
+                    os.write(write, b"x" * size)
+        os.set_blocking(write, True)
+
+    if where == "at the last line":
+        fill()
+    argv = [sys.executable, "-I", "-B", str(SCRIPT), "--pr", "9", "--sha", f.sha]
+    with subprocess.Popen(
+        [*argv, *NO_NEW],
+        cwd=f.wt,
+        env=env_for(f),
+        stdout=write,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as proc:
+        try:
+            if where == "at the last line":
+                assert proc.stderr and "REFUSED" in proc.stderr.readline()
+            else:
+                deadline = time.monotonic() + 60
+                while not (f.fx / "listening").exists():
+                    assert proc.poll() is None and time.monotonic() < deadline
+                    time.sleep(0.05)
+                fill()
+            proc.terminate()
+            if reader == "late":
+                time.sleep(0.5)
+                os.close(write)
+                write = -1
+                with open(read, closefd=False) as out:
+                    row = json.loads(out.read().rpartition(pf.RESULT_PREFIX)[2])
+                assert row["result"] == "refused"
+            code = proc.wait(timeout=10)
+        finally:
+            proc.kill()
+            os.close(read)
+            if write != -1:
+                os.close(write)
+    assert code == (pf.EXIT_QUEUED if where == "in the wait" else pf.EXIT_NOT_MERGED)
 
 
 # ------------------------------------------------------------------ a bot's own confirmation (#1847)

@@ -1447,7 +1447,8 @@ def main(argv: list, signals: tuple = ()) -> int:
     if args.merge.elsewhere:
         failure = f"{args.merge.elsewhere}; {failure}"
     for number in signals:  # exactly one result line from here on
-        signal.signal(number, signal.SIG_IGN)
+        if signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, lambda *_: end_soon(code))
     if failure:
         label = {
             "merged-incomplete": f"MERGED as {args.merge.commit}, but a later step failed",
@@ -1458,6 +1459,10 @@ def main(argv: list, signals: tuple = ()) -> int:
         }.get(result, "REFUSED")
         last_words(sys.stderr, f"pr:finish: {label}: {failure}\n")
     last_words(sys.stdout, result_line(args, result, code, failure))
+    for number in signals:  # Python resets its handlers when it ends, and a late stop must not change the exit code
+        signal.signal(number, signal.SIG_IGN)
+    if signals:
+        signal.alarm(0)
     return code
 
 
@@ -1528,11 +1533,17 @@ def result_line(args, result: str, code: int, failure: str) -> str:
     return RESULT_PREFIX + json.dumps(row) + "\n"
 
 
+def end_soon(code: int) -> None:
+    """After a stop the last lines get two seconds: a write blocks for as long as nobody reads a full pipe."""
+    for number in STOP_SIGNALS:
+        signal.signal(number, signal.SIG_IGN)
+    signal.signal(signal.SIGALRM, lambda *_: os._exit(code))
+    signal.alarm(2)
+
+
 def stopped(args, number: int) -> None:
     """A stopped run says what GitHub confirmed last, without another read: the caller may kill it at any moment. The
     running child is left alone, as before (a land must not be cut off halfway)."""
-    for other in STOP_SIGNALS:
-        signal.signal(other, signal.SIG_IGN)
     merge = args.merge
     if args.dry_run:
         result, code = "dry-run", EXIT_NOT_MERGED
@@ -1552,6 +1563,7 @@ def stopped(args, number: int) -> None:
             ". The landing may be cut off halfway: when pr:land has ended, run the same command again; "
             "if this machine's worktree is already gone, run `mise run sync:all` from the main checkout"
         )
+    end_soon(code)
     with contextlib.suppress(OSError):
         os.write(1, ("\n" + result_line(args, result, code, reason)).encode())
     os._exit(code)
