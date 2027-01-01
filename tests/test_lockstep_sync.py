@@ -1032,8 +1032,10 @@ def _deferral(key: str, updated: int | str) -> str:
             "key": key,
             "since_unix": 1,
             "updated_unix": updated,
-            "exec_sessions": 1,
+            # One kind of session is enough, whichever it is.
+            "exec_sessions": int(key == "mac"),
             "ssh_logins": 0,
+            "other_programs": int(key == "pc"),
             "image": "dev",
         }
     )
@@ -2289,6 +2291,7 @@ def _status_lines(
     age_s: int,
     exec_sessions: int,
     ssh_logins: int = 0,
+    other_programs: int = 0,
 ) -> list[str]:
     pending = lk.state / f"dotfiles-v2/lockstep/pending-recreate-{key}.json"
     pending.parent.mkdir(parents=True, exist_ok=True)
@@ -2299,6 +2302,7 @@ def _status_lines(
                 "since_unix": FIXED_NOW - age_s,
                 "exec_sessions": exec_sessions,
                 "ssh_logins": ssh_logins,
+                "other_programs": other_programs,
             }
         ),
         encoding="utf-8",
@@ -2319,6 +2323,9 @@ def test_status_reports_a_deferred_recreate_with_its_age(
 ) -> None:
     (line,) = _status_lines(lk, monkeypatch, "pc", 7500, 2, 1)
     assert "recreate deferred: pc pending 2h05m (3 live sessions" in line
+    # Two of these five programs are the exec sessions themselves.
+    (line,) = _status_lines(lk, monkeypatch, "pc", 7500, 2, 1, 5)
+    assert "(6 live sessions" in line
 
 
 def test_status_lists_a_deferred_project_recreate_with_a_manual_hint(

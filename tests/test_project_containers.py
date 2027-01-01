@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from test_container_up_preflight import (
     CONTAINER_UP,
+    LIVE,
     REPO_ROOT,
     _function_source,
     _harness,
@@ -2044,7 +2045,7 @@ def test_codex_backup_does_not_relax_project_mounts(tmp_path: Path) -> None:
     assert not any(a.startswith(("stop ", "create ", "rm ")) for _, a in _records(log))
 
 
-@pytest.mark.parametrize("kind", ["ACTIVE_EXECS", "ACTIVE_SESSIONS"])
+@pytest.mark.parametrize("kind", LIVE)
 def test_project_recreate_defers_for_live_sessions_with_the_real_helpers(
     tmp_path: Path, kind: str
 ) -> None:
@@ -2070,10 +2071,13 @@ def test_project_recreate_defers_for_live_sessions_with_the_real_helpers(
     )
     data = json.loads(marker.read_text(encoding="utf-8"))
     assert data["key"] == "proj-cpp-core"
-    assert data["exec_sessions"] + data["ssh_logins"] > 0
+    assert data[LIVE[kind][0]] > 0
+    assert LIVE[kind][1] in result.stderr
 
 
-@pytest.mark.parametrize("kind", ["EXEC_APPEARS_ON_PAUSE", "SSH_APPEARS_ON_PAUSE"])
+@pytest.mark.parametrize(
+    "kind", ["EXEC_APPEARS_ON_PAUSE", "SSH_APPEARS_ON_PAUSE", "AGENT_APPEARS_ON_PAUSE"]
+)
 def test_project_session_appearing_during_the_pause_unpauses_and_defers(
     tmp_path: Path, kind: str
 ) -> None:

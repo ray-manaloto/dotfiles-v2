@@ -136,6 +136,7 @@ if [ "${1:-}" = container ] && [ "${2:-}" = inspect ]; then
           fi
           printf '0\\n'; exit 0 ;;
         '{{index .Config.Labels "io.dotfiles-v2.cuda"}}') printf '%s\\n' "$singleton_cuda"; exit 0 ;;
+        '{{.State.Pid}}') [ "${MAINPID_FAIL:-false}" = true ] && exit 1; printf '1\\n'; exit 0 ;;
         '{{.State.Paused}}') [ "${ALREADY_PAUSED:-false}" = true ] && printf 'true\\n' || echo "${PAUSE_READ:-false}"; exit 0 ;;
         # Restart backoff as sampled on pc: Running=true, Restarting=true, Pid 0, and docker top/exec/pause refused.
         # After `update --restart=no` Docker runs the one scheduled restart, then the guest stays exited (also
@@ -197,9 +198,15 @@ if [ "${1:-}" = top ]; then
   [ -z "${BAD_TOP:-}" ] || { echo "$BAD_TOP"; exit 0; }
   # Like Docker, a ps column list without pid is an error.
   case "$*" in *pid*) ;; *) echo "Error response from daemon: Couldn't find PID field in ps output" >&2; exit 1 ;; esac
-  printf 'PID COMMAND\\n1 sleep\\n'
+  # An idle guest as sampled on pc; 900 is the runtime outside the guest.
+  printf 'PID PPID STAT COMMAND\\n1 900 Ssl tailscaled --tun=userspace-networking\\n'
+  printf '3 900 Sl /opt/mise/installs/pitchfork/2.41.0/pitchfork supervisor run\\n5 900 Ssl herdr-core serve\\n6 5 Ssl herdr-core hold --socket x\\n'
+  [ "${DETACHED_AGENT:-false}" != true ] || printf '20 900 Sl agy -i task\\n21 20 Sl node mcp\\n'
+  [ "${HERDR_PANE:-false}" != true ] || printf '22 6 Ss /bin/zsh -l\\n23 22 Sl claude\\n'
+  [ "${BELOW_SERVICE:-false}" != true ] || printf '24 3 Sl claude\\n'
+  if [ -e "$PAUSED_STATE" ] && [ "${AGENT_APPEARS_ON_PAUSE:-false}" = true ]; then printf '25 900 Sl agy\\n'; fi
   if [ "${ACTIVE_SESSIONS:-false}" = true ] || { [ -e "$PAUSED_STATE" ] && [ "${SSH_APPEARS_ON_PAUSE:-false}" = true ]; }; then
-    printf '2 tailscaled be-child ssh --login-shell=/bin/bash\\n'
+    printf '2 1 Ss tailscaled be-child ssh --login-shell=/bin/bash\\n'
   fi
   exit 0
 fi
@@ -658,6 +665,16 @@ def test_failed_launch_restores_the_existing_container(
     assert commands[-1].endswith("start existing-container-id")
 
 
+# What keeps a guest: the number in the marker and the words in the message.
+LIVE = {
+    "ACTIVE_SESSIONS": ("ssh_logins", "1 SSH logins"),
+    "ACTIVE_EXECS": ("exec_sessions", "2 exec sessions"),
+    "DETACHED_AGENT": ("other_programs", "1 other programs: agy (detached)"),
+    "HERDR_PANE": ("other_programs", "1 other programs: zsh (below herdr-hold)"),
+    "BELOW_SERVICE": ("other_programs", "1 other programs: claude (below pitchfork)"),
+}
+
+
 def _pending(env: dict[str, str], key: str) -> Path:
     return (
         Path(env["XDG_STATE_HOME"])
@@ -667,12 +684,12 @@ def _pending(env: dict[str, str], key: str) -> Path:
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
 @pytest.mark.parametrize("allow", [False, True])
-@pytest.mark.parametrize("kind", ["ACTIVE_SESSIONS", "ACTIVE_EXECS"])
+@pytest.mark.parametrize("kind", LIVE)
 def test_recreate_defers_for_a_guest_with_live_sessions(
     tmp_path: Path, target: str, allow: bool, kind: str
 ) -> None:
     env, log = _harness(tmp_path)
-    # A bare docker exec shows only in .ExecIDs; an SSH login only in docker top.
+    # A bare docker exec shows only in .ExecIDs; everything else only in docker top.
     extra = {"SIMULATE_EXISTING": "true", kind: "true"}
     if allow:
         extra["usage_allow_active_sessions"] = "true"
@@ -689,7 +706,8 @@ def test_recreate_defers_for_a_guest_with_live_sessions(
         assert not stopped
         data = json.loads(marker.read_text(encoding="utf-8"))
         assert data["key"] == target
-        assert data["exec_sessions"] + data["ssh_logins"] > 0
+        assert data[LIVE[kind][0]] > 0
+        assert LIVE[kind][1] in result.stderr
 
 
 def test_a_pending_recreate_completes_on_a_later_idle_run(tmp_path: Path) -> None:
@@ -720,21 +738,20 @@ def test_a_pending_recreate_completes_on_a_later_idle_run(tmp_path: Path) -> Non
     assert not marker.exists()
 
 
-@pytest.mark.parametrize(
-    "bad", ["BAD_EXECS", "BAD_TOP", "EMPTY_RUNNING", "PAUSE_READ", "grep"]
-)
+@pytest.mark.parametrize("bad", ["BAD_EXECS", "BAD_TOP", "EMPTY_RUNNING", "PAUSE_READ"])
 def test_unreadable_sessions_preserve_guest(tmp_path: Path, bad: str) -> None:
     env, log = _harness(tmp_path)
-    if bad == "grep":
-        _write_executable(tmp_path / "bin/grep", "#!/bin/sh\nexit 2\n")
     result = _run("pc", {**env, "SIMULATE_EXISTING": "true", bad: "unknown"})
     assert not {"rm", "stop", "create"}.intersection(_verbs(log))
     assert result.returncode and "docker" in result.stderr
 
 
-def test_recreate_fails_closed_when_the_session_query_fails(tmp_path: Path) -> None:
+@pytest.mark.parametrize("query", ["EXECIDS_FAIL", "MAINPID_FAIL", "BAD_TOP"])
+def test_recreate_fails_closed_when_the_session_query_fails(
+    tmp_path: Path, query: str
+) -> None:
     env, log = _harness(tmp_path)
-    result = _run("pc", {**env, "SIMULATE_EXISTING": "true", "EXECIDS_FAIL": "true"})
+    result = _run("pc", {**env, "SIMULATE_EXISTING": "true", query: "true"})
 
     assert result.returncode != 0
     assert "live sessions cannot be ruled out" in result.stderr
@@ -1162,12 +1179,18 @@ def test_idle_guest_is_paused_while_it_is_rechecked_then_stopped(
     _run("pc", {**env, "SIMULATE_EXISTING": "true"})
     verbs = _verbs(log)
     assert "pause" in verbs and "unpause" not in verbs
-    assert verbs.index("pause") < verbs.index("stop")
+    # The sessions are read after the image build, which can take half an hour, and again under the pause.
+    records = [args for _, args in _records(log)]
+    built = next(i for i, a in enumerate(records) if a.startswith("BUILD_DONE"))
+    reads = [i for i, verb in enumerate(verbs) if verb == "top"]
+    assert built < reads[0] < verbs.index("pause") < reads[1] < verbs.index("stop")
     assert not Path(env["PAUSED_STATE"]).exists()
 
 
 @pytest.mark.parametrize("target", ["pc", "mac"])
-@pytest.mark.parametrize("kind", ["EXEC_APPEARS_ON_PAUSE", "SSH_APPEARS_ON_PAUSE"])
+@pytest.mark.parametrize(
+    "kind", ["EXEC_APPEARS_ON_PAUSE", "SSH_APPEARS_ON_PAUSE", "AGENT_APPEARS_ON_PAUSE"]
+)
 def test_a_session_appearing_during_the_pause_unpauses_and_defers(
     tmp_path: Path, target: str, kind: str
 ) -> None:

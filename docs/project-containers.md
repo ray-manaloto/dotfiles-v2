@@ -209,7 +209,9 @@ owner token still matches and recovery is complete.
 Unattended jobs (default `container:sync`, `env:doctor`, the lock-step sync, harness upgrades) address only the
 `dotfiles-v2` container, so they never recreate or change a project guest. Re-run
 `container:up --project ray-manaloto/<repo>` by hand to move a guest to a newer dotfiles-v2 commit; it keeps the
-volumes and recreates the container only when its image or runtime settings changed. The fleet
+volumes and recreates the container only when its image or runtime settings changed and nothing but the guest's services runs in it
+([what counts](shipping/lockstep-sync.md)). Files outside the volumes, such as `/tmp` and most of the home folder, go with the old
+container: copy what you still need first. The fleet
 registry declares `proj-*` containers and volumes, so `host:reclaim` leaves them alone.
 
 ### Git identity and VCPKG_ROOT in every shell
