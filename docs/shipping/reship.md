@@ -42,6 +42,7 @@ With every precondition met, it runs `mise -C <trusted export> run pr:ship --ski
 
 - the receipt gates (`pr_ship_receipts.py`) and the pre-push receipt checks still run;
 - a head that the pre-push review stopped (exit 3) goes through `pr:ship`, which has `--blocker-answer`;
+- `--without <ai> "<reason>"` is passed on ([when it's allowed](review-and-receipts.md#leaving-one-ai-out-of-the-review---without));
 - the pre-push hook rechecks the clean worktree and effective hk inputs before reusing the local-gate receipt;
 - no gate:slot lane is taken (`pr:reship` is not a `--slot` task).
 

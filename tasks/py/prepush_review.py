@@ -15,13 +15,14 @@ import json
 import os
 import re
 import runpy
+import shlex
 import signal
 import subprocess
 import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 sys.path.insert(
     0, str(Path(__file__).resolve().parents[2] / "unix/home/.config/mise/lib")
@@ -61,6 +62,12 @@ def need(ok: object, why: str) -> None:
 
 def say(text: str, err: bool = False) -> None:
     print(text, file=sys.stderr if err else sys.stdout, flush=True)
+
+
+def refuse(why: str) -> NoReturn:
+    """3 is the one exit code that stops `pr:ship`; after any other it goes on to the push."""
+    say(f"{WHO}: refused: {why}", err=True)
+    sys.exit(3)
 
 
 def git(root: Path, *args: str) -> str:
@@ -388,24 +395,53 @@ def queue(reading: dict[str, tuple[str, str]], wrote: set[str]) -> list[str]:
     return sorted(able, key=lambda ai: (reading[ai][0] != "yes", ai in wrote))
 
 
+def left_out(root: Path, text: str | None) -> dict[str, str]:
+    """{ai: reason} of `--without <ai> <reason>`; mise hands on both values as one shell-quoted text."""
+    if text is None:
+        return {}
+    with contextlib.suppress(ValueError):
+        ai, why = shlex.split(text)
+        if ai not in REVIEWERS:
+            refuse(f"--without: unknown AI, it must be one of {', '.join(REVIEWERS)}")
+        if not set(REVIEWERS) - ADVICE_ONLY - {ai}:
+            refuse(
+                f"--without {ai}: nobody could stop this push then, because the findings of the other AIs are "
+                "only advice. Nothing was uploaded; the lead decides."
+            )
+        if why.strip():
+            return {ai: public(root, why)}
+    refuse("--without needs the name of one AI and a reason")
+
+
 def review(
-    root: Path, base_sha: str, merge_base: str, binaries: dict[str, str]
+    root: Path, base_sha: str, merge_base: str, binaries: dict, without: dict
 ) -> dict:
     """Ask the AIs in turn until enough proven reviews are in. Returns the parts of the round that say what happened."""
     # Both names of a moved file, and none of them quoted.
     names = ("diff", "--name-only", "--no-renames", "-z", merge_base, "HEAD")
     paths = git(root, *names).split("\0")
     policy = runpy.run_path(str(TASKS / "py/mise_upgrade_policy.py"))
-    wanted = 2 if policy["risky"](paths) else 1
+    risky = policy["risky"](paths)
+    wanted = 2 if risky else 1
     wrote, reading = authors(root, merge_base), read_allowance(root)
+    reading = reading | {ai: ("no", why) for ai, why in without.items()}
     passes: list[dict[str, Any]] = [
-        {"ai": ai, "ok": False, "reason": f"no allowance ({why})"}
+        {
+            "ai": ai,
+            "ok": False,
+            "reason": f"{'left out' if ai in without else 'no allowance'} ({why})",
+        }
         for ai, (verdict, why) in reading.items()
         if verdict == "no"
     ]
     found: list[dict] = []
     done = 0
-    for ai in queue(reading, wrote):
+    asked = queue(reading, wrote)
+    # As in the loop, an "unknown" AI can only give the first review.
+    able = len(asked[:1]) + sum(reading[ai][0] == "yes" for ai in asked[1:])
+    if without and able < wanted:
+        asked = []  # the change stops below, so nobody is asked for nothing
+    for ai in asked:
         if done == wanted or (done and reading[ai][0] != "yes"):
             break
         say(f"{WHO}: {ai} reviews ({reading[ai][1]})")
@@ -426,12 +462,19 @@ def review(
         if not entry["ok"]:
             say(f"{WHO}: {ai} did not review: {entry['reason']}")
         passes.append(entry)
+    missing = "; ".join(f"{p['ai']}: {p['reason']}" for p in passes if not p["ok"])
+    if without and done < wanted:
+        risk = f" It is risky because of {', '.join(risky)}." if risky else ""
+        refuse(
+            f"with --without, this change needs {wanted} review(s) by the other AIs, and they can't give them "
+            f"({missing}).{risk} Nothing was uploaded; the lead decides."
+        )
     return {
         "passes": passes,
         "authors": sorted(wrote),
         "wanted": wanted,
         "status": "reviewed" if done else "not_reviewed",
-        "reason": "; ".join(f"{p['ai']}: {p['reason']}" for p in passes if not p["ok"]),
+        "reason": missing,
         "findings": [],
         "open_findings": found,
     }
@@ -628,6 +671,9 @@ def main(argv: list[str] | None = None) -> int:
         "--answer", default="", help="why the blocker of the last stop is wrong"
     )
     ap.add_argument(
+        "--without", help="'<ai> <reason>', shell-quoted: do not ask this AI"
+    )
+    ap.add_argument(
         "--comment", metavar="SHA", help="only write the PR comment for this commit"
     )
     ap.add_argument(
@@ -708,6 +754,7 @@ def main(argv: list[str] | None = None) -> int:
     held = next((r for r in (rnd, *same, last) if r and r["findings"]), None)
     if args.open_blocker:
         return report(held, path) if held else 0
+    without = left_out(root, args.without)
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         say(
             f"{WHO}: tracked files have uncommitted changes; commit them first (the review must see the tree being pushed)",
@@ -745,7 +792,7 @@ def main(argv: list[str] | None = None) -> int:
             rnd.update(findings=[], open_findings=[])
         else:
             binaries = {ai: getattr(args, f"{ai}_bin") for ai in REVIEWERS}
-            rnd.update(review(root, base_sha, merge_base, binaries))
+            rnd.update(review(root, base_sha, merge_base, binaries, without))
         # Which blocker it is: not its line, which moves with every edit. One in other words stops once more.
         known = {
             (f["priority"], f["file"], f["title"]): f.get("answered") or r["answer"]
