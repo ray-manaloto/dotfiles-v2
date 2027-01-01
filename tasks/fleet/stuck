@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 #MISE description="List own work that GitHub lacks or nobody merges, on every machine (read-only, JSON)"
+#USAGE flag "--scheduled" help="Bring the cases to the board and to the lead's alarm"
+#USAGE flag "--check" help="Check the last scheduled run"
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-exec .venv/bin/python -I -B -c 'import sys; sys.path.insert(0, "unix/home/.config/mise/lib"); from fleet.stuck import main; raise SystemExit(main())'
+exec .venv/bin/python -I -B -c 'import sys; sys.path.insert(0, "unix/home/.config/mise/lib"); from fleet.stuck import main; raise SystemExit(main(*(arg == "true" for arg in sys.argv[1:])))' \
+	"${usage_scheduled:-false}" "${usage_check:-false}"

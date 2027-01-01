@@ -48,14 +48,82 @@
         }
       }
     },
+    "StuckCopy": {
+      "type": "object",
+      "description": "Where work that main lacks was last seen, for the time its machine does not answer.",
+      "additionalProperties": false,
+      "required": ["project", "place", "branch", "head"],
+      "properties": {
+        "project": { "type": "string" },
+        "place": { "type": "string" },
+        "branch": { "type": ["string", "null"] },
+        "head": { "type": "string", "pattern": "^[0-9a-f]{40}$" }
+      }
+    },
+    "StuckCard": {
+      "type": "object",
+      "description": "One case on its way to the board and to the lead's alarm.",
+      "additionalProperties": false,
+      "required": ["case", "text", "opened_unix_ns"],
+      "properties": {
+        "case": { "$ref": "#/$defs/StuckCase" },
+        "text": {
+          "type": "string",
+          "description": "Text of the task. The board refuses a retry with another one."
+        },
+        "opened_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
+        "task": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "The task on the board; null until the board confirmed it."
+        },
+        "alarmed": { "type": "boolean", "default": false },
+        "settled": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "Why the card is to be closed; the card leaves the file once the board closed it."
+        }
+      }
+    },
+    "StuckRun": {
+      "type": "object",
+      "description": "State of the scheduled run, private to the Mac.",
+      "additionalProperties": false,
+      "required": ["timestamp_unix_ns"],
+      "properties": {
+        "timestamp_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
+        "cards": { "type": "array", "items": { "$ref": "#/$defs/StuckCard" }, "default": [] },
+        "copies": { "type": "array", "items": { "$ref": "#/$defs/StuckCopy" }, "default": [] },
+        "unknown": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "alarm_unix_ns": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": null,
+          "description": "When the lead last acknowledged an alarm."
+        }
+      }
+    },
     "StuckReport": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["timestamp", "timestamp_unix_ns", "cases", "unknown", "errors", "returns"],
+      "required": [
+        "timestamp",
+        "timestamp_unix_ns",
+        "cases",
+        "copies",
+        "unknown",
+        "errors",
+        "returns"
+      ],
       "properties": {
         "timestamp": { "$ref": "common/envelope.schema.json#/$defs/NanosecondTimestamp" },
         "timestamp_unix_ns": { "$ref": "common/envelope.schema.json#/$defs/UnixTimestampNs" },
         "cases": { "type": "array", "items": { "$ref": "#/$defs/StuckCase" } },
+        "copies": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/StuckCopy" },
+          "description": "Input for the next scheduled run; the printed report leaves it out."
+        },
         "unknown": {
           "type": "array",
           "items": { "type": "string" },

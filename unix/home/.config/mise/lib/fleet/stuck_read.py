@@ -26,18 +26,41 @@ ORIGIN = re.compile(r"[:/]ray-manaloto/([\w.-]+?)(?:\.git)?/?$")
 FIELDS = ("head", "status", "local_only", "age_days")
 
 
-def checkouts(root, depth=5):
-    """Yield main checkouts, and folders that cannot be read, which audit() then rejects.
+def separate(root):
+    """Is .git a file of a checkout that keeps its Git directory elsewhere?
 
-    A linked worktree has a .git file and belongs to one of the checkouts.
+    A linked worktree has one, too. Its Git directory has a commondir file, and the checkout
+    that it belongs to lists it.
     """
+    try:
+        with open(os.path.join(root, ".git"), "rb") as file:
+            target = os.fsdecode(file.read()).partition("gitdir:")[2].strip()
+    except OSError:
+        return True  # audit() reports it as unknown.
+    if not target:
+        return False  # uv marks folders of its cache with an empty .git file.
+    try:
+        os.stat(os.path.join(root, target, "HEAD"))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return not os.path.exists(os.path.join(root, target, "commondir"))
+
+
+def checkouts(root, depth=5):
+    """Yield main checkouts, and folders that cannot be read, which audit() then rejects."""
     git = os.path.join(root, ".git")
     if os.path.isdir(git):
         # Tests leave empty .git folders behind. Without objects there are no commits.
         if os.path.isdir(os.path.join(git, "objects")) or not os.access(git, os.X_OK):
             yield root
         return
-    if depth == 0 or os.path.exists(git):
+    if os.path.isfile(git):
+        if separate(root):
+            yield root
+        return
+    if depth == 0:
         return
     try:
         entries = [e for e in os.scandir(root) if e.is_dir(follow_symlinks=False)]

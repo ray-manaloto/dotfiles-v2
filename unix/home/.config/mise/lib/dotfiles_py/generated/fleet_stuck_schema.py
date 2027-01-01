@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 from .common import envelope_schema
 
@@ -68,6 +68,75 @@ class StuckCase(BaseModel):
     """
 
 
+class StuckCopy(BaseModel):
+    """
+    Where work that main lacks was last seen, for the time its machine does not answer.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    project: StrictStr
+    place: StrictStr
+    branch: StrictStr | None
+    head: Annotated[StrictStr, Field(pattern="^[0-9a-f]{40}$")]
+
+
+class StuckCard(BaseModel):
+    """
+    One case on its way to the board and to the lead's alarm.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    case: StuckCase
+    text: StrictStr
+    """
+    Text of the task. The board refuses a retry with another one.
+    """
+    opened_unix_ns: Annotated[StrictInt, Field(ge=0)]
+    """
+    Epoch nanoseconds from time.time_ns().
+    """
+    task: StrictStr | None = None
+    """
+    The task on the board; null until the board confirmed it.
+    """
+    alarmed: StrictBool = False
+    settled: StrictStr | None = None
+    """
+    Why the card is to be closed; the card leaves the file once the board closed it.
+    """
+
+
+class StuckRun(BaseModel):
+    """
+    State of the scheduled run, private to the Mac.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    timestamp_unix_ns: Annotated[StrictInt, Field(ge=0)]
+    """
+    Epoch nanoseconds from time.time_ns().
+    """
+    cards: Annotated[list[StuckCard], Field(validate_default=True)] = []
+    copies: Annotated[list[StuckCopy], Field(validate_default=True)] = []
+    unknown: list[StrictStr] = []
+    alarm_unix_ns: Annotated[StrictInt | None, Field(ge=0)] = None
+    """
+    When the lead last acknowledged an alarm.
+    """
+
+
 class StuckReport(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -91,6 +160,10 @@ class StuckReport(BaseModel):
     Epoch nanoseconds from time.time_ns().
     """
     cases: list[StuckCase]
+    copies: list[StuckCopy]
+    """
+    Input for the next scheduled run; the printed report leaves it out.
+    """
     unknown: list[StrictStr]
     """
     Machines, checkouts and projects that could not be read. Never evidence that they are fine.
