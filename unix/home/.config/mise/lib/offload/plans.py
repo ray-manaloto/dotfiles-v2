@@ -235,7 +235,7 @@ def main(mode="run", incoming="", since="00000000", *verified):
     if mode == "check" and host == "mac":
         drive(check=True)
     with core.acquire_run_lock(core.state_dir() / "plans.lock"):
-        files, newest, current = {}, {}, {}
+        files, newest, current, same_day = {}, {}, {}, []
         today = date.today().strftime("%Y%m%d")
 
         def settle(day):
@@ -251,6 +251,7 @@ def main(mode="run", incoming="", since="00000000", *verified):
             last = [p for p in paths if key(p)[:8] == key(paths[0])[:8]]
             if good := next(filter(intact, last), None):
                 newest[side] = good
+                same_day += filter(intact, last)
                 # The name holds the capture day. The file time is only its arrival.
                 lag = (date.today() - date.fromisoformat(key(good)[:8])).days
                 if lag == 0:
@@ -273,7 +274,7 @@ def main(mode="run", incoming="", since="00000000", *verified):
                     sys.exit(
                         "WARN each plan origin needs a matching Drive receipt within 48h"
                     )
-            lists = [directory / "left-out-exchange", *map(loss_list, newest.values())]
+            lists = [directory / "left-out-exchange", *map(loss_list, same_day)]
             if lost := "".join(p.read_text() for p in lists if p.is_file()):
                 sys.exit(f"WARN incomplete plan backup\n{lost}")
             return

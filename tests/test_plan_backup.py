@@ -1370,3 +1370,22 @@ def test_pc_sends_the_loss_list_of_the_copy_it_sends(local, monkeypatch, capsys)
         day = date.today() - timedelta(days=since)
         plans.main("exchange", f"{date.today():%Y%m%d}-{sent}", f"{day:%Y%m%d}")
         assert capsys.readouterr().err == loss
+
+
+@pytest.mark.parametrize("host", list(core.OffloadHost))
+def test_loss_of_any_intact_copy_of_the_day_counts(local, monkeypatch, host):
+    monkeypatch.setattr(core, "detect_offload_host", lambda _: host)
+    monkeypatch.setattr(core, "default_offload_runner", lambda *_: (0, "{}", ""))
+    links = [
+        archive(Path.home(), side, date.today(), data)
+        for side in ("mac", "pc")
+        for data in (b"1", b"2")
+    ]
+    for link in links:
+        receipt(link)
+    for link in links:
+        plans.loss_list(link).write_text("loss")
+        with pytest.raises(SystemExit, match="loss"):
+            plans.main("check")
+        plans.loss_list(link).unlink()
+    plans.main("check")
