@@ -17,7 +17,6 @@ PID PPID STAT COMMAND
 30 900 Sl /opt/mise/installs/pitchfork/2.41.0/pitchfork supervisor run
 31 30 Sl /opt/mise/installs/pitchfork/2.41.0/pitchfork log-sink --daemon-id project/qmd-hub
 32 30 Ssl node /opt/x/node_modules/@tobilu/qmd/dist/cli.js mcp
-40 900 Ssl /home/dev/.local/bin/opencode serve --service
 """
 
 
@@ -44,7 +43,19 @@ def _count(
         ("50 10 Sl agy -i task\n", "0|1|agy (below main)"),
         # The gap of #1120: programs below a service were never looked at.
         ("50 30 Sl claude\n51 50 S bash\n", "0|1|claude (below pitchfork)"),
-        ("50 40 S bash -c make\n51 50 R make\n", "0|1|bash (below opencode)"),
+        # Nobody can see from outside whether OpenCode's server is in the middle of an answer.
+        (
+            "50 900 Ssl /x/opencode serve --service\n51 50 R make\n",
+            "0|1|opencode (detached)",
+        ),
+        # Each service runs once: a second copy was started by somebody, with everything below it.
+        (
+            "50 900 Ssl /tmp/herdr-core serve\n51 50 Ss herdr-core hold --socket x\n",
+            "0|1|herdr-core (detached)",
+        ),
+        ("50 900 Sl /tmp/pitchfork supervisor run\n", "0|1|pitchfork (detached)"),
+        # Pitchfork starts one log writer for each daemon.
+        ("50 30 Sl /x/pitchfork log-sink --daemon-id other\n", "0|0|"),
         ("50 32 S bash\n", "0|1|bash (below qmd)"),
         (
             "50 30 R node /x/@tobilu/qmd/dist/cli.js embed\n",
@@ -71,12 +82,6 @@ def _count(
 def test_everything_but_a_named_service_is_work(extra: str, expect: str) -> None:
     result = _count(extra)
     assert (result.returncode, result.stdout.strip()) == (0, expect), result.stderr
-
-
-def test_a_running_opencode_server_is_named() -> None:
-    note = "OpenCode's server runs; its sessions can't be seen\n"
-    assert _count().stderr == note
-    assert not _count(listing=IDLE.replace("opencode serve", "true")).stderr
 
 
 def test_odd_characters_in_a_command_line_do_not_make_the_list_unreadable() -> None:

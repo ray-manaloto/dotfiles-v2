@@ -30,8 +30,9 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   for a container with active work before landing a policy change that requires recreation.
   `container:up` removes or stops a guest if and only if it is idle, and closes the check-then-remove race by pausing it first.
   It counts `docker exec` IDs and every program in the guest (`docker top`, `tasks/py/guest_work.py`) except the guest's own
-  services: Tailscale, pitchfork, Herdr, OpenCode's server and the daemons named in `SERVICES`. A program that outlived its login,
-  an open Herdr pane (an idle shell too) and anything a service started, a short scheduled job too, are work.
+  services: Tailscale, pitchfork, Herdr and the daemons named in `SERVICES`. A program that outlived its login, a second copy
+  of a service, an open Herdr pane (an idle shell too) and anything a service started, a short scheduled job too, are work.
+  So is OpenCode's server, because nobody can see from outside whether it is in the middle of an answer.
   When any exist it defers instead (after a scheduled job, just run it again): the guest keeps
   running, `container:sync` applies the ref in place, and a `pending-recreate-<key>.json` record in the lock-step state dir
   (shown by `sync:all --status` as `recreate deferred: ... pending <age>`) makes the next `ctr-pc` / `ctr-mac` run retry

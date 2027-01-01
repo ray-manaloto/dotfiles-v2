@@ -1131,6 +1131,24 @@ def test_repeat_requires_a_deferral_seen_by_the_container_target(
     assert mod._covered_by_last_sync({"ref": "main", "sha": sha}, sha) is covered
 
 
+@pytest.mark.parametrize("field", ["exec_sessions", "ssh_logins"])
+@pytest.mark.parametrize("value", ["missing", None])
+def test_repeat_refuses_a_deferral_with_an_incomplete_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, value: str | None
+) -> None:
+    mod, path, sha = _repeat_state(tmp_path, monkeypatch, up_ran=True)
+    data = json.loads(_deferral("mac", 12)) | {"exec_sessions": 1, "ssh_logins": 1}
+    path.write_text(json.dumps(data))
+    os.utime(path, ns=(12_500_000_000, 12_500_000_000))
+    assert mod._covered_by_last_sync({"ref": "main", "sha": sha}, sha)
+    data[field] = value
+    if value == "missing":
+        del data[field]
+    path.write_text(json.dumps(data))
+    os.utime(path, ns=(12_500_000_000, 12_500_000_000))
+    assert not mod._covered_by_last_sync({"ref": "main", "sha": sha}, sha)
+
+
 def test_repeat_refuses_a_marker_replaced_during_the_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

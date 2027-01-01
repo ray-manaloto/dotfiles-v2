@@ -394,8 +394,11 @@ def pending_recreates() -> dict[str, dict[str, Any]]:
 
 def deferred_sessions(data: dict[str, Any]) -> int:
     """Live sessions in a marker of container:up. A `docker exec` counts there as a session and as a program."""
+    # Records from before #1138 have no other_programs.
     counts = [
-        data.get(key) or 0 for key in ("exec_sessions", "ssh_logins", "other_programs")
+        data["exec_sessions"],
+        data["ssh_logins"],
+        data.get("other_programs", 0),
     ]
     if not all(type(n) is int and n >= 0 for n in counts):
         raise ValueError("not a session count")
@@ -3635,7 +3638,7 @@ def warn_lines(root: Path, lag: list[str] | None = None) -> list[str]:
         try:
             sessions = deferred_sessions(data)
             since = float(data.get("since_unix") or now)
-        except (TypeError, ValueError):
+        except (KeyError, TypeError, ValueError):
             sessions, since = 0, now
         if key in PENDING_KEYS.values():
             retry = "the next lock-step run retries it once no session is live"

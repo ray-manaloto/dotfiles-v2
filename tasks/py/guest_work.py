@@ -4,8 +4,10 @@ Reads `docker top <guest> -eo pid,ppid,stat,args`, followed by a line with one d
 `<SSH logins>|<other programs>|<names of the others>`; a program and everything it started count once. Exits 1 with the
 reason when the list can't be trusted, and the guest then counts as in use.
 
-Every program is work unless SERVICES names it below its own parent. Guests share the host's process list (#878), so a
-program that outlived its `docker exec` has a parent outside the guest, like the services themselves.
+Every program is work unless SERVICES names it below its own parent; a service started from outside counts once, and
+every further copy is work. OpenCode's server is work too, because its sessions show in no process list. Guests share
+the host's process list (#878), so a program that outlived its `docker exec` has a parent outside the guest, like the
+services themselves.
 """
 
 from __future__ import annotations
@@ -23,8 +25,6 @@ SERVICES = {
     "pitchfork": (r"pitchfork supervisor run", ""),
     "pitchfork-log": (r"pitchfork log-sink", "pitchfork"),
     "qmd": (r"node \S*/@tobilu/qmd/\S+ mcp", "pitchfork"),  # local search of a project
-    # Sessions inside the server show in no process list (#1138); what they start does.
-    "opencode": (r"opencode serve --service", ""),
 }
 SSH_LOGIN = r"tailscaled be-child ssh --login-shell"
 
@@ -61,18 +61,15 @@ def work(processes: dict[int, tuple[int, str]], main: int) -> tuple[int, list[st
     if main not in processes:
         raise ValueError(f"the main process {main} is not in the list")
     services = {main: "main"}
-    while True:
-        more = {
-            pid: name
+    # A parent stands in SERVICES before its children.
+    for name, (pattern, below) in SERVICES.items():
+        matches = [
+            pid
             for pid, (parent, args) in processes.items()
-            if pid not in services
-            for name, (pattern, below) in SERVICES.items()
             if starts_with(args, pattern)
             and (services.get(parent) == below if below else parent not in processes)
-        }
-        if not more:
-            break
-        services |= more
+        ]
+        services |= dict.fromkeys(matches if below else matches[:1], name)
     logins, others = 0, []
     for pid, (parent, args) in processes.items():
         if pid in services or (parent in processes and parent not in services):
@@ -99,8 +96,6 @@ def main() -> int:
     except ValueError as exc:
         sys.stderr.write(f"guest_work: {exc}\n")
         return 1
-    if any(starts_with(a, SERVICES["opencode"][0]) for _, a in processes.values()):
-        sys.stderr.write("OpenCode's server runs; its sessions can't be seen\n")
     names = (
         f"{n} {name}" if n > 1 else name for name, n in sorted(Counter(others).items())
     )
