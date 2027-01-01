@@ -1024,6 +1024,7 @@ def _approve_without_git_data(
         config_path = resolved_home / "config.toml"
         before = {pid: _stored_approval(config_path, pid) for pid, *_ in proven}
         back: list[tuple[str, Path, Path]] = []
+        stuck = False
         list_again = False
         try:
             for n, (pid, root, approved) in enumerate(proven):
@@ -1046,16 +1047,20 @@ def _approve_without_git_data(
             for pid, git_dir, moved in back:
                 if not moved.exists():
                     continue  # never moved
-                if _stored_approval(config_path, pid) not in (None, before[pid]):
-                    continue  # the new approval is written
+                now, old = _stored_approval(config_path, pid) or {}, before[pid] or {}
+                if any(old.get(key) != entry for key, entry in now.items()):
+                    continue  # the new approval is written; a deleted entry is none
                 try:
                     os.replace(moved, git_dir)
                 except OSError as exc:
-                    failed(pid, "put .git back into", exc)
+                    stuck = True
+                    place = moved.relative_to(resolved_home)
+                    failed(pid, f"put .git back from {place} into", exc)
                 else:
                     removed = [other for other in removed if other != pid]
                     kept.append((pid, "no new approval was written"))
-            shutil.rmtree(held, ignore_errors=True)
+            if not stuck:
+                shutil.rmtree(held, ignore_errors=True)
     notes = [
         CodexTrustReturnEntry(
             code=CodexTrustReturnCode.RET_GIT_DATA_REMOVED,
@@ -1084,6 +1089,7 @@ def _run_hook_trust(
     stage_checkout_fn: Callable[[str, str, Path, str], tuple[Path, str]] | None = None,
     declared_dir: Path | None = None,
     pinned_trees: dict[str, Any] | None = None,
+    just_listed: frozenset[str] = frozenset(),
 ) -> CodexTrustResponse:
     if repair and declared_dir is not None:
         raise ValueError(
@@ -1245,6 +1251,10 @@ def _run_hook_trust(
                 manifest_path=manifest_path,
                 stage_checkout_fn=stage_checkout_fn,
                 pinned_trees=pinned_trees,
+                just_listed=just_listed
+                | frozenset(
+                    str(r.get("key")) for r in live_hooks if isinstance(r, dict)
+                ),
             ),
         )
         if resp is not None:
@@ -1390,7 +1400,8 @@ def _run_hook_trust(
     # Detect orphaned plugin keys in [hooks.state.*] absent from live hooks/list
     for skey, sval in sorted(state_tbl.items()):
         is_plugin, pid = _is_plugin_state_key(skey)
-        if not is_plugin or skey in live_plugin_keys:
+        # A hook that was listed right before its .git moved is no orphan: its approval is valid again with .git back.
+        if not is_plugin or skey in live_plugin_keys | just_listed:
             continue
         orphaned_keys.append(skey)
         s_dict = sval if isinstance(sval, dict) else {}

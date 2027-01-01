@@ -1496,6 +1496,83 @@ def test_managed_repairs_run_one_after_the_other(tmp_path: Path) -> None:
     assert free == [False, False]
 
 
+@pytest.mark.parametrize("old_entry", [False, True])
+def test_a_listing_without_the_plugin_keeps_its_valid_approval(
+    tmp_path: Path, old_entry: bool
+) -> None:
+    """Deleting entries, also an old one of the same plugin, is no new approval."""
+    case, approved = _approved_with_git(tmp_path)
+    old = case["hook_key"].replace(":stop:", ":pre_tool_use:")
+    if old_entry:
+        with case["cfg_path"].open("a", encoding="utf-8") as cfg:
+            cfg.write(f'\n[hooks.state."{old}"]\ntrusted_hash = "sha256:old"\n')
+    listed = case["client"]._hooks_rows_fn
+    case["client"]._hooks_rows_fn = lambda: (
+        listed() if (case["cache_root"] / ".git").exists() else []
+    )
+    resp = _managed_repair(case, tmp_path)
+    assert resp.pruned_orphans == [old] * old_entry
+    assert CodexTrustReturnCode.RET_GIT_DATA_KEPT in _codes(resp)
+    assert CodexTrustReturnCode.RET_GIT_DATA_REMOVED not in _codes(resp)
+    assert _trusted_content(case) == approved == plugin_content_hash(case["cache_root"])
+
+
+def test_a_third_listing_still_knows_the_first_one(tmp_path: Path) -> None:
+    """The check of a second plugin fails at first, so its `.git` moves later and the hooks are listed again."""
+    case, approved = _approved_with_git(tmp_path)
+    first, stage = case["cache_root"], case["stage_fn"]
+    second = first.parent.parent / "other" / first.name
+    shutil.copytree(first, second)
+    other = "other@planning-with-files"
+    manifest = json.loads(case["manifest"].read_text(encoding="utf-8"))
+    manifest["codex"]["plugins"].append(other)
+    case["manifest"].write_text(json.dumps(manifest), encoding="utf-8")
+    listed = case["client"]._hooks_rows_fn
+    offline = [CodexRpcError("offline")]
+
+    def rows() -> list[dict[str, Any]]:
+        unapproved = case["row"] | {
+            "key": f"{other}:hooks/hooks.json:stop:0:0",
+            "pluginId": other,
+            "sourcePath": str(second / "hooks/hooks.json"),
+            "currentHash": f"sha256:decl123/{plugin_content_hash(second)}",
+            "trustStatus": "modified",
+        }
+        return [unapproved, *(listed() if (first / ".git").exists() else [])]
+
+    def check(source: str, sha: str, folder: Path, plugin: str) -> tuple[Path, str]:
+        if plugin == "other" and offline:
+            raise offline.pop()
+        return stage(source, sha, folder, plugin)
+
+    case["client"]._hooks_rows_fn = rows
+    case["stage_fn"] = check
+    resp = _managed_repair(case, tmp_path)
+    assert not offline and not (second / ".git").exists()
+    assert resp.pruned_orphans == []
+    assert _trusted_content(case) == approved == plugin_content_hash(first)
+
+
+def test_git_data_that_cannot_be_put_back_is_kept_and_named(tmp_path: Path) -> None:
+    case, _ = _approved_with_git(tmp_path)
+    listed = case["client"]._hooks_rows_fn
+
+    def rows() -> list[dict[str, Any]]:
+        if (case["cache_root"] / ".git").exists():
+            return listed()
+        (case["cache_root"] / ".git").mkdir()  # a reinstall
+        (case["cache_root"] / ".git/index").write_bytes(b"new clone")
+        raise CodexRpcError("gone")
+
+    case["client"]._hooks_rows_fn = rows
+    resp = _managed_repair(case, tmp_path)
+    assert resp.rc == 1
+    (kept,) = (case["codex_home"] / ".tmp").glob("plugin-git-*/*")
+    assert (kept / "index").read_bytes() == b"clone"
+    place = kept.relative_to(case["codex_home"]).as_posix()
+    assert any(place in (e.message or "") for e in resp.errors)
+
+
 def test_a_repair_behind_a_hanging_one_gives_up_with_a_reason(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
