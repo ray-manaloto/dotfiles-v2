@@ -84,7 +84,7 @@
         "claude_mirrors": { "$ref": "#/$defs/ClaudeMirrorChanges" },
         "reason": {
           "type": "string",
-          "description": "Rollout only. Why the Mac mirror step failed."
+          "description": "Rollout only. Why the Mac mirror step failed, or, on a passed rollout, which mise `global` links it had to repair."
         },
         "not_run": {
           "type": "array",

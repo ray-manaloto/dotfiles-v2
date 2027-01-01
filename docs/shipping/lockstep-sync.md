@@ -57,10 +57,13 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
 - **Rollout and health verdicts (owner decision 2026-12-19, "option 1"):** each target's result in `<target>.json` and
   the receipt carries two verdicts (see GLOSSARY.md).
   - **Rollout** (blocks merges): `*:up` when it runs, the sync steps above, then `rollout-verify`
-    (`tasks/py/rollout_verify.py`, run inside the target). It checks three things:
+    (`tasks/py/rollout_verify.py`, run inside the target). It checks four things:
     - the dotfiles-v2 checkout HEAD is the synced sha, or a pushed descendant of it when `pc:sync` or `vm:sync` stayed put past the pin;
     - `land-dotfiles --check --strict` passes: every entry is in a healthy state (an allowlist) and nothing is orphaned;
-    - `mise ls --missing` lists no locked tool.
+    - `mise ls --missing` lists no locked tool;
+    - every installed tool of the global config has its `installs/<tool>/global` link. When one is missing it runs
+      `mise -C ~ install` once, which also downloads tools that are missing by then, for up to 300 seconds.
+      `sync:all --status` shows the repair. The rollout fails when that install fails or a link is still missing (#1918).
 
     The target's `status` and `rc` are the rollout verdict. The receipt status, `last-success`, `sync:red` and the leaf's exit code read only rollout.
 

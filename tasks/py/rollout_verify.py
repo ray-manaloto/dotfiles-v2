@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Lock-step rollout verify: prove one target now runs the synced commit (stdlib only; runs inside the target).
 
-Three checks, each printed as one OK/FAIL line; exit 1 when any fails:
+Four checks, each printed as one OK/FAIL line; exit 1 when any fails:
   1. the dotfiles-v2 checkout HEAD equals the synced sha and no tracked file is modified;
   2. dotfiles are in sync, strictly (`tasks/pr/land-dotfiles --check --strict`: every entry is in a healthy
      state from an allowlist, and nothing is orphaned);
   3. tools match the lock (`mise ls --missing` lists nothing but lazy tools, so every locked non-lazy tool version
-     is installed; a lazy tool is installed on its first use, so its absence is expected).
+     is installed; a lazy tool is installed on its first use, so its absence is expected);
+  4. every installed tool that the global config selects has its `installs/<tool>/global` link, which the hooks
+     and PWF_TRUSTED_PYTHON start tools through. Missing links are repaired once with `mise -C ~ install`, and
+     the line says so (#1918). This is the only check that changes anything.
 
 The sync runs this after a target's sync steps; its exit code is part of the merge-blocking rollout verdict.
 """
@@ -14,9 +17,11 @@ The sync runs this after a target's sync steps; its exit code is part of the mer
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 TIMEOUT_S = 300
@@ -110,6 +115,80 @@ def check_tools(root: Path) -> tuple[bool, str]:
     )
 
 
+def installs_dir() -> Path:
+    data = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"
+    return Path(os.environ.get("MISE_DATA_DIR") or Path(data) / "mise") / "installs"
+
+
+def tools_without_global_link(
+    listing: str, installs: Path, needed: Sequence[str] = ()
+) -> list[str]:
+    """Tools in `mise ls --current --json` that are installed while no `global` link leads to a selected version.
+
+    A tool outside `installs` has no such link by nature: a `path:` tool, or one in mise's system folder.
+    One of `needed` also counts when it is not installed there at all.
+    """
+    tools = json.loads(listing)
+    if not tools:
+        raise ValueError("mise lists no tool of the global config")
+    installed = {
+        tool: [Path(v["install_path"]) for v in versions if v["installed"]]
+        for tool, versions in tools.items()
+    }
+    ours = {
+        tool: below
+        for tool, paths in installed.items()
+        if (below := [path for path in paths if path.is_relative_to(installs)])
+    }
+    if any(installed.values()) and not ours:
+        raise ValueError(f"no installed tool is below {installs}")
+    missing = [tool for tool in needed if tool not in ours]
+    for tool, paths in ours.items():
+        selected = {path.resolve() for path in paths}
+        links = [path.parent / "global" for path in paths]
+        if not any(link.is_symlink() and link.resolve() in selected for link in links):
+            missing.append(tool)
+    return sorted(missing)
+
+
+def _named(tools: list[str]) -> str:
+    more = f" and {len(tools) - 5} more" if len(tools) > 5 else ""
+    return f"{len(tools)} tool(s): {', '.join(tools[:5])}{more}"
+
+
+def check_links() -> tuple[bool, str]:
+    # The home folder, not the checkout: `global` follows the global config alone.
+    mise = ["mise", "-C", str(Path.home())]
+
+    def missing(needed: Sequence[str] = ()) -> list[str]:
+        proc = _run([*mise, "ls", "--current", "--json"])
+        if proc.returncode:
+            raise ValueError(f"`mise ls --current` failed: {_tail(proc)}")
+        return tools_without_global_link(proc.stdout, installs_dir(), needed)
+
+    before = missing()
+    if not before:
+        return True, "every installed tool of the global config has its `global` link"
+    repair = _run([*mise, "--yes", "--locked", "install"])
+    # Into the target's log: mise only warns about a failed postinstall hook and still exits 0.
+    sys.stderr.write(repair.stdout + repair.stderr)
+    after = missing(before)
+    if after:
+        return False, (
+            f"no `global` link for {_named(after)}; `mise -C ~ install` did not restore it "
+            f"(rc={repair.returncode}): {_tail(repair)}"
+        )
+    if repair.returncode:
+        return False, (
+            f"the `global` link is back for {_named(before)}, but `mise -C ~ install` failed "
+            f"(rc={repair.returncode}): {_tail(repair)}"
+        )
+    return True, (
+        f"REPAIRED the `global` link of {_named(before)}. Something removed it: a `mise install` with another "
+        "config on this installs folder, or MISE_SHARED_INSTALL_DIRS pointing at it (#1918)"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -123,10 +202,11 @@ def main(argv: list[str] | None = None) -> int:
         ("head", lambda: check_head(root, args.sha)),
         ("dotfiles", lambda: check_dotfiles(root)),
         ("tools", lambda: check_tools(root)),
+        ("links", check_links),
     ):
         try:
             passed, detail = check()
-        except (OSError, subprocess.SubprocessError) as exc:
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
             passed, detail = False, f"could not run: {exc}"
         ok = ok and passed
         sys.stdout.write(
