@@ -23,7 +23,13 @@ LIMIT = 5_000_000
 MOST_BYTES = 500_000_000
 MOST_FILES = 100_000
 SECRET = "possible key, password or cookie"
+SIGN_IN = "sign-in or cookie file"
+NOT_TEXT = "not plain text"
+CUT = "lines with a possible key, password or cookie removed"
+# What the filter saw in a file. It can be wrong, so the original must stay (#1855).
+REFUSED = (SECRET, SIGN_IN, NOT_TEXT, CUT)
 RECORD = "NOT-SAVED.txt"
+RECORDS = re.compile(r"NOT-SAVED(\.[0-9]+)?\.txt")
 TWIN = "same content as "
 SUFFIXES = frozenset(
     [
@@ -456,9 +462,9 @@ def _drop_secrets(copies: list[str], parent: str) -> dict[str, str]:
         if (
             suffix != ".pdf" and b"\0" in data
         ):  # UTF-16 without a mark hides from the scanner
-            done[copy] = "not plain text"
+            done[copy] = NOT_TEXT
         elif suffix not in PROSE and sign_in(data, suffix):
-            done[copy] = "sign-in or cookie file"
+            done[copy] = SIGN_IN
         else:
             rest.append(copy)
             continue
@@ -479,7 +485,7 @@ def _drop_secrets(copies: list[str], parent: str) -> dict[str, str]:
         with open(copy, "wb") as stream:
             stream.writelines(kept)
         os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
-        done[copy] = "lines with a possible key, password or cookie removed"
+        done[copy] = CUT
         cut.append(copy)
     for copy in _scanned(cut, parent) if cut else []:
         done[copy] = SECRET
@@ -487,10 +493,20 @@ def _drop_secrets(copies: list[str], parent: str) -> dict[str, str]:
     return done
 
 
+def _mark(final: str) -> str:
+    """How our list in the saved copy *final* begins; no list that an entry brings does.
+
+    An older copy's list, saved again, is newer than the time in that copy's name, so the entry
+    that brings it is too, and its own copy gets another name.
+    """
+    digest = hashlib.sha256(os.path.basename(final).encode()).hexdigest()
+    return f"Left out or cut by the cleanup ({digest[:12]}), by the secret filter: "
+
+
 def _record(
-    folder: str, left: list[tuple[str, str]], parent: str
-) -> list[tuple[str, str]]:
-    """Name in *folder* what was left out of it, and return those names.
+    folder: str, left: list[tuple[str, str]], parent: str, mark: str
+) -> tuple[list[tuple[str, str]], str]:
+    """Name in *folder* what was left out of it, and return those names and the list's own.
 
     The list is scanned as well: a name that holds a key is not written down or printed.
     """
@@ -503,12 +519,13 @@ def _record(
     for _ in range(2):
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
         with os.fdopen(os.open(path, flags, 0o600), "w", errors="replace") as stream:
+            stream.write(mark)
             stream.writelines(
                 f"{reason}: {below}".replace("\n", " ") + "\n" for reason, below in left
             )
         lines = _scanned([path], parent).get(path, set())
         if not lines:
-            return left
+            return left, os.path.basename(path)
         left = [
             (
                 "same content as another file" if reason.startswith(TWIN) else reason,
@@ -516,9 +533,23 @@ def _record(
             )
             if n in lines
             else (reason, below)
-            for n, (reason, below) in enumerate(left, 1)
+            for n, (reason, below) in enumerate(left, 2)  # line 1 is the mark
         ]
     raise SaveError("the list of what was left out still holds a key or password")
+
+
+def _our_list(folder: str) -> tuple[int, str]:
+    """How many files the filter refused or cut, from line 1 of our list in *folder*, and its name."""
+    first = re.compile(re.escape(_mark(folder)) + "([0-9]+)\n")
+    for found in os.scandir(folder):
+        if RECORDS.fullmatch(found.name) and found.is_file(follow_symlinks=False):
+            with open(found.path, encoding="utf-8", errors="replace") as stream:
+                if ours := first.fullmatch(stream.readline()):
+                    return int(ours[1]), found.name
+    root = os.path.dirname(os.path.dirname(folder))
+    raise SaveError(
+        f"our list is missing in {folder}; move that copy into {root}/aside, then the entry is saved again"
+    )
 
 
 def _folder_name(entry: str) -> str:
@@ -533,9 +564,10 @@ def _folder_name(entry: str) -> str:
 
 def save(
     entry: str, root: str, label: str, stamp: str, held: set[str]
-) -> tuple[int, list[tuple[str, str]]]:
-    """Save *entry* under *root*. Returns how many files were copied, and (reason, path) of
-    every file or folder that was not copied whole."""
+) -> tuple[int, list[tuple[str, str]], int, str]:
+    """Save *entry* under *root*. Returns how many files were copied, (reason, path) of
+    every file or folder that was not copied whole, how many the filter refused or cut (then the
+    entry holds the only whole original and must stay), and the name of our list."""
     try:
         files, left = collect(entry)
         files, more = new_content(files, held)
@@ -544,11 +576,15 @@ def save(
         if len(files) > MOST_FILES or size > MOST_BYTES:
             raise TooMuch(f"{len(files)} files, {size // 1_000_000} MB to save")
         if not files and not left:
-            return 0, left
+            return 0, left, 0, ""
         parent = os.path.join(root, label)
         final = os.path.join(parent, f"{_folder_name(entry)}.{stamp}")
         if os.path.isdir(final):  # saved by an earlier run; nothing changed since
-            return 0, [("saved by an earlier run", "see NOT-SAVED.txt beside the copy")]
+            refused, named = _our_list(final)
+            if refused:
+                return 0, [], refused, named
+            left = [("saved by an earlier run", f"see {named} beside the copy")]
+            return 0, left, 0, named
         os.makedirs(root, mode=0o700, exist_ok=True)
         os.makedirs(parent, mode=0o700, exist_ok=True)
         _sweep(parent)
@@ -562,7 +598,8 @@ def save(
             for copy, done in _drop_secrets(copies, parent).items() if copies else []:
                 left.append((done, os.path.relpath(copy, partial)))
                 saved -= not os.path.exists(copy)
-            left = _record(partial, left, parent)
+            refused = sum(reason in REFUSED for reason, _ in left)
+            left, named = _record(partial, left, parent, f"{_mark(final)}{refused}\n")
             os.rename(partial, final)
         finally:
             if os.path.isdir(partial):
@@ -573,4 +610,4 @@ def save(
         raise SaveError(
             f"{reason}: {where}" if where and ".." not in where else reason
         ) from exc
-    return saved, left
+    return saved, left, refused, named
