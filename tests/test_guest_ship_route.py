@@ -61,11 +61,17 @@ def test_green_report_has_no_problems() -> None:
 
 
 @pytest.mark.parametrize(
-    ("version", "fetch"),
-    [("0.1.10", "fail"), ("0.2.0", "ok"), ("unknown", "fail:shipkit-version")],
+    ("version", "stalled", "fetch"),
+    [
+        ("0.1.10", "", "fail"),
+        ("0.2.0", "", "ok"),
+        ("unknown", "", "fail:shipkit-version"),
+        ("0.2.0", "mise", "fail:shipkit-version-timeout"),
+        ("0.2.0", "shipkit", "fail:shipkit-version-timeout"),
+    ],
 )
 def test_land_fetch_uses_guest_shipkit(
-    tmp_path: Path, version: str, fetch: str
+    tmp_path: Path, version: str, stalled: str, fetch: str
 ) -> None:
     """A fetch that depends on MISE_DATA_DIR must fail on a guest still on 0.1.10."""
     git = tmp_path / "git"
@@ -74,12 +80,19 @@ def test_land_fetch_uses_guest_shipkit(
     probe = """
 mise() { test "$*" = "which shipkit" && echo shipkit; }
 shipkit() { test "$1" = --version && echo "$VERSION"; }
+# Even a timed-out lookup can print a valid-looking path or version first.
+timeout() {
+    shift 3  # -k, kill grace period, time limit
+    "$@" || return $?
+    test "$1" != "$STALLED" || return 124
+}
 """
     result = subprocess.run(
         ["/bin/sh", "-c", probe + DOCTOR["LAND_ROUTE"]],
         env={
             "PATH": f"{tmp_path}:/usr/bin:/bin",
             "VERSION": version,
+            "STALLED": stalled,
             "MISE_DATA_DIR": "/opt/mise",
         },
         capture_output=True,

@@ -120,11 +120,17 @@ LAUNCHER_ENV_CHECK = (
 # land_names: commands the land or its hooks resolve by name must exist outside mise's command-wrappers.
 LAND_ROUTE = r"""
 # Resolve as pr:land does. During rollout, guests still on 0.1.10 drop five more names.
-sk=$(mise which shipkit </dev/null) && sk_version=$("$sk" --version </dev/null) || sk_version=
+# The outer SSH deadline only stops the client. Bound each lookup inside the guest.
+version_error=shipkit-version
+sk=$(timeout -k 3 10 mise which shipkit </dev/null) &&
+    sk_version=$(timeout -k 3 10 "$sk" --version </dev/null) || {
+        case "$?" in 124|137) version_error=shipkit-version-timeout ;; esac
+        sk_version=
+    }
 case "$sk_version" in
     0.1.10) unset MISE_DATA_DIR MISE_CONFIG_DIR MISE_CACHE_DIR MISE_STATE_DIR SHIPKIT_LOG ;;
     0.2.0) ;;
-    *) for key in land_fetch git_credential land_names; do echo "$key=fail:shipkit-version"; done; exit 1 ;;
+    *) for key in land_fetch git_credential land_names; do echo "$key=fail:$version_error"; done; exit 1 ;;
 esac
 set --
 for n in MISE_ENV MISE_DATA_DIR MISE_CONFIG_DIR MISE_CACHE_DIR MISE_STATE_DIR container HOME USER LOGNAME PATH TMPDIR LANG LC_ALL XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME HC_SESSION HC_SOCKET HC_TERMINAL_ID HERDR_TERMINAL SHIPKIT_LAND_PARENT SHIPKIT_LAND_WORKTREE SHIPKIT_LOG PLAN_ID GH_HOST GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_SSH SSH_AUTH_SOCK SSL_CERT_FILE NODE_EXTRA_CA_CERTS; do
