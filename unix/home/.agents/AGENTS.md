@@ -48,24 +48,20 @@ hosts, Linux containers, and macOS VMs.
 - **dcg blocks:** On a block, switch to the safer form (a literal absolute
   redirect path, or a multi-line probe script written to a file with the editor's
   write tool) or ask the owner to approve; never reword the same command.
-- **Tooling scope and ecosystem:** Declare every mise tool in dotfiles-v2 at user/global
-  scope (`~/.config/mise/config.toml`, D205). Other projects declare none; request a missing tool from dotfiles-v2.
-  Never point `MISE_SHARED_INSTALL_DIRS` at a folder you can write to, and give a mise with another home or config its
-  own `MISE_DATA_DIR`: its `mise install` removes the `global` links there. For one extra version use
-  `mise install-into <tool>@<version> <dir>`.
-  Keep claude.ai connectors off (`disableClaudeAiConnectors`) unless a
-  concrete need is shown; prefer the CLI/SDK for research tools (`ctx7`, `exa`,
-  `apify`, `firecrawl`, `webclaw`); never prune locally configured MCP servers
-  or plugins during sync; keep `openwiki mcp` user-wide in Claude, Codex, and
-  Antigravity. When the AgentsView MCP tools are not registered, run the
-  agentsview-finding-history skill's ## CLI fallback (the pc hub indexes
-  `antigravity-cli` sessions; run the agy-history-fallback skill only when
-  AgentsView misses something known to be agy-only, such as `brain/` artifacts).
-  Preserve `NODE_EXTRA_CA_CERTS` under `fnox proxy run`
-  for Node 26 CLI TLS, and any machine reaching the network through the Tailscale userspace proxy (Env 2-4) uses
+- **Tooling scope and ecosystem:** Declare every mise tool in dotfiles-v2 at user/global scope
+  (`~/.config/mise/config.toml`, D205). Other projects declare none; request a missing tool from dotfiles-v2. Never
+  point `MISE_SHARED_INSTALL_DIRS` at a folder you can write to, and give a mise with another home or config its own
+  `MISE_DATA_DIR`: its `mise install` removes the `global` links there. For one extra version use
+  `mise install-into <tool>@<version> <dir>`. Keep claude.ai connectors off (`disableClaudeAiConnectors`) unless a
+  concrete need is shown; prefer the CLI/SDK for research tools (`ctx7`, `exa`, `apify`, `firecrawl`, `webclaw`);
+  never prune locally configured MCP servers or plugins during sync; keep `openwiki mcp` user-wide in Claude, Codex,
+  and Antigravity. When the AgentsView MCP tools are not registered, run the agentsview-finding-history skill's ## CLI
+  fallback (the pc hub indexes `antigravity-cli` sessions; run the agy-history-fallback skill only when AgentsView
+  misses something known to be agy-only, such as `brain/` artifacts). Preserve `NODE_EXTRA_CA_CERTS` under
+  `fnox proxy run` for Node 26 CLI TLS, and any machine reaching the network through the Tailscale userspace proxy
+  (Env 2-4) uses
   `env -u ALL_PROXY -u all_proxy HTTPS_PROXY=http://127.0.0.1:${DOTFILES_TS_PROXY_PORT:-1055} NODE_USE_ENV_PROXY=1`.
-  Prefer `mise`, `hk`, `fnox`, `aube`, and `jdx` ecosystem tools, and `mise fmt`
-  for mise configs.
+  Prefer `mise`, `hk`, `fnox`, `aube`, and `jdx` ecosystem tools, and `mise fmt` for mise configs.
 - **Harness config:** harness settings, env vars and feature flags change only through mise-managed assets; live edits are drift (dotfiles-v2 `docs/harness-config.md`, check `harness-config-drift`).
 - **MCP policy:** Before adding an MCP server or plugin, record its CLI, skill or SDK alternative and decision in `unix/home/.config/mise/assets/mcp-policy.json`
   (`mise run doctor:explain mcp-policy`).
