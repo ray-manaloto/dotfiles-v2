@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Lock-step rollout verify: prove one target now runs the synced commit (stdlib only; runs inside the target).
 
-Three checks, each printed as one OK/FAIL line; exit 1 when any fails:
+Four checks, each printed as one OK/FAIL line; exit 1 when any fails:
   1. the dotfiles-v2 checkout HEAD equals the synced sha and no tracked file is modified;
   2. dotfiles are in sync, strictly (`tasks/pr/land-dotfiles --check --strict`: every entry is in a healthy
      state from an allowlist, and nothing is orphaned);
   3. tools match the lock (`mise ls --missing` lists nothing but lazy tools, so every locked non-lazy tool version
-     is installed; a lazy tool is installed on its first use, so its absence is expected).
+     is installed; a lazy tool is installed on its first use, so its absence is expected);
+  4. every installed tool that the global config selects has its `installs/<tool>/global` link, which the hooks
+     and PWF_TRUSTED_PYTHON start tools through. Missing links are repaired once with `mise -C ~ install`, and
+     the line says so (#1918). This is the only check that changes anything.
 
 The sync runs this after a target's sync steps; its exit code is part of the merge-blocking rollout verdict.
 """
@@ -14,6 +17,7 @@ The sync runs this after a target's sync steps; its exit code is part of the mer
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -110,6 +114,54 @@ def check_tools(root: Path) -> tuple[bool, str]:
     )
 
 
+def tools_without_global_link(listing: str) -> list[str]:
+    """Tools in `mise ls --current --json` that are installed while no `global` link leads to a selected version."""
+    missing = []
+    tools = json.loads(listing)
+    if not tools:
+        raise ValueError("mise lists no tool of the global config")
+    for tool, versions in tools.items():
+        paths = [Path(v["install_path"]) for v in versions if v["installed"]]
+        selected = {path.resolve() for path in paths}
+        links = [path.parent / "global" for path in paths]
+        if paths and not any(
+            link.is_symlink() and link.resolve() in selected for link in links
+        ):
+            missing.append(tool)
+    return sorted(missing)
+
+
+def _named(tools: list[str]) -> str:
+    more = f" and {len(tools) - 5} more" if len(tools) > 5 else ""
+    return f"{len(tools)} tool(s): {', '.join(tools[:5])}{more}"
+
+
+def check_links() -> tuple[bool, str]:
+    # The home folder, not the checkout: `global` follows the global config alone.
+    mise = ["mise", "-C", str(Path.home())]
+
+    def missing() -> list[str]:
+        proc = _run([*mise, "ls", "--current", "--json"])
+        if proc.returncode:
+            raise ValueError(f"`mise ls --current` failed: {_tail(proc)}")
+        return tools_without_global_link(proc.stdout)
+
+    before = missing()
+    if not before:
+        return True, "every installed tool of the global config has its `global` link"
+    repair = _run([*mise, "--yes", "--locked", "install"])
+    after = missing()
+    if after:
+        return False, (
+            f"no `global` link for {_named(after)}; `mise -C ~ install` did not restore it "
+            f"(rc={repair.returncode}): {_tail(repair)}"
+        )
+    return True, (
+        f"REPAIRED the `global` link of {_named(before)}. Something removed it: a `mise install` with another "
+        "config on this installs folder, or MISE_SHARED_INSTALL_DIRS pointing at it (#1918)"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -123,10 +175,11 @@ def main(argv: list[str] | None = None) -> int:
         ("head", lambda: check_head(root, args.sha)),
         ("dotfiles", lambda: check_dotfiles(root)),
         ("tools", lambda: check_tools(root)),
+        ("links", check_links),
     ):
         try:
             passed, detail = check()
-        except (OSError, subprocess.SubprocessError) as exc:
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
             passed, detail = False, f"could not run: {exc}"
         ok = ok and passed
         sys.stdout.write(

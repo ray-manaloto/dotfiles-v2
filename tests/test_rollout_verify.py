@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 from pathlib import Path
 
+import pytest
 from tasks_py_loader import load_module
 
 rv = load_module("rollout_verify")
@@ -100,3 +103,85 @@ def test_a_modified_tracked_file_fails_the_head_check(tmp_path: Path) -> None:
     (tmp_path / "f.txt").write_text("b\n")
     ok, detail = rv.check_head(tmp_path, sha)
     assert not ok and "1 modified tracked file(s): f.txt" in detail
+
+
+def _installs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repair: str) -> Path:
+    """Two tools with their `global` links, a lazy one, and a `mise` whose `install` runs `repair`."""
+    installs = tmp_path / "installs"
+    rows: dict[str, list[dict[str, object]]] = {
+        "lazy": [{"install_path": str(installs / "lazy/1"), "installed": False}]
+    }
+    for tool in ("jq", "python"):
+        # Two selected versions: the link may lead to either one.
+        for version in ("1", "2"):
+            (installs / tool / version).mkdir(parents=True)
+        rows[tool] = [
+            {"install_path": str(installs / tool / v), "installed": True}
+            for v in ("1", "2")
+        ]
+        (installs / tool / "global").symlink_to("./2")
+    (tmp_path / "ls.json").write_text(json.dumps(rows))
+    fake = tmp_path / "bin/mise"
+    fake.parent.mkdir()
+    fake.write_text(
+        f"""#!/bin/sh
+echo "$*" >>'{tmp_path}/calls'
+case "$*" in
+*" ls --current --json") cat '{tmp_path}/ls.json' ;;
+*" install") cd '{installs}' && {repair} ;;
+esac
+"""
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    return installs
+
+
+def test_present_global_links_pass_without_an_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _installs(tmp_path, monkeypatch, "false")
+    ok, detail = rv.check_links()
+    assert ok and "REPAIRED" not in detail
+    assert "install" not in (tmp_path / "calls").read_text()
+
+
+@pytest.mark.parametrize("damage", ["removed", "dangling", "unselected"])
+def test_a_lost_global_link_is_repaired_once_and_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    installs = _installs(tmp_path, monkeypatch, "ln -sfn ./1 jq/global")
+    link = installs / "jq/global"
+    link.unlink()
+    if damage != "removed":
+        link.symlink_to("./0")
+    if damage == "unselected":
+        (installs / "jq/0").mkdir()
+    ok, detail = rv.check_links()
+    assert ok and "REPAIRED" in detail and "1 tool(s): jq." in detail
+    assert (tmp_path / "calls").read_text().count(" install\n") == 1
+
+
+def test_a_link_the_install_does_not_restore_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installs = _installs(tmp_path, monkeypatch, "echo no network >&2; exit 7")
+    (installs / "python/global").unlink()
+    ok, detail = rv.check_links()
+    assert not ok
+    assert "python" in detail and "rc=7" in detail and "no network" in detail
+
+
+@pytest.mark.parametrize("listing", ["{}", "mise: no config", '{"jq": [{}]}'])
+def test_an_unreadable_tool_list_fails_the_rollout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    listing: str,
+) -> None:
+    _installs(tmp_path, monkeypatch, "true")
+    (tmp_path / "ls.json").write_text(listing)
+    for name in ("check_head", "check_dotfiles", "check_tools"):
+        monkeypatch.setattr(rv, name, lambda *_a: (True, "fine"))
+    assert rv.main(["--root", str(tmp_path), "--sha", "0" * 40]) == 1
+    assert "FAIL rollout-verify links: could not run" in capsys.readouterr().out

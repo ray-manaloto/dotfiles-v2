@@ -44,6 +44,10 @@ if [ "$3" = dot ]; then
   cat "$FAKE_DIR/dot-status.json" 2>/dev/null || echo '{"files":[{"target":"~/.a","state":"applied"}],"edits":[]}'
   exit 0
 fi
+if [ "$3 $4" = "ls --current" ]; then
+  echo '{"jq":[{"install_path":"/none/jq/1","installed":false}]}'
+  exit 0
+fi
 task="$4"; shift 4
 if [ "$task" = gate:slot ]; then
   printf '%s\\n' "$@" > "$FAKE_DIR/gate_argv"
@@ -174,7 +178,7 @@ class Env:
         mise.write_text(FAKE_MISE, encoding="utf-8")
         mise.chmod(0o755)
         for name, body in {
-            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "shell: sh -c"; cat "$FAKE_DIR/explain" 2>/dev/null || echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
+            "docker": 'case "$*" in *" ps "*) printf "%s" "$FAKE_PROJ" | tr "," "\\n" ;; *" exec "*) echo "$*" >> "$FAKE_DIR/docker_exec"; case "$*" in *rollout_verify*) printf "%s\n" "$FAKE_VERIFY_OUT"; exit "${FAKE_VERIFY_RC:-0}" ;; *doctor:explain*) echo "shell: sh -c"; cat "$FAKE_DIR/explain" 2>/dev/null || echo "FAIL  explained: the check output"; exit 1 ;; *"doctor project"*) if [ -n "$FAKE_DOCTOR_HOLD" ]; then touch "$FAKE_DIR/inflight-$$"; ls "$FAKE_DIR" | grep -c "^inflight-" >> "$FAKE_DIR/doctor-concurrency"; sleep "$FAKE_DOCTOR_HOLD"; rm -f "$FAKE_DIR/inflight-$$"; fi; [ -n "$FAKE_DOCTOR_JSON" ] && cat "$FAKE_DOCTOR_JSON" ;; esac; exit "${FAKE_EXEC_RC:-0}" ;; *"container inspect"*) echo "${FAKE_RUNNING:-true}|${FAKE_CONTAINER_IMAGE:-${FAKE_IMAGE:-sha256:'
             + "1" * 64
             + '}}|false" ;; *"image rm"*) exit "${FAKE_RM_RC:-0}" ;; *"image inspect"*) echo "${FAKE_IMAGE:-sha256:'
             + "1" * 64
@@ -3785,6 +3789,16 @@ def test_a_failed_rollout_verify_fails_the_rollout_and_skips_health(lk: Env) -> 
         f"exec -w /workspace dotfiles-v2 python3 -I -B tasks/py/rollout_verify.py "
         f"--root /workspace --sha {sha}" in verify
     )
+
+
+def test_a_repaired_global_link_shows_in_the_status_of_a_green_rollout(
+    lk: Env,
+) -> None:
+    line = "OK   rollout-verify links: REPAIRED the `global` link of 1 tool(s): jq."
+    lk.run("run", "--targets", "ctr-pc", FAKE_VERIFY_OUT=f"OK   other\n{line}")
+    rollout = lk.last()["targets"]["ctr-pc"]["rollout"]
+    assert (rollout["status"], rollout["reason"]) == ("ok", line)
+    assert line in lk.run("status").stdout
 
 
 def test_vm_rollout_verify_runs_in_the_guest_with_the_resolved_sha(lk: Env) -> None:

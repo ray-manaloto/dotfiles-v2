@@ -50,6 +50,9 @@ hosts, Linux containers, and macOS VMs.
   write tool) or ask the owner to approve; never reword the same command.
 - **Tooling scope and ecosystem:** Declare every mise tool in dotfiles-v2 at user/global
   scope (`~/.config/mise/config.toml`, D205). Other projects declare none; request a missing tool from dotfiles-v2.
+  Never point `MISE_SHARED_INSTALL_DIRS` at a folder you can write to, and give a mise with another home or config its
+  own `MISE_DATA_DIR`: its `mise install` removes the `global` links there. For one extra version use
+  `mise install-into <tool>@<version> <dir>`.
   Keep claude.ai connectors off (`disableClaudeAiConnectors`) unless a
   concrete need is shown; prefer the CLI/SDK for research tools (`ctx7`, `exa`,
   `apify`, `firecrawl`, `webclaw`); never prune locally configured MCP servers

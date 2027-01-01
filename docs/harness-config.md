@@ -39,6 +39,9 @@ Every start through a mise shim reads all config files and resolves the whole to
 - The `agentsview`, `vb` and `board` wrappers in `~/.local/bin` run the tool through the same link. mise drops the link
   while the selected version is not installed, for example when its download failed or another tool was installed first.
   The wrappers then run mise's `latest` link, the newest installed version, and say so on stderr.
+- A `mise install` that reads another config removes these links from every installs folder it may write to: its own
+  `MISE_DATA_DIR`, and each folder in `MISE_SHARED_INSTALL_DIRS` (jdx/mise#18086, #1918). Every rollout checks and
+  repairs them; `mise -C ~ install` does so by hand.
 - mise makes and moves the `global` link after the `postinstall` hook. So `agentsview` first asks `mise which` when the link
   is missing, which `bootstrap:skills` needs on a first install, and right after an agentsview update `bootstrap:skills`
   still writes the previous version's skill text; `mise run bootstrap:skills` refreshes it.
