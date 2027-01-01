@@ -189,7 +189,7 @@ def protected_vm(registry, name: str = "owner-guest"):
 
 
 def test_shipped_registry_validates_with_thresholds(registry) -> None:
-    # The cs-guest VM was deleted (owner, 2026-12-02), so no protected workload ships today.
+    # The owner deleted the cs-guest VM on 2026-12-02.
     assert not any(w.name == "cs-guest" for w in registry.workloads)
     r = registry.retention
     assert (r.disk_warn_percent, r.disk_fail_percent) == (85, 95)
@@ -454,8 +454,11 @@ def test_reclaim_keeps_dated_rollback_containers_and_their_storage(
     assert volumes.items == ["stray-vol"] and volumes.status is ReclaimStatus.PLANNED
     applied = FakeRunner({" rm ": (0, "", "")})
     reclaim.apply_actions(containers, applied, NOW)
-    assert [call[call.index("rm") + 1 :] for call in applied.calls] == [
-        ["c2-full", "c3-full", "c1-full"]
+    (command,) = applied.calls
+    assert sorted(command[command.index("rm") + 1 :]) == [
+        "c1-full",
+        "c2-full",
+        "c3-full",
     ]
 
 

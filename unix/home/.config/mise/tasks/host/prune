@@ -152,8 +152,11 @@ if [[ -f "${home_dir}/.config/mise/config.toml" ]]; then
 		run_guest_check() {
 			local cname="$1" timeout_s="$2"
 			local -a env_args=()
-			if [[ -n ${DOTFILES_TRASH_RETENTION_DAYS:-} ]]; then
+			if [[ -n ${DOTFILES_TRASH_RETENTION_DAYS+x} ]]; then
 				env_args+=(-e "DOTFILES_TRASH_RETENTION_DAYS=${DOTFILES_TRASH_RETENTION_DAYS}")
+			fi
+			if [[ -n ${DOTFILES_SCRATCH_RETENTION_DAYS+x} ]]; then
+				env_args+=(-e "DOTFILES_SCRATCH_RETENTION_DAYS=${DOTFILES_SCRATCH_RETENTION_DAYS}")
 			fi
 			run_local_docker "${timeout_s}" exec "${env_args[@]}" "${cname}" \
 				python3 -I -B /home/dev/.config/mise/lib/trash_retention.py "${trash_mode}" </dev/null

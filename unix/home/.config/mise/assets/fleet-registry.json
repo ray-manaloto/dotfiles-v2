@@ -37,6 +37,14 @@
     },
     {
       "host": "mac",
+      "kind": "container",
+      "name": "before-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-?*",
+      "lifecycle": "protected",
+      "purpose": "Container set aside for rollback until the owner approves removal by name.",
+      "optional": true
+    },
+    {
+      "host": "mac",
       "kind": "volume",
       "name": "dotfiles-v2-board",
       "lifecycle": "persistent",
@@ -154,6 +162,14 @@
       "lifecycle": "persistent",
       "purpose": "Environment pc: the Ubuntu dev container.",
       "source": "tasks/container/up"
+    },
+    {
+      "host": "pc",
+      "kind": "container",
+      "name": "before-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-?*",
+      "lifecycle": "protected",
+      "purpose": "Container set aside for rollback until the owner approves removal by name.",
+      "optional": true
     },
     {
       "host": "pc",

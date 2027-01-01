@@ -42,6 +42,7 @@ import mise_cache_owner
 from dotfiles_py.generated.fleet_registry_schema import (
     FleetHost,
     FleetKind,
+    FleetLifecycle,
     FleetRegistry,
     FleetRetention,
 )
@@ -179,17 +180,27 @@ def _docker_actions(
     used_images = used_image_ids(target, runner)
     actions: list[ReclaimAction] = []
 
-    candidates = {
-        str(c.get("ID", "")): container_names(c)[0]
-        for c in containers
-        if str(c.get("State", "")) in REMOVABLE_STATES
-        and c.get("ID")
-        and container_names(c) != ["?"]
-        and not any(
-            shields(declared(registry, host, FleetKind.CONTAINER, n))
-            for n in container_names(c)
-        )
-    }
+    candidates: dict[str, str] = {}
+    for c in containers:
+        if str(c.get("State", "")) not in REMOVABLE_STATES or not c.get("ID"):
+            continue
+        names = container_names(c)
+        if names == ["?"]:
+            continue
+        workloads = {n: declared(registry, host, FleetKind.CONTAINER, n) for n in names}
+        for name, workload in workloads.items():
+            if workload and workload.lifecycle is FleetLifecycle.PROTECTED:
+                actions.append(
+                    _action(
+                        ReclaimSource.DOCKER_CONTAINERS,
+                        [],
+                        [name],
+                        note=workload.purpose,
+                        skip=True,
+                    )
+                )
+        if not any(shields(w) for w in workloads.values()):
+            candidates[str(c["ID"])] = names[0]
     # Removal goes by immutable full ID, so a same-named replacement is never the one removed.
     exited = _exited_before(
         target,
@@ -209,7 +220,7 @@ def _docker_actions(
                 skip=scheduled,
             )
         )
-    else:
+    elif not actions:
         actions.append(
             _action(
                 ReclaimSource.DOCKER_CONTAINERS,

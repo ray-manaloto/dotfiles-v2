@@ -198,13 +198,19 @@ def _check_clock() -> float:
     return now
 
 
-def _retention_days(mode: str) -> int:
-    days = os.environ.get("DOTFILES_TRASH_RETENTION_DAYS", "")
+def _configured_days(name: str) -> int:
+    days = os.environ.get(name, "")
     if not re.fullmatch(r"[1-9][0-9]{0,4}", days) or int(days) > 36500:
-        raise ValueError(
-            "DOTFILES_TRASH_RETENTION_DAYS must be an integer from 1 to 36500"
-        )
-    return int(days) + (2 if mode == "check" else 0)
+        raise ValueError(f"{name} must be an integer from 1 to 36500")
+    return int(days)
+
+
+def _retention_days(mode: str, *, scratch: bool = False) -> int:
+    # Validate the Trash limit before any move. Older callers supply only this setting.
+    days = _configured_days("DOTFILES_TRASH_RETENTION_DAYS")
+    if scratch and "DOTFILES_SCRATCH_RETENTION_DAYS" in os.environ:
+        return _configured_days("DOTFILES_SCRATCH_RETENTION_DAYS")
+    return days + (2 if mode == "check" else 0)
 
 
 def _run_bounded(
@@ -2251,7 +2257,7 @@ class ScratchRetention:
         self.repos_root = repos_root
         self.failed = False
         self.now = _check_clock()
-        self.days = _retention_days(mode)
+        self.days = _retention_days(mode, scratch=True)
         self.cutoff = self.now - self.days * DAY
         self._trash_target: tuple[int, int | None] | None = None
         self._worktrees: set[str] = set()

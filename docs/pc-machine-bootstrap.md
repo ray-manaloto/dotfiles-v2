@@ -509,11 +509,13 @@ verified copy`. A concurrent writer can still race the single unlink of an entry
 check and its removal; the source tree is not isolated during the copy.
 
 `maintenance:daily` runs `host:prune --apply` on the Mac, pc host and VM, and `host:prune` runs the same retention
-script sequentially inside running `dotfiles-v2` and `proj-*` containers (via `lib/maintenance-containers.sh`). Set
-`DOTFILES_TRASH_RETENTION_DAYS` in the global mise config (`unix/home/.config/mise/conf.d/dotfiles.toml`) to choose the
-single retention period (default `7` days, D191 / #1348) for both the Trash (Linux freedesktop Trash and macOS
-`~/.Trash`) and unused scratch (`DOTFILES_SCRATCH_ROOT`, `~/.cache/gate-remote.*`, and dev-owned container `/tmp`
-entries including `/tmp/gate-*`). Preview removals with `mise run host:prune`. Age starts at the later of the deletion
+script sequentially inside running `dotfiles-v2` and `proj-*` containers (via `lib/maintenance-containers.sh`).
+The host passes both limits from `unix/home/.config/mise/conf.d/dotfiles.toml` to each guest.
+`DOTFILES_SCRATCH_RETENTION_DAYS` keeps the 7-day wait (D191 / #1348) before moving unused scratch
+(`DOTFILES_SCRATCH_ROOT`, `~/.cache/gate-remote.*`, and dev-owned container `/tmp` entries including `/tmp/gate-*`).
+`DOTFILES_TRASH_RETENTION_DAYS` gives each entry another 30 days in the Linux freedesktop Trash or macOS
+`~/.Trash`. Return that limit to 7 only after #2002 is complete. Older callers that supply only the Trash limit
+use it for both stages. Preview removals with `mise run host:prune`. Trash age starts at the later of the deletion
 date in the `.trashinfo` file (on macOS the date the file system gives an entry when it comes into a folder, because
 Spotlight has none for `~/.Trash`) and the timestamp in the entry name. Entries with no usable
 date or a different owner stay in place. Orphan records must also be older than the retention period by modification
@@ -574,8 +576,8 @@ says `(a name that holds a key or password)`, look in the entry for a file with 
 left out for its name (`name of a secret`), its kind or its size does not hold the entry back. `--dry-run` does not run
 the filter, so it lists such an entry under `WOULD TRASH`.
 
-An old entry stays if anything in its folders was added or removed in the last 7 days, for example by
-`mv build ~/.Trash/build`. On the Mac this also holds after a removal that stopped half way: the rest goes 7 days later.
+An old Trash entry stays if anything in its folders was added or removed within the Trash retention period,
+for example by `mv build ~/.Trash/build`. On the Mac a removal that stops halfway also restarts that period.
 
 Only one applying run works at a time. A second one touches nothing, the Trash included, and fails only when the
 first has been at it for more than a day.
@@ -588,9 +590,9 @@ Before moving an expired Linux Trash entry into `Trash/.prune-staging/payload`, 
 The original `.trashinfo` stays in place until removal. Neither staging nor rollback can overwrite another file.
 A later run retries an interrupted removal only with a matching recovery record. Inspect any unpaired objects manually.
 The `trash-retention` doctor check uses the same scanner without writing. It fails on unfinished staging (Linux), an
-unsafe layout or clock, inspection errors, or a live Trash entry more than two days past retention. On Linux an entry
-without a deletion date is named in a warning and does not fail the check. On macOS it fails, because the file system
-dates every entry, also one put into the Trash by hand.
+unsafe layout or clock, inspection errors, or a live Trash entry more than two days past retention (currently older
+than 32 days). On Linux an entry without a deletion date is named in a warning and does not fail the check.
+On macOS it fails, because the file system dates every entry, also one put into the Trash by hand.
 
 On the Mac, macOS lets a program started in the background move things into `~/.Trash` but not open or list it (#1793).
 The nightly run therefore only moves. Entries are deleted by a run that may list the folder: a landing

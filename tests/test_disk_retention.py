@@ -180,6 +180,8 @@ def _run_inproc(
     out = io.StringIO()
     err = io.StringIO()
     with monkeypatch.context() as mp:
+        # Exercise the legacy single limit unless the test explicitly supplies two.
+        mp.delenv("DOTFILES_SCRATCH_RETENTION_DAYS", raising=False)
         for k, v in env.items():
             mp.setenv(k, v)
         mp.setattr(mod.time, "time", lambda: shifted_now)
@@ -796,32 +798,30 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
     info_dir = home / ".local/state/dotfiles-v2/mac-trash-info"
 
     (trash / ".DS_Store").write_text("ds", encoding="utf-8")
-    old_ts = int((time.time() - 12 * DAY) * 1_000_000_000)
+    old_ts = int((time.time() - 35 * DAY) * 1_000_000_000)
     old_stamp_entry = trash / f"stamped.{mod._stamp_now(old_ts)}"
     old_stamp_entry.write_text("bye", encoding="utf-8")
     mdls_old = trash / "mdls-old"
     mdls_old.write_text("old", encoding="utf-8")
     undated = trash / "undated"
     undated.write_text("keep", encoding="utf-8")
-    _age(undated, 30)  # st_mtime alone must never authorize deletion!
+    _age(undated, 40)  # st_mtime alone must never authorize deletion!
 
     def fake_mdls_batch(
         paths: list[str],
     ) -> tuple[dict[str, int | None], str | None]:
         out: dict[str, int | None] = {}
         for path in paths:
-            out[path] = (
-                int(time.time() - 12 * DAY) if path.endswith("mdls-old") else None
-            )
+            out[path] = old_ts // 1_000_000_000 if path.endswith("mdls-old") else None
         return out, None
 
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local/state"))
-    monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
+    monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "30")
     monkeypatch.setattr(mod, "_mac_date_added_batch", fake_mdls_batch)
 
-    # --check fails at days + 2 (9d)
+    # --check fails beyond the Trash limit plus two days.
     with ExitStack() as stack:
         tfd = mod.directory(stack, str(trash))
         assert tfd is not None
@@ -865,7 +865,8 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local/state"))
-    monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
+    monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "30")
+    monkeypatch.setenv("DOTFILES_SCRATCH_RETENTION_DAYS", "7")
 
     # Probe failure fails --check even when no entry is expired.
     monkeypatch.setattr(mod, "_mac_date_added_batch", lambda _ps: ({}, "no answer"))
@@ -905,7 +906,7 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
             == 1
         )
     err = capsys.readouterr().err
-    assert "ERROR trash-retention: Trash/mdls-old: older than 9 days" in err
+    assert "ERROR trash-retention: Trash/mdls-old: older than 32 days" in err
 
     # Full ScratchRetention -> MacTrash sidecar lifecycle when the file system gives no date.
     side_home = tmp_path / "mac-sidecar-home"
@@ -948,7 +949,8 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
     sidecar_files = list(side_info.glob("*.json"))
     assert len(sidecar_files) == 1
 
-    # Fresh sidecar passes --check and survives --apply even without the file system's date.
+    # At ten days the sidecar passes --check and survives --apply without a file system date.
+    monkeypatch.setattr(mod.time, "time", lambda: t0 + 10 * DAY)
     with ExitStack() as stack:
         tfd = mod.directory(stack, str(side_trash))
         assert tfd is not None
@@ -983,7 +985,7 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
     sidecar_files[0].write_text(orig_side, encoding="utf-8")
 
     # Aged sidecar removes the Trash entry and unlinks the sidecar JSON.
-    monkeypatch.setattr(mod.time, "time", lambda: t0 + 10 * DAY)
+    monkeypatch.setattr(mod.time, "time", lambda: t0 + 31 * DAY)
     with ExitStack() as stack:
         tfd = mod.directory(stack, str(side_trash))
         assert tfd is not None
@@ -1089,8 +1091,6 @@ def test_host_prune_and_container_dispatch_filters_running_guests(
     home = tmp_path / "home"
     (home / ".config/mise").mkdir(parents=True)
     (home / ".config/mise/config.toml").write_text("", encoding="utf-8")
-    (home / ".config/dotfiles-v2").mkdir(parents=True)
-    (home / ".config/dotfiles-v2/pc-env.sh").write_text("", encoding="utf-8")
     (home / ".local/share/mise").mkdir(parents=True)
     (home / ".local/state/mise").mkdir(parents=True)
     bindir = tmp_path / "bin"
@@ -1139,7 +1139,7 @@ esac
         check=False,
     )
     # Verify container dispatch filters running dotfiles-v2/proj-* guests via maintenance-containers.sh.
-    assert proc.returncode in (0, 1), proc.stdout + proc.stderr
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     logged = calls.read_text(encoding="utf-8")
     limits = (
         "exec -e DOTFILES_TRASH_RETENTION_DAYS=30 -e DOTFILES_SCRATCH_RETENTION_DAYS=7"
