@@ -219,7 +219,14 @@ def test_reship_forwards_the_ai_left_out_of_the_review(repo, tmp_path):
     left_out = "--without=codex 'a reason'"  # as mise quotes the two values
     proc = _cli(repo, tmp_path, "--dry-run", left_out, trusted=str(REPO))
     assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.rstrip().endswith("--without codex a reason")
+    assert proc.stdout.rstrip().endswith("--without codex 'a reason'")
+
+
+@pytest.mark.parametrize("text", ["", "codex", "codex 'open", "gemini x", "claude x"])
+def test_reship_refuses_what_ship_would_refuse(repo, tmp_path, text):
+    proc = _cli(repo, tmp_path, "--dry-run", f"--without={text}", trusted=str(REPO))
+    assert proc.returncode == 2 and "refused: --without" in proc.stderr
+    assert "would run" not in proc.stdout and "Traceback" not in proc.stderr
 
 
 def test_cli_exit_2_lists_reasons(repo: dict, tmp_path: Path) -> None:

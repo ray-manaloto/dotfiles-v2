@@ -403,6 +403,11 @@ def left_out(root: Path, text: str | None) -> dict[str, str]:
         ai, why = shlex.split(text)
         if ai not in REVIEWERS:
             refuse(f"--without: unknown AI, it must be one of {', '.join(REVIEWERS)}")
+        if not set(REVIEWERS) - ADVICE_ONLY - {ai}:
+            refuse(
+                f"--without {ai}: nobody could stop this push then, because the findings of the other AIs are "
+                "only advice. Nothing was uploaded; the lead decides."
+            )
         if why.strip():
             return {ai: public(root, why)}
     refuse("--without needs the name of one AI and a reason")

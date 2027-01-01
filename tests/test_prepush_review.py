@@ -246,6 +246,18 @@ def test_leaving_out_an_unknown_or_the_last_ai_is_refused(
     assert not (repo / ".git/prepush-review").exists()
 
 
+def test_the_only_ai_that_can_stop_a_push_is_not_left_out(
+    repo, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(pr, "ADVICE_ONLY", ADVICE_ONLY)
+    args = install(tmp_path)
+    said = stopped(repo, capsys, *args, "--without=claude 'its provider stopped'")
+    assert "nobody could stop this push" in said
+    assert calls(tmp_path, X) == calls(tmp_path, A) == []
+    assert not (repo / ".git/prepush-review").exists()
+    assert run(repo, *args, f"--without={WHY}") == 0
+
+
 def test_with_an_ai_left_out_a_failed_review_by_the_other_stops(repo, tmp_path, capsys):
     args = install(tmp_path, claude=[{"damage": "crash"}])
     said = stopped(repo, capsys, *args, f"--without={WHY}")

@@ -401,6 +401,7 @@ on the PR with `fixed` and the commit or a reason it does not apply. Include eve
 
 - **Allowed for one case only:** the provider's content check stopped that AI's work on this change, and another AI finished it. It isn't
   a way around a strict reviewer, a slow one or an empty allowance; the step already skips an AI without allowance.
+- **Only `codex`:** `--without claude` is refused, because Codex findings are advice (D259) and nobody could stop the push then. The lead decides.
 - **Give it each time:** in every `pr:ship`, `pr:reship` and `pr:review-prepush` of the change, also after a new commit and from another
   container or clone. Nothing remembers it, and a run without it asks the AI again.
 - **It's public:** the name and the reason are in the receipt and in the PR comment ("did not review: left out (...)"). Use general words,

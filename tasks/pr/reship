@@ -3,7 +3,7 @@
 #USAGE arg "<worktree>" help="Path of the finished wt/* worktree"
 #USAGE flag "--title <title>" help="PR title (only when the branch has no open PR yet)"
 #USAGE flag "--body-file <file>" help="PR body file (only when the branch has no open PR yet)"
-#USAGE flag "--without <ai> <reason>" help="Do not ask this AI to review, because its provider stopped the work; the reason goes into the public PR comment"
+#USAGE flag "--without <ai> <reason>" help="Do not ask this AI to review, because its provider stopped the work (only codex: claude alone can stop a push); the reason goes into the public PR comment"
 #USAGE flag "--dry-run" help="Check every precondition and print the pr:ship command without running it"
 set -euo pipefail
 # Thin facade: all logic is tasks/py/pr_reship.py (docs/shipping/reship.md).

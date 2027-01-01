@@ -9,7 +9,7 @@
 #USAGE flag "--author-email <email>" help="Override noreply author email for the merge hint (under a guest GitHub App lease, defaults from guest git identity)"
 #USAGE flag "--preflight" help="Resolve gh, prove gh and git credentials authenticate, then stop (no gates, push or PR)"
 #USAGE flag "--blocker-answer <why>" help="Why the blocker that stopped the last run is wrong; it goes into the public PR comment"
-#USAGE flag "--without <ai> <reason>" help="Do not ask this AI to review, because its provider stopped the work; the reason goes into the public PR comment"
+#USAGE flag "--without <ai> <reason>" help="Do not ask this AI to review, because its provider stopped the work (only codex: claude alone can stop a push); the reason goes into the public PR comment"
 #USAGE flag "--no-ai <reason>" help="Owner only: ship this exact commit without any AI review; the reason goes into a public PR comment"
 #USAGE flag "--head-wait <seconds>" help="Seconds to wait for the PR head to catch up after the push (1-600; shipkit rejects values outside it)" default="300"
 set -euo pipefail
