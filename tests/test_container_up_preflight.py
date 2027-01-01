@@ -72,6 +72,14 @@ log_line "${DOCKER_HOST:-desktop}" "$*"
 if [ "${1:-}" = --context ] && [ "${2:-}" = desktop-linux ]; then shift 2; fi
 [ -z "${DOCKER_CONTEXT:-}" ] || exit 98
 if [ "${1:-}" = info ]; then echo fixture-daemon; exit 0; fi
+if [ "${1:-} ${2:-}" = "image ls" ]; then
+  [ "${IMAGE_LS_FAIL:-false}" != true ] || exit 1
+  [ "${TAG_EXISTS:-false}" != true ] || echo "$OLD_IMAGE_ID"
+  exit 0
+fi
+if [ "${1:-}" = tag ]; then [ "${TAG_FAIL:-false}" != true ] || exit 1; exit 0; fi
+# Without force Docker refuses to remove an image that a container was started from.
+if [ "${1:-} ${2:-}" = "image rm" ]; then [ "${IMAGE_RM_FAIL:-false}" != true ] || exit 1; exit 0; fi
 if [ "${1:-} ${2:-}" = "image inspect" ] && [ "$4" = '{{.Os}}/{{.Architecture}}' ]; then
   platform=linux/arm64
   [ -z "${DOCKER_HOST:-}" ] || platform=linux/amd64
@@ -690,6 +698,65 @@ def test_recreate_defers_for_a_guest_with_live_sessions(
         data = json.loads(marker.read_text(encoding="utf-8"))
         assert data["key"] == target
         assert data["exec_sessions"] + data["ssh_logins"] > 0
+
+
+PREVIOUS = "dotfiles-v2:dev-previous"
+
+
+def _image_steps(log: Path) -> list[str]:
+    """The steps that decide whether the old image survives, in order."""
+    steps = []
+    for _, args in _records(log):
+        args = args.removeprefix("--context desktop-linux ")
+        if "buildx build" in args:
+            steps.append("build")
+        elif args == f"tag dotfiles-v2:dev {PREVIOUS}":
+            steps.append("name")
+        elif args.startswith("image rm"):
+            assert args == f"image rm {PREVIOUS}"  # never with force
+            steps.append("drop")
+        elif args == "rm existing-container-id":
+            steps.append("remove old container")
+    return steps
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+@pytest.mark.parametrize("in_use", [False, True])
+def test_the_replaced_image_keeps_a_name_from_before_the_build(
+    tmp_path: Path, target: str, in_use: bool
+) -> None:
+    # #1937: with containerd's image store a build drops the image its tag named, even one in use.
+    env, log = _harness(tmp_path)
+    extra = {"SIMULATE_EXISTING": "true", "TAG_EXISTS": "true"}
+    if in_use:
+        extra |= {"ACTIVE_SESSIONS": "true", "IMAGE_RM_FAIL": "true"}
+    result = _run(target, {**env, **extra})
+    assert _image_steps(log)[:3] == ["name", "build", "drop"], result.stderr
+    if in_use:
+        assert result.returncode == 0, result.stderr
+        assert "recreate deferred" in result.stderr
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+def test_a_first_build_has_nothing_to_keep(tmp_path: Path, target: str) -> None:
+    env, log = _harness(tmp_path)
+    _run(target, env)
+    assert _image_steps(log)[0] == "build"
+
+
+@pytest.mark.parametrize("target", ["pc", "mac"])
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_no_build_when_the_old_image_cannot_be_named(
+    tmp_path: Path, target: str, unreadable: bool
+) -> None:
+    env, log = _harness(tmp_path)
+    extra = {"TAG_EXISTS": "true", "TAG_FAIL": "true"}
+    if unreadable:
+        extra["IMAGE_LS_FAIL"] = "true"
+    result = _run(target, {**env, **extra})
+    assert result.returncode != 0
+    assert "not building" in result.stderr
+    assert _image_steps(log) == ["name"]
 
 
 def test_a_pending_recreate_completes_on_a_later_idle_run(tmp_path: Path) -> None:
