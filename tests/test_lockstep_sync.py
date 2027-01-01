@@ -3799,6 +3799,8 @@ def test_a_repaired_global_link_shows_in_the_status_of_a_green_rollout(
     rollout = lk.last()["targets"]["ctr-pc"]["rollout"]
     assert (rollout["status"], rollout["reason"]) == ("ok", line)
     assert line in lk.run("status").stdout
+    lk.run("run", "--targets", "ctr-pc", FAKE_VERIFY_OUT=line, FAKE_VERIFY_RC="1")
+    assert "reason" not in lk.last()["targets"]["ctr-pc"]["rollout"]
 
 
 def test_vm_rollout_verify_runs_in_the_guest_with_the_resolved_sha(lk: Env) -> None:

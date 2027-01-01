@@ -58,8 +58,8 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
     - `land-dotfiles --check --strict` passes: every entry is in a healthy state (an allowlist) and nothing is orphaned;
     - `mise ls --missing` lists no locked tool;
     - every installed tool of the global config has its `installs/<tool>/global` link. When one is missing it runs
-      `mise -C ~ install` once. `sync:all --status` shows the repair, and the rollout fails when a link is still
-      missing (#1918).
+      `mise -C ~ install` once, which also downloads tools that are missing by then, for up to 300 seconds.
+      `sync:all --status` shows the repair, and the rollout fails when a link is still missing (#1918).
 
     The target's `status` and `rc` are the rollout verdict. The receipt status, `last-success`, `sync:red` and the leaf's exit code read only rollout.
 

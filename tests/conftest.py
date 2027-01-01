@@ -626,6 +626,9 @@ def _isolated_home(
     # `real_home` tests too: nothing under test may write to the real installs (#1918).
     monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path_factory.mktemp("mise-data")))
     if request.node.get_closest_marker("real_home"):
+        # The real global config names every tool, and `mise run` would install them all into the empty folder.
+        # MISE_CEILING_PATHS can't stop that: mise finds this config through HOME.
+        monkeypatch.setenv("MISE_AUTO_INSTALL", "0")
         return
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))

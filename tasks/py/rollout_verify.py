@@ -114,19 +114,35 @@ def check_tools(root: Path) -> tuple[bool, str]:
     )
 
 
-def tools_without_global_link(listing: str) -> list[str]:
-    """Tools in `mise ls --current --json` that are installed while no `global` link leads to a selected version."""
+def installs_dir() -> Path:
+    data = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"
+    return Path(os.environ.get("MISE_DATA_DIR") or Path(data) / "mise") / "installs"
+
+
+def tools_without_global_link(listing: str, installs: Path) -> list[str]:
+    """Tools in `mise ls --current --json` that are installed while no `global` link leads to a selected version.
+
+    A tool outside `installs` has no such link by nature: a `path:` tool, or one in mise's system folder.
+    """
     missing = []
     tools = json.loads(listing)
     if not tools:
         raise ValueError("mise lists no tool of the global config")
-    for tool, versions in tools.items():
-        paths = [Path(v["install_path"]) for v in versions if v["installed"]]
+    installed = {
+        tool: [Path(v["install_path"]) for v in versions if v["installed"]]
+        for tool, versions in tools.items()
+    }
+    ours = {
+        tool: below
+        for tool, paths in installed.items()
+        if (below := [path for path in paths if path.is_relative_to(installs)])
+    }
+    if any(installed.values()) and not ours:
+        raise ValueError(f"no installed tool is below {installs}")
+    for tool, paths in ours.items():
         selected = {path.resolve() for path in paths}
         links = [path.parent / "global" for path in paths]
-        if paths and not any(
-            link.is_symlink() and link.resolve() in selected for link in links
-        ):
+        if not any(link.is_symlink() and link.resolve() in selected for link in links):
             missing.append(tool)
     return sorted(missing)
 
@@ -144,12 +160,14 @@ def check_links() -> tuple[bool, str]:
         proc = _run([*mise, "ls", "--current", "--json"])
         if proc.returncode:
             raise ValueError(f"`mise ls --current` failed: {_tail(proc)}")
-        return tools_without_global_link(proc.stdout)
+        return tools_without_global_link(proc.stdout, installs_dir())
 
     before = missing()
     if not before:
         return True, "every installed tool of the global config has its `global` link"
     repair = _run([*mise, "--yes", "--locked", "install"])
+    # Into the target's log: mise only warns about a failed postinstall hook and still exits 0.
+    sys.stderr.write(repair.stdout + repair.stderr)
     after = missing()
     if after:
         return False, (

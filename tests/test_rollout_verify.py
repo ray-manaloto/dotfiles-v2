@@ -106,10 +106,11 @@ def test_a_modified_tracked_file_fails_the_head_check(tmp_path: Path) -> None:
 
 
 def _installs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repair: str) -> Path:
-    """Two tools with their `global` links, a lazy one, and a `mise` whose `install` runs `repair`."""
+    """Two tools with their `global` links, a lazy and a `path:` one, and a `mise` whose `install` runs `repair`."""
     installs = tmp_path / "installs"
     rows: dict[str, list[dict[str, object]]] = {
-        "lazy": [{"install_path": str(installs / "lazy/1"), "installed": False}]
+        "lazy": [{"install_path": str(installs / "lazy/1"), "installed": False}],
+        "path:tool": [{"install_path": str(tmp_path / "own/tool"), "installed": True}],
     }
     for tool in ("jq", "python"):
         # Two selected versions: the link may lead to either one.
@@ -134,6 +135,7 @@ esac
     )
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path))
     return installs
 
 
@@ -148,9 +150,13 @@ def test_present_global_links_pass_without_an_install(
 
 @pytest.mark.parametrize("damage", ["removed", "dangling", "unselected"])
 def test_a_lost_global_link_is_repaired_once_and_named(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    damage: str,
 ) -> None:
-    installs = _installs(tmp_path, monkeypatch, "ln -sfn ./1 jq/global")
+    repair = "ln -sfn ./1 jq/global && echo 'WARN hook failed' >&2"
+    installs = _installs(tmp_path, monkeypatch, repair)
     link = installs / "jq/global"
     link.unlink()
     if damage != "removed":
@@ -160,6 +166,7 @@ def test_a_lost_global_link_is_repaired_once_and_named(
     ok, detail = rv.check_links()
     assert ok and "REPAIRED" in detail and "1 tool(s): jq." in detail
     assert (tmp_path / "calls").read_text().count(" install\n") == 1
+    assert "WARN hook failed" in capsys.readouterr().err
 
 
 def test_a_link_the_install_does_not_restore_fails(
@@ -170,6 +177,16 @@ def test_a_link_the_install_does_not_restore_fails(
     ok, detail = rv.check_links()
     assert not ok
     assert "python" in detail and "rc=7" in detail and "no network" in detail
+
+
+def test_an_installs_folder_that_holds_none_of_the_tools_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Skipping the tools outside the folder must not turn into skipping every tool.
+    _installs(tmp_path, monkeypatch, "true")
+    monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path / "elsewhere"))
+    with pytest.raises(ValueError, match="no installed tool is below"):
+        rv.check_links()
 
 
 @pytest.mark.parametrize("listing", ["{}", "mise: no config", '{"jq": [{}]}'])

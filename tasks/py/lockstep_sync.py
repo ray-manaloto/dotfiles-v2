@@ -1625,9 +1625,10 @@ def cmd_target(args: argparse.Namespace) -> int:
         if rc == 0 and plan.get("verify"):
             verify_start = log_size()
             rc = step("rollout-verify", plan["verify"])
-            # A repair passes, but must not pass unseen: something removed those links (#1918).
+            # A repair passes, but must not pass unseen: something removed those links (#1918). After a failure
+            # the line would stand where the cause belongs.
             for line in log_since(verify_start).splitlines():
-                if "rollout-verify links: REPAIRED" in line:
+                if rc == 0 and "rollout-verify links: REPAIRED" in line:
                     rollout_details["reason"] = line[:300]
         # rc is the failing step's (the loop stops there); a recovered EX_NEEDS_UP attempt is not a failure.
         rollout_steps = [steps[-1]["name"]] if rc and steps else []
