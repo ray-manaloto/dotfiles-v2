@@ -19,6 +19,11 @@ class ErrorCode(StrEnum):
     BUILD_DATE_FAILED = "build-date-failed"
     ADVISORIES_UNAVAILABLE = "advisories-unavailable"
     ADVISORIES_FAILED = "advisories-failed"
+    FIRMWARE_REFRESH_FAILED = "firmware-refresh-failed"
+    FIRMWARE_DETECT_FAILED = "firmware-detect-failed"
+    FIRMWARE_ATTEMPTS_UNREADABLE = "firmware-attempts-unreadable"
+    FIRMWARE_UPDATE_FAILED = "firmware-update-failed"
+    FIRMWARE_HISTORY_FAILED = "firmware-history-failed"
     OMARCHY_MISSING = "omarchy-missing"
     SUDO_UNAVAILABLE = "sudo-unavailable"
     LOCK_NOT_HELD = "lock-not-held"
@@ -73,6 +78,30 @@ class PendingClass(StrEnum):
     TOOLING = "tooling"
     OMARCHY = "omarchy"
     SECURITY_ADVISORY = "security-advisory"
+    FIRMWARE = "firmware"
+
+
+class FirmwarePolicy(StrEnum):
+    """
+    D400 policy: auto installs unattended at night (allowlisted plugin or GUID); manual waits for owner approval.
+    """
+
+    AUTO = "auto"
+    MANUAL = "manual"
+
+
+class FirmwareUpdateState(StrEnum):
+    """
+    fwupd FwupdUpdateState mapped from fwupdmgr get-history --json (plus missing when an attempted device has no history row).
+    """
+
+    UNKNOWN = "unknown"
+    PENDING = "pending"
+    SUCCESS = "success"
+    FAILED = "failed"
+    NEEDS_REBOOT = "needs-reboot"
+    FAILED_TRANSIENT = "failed-transient"
+    MISSING = "missing"
 
 
 class PendingUpdate(BaseModel):
@@ -86,6 +115,96 @@ class PendingUpdate(BaseModel):
     new: StrictStr
     class_: Annotated[PendingClass, Field(alias="class")]
     first_seen_epoch_s: Annotated[StrictInt, Field(ge=0)]
+    device_id: Annotated[StrictStr | None, Field(min_length=1)] = None
+    plugin: StrictStr | None = None
+    policy: FirmwarePolicy | None = None
+    attempted: StrictBool | None = None
+    updatable: StrictBool | None = None
+
+
+class FirmwareDevice(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    device_id: Annotated[StrictStr, Field(min_length=1)]
+    name: StrictStr
+    plugin: StrictStr
+    guids: list[StrictStr]
+    old: StrictStr
+    new: StrictStr
+    policy: FirmwarePolicy
+    needs_reboot: StrictBool
+    updatable: StrictBool
+    problems: list[StrictStr]
+    attempted: StrictBool
+
+
+class Status(StrEnum):
+    STAGED = "staged"
+    OK = "ok"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+class FirmwareAttempt(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    device_id: Annotated[StrictStr, Field(min_length=1)]
+    name: StrictStr
+    plugin: StrictStr
+    old: StrictStr
+    new: StrictStr
+    needs_reboot: StrictBool
+    started_epoch_s: Annotated[StrictInt, Field(ge=0)]
+    exit_code: StrictInt
+    status: Status
+
+
+class FirmwareSkipped(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    device_id: StrictStr
+    name: StrictStr
+    plugin: StrictStr
+    old: StrictStr
+    new: StrictStr
+    reason: StrictStr
+
+
+class FirmwareHistoryEntry(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    device_id: StrictStr
+    name: StrictStr
+    plugin: StrictStr
+    version_old: StrictStr
+    version_new: StrictStr
+    update_state: FirmwareUpdateState
+    update_error: StrictStr
+    modified_epoch_s: StrictInt | None = None
+
+
+class FirmwareReport(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    attempted: list[FirmwareAttempt]
+    skipped: list[FirmwareSkipped]
+    manual: list[FirmwareSkipped]
+    history: list[FirmwareHistoryEntry]
 
 
 class RebootState(BaseModel):
@@ -100,6 +219,11 @@ class RebootState(BaseModel):
     No package owns the running kernel any more. Null when pacman cannot tell; that is not a reason to restart.
     """
     mismatch_since_epoch_s: StrictInt | None
+    firmware_reboot: StrictBool | None = None
+    """
+    fwupdmgr check-reboot-needed reports a staged firmware update waiting for reboot. Null when fwupdmgr cannot tell; that is not a reason to restart.
+    """
+    firmware_since_epoch_s: StrictInt | None = None
     pending_since_epoch_s: StrictInt | None
     required: StrictBool
     held: StrictStr
@@ -171,54 +295,6 @@ class RunnerRelease(BaseModel):
     detail: StrictStr | None = None
 
 
-class DetectState(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        populate_by_name=True,
-        frozen=True,
-    )
-    schema_version: Literal[1]
-    kind: Literal["detect"]
-    generated_at: Annotated[
-        StrictStr,
-        Field(
-            examples=["20261123T154500.000123456-0600"],
-            pattern="^[0-9]{8}T[0-9]{6}\\.[0-9]{9}(?:Z|[+-][0-9]{4})$",
-        ),
-    ]
-    """
-    Zero-padded 9-decimal-place local/UTC nanosecond timestamp (YYYYmmddTHHMMSS.NNNNNNNNN±HHMM).
-
-    Example: '20261123T154500.000123456-0600'
-    """
-    generated_epoch_s: Annotated[StrictInt, Field(ge=0)]
-    total_pending: Annotated[StrictInt, Field(ge=0)]
-    relevant: list[PendingUpdate]
-    first_seen: dict[
-        Annotated[str, StringConstraints(pattern=r"^[^=]+=.+$", strict=True)],
-        FirstSeenPatternProperty,
-    ]
-    """
-    Epoch seconds a package version was first seen pending, keyed name=version.
-    """
-    advisories: Advisories
-    omarchy_tag: OmarchyTag
-    """
-    Report-only: a tag newer than the installed package is not installable until Arch carries it.
-    """
-    runner_release: RunnerRelease
-    """
-    Report-only: the actions/runner release against RUNNER_VERSION in the installed runner Dockerfile.
-    """
-    reboot: RebootState
-    deferral: Deferral | None
-    """
-    Why the last scheduled run that deferred did so; null when none has.
-    """
-    errors: list[ErrorEntry]
-    returns: list[ReturnEntry]
-
-
 class CommandResult(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -229,7 +305,7 @@ class CommandResult(BaseModel):
     tail: StrictStr
 
 
-class Status(StrEnum):
+class Status1(StrEnum):
     OK = "ok"
     WOULD = "would"
     SKIPPED = "skipped"
@@ -243,7 +319,7 @@ class Step(BaseModel):
         frozen=True,
     )
     name: StrictStr
-    status: Status
+    status: Status1
     detail: StrictStr
     at: Annotated[
         StrictStr,
@@ -344,8 +420,69 @@ class RunReport(BaseModel):
     """
     Busy guests and why: an agent or ssh session with the age of its oldest process (`claude 3h`), exec session, or unreadable. A scheduled run defers for them; a run by hand stops them.
     """
+    firmware: FirmwareReport
     reboot: Reboot
     verification: Verification
+    errors: list[ErrorEntry]
+    returns: list[ReturnEntry]
+
+
+class FirmwareDetectState(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    status: SourceStatus
+    detail: StrictStr
+    devices: list[FirmwareDevice]
+
+
+class DetectState(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    schema_version: Literal[1]
+    kind: Literal["detect"]
+    generated_at: Annotated[
+        StrictStr,
+        Field(
+            examples=["20261123T154500.000123456-0600"],
+            pattern="^[0-9]{8}T[0-9]{6}\\.[0-9]{9}(?:Z|[+-][0-9]{4})$",
+        ),
+    ]
+    """
+    Zero-padded 9-decimal-place local/UTC nanosecond timestamp (YYYYmmddTHHMMSS.NNNNNNNNN±HHMM).
+
+    Example: '20261123T154500.000123456-0600'
+    """
+    generated_epoch_s: Annotated[StrictInt, Field(ge=0)]
+    total_pending: Annotated[StrictInt, Field(ge=0)]
+    relevant: list[PendingUpdate]
+    first_seen: dict[
+        Annotated[str, StringConstraints(pattern=r"^[^=]+=.+$", strict=True)],
+        FirstSeenPatternProperty,
+    ]
+    """
+    Epoch seconds a package version was first seen pending, keyed name=version.
+    """
+    advisories: Advisories
+    firmware: FirmwareDetectState
+    omarchy_tag: OmarchyTag
+    """
+    Report-only: a tag newer than the installed package is not installable until Arch carries it.
+    """
+    runner_release: RunnerRelease
+    """
+    Report-only: the actions/runner release against RUNNER_VERSION in the installed runner Dockerfile.
+    """
+    reboot: RebootState
+    deferral: Deferral | None
+    """
+    Why the last scheduled run that deferred did so; null when none has.
+    """
     errors: list[ErrorEntry]
     returns: list[ReturnEntry]
 

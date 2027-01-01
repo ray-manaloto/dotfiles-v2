@@ -723,10 +723,10 @@ This replaces the earlier rule that upgrading pc needs owner approval each time.
 
 | Piece | What it does |
 |---|---|
-| `mise run pc:update --detect` | Hourly detector (`pc-update-detect.timer`). Runs `checkupdates` on a temporary database, keeps the relevant classes (kernel, firmware and drivers; container runtime and tailscale; mise and jdx tooling; Omarchy), checks `arch-audit`, Omarchy tags and the `actions/runner` release, and writes `~/.local/state/dotfiles-v2/pc-update/detect.json`. |
+| `mise run pc:update --detect` | Hourly detector (`pc-update-detect.timer`). Runs `checkupdates` on a temporary database, refreshes fwupd metadata (`sudo -n fwupdmgr refresh --no-remote-check --json`) and reads `fwupdmgr get-upgrades --json` under class `firmware` (a failed read is an error, never "nothing pending"), keeps the relevant classes (kernel, firmware and drivers; container runtime and tailscale; mise and jdx tooling; Omarchy; firmware), checks `arch-audit`, Omarchy tags and the `actions/runner` release, and writes `~/.local/state/dotfiles-v2/pc-update/detect.json`. |
 | `mise run pc:update --plan` | Runs the detector (refreshing `detect.json`) and prints what a run would do. Stops and restarts nothing. |
 | `mise run pc:update --dry-run` | The same preflight and a report of what would be drained and stopped. Takes Omarchy's lock and refreshes `detect.json`, but stops nothing, writes no run state and sends no notice. |
-| `mise run pc:update` | The update: take Omarchy's lock, drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly after naming the busy guests (a run by hand stops them anyway), run `omarchy update -y` (never `pacman`), reboot only when it is needed and pc can start alone (see below), then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
+| `mise run pc:update` | The update: take Omarchy's lock, drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly after naming the busy guests (a run by hand stops them anyway), run `omarchy update -y` (never `pacman`), install allowlisted fwupd firmware (D400; see below), reboot only when it is needed and pc can start alone (see below), then bring Docker, containers and runners back (`pc-update-resume.service`), read firmware results from `fwupdmgr get-history --json`, run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
 | `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active or a guest is busy: an exec session, a Tailscale SSH login, an agent process, or a guest it cannot read. A container's own health check does not count. It checks the guests again right before the first container stops. A failed run is tried again after 20 hours; a failed or cut-off update pauses the timer (see below). |
 | `/usr/local/sbin/hw-notify` | Carries the report to the owner (via `sudo -n`). |
 | doctor `pc-updates-current` | Red while nightly updates are paused. Also red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours (`restart needed, held: <reason>` while the start is unproven). While red, it also names what the last nightly run deferred for: the guest, the kind of session or process, and its age. Skipped in repo scope and when pc is unreachable. |
@@ -736,8 +736,9 @@ This replaces the earlier rule that upgrading pc needs owner approval each time.
 
 pc's disk is encrypted, so a restart ends at a password prompt unless the boot image holds a key (#678).
 
-- **Needed:** Omarchy's `reboot-required` marker exists, or no package owns the running kernel's modules any more
-  (`pacman -Qo`). When pacman cannot tell, that is not a reason to restart; the doctor row says so.
+- **Needed:** Omarchy's `reboot-required` marker exists, no package owns the running kernel's modules any more
+  (`pacman -Qo`), or `fwupdmgr check-reboot-needed --json` reports a staged firmware update. When pacman or
+  fwupdmgr cannot tell, that is not a reason to restart; the doctor row says so.
 - **Allowed:** there is exactly one boot image in `/boot/EFI/Linux`, it is for the installed kernel, it contains the
   `encrypt` hook and `crypto_keyfile.bin`, and that key opens the disk (`cryptsetup open --test-passphrase`). The start
   options in the image and in every entry of `/boot/limine.conf` name exactly that disk (`cryptdevice=`) and no other key
@@ -748,7 +749,35 @@ pc's disk is encrypted, so a restart ends at a password prompt unless the boot i
 - Both are checked when a run starts and again right before the restart. While the answer is no, nothing is stopped for
   the restart, updates still run, and the report says `restart needed, held: <reason>`. A held restart does not make the run itself fail.
 - `mise run pc:update --plan` prints both answers and changes nothing.
-- If a restart is still needed after pc restarted, or pacman cannot tell, the run fails, so the next try waits 20 hours.
+- If a restart is still needed after pc restarted, or pacman or fwupdmgr cannot tell, the run fails, so the next try waits 20 hours.
+
+### Firmware updates (D400)
+
+Owner ruling D400 (27 December 2026, "All but mainboard and SSD"): Secure Boot signature lists and small
+peripherals install unattended in the nightly window; mainboard BIOS and SSD/NVMe updates wait for the owner's yes.
+
+- **Metadata refresh:** `pc:update --detect` calls `sudo -n fwupdmgr refresh --no-remote-check --json` instead of
+  enabling `fwupd-refresh.timer`. fwupd's built-in refresh interval skips network work (exit 2) while metadata is
+  fresh, and any refresh or `get-upgrades --json` error surfaces directly in `detect.json` and `pc-updates-current`
+  rather than being hidden by `fwupd-refresh.service`'s `StandardError=null` and `SuccessExitStatus=2 101`.
+- **Allowlist:** Nightly installs run after `omarchy update -y` and before the restart check, using
+  `sudo -n fwupdmgr update --no-reboot-check --no-metadata-check --assume-yes --json -- <device-id>` (never
+  `--force`, `--allow-older`, or `--allow-reinstall`). Selection is strictly by fwupd plugin name (`uefi_dbx`,
+  `uefi_db`, `uefi_kek`, wireless receiver plugins such as `logitech_hidpp`, `pixart_rf`, `corsair`, `steelseries`,
+  `lenovo_accessory`, `nordic_hid`) or explicit device GUID, never by display name. System Firmware
+  (`uefi_capsule`), SSD/NVMe (`nvme`, `ata`, `scsi`), and every unknown plugin are reported as `waits for your yes`.
+- **One attempt per device and version:** Before running `fwupdmgr update`, `pc_update.py` records
+  `<device_id>=<version>` in `~/.local/state/dotfiles-v2/pc-update/firmware-attempts.json` (failing closed if an
+  existing file is unreadable). A failed or stuck version (such as upstream `fwupd#11587` on ASUS AMI boards) is
+  never retried automatically; a newer version gets its own single attempt.
+- **Result verification and failure isolation:** After a reboot (`pc-update-resume`), or immediately for live
+  non-reboot devices, `pc_update.py` reads `fwupdmgr get-history --json` and writes the outcome into the run report.
+  A failed firmware install or failed history result turns the report red, sends a high-priority notice, and leaves
+  `omarchy-update` unpaused so package updates continue.
+- **Mainboard BIOS vendor check:** Left out because no stable machine-readable vendor source exists for pc's ASUS
+  mainboard (ASUS does not publish desktop motherboard BIOSes on LVFS; the undocumented
+  `rog.asus.com/support/webapi/product/GetPDBIOS` returns HTTP 404 and
+  `www.asus.com/support/api/product.asmx/GetPDBIOS` returns `FAIL` without internal product hashes and session cookies).
 
 ### One root snapshot
 
@@ -782,7 +811,8 @@ runners current.
 
 Known gaps: `arch-audit` is not installed on pc, so the advisory source reports `unavailable` until it
 is added; Omarchy tags are report-only (a tag newer than the installed package cannot be installed until
-Arch carries it).
+Arch carries it); mainboard BIOS comparison against ASUS's website is omitted because ASUS provides no
+stable machine-readable API and does not publish desktop BIOSes on LVFS.
 
 ## Disk health
 
