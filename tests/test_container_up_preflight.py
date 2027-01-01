@@ -776,6 +776,145 @@ def test_no_build_when_the_old_image_cannot_be_named(
     assert _image_steps(log) == ["name"]
 
 
+# Keeps images, names and the container's image in a file, like the containerd store: a build drops the image its tag
+# named, moving a name leaves the old image untagged, and an image in use can't lose its last name.
+IMAGE_STORE = """#!/usr/bin/python3
+import json, os, sys
+args = sys.argv[1:]
+if args[:2] == ["--context", "desktop-linux"]:
+    args = args[2:]
+path = os.environ["IMAGE_STORE"]
+store = json.load(open(path))
+names, images = store["names"], store["images"]
+def done(code=0, out=""):
+    json.dump(store, open(path, "w"))
+    sys.stdout.write(out)
+    sys.exit(code)
+if args[:2] == ["image", "ls"]:
+    if os.environ.get("KEPT_UNREADABLE") and "kept" in args[-1]:
+        done(1)
+    done(0, names.get(args[-1], "") + "\\n" if args[-1] in names else "")
+if args[0] == "tag":
+    names[args[2]] = names[args[1]]
+    done()
+if args[:2] == ["image", "rm"]:
+    image = names.get(args[-1])
+    last = list(names.values()).count(image) == 1
+    if image is None or (last and image == store["container"]):
+        done(1)
+    del names[args[-1]]
+    if last:
+        images.remove(image)
+    done()
+if args[0] == "inspect" and "{{.Image}}" in args:
+    done(0, store["container"] + "\\n")
+if args[:2] == ["rm", "existing-container-id"]:
+    store["container"] = names["dotfiles-v2:dev"]
+if args[:2] == ["buildx", "build"]:
+    old, new = names["dotfiles-v2:dev"], os.environ["MAC_IMAGE_ID"]
+    names["dotfiles-v2:dev"] = new
+    if old not in names.values():
+        images.remove(old)
+    images.append(new)
+json.dump(store, open(path, "w"))
+os.execv(__file__ + "-without-images", [__file__, *args])
+"""
+
+
+def _mac_with_images(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    """A Mac guest on image A whose replacement by image B is put off: both images are there, A under the kept name."""
+    from test_project_containers import _with_replacement_that_starts
+
+    env, _ = _harness(tmp_path)
+    _with_replacement_that_starts(env, hostname="dotfiles-v2-mac")
+    tools, store = tmp_path / "bin", tmp_path / "images.json"
+    (tools / "docker").rename(tools / "docker-without-images")
+    _write_executable(tools / "docker", IMAGE_STORE)
+    # The lock-step sync names the finished image B, so a later run doesn't build.
+    _write_executable(
+        tools / "python3",
+        """#!/bin/sh
+case " $* " in *' retry-image '*) for file; do :; done; echo '{}' >"$file"; echo "$MAC_IMAGE_ID"; exit 0 ;; esac
+exec /usr/bin/python3 "$@"
+""",
+    )
+    # A clean checkout at origin/main.
+    (tools / "git").rename(tools / "git-base")
+    _write_executable(
+        tools / "git",
+        f"""#!/bin/sh
+case "$*" in
+  "-C {REPO_ROOT} status "*|"-C {REPO_ROOT} --git-dir="*" fetch "*) exit 0 ;;
+  "--git-dir="*"rev-parse FETCH_HEAD"*) exec "$0-base" -C {REPO_ROOT} rev-parse HEAD ;;
+esac
+exec "$0-base" "$@"
+""",
+    )
+    store.write_text(
+        json.dumps(
+            {
+                "names": {"dotfiles-v2:dev": OLD_IMAGE_ID},
+                "images": [OLD_IMAGE_ID],
+                "container": OLD_IMAGE_ID,
+            }
+        )
+    )
+    env |= {"IMAGE_STORE": str(store), "SIMULATE_EXISTING": "true"}
+    put_off = _run("mac", {**env, "ACTIVE_SESSIONS": "true"})
+    assert "recreate deferred" in put_off.stderr, put_off.stderr
+    assert json.loads(store.read_text()) == {
+        "names": {"dotfiles-v2:dev": MAC_IMAGE_ID, PREVIOUS: OLD_IMAGE_ID},
+        "images": [OLD_IMAGE_ID, MAC_IMAGE_ID],
+        "container": OLD_IMAGE_ID,
+    }
+    retry = {
+        "usage_allow_drift": "false",
+        "usage_ref": "main",
+        "DOTFILES_LOCKSTEP_BUILD_METADATA": str(tmp_path / "metadata.json"),
+    }
+    return env | retry, store
+
+
+def test_a_postponed_mac_replacement_leaves_no_image_behind(tmp_path: Path) -> None:
+    # #1937: the later run replaces the container without a build, so it gave no name itself.
+    env, store = _mac_with_images(tmp_path)
+    result = _run("mac", env)
+    assert result.returncode == 0, result.stderr
+    after_retry = json.loads(store.read_text())
+    # The next build, with the container on image B.
+    newest = "sha256:" + "9" * 64
+    (tmp_path / "singleton-state").write_text(
+        f"existing-container-id|false|true|{MAC_IMAGE_ID}\n"
+    )
+    result = _run(
+        "mac", {**env, "MAC_IMAGE_ID": newest, "DOTFILES_LOCKSTEP_BUILD_METADATA": ""}
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(store.read_text()) == {
+        "names": {"dotfiles-v2:dev": newest},
+        "images": [newest],
+        "container": newest,
+    }
+    assert after_retry["images"] == [MAC_IMAGE_ID]
+
+
+@pytest.mark.parametrize("case", ["another image", "unreadable"])
+def test_a_mac_retry_keeps_a_name_it_cannot_match(tmp_path: Path, case: str) -> None:
+    env, store = _mac_with_images(tmp_path)
+    data = json.loads(store.read_text())
+    if case == "unreadable":
+        env["KEPT_UNREADABLE"] = "true"
+    else:
+        data["images"].append("sha256:" + "7" * 64)
+        data["names"][PREVIOUS] = "sha256:" + "7" * 64
+        store.write_text(json.dumps(data))
+    result = _run("mac", env)
+    assert result.returncode == 0, result.stderr
+    after = json.loads(store.read_text())
+    assert after["container"] == MAC_IMAGE_ID
+    assert after["names"] == data["names"] and after["images"] == data["images"]
+
+
 def test_a_pending_recreate_completes_on_a_later_idle_run(tmp_path: Path) -> None:
     env, log = _harness(tmp_path)
     deferred = _run(

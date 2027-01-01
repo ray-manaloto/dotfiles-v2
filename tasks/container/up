@@ -608,10 +608,19 @@ name_previous_image() {
 
 # Without force Docker refuses this while a container, running or stopped, was started from the image: then the name
 # stays until the next build or replacement. The next build moves it, and an older image in use stays, untagged.
-# Any other failure is ignored on purpose as well: a name left over does no harm, and the next build moves it.
-# Only a name this run gave is removed. A replacement without a build of its own (Mac, retry) leaves it to the next build.
+# Any other failure is ignored on purpose as well: a name left over costs only space, and the next build moves it.
+# Only a name this run gave is removed, or one that find_name_of_replaced_image has matched.
 drop_unused_previous_image() {
 	[[ -z ${kept_image} ]] || "$@" image rm "${kept_image}" >/dev/null 2>&1 || true
+}
+
+# A postponed replacement can finish in a later run without a build (Mac, retry), which gave no name itself. That run
+# may take the name from exactly the image of the container it replaced; the next build would leave it untagged.
+find_name_of_replaced_image() {
+	local image="$1" name="${tag}-kept-by-container-up" named
+	shift
+	named="$("$@" image ls --no-trunc --quiet "${name}" 2>/dev/null)" || return 0
+	[[ -n ${kept_image} || -z ${image} || ${named} != "${image}" ]] || kept_image="${name}"
 }
 
 # `docker rm -f` and `docker stop` kill every process in the guest. Tailscale SSH logins and
@@ -1404,8 +1413,11 @@ up_mac() {
 	finish_guest_setup env -u DOCKER_HOST docker --context desktop-linux
 	[[ "$(env -u DOCKER_HOST docker --context desktop-linux inspect --format '{{.State.Running}}' "${guest_id}")" == true ]] || return 1
 	if [[ ${old_id} != none ]]; then
+		local old_image
+		old_image="$("${pc_docker[@]}" inspect --format '{{.Image}}' "${old_id}" 2>/dev/null)" || old_image=""
 		promote_candidate || return 1
 		"${pc_docker[@]}" rm "${old_id}" >/dev/null || return 1
+		find_name_of_replaced_image "${old_image}" "${pc_docker[@]}"
 		drop_unused_previous_image "${pc_docker[@]}"
 	fi
 	mv -f "${meta_tmp}" "${meta_file}" || return 1
