@@ -3149,7 +3149,7 @@ def _has_cache_gate_remote(cache_dir: str | None) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(allow_abbrev=False)
     group = parser.add_mutually_exclusive_group(required=True)
-    for action in ("apply", "check", "dry-run"):
+    for action in ("apply", "check", "dry-run", "validate-limits"):
         group.add_argument(
             "--" + action, action="store_const", dest="mode", const=action
         )
@@ -3162,6 +3162,9 @@ def main() -> int:
     parser.add_argument("--repos-root", default=None)
     args = parser.parse_args()
     mode = args.mode
+    if mode == "validate-limits":
+        _retention_days(mode, scratch=True)
+        return 0
     if sys.platform not in ("linux", "darwin"):
         raise ValueError("only Linux and macOS are supported")
     home = os.environ.get("HOME", "")

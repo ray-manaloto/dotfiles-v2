@@ -1085,9 +1085,9 @@ def test_dry_run_never_mutates_disk(
     assert not (home / ".local/share/Trash").exists()
 
 
-def test_host_prune_and_container_dispatch_filters_running_guests(
-    tmp_path: Path,
-) -> None:
+def _host_prune_preview(
+    tmp_path: Path, *, shim: bool = False, **settings: str | None
+) -> tuple[subprocess.CompletedProcess[str], str]:
     home = tmp_path / "home"
     (home / ".config/mise").mkdir(parents=True)
     (home / ".config/mise/config.toml").write_text("", encoding="utf-8")
@@ -1096,6 +1096,7 @@ def test_host_prune_and_container_dispatch_filters_running_guests(
     bindir = tmp_path / "bin"
     bindir.mkdir()
     calls = tmp_path / "docker.calls"
+    calls.touch()
 
     def stub(name: str, body: str) -> None:
         p = bindir / name
@@ -1110,6 +1111,13 @@ def test_host_prune_and_container_dispatch_filters_running_guests(
     stub("uname", "echo Darwin\n")
     stub("sysctl", "echo 0\n")
     stub("timeout", 'shift 2\nexec "$@"\n')
+    if shim:
+        # A mise shim can mask a missing host limit by loading a local default.
+        stub(
+            "python3",
+            '[ "$MISE_NO_ENV" = 1 ] || export DOTFILES_TRASH_RETENTION_DAYS=7\n'
+            f'exec "{sys.executable}" "$@"\n',
+        )
     stub(
         "docker",
         f"""printf '%s\\n' "$*" >> '{calls}'
@@ -1131,16 +1139,24 @@ esac
             "HOME": str(home),
             "MISE_DATA_DIR": str(home / ".local/share/mise"),
             "MISE_STATE_DIR": str(home / ".local/state/mise"),
-            "DOTFILES_TRASH_RETENTION_DAYS": "30",
-            "DOTFILES_SCRATCH_RETENTION_DAYS": "7",
+            **{key: value for key, value in settings.items() if value is not None},
         },
         capture_output=True,
         text=True,
         check=False,
     )
-    # Verify container dispatch filters running dotfiles-v2/proj-* guests via maintenance-containers.sh.
+    return proc, calls.read_text(encoding="utf-8")
+
+
+def test_host_prune_and_container_dispatch_filters_running_guests(
+    tmp_path: Path,
+) -> None:
+    proc, logged = _host_prune_preview(
+        tmp_path,
+        DOTFILES_TRASH_RETENTION_DAYS="30",
+        DOTFILES_SCRATCH_RETENTION_DAYS="7",
+    )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    logged = calls.read_text(encoding="utf-8")
     # A guest's python3 shim would overwrite docker exec -e with its old seven-day setting.
     for guest in ("dotfiles-v2", "proj-demo"):
         assert (
@@ -1150,6 +1166,69 @@ esac
         ) in logged
     assert "proj-demo-candidate-1" not in logged
     assert "proj-demo-failed-1" not in logged
+
+
+@pytest.mark.parametrize("has_local_scratch", [False, True])
+@pytest.mark.parametrize(
+    ("trash", "scratch"),
+    [
+        (None, "7"),
+        ("", "7"),
+        ("0", "7"),
+        ("abc", "7"),
+        ("01", "7"),
+        ("36501", "7"),
+        ("30", ""),
+        ("30", "0"),
+        ("30", "abc"),
+        ("30", "36501"),
+    ],
+)
+def test_host_prune_skips_guests_without_valid_limits(
+    tmp_path: Path, trash: str | None, scratch: str, has_local_scratch: bool
+) -> None:
+    # An empty host can finish its own scan without ever reading the limits.
+    if has_local_scratch:
+        (tmp_path / "home/dev/tmp").mkdir(parents=True)
+    proc, logged = _host_prune_preview(
+        tmp_path,
+        DOTFILES_TRASH_RETENTION_DAYS=trash,
+        DOTFILES_SCRATCH_RETENTION_DAYS=scratch,
+    )
+    assert "trash_retention.py" not in logged
+    assert proc.returncode != 0
+    (error,) = [
+        line for line in proc.stderr.splitlines() if "guest cleanup skipped" in line
+    ]
+    assert "must be an integer from 1 to 36500" in error
+    assert "reshim --force" in proc.stdout
+
+
+def test_host_prune_rejects_a_trash_limit_supplied_only_by_a_shim(
+    tmp_path: Path,
+) -> None:
+    proc, logged = _host_prune_preview(tmp_path, shim=True)
+    assert "trash_retention.py" not in logged
+    assert proc.returncode != 0 and "DOTFILES_TRASH_RETENTION_DAYS" in proc.stderr
+
+
+def test_host_prune_dispatches_despite_unrelated_host_failure(tmp_path: Path) -> None:
+    proc, logged = _host_prune_preview(
+        tmp_path,
+        DOTFILES_TRASH_RETENTION_DAYS="36500",
+        DOTFILES_SCRATCH_RETENTION_DAYS="1",
+        DOTFILES_SCRATCH_ROOT="relative",
+    )
+    assert proc.returncode != 0 and "must be absolute" in proc.stderr
+    assert logged.count("trash_retention.py --dry-run") == 2
+    assert "reshim --force" in proc.stdout
+
+
+def test_host_prune_forwards_only_trash_when_scratch_unset(tmp_path: Path) -> None:
+    proc, logged = _host_prune_preview(tmp_path, DOTFILES_TRASH_RETENTION_DAYS="30")
+    assert proc.returncode == 0, proc.stderr
+    assert logged.count("DOTFILES_TRASH_RETENTION_DAYS=30 python3") == 2
+    assert "DOTFILES_SCRATCH_RETENTION_DAYS" not in logged
 
 
 def test_prepush_review_regressions_lease_bare_tags_fsmonitor_socket_tmp_mac_toctou(
