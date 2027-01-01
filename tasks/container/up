@@ -6,7 +6,7 @@
 #USAGE flag "--tag <tag>" help="Docker image tag (default dotfiles-v2:dev; with --project, dotfiles-v2:proj-<repo>)"
 #USAGE flag "--ref <ref>" help="Git branch or ref to check out in container workspace (default: current branch; must match local HEAD)"
 #USAGE flag "--allow-drift" help="Build even if the local tree is dirty or differs from origin/<ref> (image and /workspace may diverge)"
-#USAGE flag "--allow-active-sessions" help="Recreate the guest even when people or agents have live SSH or exec sessions in it (they are killed)"
+#USAGE flag "--allow-active-sessions" help="Recreate the guest even when people, agents or other programs are active in it (they are killed)"
 #USAGE flag "--codex-state-backed-up" help="Allow replacing a legacy container after backing up or checking its Codex state"
 #USAGE flag "--cuda" help="Include the pinned CUDA 12.9 OpenMP tools and GPU 0 on pc (also with --target all)"
 #USAGE flag "--no-cuda" help="Return the pc container to the standard image without GPU access"
@@ -593,7 +593,8 @@ require_build_platform() {
 
 # `docker rm -f` and `docker stop` kill every process in the guest. Tailscale SSH logins and
 # `docker exec` sessions are not children the operator sees, so a recreate silently ended a running
-# lease check. Guests host long-lived sessions, so live ones DEFER the recreate (status 10, see
+# lease check. The same goes for programs that outlived their login, Herdr panes and what a service
+# started (guest_work.py). Guests host long-lived sessions, so live ones DEFER the recreate (status 10, see
 # defer_recreate) and the in-place container:sync that follows applies the ref. Sessions that cannot
 # be read refuse (status 1): never a blind removal. --allow-active-sessions forces the recreate.
 #
@@ -823,7 +824,7 @@ defer_recreate() {
 		return 1
 	fi
 	[[ -z ${paused_guest_id} ]] || return 0 # EXIT retries the thaw and propagates failure
-	echo "container:up: WARN recreate deferred: ${name} is in use (${live_execs} exec sessions, ${live_ssh} SSH logins, ${live_others} other programs${live_names:+: ${live_names}}); the new image is built and the guest keeps running." >&2
+	echo "container:up: WARN recreate deferred: ${name} is in use (${live_execs} exec sessions, ${live_ssh} SSH logins, ${live_others} programs with those of exec sessions${live_names:+: ${live_names}}); the new image is built and the guest keeps running." >&2
 	echo "container:up: run container:sync to apply ${ref:-the ref} in place; the next lock-step run retries the recreate once no session is live (--allow-active-sessions forces it now)." >&2
 }
 

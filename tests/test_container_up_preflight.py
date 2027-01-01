@@ -669,9 +669,18 @@ def test_failed_launch_restores_the_existing_container(
 LIVE = {
     "ACTIVE_SESSIONS": ("ssh_logins", "1 SSH logins"),
     "ACTIVE_EXECS": ("exec_sessions", "2 exec sessions"),
-    "DETACHED_AGENT": ("other_programs", "1 other programs: agy (detached)"),
-    "HERDR_PANE": ("other_programs", "1 other programs: zsh (below herdr-hold)"),
-    "BELOW_SERVICE": ("other_programs", "1 other programs: claude (below pitchfork)"),
+    "DETACHED_AGENT": (
+        "other_programs",
+        "1 programs with those of exec sessions: agy (detached)",
+    ),
+    "HERDR_PANE": (
+        "other_programs",
+        "1 programs with those of exec sessions: zsh (below herdr-hold)",
+    ),
+    "BELOW_SERVICE": (
+        "other_programs",
+        "1 programs with those of exec sessions: claude (below pitchfork)",
+    ),
 }
 
 

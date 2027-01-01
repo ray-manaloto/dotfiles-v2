@@ -38,6 +38,7 @@ def _count(
     [
         ("", "0|0|"),
         ("50 900 Z [node] <defunct>\n", "0|0|"),  # finished, only not collected yet
+        ("50 900 Zl [build] <defunct>\n", "0|1|build (detached)"),
         ("50 900 Sl agy -i task\n51 50 Sl node mcp\n", "0|1|agy (detached)"),
         ("50 21 Ss /bin/zsh -l\n51 50 Sl claude\n", "0|1|zsh (below herdr-hold)"),
         ("50 10 Sl agy -i task\n", "0|1|agy (below main)"),
@@ -45,8 +46,12 @@ def _count(
         ("50 30 Sl claude\n51 50 S bash\n", "0|1|claude (below pitchfork)"),
         ("50 40 S bash -c make\n51 50 R make\n", "0|1|bash (below opencode)"),
         ("50 32 S bash\n", "0|1|bash (below qmd)"),
+        (
+            "50 30 R node /x/@tobilu/qmd/dist/cli.js embed\n",
+            "0|1|node (below pitchfork)",
+        ),
         # A service counts as one only below its own parent, and its name must be the program.
-        ("50 900 Sl node /x/@tobilu/qmd/dist/cli.js\n", "0|1|node (detached)"),
+        ("50 900 Sl node /x/@tobilu/qmd/dist/cli.js mcp\n", "0|1|node (detached)"),
         (
             "50 900 Ss bash\n51 50 Sl /x/pitchfork supervisor run\n",
             "0|1|bash (detached)",

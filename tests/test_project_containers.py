@@ -2045,9 +2045,10 @@ def test_codex_backup_does_not_relax_project_mounts(tmp_path: Path) -> None:
     assert not any(a.startswith(("stop ", "create ", "rm ")) for _, a in _records(log))
 
 
+@pytest.mark.parametrize("allow", [False, True])
 @pytest.mark.parametrize("kind", LIVE)
 def test_project_recreate_defers_for_live_sessions_with_the_real_helpers(
-    tmp_path: Path, kind: str
+    tmp_path: Path, kind: str, allow: bool
 ) -> None:
     # No helper is stubbed: the real session_gate reads the live guest, writes the pending record
     # under the project key and returns before the guest is stopped, removed or replaced.
@@ -2056,11 +2057,16 @@ def test_project_recreate_defers_for_live_sessions_with_the_real_helpers(
         _live_project_guest(env, tmp_path, **{kind: "true"}),
         target="pc",
         project="ray-manaloto/cpp-core",
+        allow_active_sessions=str(allow).lower(),
     )
 
+    records = [args for _, args in _records(log)]
+    if allow:
+        assert any(a.startswith("stop ") for a in records), result.stderr
+        assert "WARN recreate deferred: " not in result.stderr
+        return
     assert result.returncode == 0, result.stderr
     assert "WARN recreate deferred: " in result.stderr
-    records = [args for _, args in _records(log)]
     assert not any(
         a.startswith(("stop ", "rm ", "create ", "pause ")) or "run -d" in a
         for a in records

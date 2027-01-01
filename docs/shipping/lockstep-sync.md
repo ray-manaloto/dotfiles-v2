@@ -31,7 +31,8 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   `container:up` removes or stops a guest if and only if it is idle, and closes the check-then-remove race by pausing it first.
   It counts `docker exec` IDs and every program in the guest (`docker top`, `tasks/py/guest_work.py`) except the guest's own
   services: Tailscale, pitchfork, Herdr, OpenCode's server and the daemons named in `SERVICES`. A program that outlived its login,
-  an open Herdr pane (an idle shell too) and anything a service started are work. When any exist it defers instead: the guest keeps
+  an open Herdr pane (an idle shell too) and anything a service started, a short scheduled job too, are work.
+  When any exist it defers instead (after a scheduled job, just run it again): the guest keeps
   running, `container:sync` applies the ref in place, and a `pending-recreate-<key>.json` record in the lock-step state dir
   (shown by `sync:all --status` as `recreate deferred: ... pending <age>`) makes the next `ctr-pc` / `ctr-mac` run retry
   the recreate once no session is live. A deferred project guest (`proj-*`) is listed there too, but lock-step does not

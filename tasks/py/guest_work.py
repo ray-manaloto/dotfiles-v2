@@ -22,7 +22,7 @@ SERVICES = {
     "herdr-hold": (r"herdr-core hold --socket", "herdr"),  # holds the panes
     "pitchfork": (r"pitchfork supervisor run", ""),
     "pitchfork-log": (r"pitchfork log-sink", "pitchfork"),
-    "qmd": (r"node \S*/@tobilu/qmd/\S+", "pitchfork"),  # local search of a project
+    "qmd": (r"node \S*/@tobilu/qmd/\S+ mcp", "pitchfork"),  # local search of a project
     # Sessions inside the server show in no process list (#1138); what they start does.
     "opencode": (r"opencode serve --service", ""),
 }
@@ -50,7 +50,8 @@ def read_list(text: str) -> dict[int, tuple[int, str]]:
         if pid in seen:
             raise ValueError(f"process {pid} is listed twice")
         seen.add(pid)
-        if not parts[2].startswith("Z"):
+        # Zl: the main thread is done, other threads still run.
+        if not parts[2].startswith("Z") or "l" in parts[2]:
             found[pid] = (int(parts[1]), parts[3])
     return found
 

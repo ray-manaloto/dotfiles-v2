@@ -1027,18 +1027,17 @@ def test_repeat_trigger_for_same_sha_retries_only_after_failure(
 
 
 def _deferral(key: str, updated: int | str) -> str:
-    return json.dumps(
-        {
-            "key": key,
-            "since_unix": 1,
-            "updated_unix": updated,
-            # One kind of session is enough, whichever it is.
-            "exec_sessions": int(key == "mac"),
-            "ssh_logins": 0,
-            "other_programs": int(key == "pc"),
-            "image": "dev",
-        }
-    )
+    data = {
+        "key": key,
+        "since_unix": 1,
+        "updated_unix": updated,
+        # One kind of session is enough, whichever it is.
+        "exec_sessions": int(key == "mac"),
+        "ssh_logins": 0,
+        "image": "dev",
+    }
+    # The mac record is one from before #1138, without this key.
+    return json.dumps(data | ({"other_programs": 1} if key == "pc" else {}))
 
 
 @pytest.mark.parametrize(
