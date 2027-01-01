@@ -1,6 +1,6 @@
 # Dependency updates: `mise upgrade --pr`
 
-Every dependency this repository pins is updated by `mise upgrade --pr` (mise 2026.12.19 or newer). The
+Almost every dependency this repository pins is updated by `mise upgrade --pr` (mise 2026.12.19 or newer). The
 `[upgrade_prs]` groups in the root `mise.toml` say what each pull request updates. The
 `.github/workflows/mise-upgrade.yml` workflow runs the groups and opens or updates one pull request per group,
 on branch `mise/upgrade-<group>`. `tasks/py/mise_upgrade_policy.py` decides when each group runs and whether its
@@ -14,7 +14,7 @@ without a config (owner ruling 2026-12-20, "Tiny config: enabled false (Recommen
 
 | Group | What it updates | Schedule | Auto-merge |
 | --- | --- | --- | --- |
-| `tools` | Every tool in `unix/home/.config/mise` (base config and the `pc` and `container` overlays, their locks and `locks/` sidecars), Tailscale included, raising exact pins (`bump`) | scheduled | yes, unless a tool's major version moves |
+| `tools` | Every tool in `unix/home/.config/mise` (base config and the `pc` and `container` overlays, their locks and `locks/` sidecars), Tailscale included, raising exact pins (`bump`), except `exclude_tools`. The compiler clang-p2996 is one of those: people raise it on all platforms at once ([how](https://github.com/ray-manaloto/dotfiles-v2/issues/1674#issuecomment-8269272691)) | scheduled | yes, unless a tool's major version moves |
 | `ollama` | `ollama` (pinned only in `config.pc.toml`) | scheduled | no: CI never installs it, so the pc proves it |
 | `held-hk`, `held-agentsview`, `held-hk-config`, `held-herdr-mods` | hk; agentsview; the `hk.pkl` hk-config commit; `HERDR_MODS_PIN` in `config.macos.toml` (private repository, read with its own App token) | dispatch only | no |
 | `mise` | the mise release at every binary pin site (images, the pc runner, mise-action `version`), never a floor (`bootstrap-pins` provider; the machines update themselves: see "Raising the mise floor") | scheduled | yes, when only pins move (D411) |
