@@ -123,9 +123,10 @@ apply = 'python3 -I -B "$MISE_DEPS_ROOT/tasks/py/deps_upgrade_providers.py" apm-
 minimum_release_age = "1h"
 
 # Every tool in unix/home/.config/mise (base and MISE_ENV configs, their lockfiles and the locks/ sidecars),
-# tailscale included (its version list is the stable track's JSON index), except the held tools below and two
-# http: tools bumped by hand: webclaw (installable only after webclaw-browser-release publishes its +browser
-# artifact) and chrome-headless-shell (config.toml "Bump procedure").
+# tailscale included (its version list is the stable track's JSON index), except the tools listed below. Some of
+# those have a group of their own or are held, and some are bumped by hand: clang-p2996 (all platforms at once,
+# #1674), webclaw (installable only after webclaw-browser-release publishes its +browser artifact) and
+# chrome-headless-shell (config.toml "Bump procedure").
 [upgrade_prs.groups.tools]
 dir = "unix/home"
 tools = ["*"]
