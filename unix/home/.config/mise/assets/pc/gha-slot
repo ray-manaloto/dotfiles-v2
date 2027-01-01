@@ -350,7 +350,6 @@ warm() {
     -v "$TOOLS:/cache/mise" "${mounts[@]}" "${envs[@]}" --entrypoint bash "$IMAGE" -c '
       set -euo pipefail
       export MISE_DATA_DIR=/cache/mise MISE_CACHE_DIR=/tmp/mise-cache MISE_STATE_DIR=/tmp/mise-state
-      # The volume is writable here: with the setting on, mise install removes its global links (#1918).
       unset MISE_SHARED_INSTALL_DIRS
       if [ -n "${WARM_SRC:-}" ]; then cp -a "$WARM_SRC" /tmp/repo; else git clone -q --depth 1 "$WARM_URL" /tmp/repo; fi
       cd /tmp/repo
