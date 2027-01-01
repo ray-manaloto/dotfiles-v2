@@ -1,6 +1,6 @@
 # personal-drive-offload
 
-Only the owner of this Google account uses personal-drive-offload.
+personal-drive-offload is a private app with one user: its owner.
 The app uses rclone to upload the owner's encrypted backups to Google Drive
 and verifies that each upload matches the local copy.
 How it handles data is described in the [privacy policy](#privacy-policy).
@@ -8,7 +8,8 @@ How it handles data is described in the [privacy policy](#privacy-policy).
 ## Privacy policy
 
 The app requests the [`drive.file` permission](https://developers.google.com/workspace/drive/api/guides/api-specific-auth).
-It accesses only the files it creates and the account's storage totals.
+It accesses only the files it creates and the account's storage totals, which it uses to warn when storage is nearly full.
+The totals and a record of each upload are kept only on the owner's own computers.
 Uploaded files stay in the owner's Google Drive until the owner deletes them.
 The app never shares or sells data. No one else receives the backups.
 
