@@ -22,6 +22,9 @@ The merge uses only the form the owner's auto-mode policy allows (never --admin,
 --squash, --rebase or a force push). dcg screens the agent's own command line, so the
 `~/.local/bin/dotfiles-sanctioned pr:finish` call is what it sees, not the `gh pr merge` this task runs.
 
+The last line of a run is `PR-FINISH-RESULT {json}`: what GitHub confirms about the merge, read again at the end, with the
+exit code. A caller reads that line or the code, never the rest of the output (#1847, docs/shipping/pr-finish.md).
+
 `--proposals` is a JSON array of objects whose keys are the `learn:propose` flags in snake_case
 (`dedup_key`, `title`, `summary`, `target_path`, `tier`, `retention_class`, `transcript_step`,
 `plan_error_ref`, `transcript_path`, `plan_path`, `proposed_diff`, `proposal_id`, `notes`).
@@ -39,10 +42,12 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
 import tomllib
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -109,15 +114,57 @@ ACTIONS_BOT = "github-actions[bot]"
 AGENT_APP_LOGIN = "ray-manaloto-agents[bot]"
 MERGEABLE_RETRIES = 4
 MERGEABLE_DELAY_S = 2.0
+RESULT_PREFIX = "PR-FINISH-RESULT "
+# 2 (usage, launcher refusal), 3 and 4 (pr:ship) and 75 (gate:slot) already have a meaning.
+EXIT_NOT_MERGED = 1
+EXIT_LATER_STEP = 10  # merged, but a step after the merge failed
+EXIT_QUEUED = 11  # GitHub still has the PR in the merge queue
+EXIT_UNKNOWN = 12  # GitHub could not be read, so nothing is claimed
+EXIT_CHECKS_RED = 13  # merged and landed, but live doctor checks are red
+# Printed by tasks/pr/land-after and the Herdr worker when every other landing step passed.
+LAND_ONLY_DOCTOR_RED = "pr:land: landed; only the live doctor is red"
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
 
 class Fail(Exception):
     """A fail-closed stop with a human message."""
 
 
+class Merge:
+    """What this run knows about the merge. `commit`, `queued` and `left` are set only from a read of GitHub."""
+
+    def __init__(self) -> None:
+        self.repo = ""
+        self.read = False  # this run has read whether the PR is in the queue
+        self.claimed = False  # another finisher holds the PR, so this run read nothing
+        self.requested = False  # this run sent the merge request
+        self.queued = False  # the last read had the PR in the queue
+        self.left = False  # the PR was in the queue and left it unmerged
+        self.run = ""  # the failed merge_group run of a PR that left the queue
+        self.commit = ""
+        self.elsewhere = (
+            ""  # GitHub merged the PR, but at another commit or into another base
+        )
+        self.before: dict | None = (
+            None  # check -> "red" or "flaky" before the merge; None when not known
+        )
+        self.landed = False  # every step ended, only live checks are red
+        self.live_checks: list = []  # red live doctor checks of a land that is otherwise complete
+
+
 def say(msg: str) -> None:
     sys.stdout.write("pr:finish: " + msg + "\n")
     sys.stdout.flush()
+
+
+def last_words(stream, text: str) -> None:
+    """Write the end of the output. When nobody can read it any more, the exit code must still say what happened, so
+    nothing may stay in the buffer either (Python exits 120 when its last flush fails)."""
+    try:
+        stream.write(text)
+        stream.flush()
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
 
 
 def run(
@@ -148,14 +195,14 @@ def run(
             and argv[0] == "bash"
             and argv[1].endswith("/tasks/pr/land-after")
         ):
-            detail = (proc.stdout + proc.stderr).strip()
+            detail = "\n" + (proc.stdout + proc.stderr).strip()
         raise Fail(f"`{' '.join(argv[:4])}` exited {proc.returncode}: {detail}")
     if echo_stderr and proc.stderr.strip():
         sys.stderr.write(proc.stderr)
     return proc.stdout
 
 
-def gh_json(argv: list, timeout: float | None = None):
+def gh_json(argv: list, timeout: float = 120):
     out = run(["gh", *argv], timeout=timeout)
     try:
         return json.loads(out)
@@ -329,13 +376,13 @@ def merge_argv(pr: int, repo: str, sha: str, queue: bool = False) -> list:
 
 QUEUE_QUERY = (
     "query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n)"
-    "{pullRequest(number:$p){isMergeQueueEnabled state merged headRefOid autoMergeRequest{enabledAt} mergeQueueEntry{state}}}}"
+    "{pullRequest(number:$p){isMergeQueueEnabled state merged headRefOid baseRefName autoMergeRequest{enabledAt} mergeQueueEntry{state} mergeCommit{oid}}}}"
 )
 
 
 def queue_state(repo: str, pr: int) -> dict:
     """One read of the PR's queue facts (`gh pr view --json` has no such field): `enabled`, queue `entry` state,
-    PR `state`, `merged` and `head`. One query keeps the state and the entry consistent with each other."""
+    PR `state`, `merged`, `head` and `base`. One query keeps the state and the entry consistent with each other."""
     owner, _, name = repo.partition("/")
     data = gh_json(
         [
@@ -363,11 +410,23 @@ def queue_state(repo: str, pr: int) -> dict:
         "state": node.get("state"),
         "merged": bool(node.get("merged")),
         "head": node.get("headRefOid"),
+        "base": node.get("baseRefName"),
+        "commit": (node.get("mergeCommit") or {}).get("oid") or "",
     }
 
 
-def merge_group_hint(repo: str, pr: int) -> str:
-    """The merge_group run for this PR (queue branch `gh-readonly-queue/<base>/pr-<N>-<sha>`), else the list command."""
+FAILED_CONCLUSIONS = (
+    "failure",
+    "timed_out",
+    "startup_failure",
+    "cancelled",
+    "action_required",
+)
+
+
+def merge_group_hint(repo: str, pr: int) -> tuple:
+    """(what to read, URL of the failed run or ""), from the PR's newest queue branch
+    (`gh-readonly-queue/<base>/pr-<N>-<sha>`). Several workflows run there, so only one that failed is named as such."""
     generic = f"gh run list -R {repo} --event merge_group --limit 5"
     try:
         runs = gh_json(
@@ -381,16 +440,35 @@ def merge_group_hint(repo: str, pr: int) -> str:
                 "--limit",
                 "30",
                 "--json",
-                "headBranch,url",
+                "headBranch,url,conclusion,workflowName,createdAt",
             ],
             timeout=60,
         )
     except Fail:
-        return f"read the merge_group run: {generic}"
-    for r in runs if isinstance(runs, list) else []:
-        if f"/pr-{pr}-" in str(r.get("headBranch")):
-            return f"read the merge_group run: {r.get('url')}"
-    return f"read the merge_group run: {generic}"
+        return f"read the merge_group run: {generic}", ""
+    ours = [
+        r
+        for r in (runs if isinstance(runs, list) else [])
+        if isinstance(r, dict) and f"/pr-{pr}-" in str(r.get("headBranch"))
+    ]
+    ours.sort(key=lambda r: str(r.get("createdAt")), reverse=True)
+    newest: dict = {}  # per workflow: a PR can be queued twice on the same main
+    for r in ours:
+        if r.get("headBranch") == ours[0].get("headBranch"):
+            newest.setdefault(r.get("workflowName"), r)
+    for r in newest.values():
+        if r.get("conclusion") in FAILED_CONCLUSIONS:
+            url = str(r.get("url") or "")
+            return (
+                f"the merge_group run {r.get('workflowName')} ended with {r['conclusion']}: {url}",
+                url,
+            )
+    if ours:
+        return (
+            f"no merge_group run failed (removed by hand, or still running?); newest: {ours[0].get('url')}",
+            "",
+        )
+    return f"read the merge_group run: {generic}", ""
 
 
 VERIFIED_EMAIL_TEXT = "does not have a verified email"
@@ -423,6 +501,7 @@ def wait_for_queue_merge(args, repo: str, url: str) -> None:
     """Wait on the PR's state-change events until the queue merges the PR, then confirm `merged`."""
     total = int(os.environ.get("PR_FINISH_QUEUE_WAIT_S", QUEUE_WAIT_TOTAL_S))
     slice_s = int(os.environ.get("PR_FINISH_QUEUE_SLICE_S", QUEUE_WAIT_SLICE_S))
+    absent_s = int(os.environ.get("PR_FINISH_QUEUE_ABSENT_S", QUEUE_ABSENT_REFUSE_S))
     deadline = time.monotonic() + total
     say(
         f"#{args.pr} is queued; waiting for the merge queue to merge it (events, up to {total}s)"
@@ -445,16 +524,18 @@ def wait_for_queue_merge(args, repo: str, url: str) -> None:
                 ) from None
             continue
         if q["merged"] or q["state"] == "MERGED":
+            # no wait any more, and the merge commit is not read yet: a stop here knows neither
+            args.merge.queued = args.merge.read = False
             if q["head"] != args.sha:
                 raise Fail(
                     f"#{args.pr} merged at {q['head']}, not {args.sha}; learn and land are pending"
                 )
             say(f"#{args.pr} merged by the queue")
-            return
+            return  # the caller reads the merge commit
         if q["state"] != "OPEN":
-            raise Fail(
-                f"#{args.pr} is {q['state']} after queueing; {merge_group_hint(repo, args.pr)}"
-            )
+            args.merge.left = True
+            hint, args.merge.run = merge_group_hint(repo, args.pr)
+            raise Fail(f"#{args.pr} is {q['state']} after queueing; {hint}")
         if q["head"] != args.sha:
             raise Fail(
                 f"#{args.pr} head moved to {q['head']} while queued (shipped {args.sha}); "
@@ -464,18 +545,16 @@ def wait_for_queue_merge(args, repo: str, url: str) -> None:
         # missing entry means the PR left the queue (GitHub may keep the request after a failed merge_group run).
         seen_entry = seen_entry or q["entry"] is not None
         in_queue = q["entry"] is not None if seen_entry else q["queued"]
+        args.merge.queued = in_queue
         if in_queue:
             absent_since = None
         elif absent_since is None:
             absent_since = time.monotonic()
         # Refuse only after the entry has been absent for a while (a fast listen exit must not shorten it).
-        if (
-            absent_since is not None
-            and time.monotonic() - absent_since >= QUEUE_ABSENT_REFUSE_S
-        ):
-            raise Fail(
-                f"#{args.pr} left the merge queue unmerged; {merge_group_hint(repo, args.pr)}"
-            )
+        if absent_since is not None and time.monotonic() - absent_since >= absent_s:
+            hint, args.merge.run = merge_group_hint(repo, args.pr)
+            args.merge.left = True
+            raise Fail(f"#{args.pr} left the merge queue unmerged; {hint}")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise Fail(
@@ -643,6 +722,30 @@ def pr_view(args, repo: str) -> dict:
     if view.get("isCrossRepository") is not False:
         raise Fail("use --pr for a branch in the same repository as the base")
     return view
+
+
+def confirm_merge(args, repo: str) -> None:
+    """Read the PR again after the merge call. Merged means that GitHub says so, at this head, into this base, with a commit."""
+    delay = float(os.environ.get("PR_FINISH_RETRY_DELAY_S", MERGEABLE_DELAY_S))
+    for attempt in range(MERGEABLE_RETRIES + 1):
+        if attempt:
+            time.sleep(delay)
+        view = pr_view(args, repo)
+        if view.get("state") != "MERGED":
+            continue
+        if view.get("headRefOid") != args.sha or view.get("baseRefName") != args.base:
+            raise Fail(
+                f"#{args.pr} merged {view.get('headRefOid')} into {view.get('baseRefName')}, "
+                f"not {args.sha} into {args.base}; learn and land are pending"
+            )
+        commit = (view.get("mergeCommit") or {}).get("oid") or ""
+        if FULL_SHA.match(commit):
+            args.merge.commit = commit
+            say(f"GitHub confirms: #{args.pr} is merged as {commit}")
+            return
+    raise Fail(
+        f"cannot confirm the merge of {args.sha} into {args.base}; learn and land are pending"
+    )
 
 
 def docs_only_skips(repo: str, sha: str, skipped: list) -> bool:
@@ -824,9 +927,9 @@ def is_retired_advisory(comment: dict) -> bool:
 
 
 def _posted_after(reply: dict, parent: dict) -> bool:
-    """True unless both timestamps are known and the reply is not later (an ISO-8601 UTC string compares in order)."""
+    """Whether the reply is known to be later (an ISO-8601 UTC string compares in order). A missing time is no proof (#907)."""
     posted, original = reply.get("created_at"), parent.get("created_at")
-    return not (posted and original) or posted > original
+    return bool(posted and original) and posted > original
 
 
 def pending_bot_comments(issue_comments: list, review_comments: list) -> list:
@@ -873,20 +976,52 @@ def parse_ack_ids(values: list) -> set:
     return ids
 
 
+# How Graphify says in a thread that its own finding is fixed.
+CONFIRMS = re.compile(r"Addressed in \[[0-9a-f]{7,40}\]\([^)\s]*\)")
+
+
+def offer_acks(open_ones: list, acked: set, review_comments: list) -> None:
+    """Show the open replies in which a bot says that its own finding is fixed, and the argument that names them. This
+    settles nothing: such a reply can also name a new fault, so whoever merges reads it (#1847)."""
+    ids = {p["id"] for p in open_ones if p["kind"] == "line"}
+    replies = [
+        (c["id"], c["in_reply_to_id"], " ".join((c.get("body") or "").split()))
+        for c in review_comments
+        if c.get("id") in ids and c.get("in_reply_to_id")
+    ]
+    replies = [r for r in replies if CONFIRMS.match(r[2])]
+    if not replies:
+        return
+    say(
+        f"{len(replies)} open comment(s) are a bot's reply that its own finding is fixed. Read each one:"
+    )
+    for cid, finding, text in replies:
+        sys.stdout.write(
+            f"  {cid} (finding {finding}): {CONFIRMS.sub('', text, count=1).removeprefix(': ').strip() or '(only the link)'}\n"
+        )
+    names = ",".join(str(i) for i in sorted(acked | {r[0] for r in replies}))
+    sys.stdout.write(
+        f"If each only confirms the fix, run the same command with:\n  --ack-comments {names}\n"
+        "If one names a new fault, answer it in its thread first.\n"
+    )
+
+
 def bot_comment_gate(args, issue_comments: list, review_comments: list) -> None:
+    acked = parse_ack_ids(args.ack_comments)
     pending = pending_bot_comments(issue_comments, review_comments)
     who = (
         " (" + ", ".join(sorted({p["login"] for p in pending})) + ")" if pending else ""
     )
     say(f"unaddressed bot comments on PR #{args.pr}: {len(pending)}{who}")
-    acked = parse_ack_ids(args.ack_comments)
     open_ones = [p for p in pending if p["id"] not in acked]
-    if acked - {p["id"] for p in pending}:
+    unused = acked - {p["id"] for p in pending}
+    if unused:
         say(
             "note: --ack-comments ids not among the unaddressed bot comments: "
-            + ", ".join(str(i) for i in sorted(acked - {p["id"] for p in pending}))
+            + ", ".join(str(i) for i in sorted(unused))
         )
     if open_ones:
+        offer_acks(open_ones, acked, review_comments)
         listing = ", ".join(f"{p['id']} ({p['login']}, {p['kind']})" for p in open_ones)
         soft_fail(
             args,
@@ -1050,6 +1185,52 @@ def guest_step(args, guest, argv: list, label: str) -> str:
     return out
 
 
+def checks_before_merge() -> dict | None:
+    """The live doctor checks that the last lock-step sync of this host found red ("flaky": green on its second run), or
+    None when it left no complete doctor result. Only a call made before the merge request says anything about "before"."""
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
+    host = "mac" if sys.platform == "darwin" else "pc"
+    try:
+        last = json.loads((Path(base) / "dotfiles-v2/lockstep/last.json").read_text())
+        health = last["targets"][host]["health"]
+        reasons = {r["check"]: r["message"] for r in health.get("reasons") or []}
+        failed = list(health["failed_checks"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    unread = health.get("status") not in ("ok", "failed") or (
+        health["status"] == "failed" and not failed
+    )
+    if unread or {"mise doctor project", "health error"} & set(reasons):
+        return None
+    return {
+        c: "flaky" if "passed on a second run" in reasons.get(c, "") else "red"
+        for c in failed
+    }
+
+
+def only_live_checks_red(args, text: str, where: str = "") -> bool:
+    """Record the red checks of a land whose only fault is its live doctor. False when anything else failed. A doctor that
+    ran out of time, or named no check, is listed itself: its other checks are not known."""
+    if LAND_ONLY_DOCTOR_RED not in [ln.strip() for ln in text.splitlines()]:
+        return False
+    names = re.findall(r"^(?:FAIL|ERROR) ([\w.-]+):", text, re.MULTILINE)
+    if not names or "live doctor on main failed (rc 124)" in text:
+        args.merge.live_checks.append(
+            {
+                "check": "mise doctor project did not finish",
+                "where": where or "host",
+                "before_merge": "unknown",
+            }
+        )
+    before = None if where else args.merge.before
+    for name in dict.fromkeys(names):
+        state = "unknown" if before is None else before.get(name, "not red")
+        args.merge.live_checks.append(
+            {"check": name, "where": where or "host", "before_merge": state}
+        )
+    return True
+
+
 def main_root_of_cwd() -> str:
     common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
     return str(Path(common.strip()).parent)
@@ -1189,13 +1370,18 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
             say(
                 f"WARNING: could not refresh main's workflow doctor dependencies ({exc})"
             )
-    land_output = run_step(
-        args,
-        ["bash", f"{main_root}/tasks/pr/land-after", main_root],
-        label="land-after (host trust, lock-step sync, dotfiles check)",
-        env=clean,
-        echo_stderr=True,
-    )
+    try:
+        land_output = run_step(
+            args,
+            ["bash", f"{main_root}/tasks/pr/land-after", main_root],
+            label="land-after (host trust, lock-step sync, dotfiles check)",
+            env=clean,
+            echo_stderr=True,
+        )
+    except Fail as exc:
+        if not only_live_checks_red(args, str(exc)):
+            raise
+        land_output = f"{exc}\n"
     sys.stdout.write(land_output)
     if args.dry_run:
         say(
@@ -1212,7 +1398,7 @@ def finish_main_checkout(args, main_root: str, msha: str) -> int:
 # ---------------------------------------------------------------- main
 
 
-def main(argv: list) -> int:
+def main(argv: list, signals: tuple = ()) -> int:
     ap = argparse.ArgumentParser(prog="pr:finish")
     ap.add_argument("--pr", type=int, required=True)
     ap.add_argument(
@@ -1237,11 +1423,152 @@ def main(argv: list) -> int:
         help="Where the task worktree lives when the PR was shipped from a guest: vm, ctr-pc, ctr-mac or proj-<repo> (a project container on pc)",
     )
     args = ap.parse_args(argv)
+    args.merge = Merge()
+    for number in signals:
+        if signal.getsignal(number) != signal.SIG_IGN:  # nohup must keep working
+            signal.signal(number, lambda got, _frame: stopped(args, got))
+    failure = ""
     try:
-        return finish(args)
+        if finish(args) != 0:
+            failure = "the finish steps returned an error"
+        elif args.merge.live_checks:
+            args.merge.landed = True
+            failure = "red live checks: " + ", ".join(
+                f"{c['check']} ({c['where']}; before the merge: {c['before_merge']})"
+                for c in args.merge.live_checks
+            )
     except Fail as exc:
-        sys.stderr.write(f"pr:finish: REFUSED: {exc}\n")
-        return 1
+        args.merge.claimed = isinstance(exc, LandClaimed)
+        failure = str(exc) or "refused without a reason"
+    except Exception as exc:  # a defect here must not leave the caller without a result
+        last_words(sys.stderr, traceback.format_exc())
+        failure = f"internal error: {type(exc).__name__}: {exc}"
+    result, code = read_result(args, failure)
+    if args.merge.elsewhere:
+        failure = f"{args.merge.elsewhere}; {failure}"
+    for number in signals:  # exactly one result line from here on
+        if signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, lambda *_: end_soon(code))
+    if failure:
+        label = {
+            "merged-incomplete": f"MERGED as {args.merge.commit}, but a later step failed",
+            "merged-checks-red": f"MERGED as {args.merge.commit} and landed, but the live doctor is red",
+            "queued": "NOT MERGED YET, still in the merge queue",
+            "unknown": "UNKNOWN whether it merged",
+            "merged-elsewhere": "MERGED, but not as this run expected",
+        }.get(result, "REFUSED")
+        last_words(sys.stderr, f"pr:finish: {label}: {failure}\n")
+    last_words(sys.stdout, result_line(args, result, code, failure))
+    for number in signals:  # Python resets its handlers when it ends, and a late stop must not change the exit code
+        signal.signal(number, signal.SIG_IGN)
+    if signals:
+        signal.alarm(0)
+    return code
+
+
+def read_result(args, failure: str) -> tuple:
+    """(result, exit code). A `merged` result needs a merge commit that GitHub returned; a failed run reads GitHub once more."""
+    merge = args.merge
+    if args.dry_run:
+        return "dry-run", EXIT_NOT_MERGED if failure else 0
+    if merge.claimed:
+        return "unknown", EXIT_UNKNOWN
+    if not merge.commit and merge.repo:
+        try:
+            q = queue_state(merge.repo, args.pr)
+        except Exception as exc:  # whatever it is, this run cannot say what happened
+            last_words(
+                sys.stderr,
+                f"pr:finish: cannot read #{args.pr} again: {type(exc).__name__}: {exc}\n",
+            )
+            return "unknown", EXIT_UNKNOWN
+        if q["merged"] and (q["head"], q["base"]) != (args.sha, args.base):
+            merge.elsewhere = (
+                f"GitHub merged #{args.pr} at {q['head']} into {q['base']}, "
+                f"not {args.sha} into {args.base}"
+            )
+            return "merged-elsewhere", EXIT_UNKNOWN
+        if q["merged"]:
+            if not FULL_SHA.match(q["commit"]):
+                return "unknown", EXIT_UNKNOWN
+            merge.commit = q["commit"]
+        elif (
+            q["head"] == args.sha
+            # a run that a check refused never waited: that stays a refusal, also for a PR that is in the queue
+            and (merge.requested or merge.queued or merge.left)
+            and q[
+                # an auto-merge request that this run did not send, or that outlived the queue entry, is no wait of ours
+                "queued" if not merge.left else "entry"
+            ]
+        ):
+            return "queued", EXIT_QUEUED
+    if merge.commit and merge.landed:
+        return "merged-checks-red", EXIT_CHECKS_RED
+    if merge.commit:
+        return ("merged-incomplete", EXIT_LATER_STEP) if failure else ("merged", 0)
+    return "left-queue" if merge.left else "refused", EXIT_NOT_MERGED
+
+
+def result_line(args, result: str, code: int, failure: str) -> str:
+    """One line of JSON. Long task output keeps its first and last line; the full text is above it."""
+    lines = [
+        ln.strip()
+        for ln in failure.splitlines()
+        if ln.strip() and not ln.rstrip().endswith("ERROR task failed")
+    ] or [failure.strip()]
+    reason = lines[0][:400]
+    if len(lines) > 1:
+        reason += " ... " + lines[-1][:400]
+    row = {
+        "pr": args.pr,
+        "repo": args.merge.repo,
+        "sha": args.sha,
+        "result": result,
+        "merge_commit": args.merge.commit,
+        "run": args.merge.run,
+        "live_checks": args.merge.live_checks,
+        "reason": reason,
+        "exit": code,
+    }
+    return RESULT_PREFIX + json.dumps(row) + "\n"
+
+
+def end_soon(code: int) -> None:
+    """After a stop the last lines get two seconds: a write blocks for as long as nobody reads a full pipe."""
+    for number in STOP_SIGNALS:
+        signal.signal(number, signal.SIG_IGN)
+    signal.signal(signal.SIGALRM, lambda *_: os._exit(code))
+    # the caller may have handed down a blocked SIGALRM
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+    signal.alarm(2)
+
+
+def stopped(args, number: int) -> None:
+    """A stopped run says what GitHub confirmed last, without another read: the caller may kill it at any moment. The
+    running child is left alone, as before (a land must not be cut off halfway)."""
+    merge = args.merge
+    if args.dry_run:
+        result, code = "dry-run", EXIT_NOT_MERGED
+    elif merge.commit:
+        result, code = "merged-incomplete", EXIT_LATER_STEP
+    elif merge.left:
+        result, code = "left-queue", EXIT_NOT_MERGED
+    elif merge.queued:
+        result, code = "queued", EXIT_QUEUED
+    elif merge.requested or not merge.read:
+        result, code = "unknown", EXIT_UNKNOWN
+    else:
+        result, code = "refused", EXIT_NOT_MERGED
+    reason = f"stopped by {signal.Signals(number).name}; this is the last state read from GitHub"
+    if merge.commit:
+        reason += (
+            ". The landing may be cut off halfway: when pr:land has ended, run the same command again; "
+            "if this machine's worktree is already gone, run `mise run sync:all` from the main checkout"
+        )
+    end_soon(code)
+    with contextlib.suppress(OSError):
+        os.write(1, ("\n" + result_line(args, result, code, reason)).encode())
+    os._exit(code)
 
 
 ONE_LEARN_INPUT = (
@@ -1302,10 +1629,6 @@ def read_guest(args, proposals: list, local_root: Path | None = None):
     if project:
         args.repo = project  # the guest name designates the repository; the cwd is not consulted
     repo = detect_repo(args)
-    view = pr_view(args, repo["name"])
-    branch = view.get("headRefName") or ""
-    if not branch.startswith("wt/"):
-        raise Fail(f"PR #{args.pr} head {branch!r} is not a wt/* task branch")
     main_root = ""
     if not project:
         main_root = main_root_of_cwd()
@@ -1314,11 +1637,22 @@ def read_guest(args, proposals: list, local_root: Path | None = None):
             raise Fail(
                 f"the main checkout {main_root} is not a checkout of {repo['name']}; run pr:finish --guest from that repository"
             )
-        if args.base == "main":
-            main_checkout_preflight(args, main_root)
+    args.merge.repo = repo["name"]
+    view = pr_view(args, repo["name"])
+    branch = view.get("headRefName") or ""
+    if not branch.startswith("wt/"):
+        raise Fail(f"PR #{args.pr} head {branch!r} is not a wt/* task branch")
+    if main_root and args.base == "main":
+        main_checkout_preflight(args, main_root)
     guest = guest_call(
         mod.Guest, args.guest, TRUSTED_ROOT, repo["name"], local_root=local_root
     )
+    if (view.get("state"), view.get("headRefOid"), view.get("baseRefName")) == (
+        "MERGED",
+        args.sha,
+        args.base,
+    ):
+        args.merge.commit = (view.get("mergeCommit") or {}).get("oid") or ""
     entry = guest_call(guest.discover, branch)
     if local_root:
         caller = run(["git", "rev-parse", "--show-toplevel"]).strip()
@@ -1579,6 +1913,7 @@ def _finish(args, proposals: list, local: str = "") -> int:
         origin = run(["git", "-C", root, "remote", "get-url", "origin"])
         if guest_module().repo_from_url(origin) != repo["name"].lower():
             raise Fail("origin mismatch; run pr:finish from the PR's checkout")
+        args.merge.repo = repo["name"]
         view = pr_view(args, repo["name"])
     if view.get("headRefName") != branch or view.get("baseRefName") != args.base:
         msg = (
@@ -1589,6 +1924,8 @@ def _finish(args, proposals: list, local: str = "") -> int:
             raise Fail(msg)
         say("WARNING (a real run would refuse): " + msg)
     merged, view = check_pr(args, view, repo["name"])
+    if merged:
+        args.merge.commit = (view.get("mergeCommit") or {}).get("oid") or ""
     override_note = ""
     if first_commit_ns(view) is None:
         msg = (
@@ -1667,12 +2004,15 @@ def _finish(args, proposals: list, local: str = "") -> int:
             ):
                 raise Fail("upper PR head, base or state changed before merge; re-ship")
         queue = queue_state(repo["name"], args.pr)
+        args.merge.read = True
         if queue["enabled"] and queue["queued"] and queue["head"] != args.sha:
             raise Fail(
                 f"#{args.pr} is queued at {queue['head']}, not the shipped {args.sha}; "
                 "dequeue it (gh pr merge --disable-auto) and re-ship"
             )
         if queue["enabled"] and queue["queued"]:
+            args.merge.queued = True
+            args.merge.before = checks_before_merge()
             say(
                 f"#{args.pr} is already in the merge queue; "
                 + ("would skip" if args.dry_run else "skipping")
@@ -1692,6 +2032,8 @@ def _finish(args, proposals: list, local: str = "") -> int:
                 soft_fail(args, str(exc))
             if override_note and not args.dry_run:
                 record_override(args, plan_id)
+            args.merge.before = checks_before_merge()
+            args.merge.requested = not args.dry_run
             try:
                 step(
                     merge_argv(args.pr, repo["name"], args.sha, queue["enabled"]),
@@ -1704,16 +2046,8 @@ def _finish(args, proposals: list, local: str = "") -> int:
             say("would wait for the merge queue to merge the PR (state-change events)")
         elif queue["enabled"]:
             wait_for_queue_merge(args, repo["name"], view["url"])
-        if args.base != "main" and not args.dry_run:
-            result = pr_view(args, repo["name"])
-            if (
-                result.get("state") != "MERGED"
-                or result.get("headRefOid") != args.sha
-                or result.get("baseRefName") != args.base
-            ):
-                raise Fail(
-                    f"cannot confirm the merge of {args.sha} into {args.base}; learn and land are pending"
-                )
+        if not args.dry_run:
+            confirm_merge(args, repo["name"])
 
     since_ns = first_commit_ns(view)
     recorded = review_satisfies_land(plan_id, slug, since_ns, ledger)
@@ -1811,11 +2145,12 @@ def _finish(args, proposals: list, local: str = "") -> int:
         land += ["--skip-learn-check"] if skip_learn else []
         step(land, cwd=root, label="pr:land")
     except Fail as exc:
-        if not guest:
+        red_only = only_live_checks_red(args, str(exc), args.guest or "")
+        if not guest and not red_only:
             raise
-        # Only proceed if the independent checks below confirm the guest already landed.
+        # Only proceed if the independent checks below confirm that it landed.
         sys.stderr.write(f"{exc}\n")
-        land_error = exc
+        land_error = None if red_only else exc
 
     if guest:
         msha = ""
@@ -1908,4 +2243,4 @@ def _q(arg: str) -> str:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(main(sys.argv[1:], STOP_SIGNALS))

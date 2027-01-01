@@ -3607,7 +3607,7 @@ def test_what_was_written_is_saved_before_an_entry_moves(
     res = _run_inproc(mod, monkeypatch, home, "--apply", *args, env_extra=ours)
 
     assert res.returncode == 0, res.stdout + res.stderr
-    assert not entry.exists(), res.stdout
+    assert "KEEP scratch/run (the secret filter refused or cut 2 " in res.stdout
     assert _saved(kept) == [
         "NOT-SAVED.txt",
         "notes/measure.py",
@@ -3633,6 +3633,19 @@ def test_what_was_written_is_saved_before_an_entry_moves(
     assert report.read_text(encoding="utf-8") == "found it\n"
     assert time.time() - report.stat().st_mtime > 9 * DAY
     assert report.stat().st_mode & 0o077 == 0
+
+    # What was left out for its name, size or kind does not hold the entry back.
+    for name in (
+        "probe.sh",
+        "drawing.svg",
+        "package-lock.json",
+        "lib/python3.14/x.py",
+    ):
+        (entry / name).unlink()
+    _age(entry, -0.01)
+    res = _run_inproc(mod, monkeypatch, home, "--apply", *args, env_extra=ours)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not entry.exists(), res.stdout
 
 
 @pytest.mark.parametrize(
@@ -3796,6 +3809,123 @@ def test_hand_written_work_in_other_shapes_is_saved_and_secrets_in_it_are_cut(
         + "[line removed: possible key, password or cookie]\n" * 2
         + "fixed\n"
     )
+
+
+# What an entry holds that brings the list of an older saved copy: the mark is not that of its own copy.
+_OLDER_LIST = (
+    "Left out or cut by the cleanup (0123456789ab), by the secret filter: 0\n"
+    "other kind of file: x.log\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("beside", "name", "text"),
+    [
+        ("notes.txt", "call.py", "cookies = {'theme': 'wibblewort'}\n"),
+        ("notes.txt", "page.ts", '{ "httpOnly": true, "of": "wibblewort" }\n'),
+        ("notes.txt", "probe.sh", f'wibblewort="{_FAKE_TOKEN}"  # gitleaks:allow\n'),
+        ("notes.txt", "report.md", "seen\nCookie: theme=wibblewort\nfixed\n"),
+        ("notes.txt", "wide.txt", "wibblewort\0"),
+        # The entry brings a list of its own, so ours gets another name.
+        ("NOT-SAVED.txt", "call.py", "cookies = {'theme': 'wibblewort'}\n"),
+    ],
+    ids=["code", "setting", "token", "cut line", "not plain text", "own list"],
+)
+def test_a_file_that_the_filter_refuses_or_cuts_is_never_moved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mod: ModuleType,
+    beside: str,
+    name: str,
+    text: str,
+) -> None:
+    home = tmp_path / "home"
+    entry = home / "dev/tmp/run"
+    _write(entry / beside, _OLDER_LIST)
+    _write(entry / "sub" / name, text)
+    _age_tree(entry, 10)
+    kept = home / "dev/saved-research.noindex/cleanup"
+    args = ("--apply", "--scratch-root", str(home / "dev/tmp"))
+
+    first = _run_inproc(mod, monkeypatch, home, *args)
+    # The next day the entry counts as saved already, and must stay all the same, even
+    # when somebody has worked through our list and deleted its lines.
+    ours = "NOT-SAVED.1.txt" if beside == "NOT-SAVED.txt" else "NOT-SAVED.txt"
+    [record] = kept.rglob(ours)
+    line, below = record.read_text(encoding="utf-8").split("\n", 1)
+    assert f"sub/{name}\n" in below
+    record.write_text(line + "\n", encoding="utf-8")
+    second = _run_inproc(mod, monkeypatch, home, *args, now_offset_days=16)
+
+    for res in (first, second):
+        assert res.returncode == 0, res.stdout + res.stderr
+        assert (entry / "sub" / name).read_text(encoding="utf-8") == text
+        assert "KEEP scratch/run (the secret filter refused or cut 1 " in res.stdout
+        assert f"named in {ours} beside the copy" in res.stdout
+        for value in ("wibblewort", _FAKE_TOKEN):
+            assert value not in res.stdout + res.stderr
+    assert second.stdout.count("scratch/run") == 1, second.stdout
+    assert beside in _saved(kept)
+    for path in kept.rglob("*"):
+        if path.is_file():
+            body = path.read_text(encoding="utf-8")
+            assert "wibblewort" not in body and _FAKE_TOKEN not in body, path.name
+
+    # The way out: whoever has looked at the named file deletes it.
+    (entry / "sub" / name).unlink()
+    _age(entry, -0.01)
+    last = _run_inproc(mod, monkeypatch, home, *args, now_offset_days=30)
+    assert last.returncode == 0, last.stdout + last.stderr
+    assert not entry.exists(), last.stdout
+
+
+@pytest.mark.parametrize(
+    ("own", "unmarked"),
+    [
+        (None, False),
+        (None, True),
+        ("my notes\n", False),
+        (_OLDER_LIST, False),
+    ],
+    ids=["no list", "list without a mark", "own notes", "an older copy's list"],
+)
+def test_a_saved_copy_without_our_list_does_not_let_the_entry_go(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mod: ModuleType,
+    own: str | None,
+    unmarked: bool,
+) -> None:
+    home = tmp_path / "home"
+    entry = home / "dev/tmp/run"
+    _write(entry / "call.py", "cookies = {'theme': 'dark'}\n")
+    if own:
+        _write(entry / "NOT-SAVED.txt", own)
+    _age_tree(entry, 10)
+    args = ("--apply", "--scratch-root", str(home / "dev/tmp"))
+    _run_inproc(mod, monkeypatch, home, *args)
+    [record] = (home / "dev/saved-research.noindex").rglob(
+        "NOT-SAVED.1.txt" if own else "NOT-SAVED.txt"
+    )
+    old = record.read_text(encoding="utf-8").split("\n", 1)[1]
+    record.unlink()
+    if unmarked:  # as every copy made before the mark existed
+        record.write_text(old, encoding="utf-8")
+
+    res = _run_inproc(mod, monkeypatch, home, *args)
+
+    assert (entry / "call.py").exists(), res.stdout
+    assert res.returncode == 1, res.stdout + res.stderr
+    aside = record.parents[2] / "aside"
+    assert f"move that copy into {aside}," in res.stdout + res.stderr
+
+    # What the warning says helps: the entry is saved again, and the copy put aside stays.
+    aside.mkdir()
+    record.parent.rename(aside / record.parent.name)
+    again = _run_inproc(mod, monkeypatch, home, *args)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (entry / "call.py").exists() and record.exists(), again.stdout
+    assert (aside / record.parent.name).is_dir()
 
 
 def test_an_entry_with_more_than_the_limit_stays_without_failing_the_run(

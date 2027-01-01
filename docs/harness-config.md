@@ -233,6 +233,14 @@ version. The `reviewer-plugins` doctor check fails on different folders, and whe
 where Codex keeps the old plugin version without a warning. It does not see a moved catalog folder: Codex then keeps
 the old clone and warns at every start.
 
+For a commit-pinned marketplace, both also look at what is installed, not only at the marketplace (#1916). The
+installed copy must carry an install receipt (`.codex-marketplace-install.json`) with the pinned commit. Codex writes
+that file only into the root of a clone that it has upgraded itself, so a plugin in a subfolder has none; such a copy
+must have the same files as the clone, and the clone must be at the pin. Not covered is a plugin that the pinned
+catalog takes from another repository, because the pin says nothing about it; none is declared. If a copy or clone
+doesn't match, the check fails and names both commits or the first differing file, and every sync installs the plugin
+again until it matches.
+
 The `session-takeover` plugin is not an npm package: `bootstrap:session-takeover`
 copies the opencode-utils-owned `packages/typescript/src/plugin/session-takeover/*.ts`
 into `~/.config/opencode/plugins/session-takeover/`, which OpenCode discovers
