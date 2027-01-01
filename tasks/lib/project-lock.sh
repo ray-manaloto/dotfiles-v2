@@ -151,7 +151,7 @@ take_project_lock_with_docker() {
 			trap '' HUP INT TERM # inherited by ssh: it ends on stdin EOF (see _project_lock_watch) or SIGKILL only
 			# Losing the shared Docker connection must not drop every project's flock.
 			exec ssh -o ControlPath=none -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "${host}" \
-				"sh -c \"\$(printf %s '${b64}' | base64 -d)\" sh '${project_lock_path%/*}' '${lock_file}' '${project_lock_path}' '${project_lock_owner}' 'pid $$ on $(hostname -s)'"
+				"sh -c \"\$(printf %s '${b64}' | base64 -d)\" sh '${project_lock_path%/*}' '${lock_file}' '${project_lock_path}' '${project_lock_owner}' '${project_lock_task:+${project_lock_task} }pid $$ on $(hostname -s)'"
 		) < <(_project_lock_watch "$$" "${project_lock_dir}") >"${project_lock_out}" 2>>"${project_lock_dir}/err" &
 		project_lock_ssh_pid=$!
 		reply="$(_project_lock_wait_reply 'LOCKED BUSY RETAINED')" || reply=""
@@ -209,6 +209,8 @@ take_project_lock_with_docker() {
 		;;
 	esac
 	_project_lock_close
+	# 75 (busy) lets a rollout tell a lock that someone holds from every other failure (#1835).
+	[[ ${reply} != BUSY* ]] || return 75
 	return 1
 }
 

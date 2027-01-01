@@ -36,6 +36,8 @@ root="$(git rev-parse --show-toplevel)"
 source "${root}/tasks/lib/pc-docker.sh"
 # shellcheck source=tasks/lib/project-lock.sh
 source "${root}/tasks/lib/project-lock.sh"
+# shellcheck disable=SC2034 # read by take_project_lock: who holds the lock, told to whoever meets it
+project_lock_task=container:down
 # shellcheck source=tasks/lib/guest-state.sh
 source "${root}/tasks/lib/guest-state.sh"
 take_project_lock

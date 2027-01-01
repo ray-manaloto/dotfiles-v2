@@ -25,6 +25,12 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   (the digest-pinned `FROM` line and both `min_version` lines), that target runs its `*:up` first.
   `container:sync` also moves a guest's mise forward to the pin in place with `sudo -n` (see `docs/project-containers.md`), so a project guest
   that is older only in mise needs no rebuild.
+  A guest that `container:up` is rebuilding does not fail the run (#1835). The container in service is `proj-<repo>`,
+  after its `io.dotfiles-v2.project` label; `container:up`'s other containers of that project are named and left out,
+  and a `proj-*` container that fits neither still fails discovery. While `container:up` holds the project lock the
+  guest is recorded `held`, never synced; any other holder, or a `container:up` older than three hours, is a failure
+  that names the holder. After it releases the lock, `container:up --project` runs `container:sync` itself if `main`
+  moved meanwhile, and also after a postponed recreate; it fails if that sync fails or the tip of `main` cannot be read.
   Container sync also checks the live development container against the runtime settings for the selected revision. Drift triggers one guarded
   `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
   for a container with active work before landing a policy change that requires recreation.

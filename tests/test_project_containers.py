@@ -1695,12 +1695,14 @@ def test_project_reuse_keeps_rollback_through_setup(
             name=proj-fixture host=pc project_repo=fixture/project slug_repo=$project_repo
             root=$PWD inventory_state_dir=$PWD profile_tmp_dir=$(mktemp -d)
             previous_id= candidate_id= stopped_guest_id= reused_guest_id= workspace_before=
+            built_sha= catch_up_due=false workspace_sha=built-from
             pc_docker=(docker_stub) build_args=(docker buildx build) project_mount_options=fixture
             ssh() { echo /fixture; }
             snapshot_container() { echo "guest-id|false|$WAS_RUNNING"; }
             guest_run_flags() { guest_flags=(); }
             take_project_lock() { :; }
             release_project_lock() { :; }
+            catch_up_project() { echo "due=$catch_up_due built=$built_sha" >caught; }
             project_lock_quiesce() { :; }
             require_project_owner() { :; }
             ensure_project_volumes() { :; }
@@ -1760,6 +1762,11 @@ def test_project_reuse_keeps_rollback_through_setup(
     assert (tmp_path / "calls").read_text().splitlines() == calls
     expected = "original" if outcome == "setup_failure" else "updated"
     assert (tmp_path / "workspace").read_text().strip() == expected
+    # Only a finished run catches up, and it knows what it set the guest up from.
+    if outcome == "success":
+        assert (tmp_path / "caught").read_text().strip() == "due=true built=built-from"
+    else:
+        assert not (tmp_path / "caught").exists()
 
 
 @pytest.mark.parametrize("failed_command", ["rename", "stop"])
@@ -1779,6 +1786,7 @@ def test_candidate_cleanup_restores_workspace_after_stop(
             docker_stub() { echo "$*" >>calls; [[ $1 != "$FAILED_COMMAND" ]]; }
             restore_workspace() { echo "$workspace_before" >workspace; echo restore >>calls; }
             release_project_lock() { :; }
+            catch_up_project() { :; }
             project_lock_quiesce() { :; }
             cleanup_build_metadata() { :; }
             echo updated >workspace
@@ -2489,6 +2497,7 @@ def _env_publish_script(tmp_path: Path, body: str) -> subprocess.CompletedProces
             release_pause() {{ :; }}
             project_lock_quiesce() {{ :; }}
             release_project_lock() {{ :; }}
+            catch_up_project() {{ :; }}
             cleanup_build_metadata() {{ :; }}
             profile_tmp_dir={tmp_path}/profile
             previous_id= candidate_id= reused_guest_id= workspace_before= stopped_guest_id=

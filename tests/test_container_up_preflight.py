@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -1321,3 +1322,200 @@ def test_mac_build_disk_guard_refuses_at_39_gib_and_leaves_pc_unchanged(
     assert "below the 40 GiB needed to start" not in pc_proc.stderr
     pc_cmds = [cmd for host, cmd in _records(log) if host == "ssh://pc"]
     assert any("buildx build" in cmd for cmd in pc_cmds)
+
+
+@pytest.mark.parametrize(
+    ("built", "latest", "sync_rc", "syncs", "ok", "said"),
+    [
+        ("a" * 40, "a" * 40, 0, False, True, ""),
+        ("a" * 40, "b" * 40, 0, True, True, "syncing proj-alpha"),
+        (
+            "a" * 40,
+            "b" * 40,
+            1,
+            True,
+            False,
+            "check that the guest is not left paused, then run: mise run",
+        ),
+        ("a" * 40, "", 0, False, False, "cannot tell whether main moved"),
+        ("", "a" * 40, 0, True, True, "syncing proj-alpha"),  # a postponed recreate
+    ],
+)
+def test_a_finished_project_guest_catches_up_with_main(
+    tmp_path: Path,
+    built: str,
+    latest: str,
+    sync_rc: int,
+    syncs: bool,
+    ok: bool,
+    said: str,
+) -> None:
+    calls = tmp_path / "calls"
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            'git() { [[ -n $LATEST ]] && printf "%s\\trefs/heads/main\\n" "$LATEST"; }',
+            'mise() { printf "%s\\n" "$*" >>"$CALLS"; return "$SYNC_RC"; }',
+            # macOS `timeout` would run the real git, not the stand-in above.
+            'timeout() { shift; "$@"; }',
+            f"project_repo=ray-manaloto/alpha built_sha={built} ref=main",
+            "catch_up_due=true host=otherhost",
+            f"name=proj-alpha root={tmp_path} repo_url=unused",
+            _function_source("catch_up_project"),
+            "catch_up_project",
+        ]
+    )
+    proc = subprocess.run(
+        ["/bin/bash", "-c", script],
+        env={
+            **os.environ,
+            "CALLS": str(calls),
+            "LATEST": latest,
+            "SYNC_RC": str(sync_rc),
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert (proc.returncode == 0) is ok, proc.stdout + proc.stderr
+    assert said in proc.stdout + proc.stderr
+    assert calls.exists() is syncs
+    if syncs:
+        assert (
+            "container:sync --project ray-manaloto/alpha --target pc --host otherhost --ref main"
+            in calls.read_text(encoding="utf-8")
+        )
+
+
+def test_the_catch_up_runs_our_own_sync_never_the_built_checkouts(
+    tmp_path: Path,
+) -> None:
+    """Real mise, with MISE_YES=1: the sync task is the one of the script's tree, never one of the built clone."""
+    mise = shutil.which("mise")
+    if mise is None:
+        pytest.skip("needs mise")
+    tree, clone, calls = tmp_path / "tree", tmp_path / "clone", tmp_path / "calls"
+    for root, who, rc in ((tree, "ours", 0), (clone, "clone", 0)):
+        root.mkdir()
+        (root / "mise.toml").write_text(
+            '[tasks."container:sync"]\n'
+            f"run = '''sh -c 'echo \"{who}\" >>\"$CALLS\"; exit {rc}' '''\n",
+            encoding="utf-8",
+        )
+    script = tree / "tasks/container/up"
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        "\n".join(
+            [
+                "set -euo pipefail",
+                'git() { printf "%s\\trefs/heads/main\\n" ' + "a" * 40 + "; }",
+                'timeout() { shift; "$@"; }',
+                "project_repo=ray-manaloto/alpha built_sha= ref=main catch_up_due=true host=pc",
+                f"name=proj-alpha root={clone} repo_url=unused",
+                _function_source("catch_up_project"),
+                "catch_up_project",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    dirs = {
+        f"XDG_{n}": str(tmp_path / "xdg" / n)
+        for n in ("CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME")
+    }
+    proc = subprocess.run(
+        ["/bin/bash", str(script)],
+        cwd=clone,
+        env={
+            **dirs,
+            "HOME": str(tmp_path),
+            "PATH": f"{Path(mise).parent}:/usr/bin:/bin",
+            "MISE_CONFIG_DIR": str(tmp_path / "xdg/CONFIG_HOME/mise"),
+            "MISE_CEILING_PATHS": str(tmp_path),
+            "MISE_TRUSTED_CONFIG_PATHS": str(tree),
+            "MISE_AUTO_INSTALL": "0",
+            "MISE_YES": "1",
+            "CALLS": str(calls),
+        },
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert calls.read_text(encoding="utf-8").split() == ["ours"]
+
+
+@pytest.mark.parametrize(
+    ("drift", "built"),
+    # One text whatever led there: a postponed recreate, --allow-drift, or both.
+    [("false", ""), ("true", "b" * 40), ("true", "")],
+)
+def test_a_refused_catch_up_names_a_step_that_works(
+    tmp_path: Path, drift: str, built: str
+) -> None:
+    script = "\n".join(
+        [
+            "set -euo pipefail",
+            'git() { printf "%s\\trefs/heads/main\\n" ' + "a" * 40 + "; }",
+            'timeout() { shift; "$@"; }',
+            "mise() { return 5; }",
+            f"project_repo=ray-manaloto/alpha built_sha={built} ref=main",
+            f"catch_up_due=true host=pc usage_allow_drift={drift}",
+            f"name=proj-alpha root={tmp_path} repo_url=unused",
+            _function_source("catch_up_project"),
+            "catch_up_project",
+        ]
+    )
+    proc = subprocess.run(
+        ["/bin/bash", "-c", script], text=True, capture_output=True, check=False
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert (
+        "the sync of proj-alpha with main failed; fix what the errors above name, "
+        "check that the guest is not left paused, then run: mise run container:sync"
+        in proc.stderr
+    )
+    # The sync alone, without that fix, would fail the same way.
+    assert "behind main" not in proc.stderr
+
+
+@pytest.mark.parametrize(("failed", "expected"), [(False, 0), (True, 1)])
+def test_the_catch_up_runs_after_the_lock_is_released(
+    tmp_path: Path, failed: bool, expected: int
+) -> None:
+    calls = tmp_path / "calls"
+    stubs = [
+        f'{step}() {{ echo {step} >>"$CALLS"; }}'
+        for step in (
+            "project_lock_quiesce",
+            "release_pause",
+            "restore_guest_env",
+            "restart_stopped_guest",
+            "cleanup_build_metadata",
+            "release_project_lock",
+            "catch_up_project",
+        )
+    ]
+    script = "\n".join(
+        [
+            "set -u",
+            *stubs,
+            "reused_guest_id= candidate_id= previous_id= workspace_before=",
+            "checkout_moved=false target=all",
+            _function_source("finish_project"),
+            "false" if failed else "true",
+            "finish_project",
+        ]
+    )
+    proc = subprocess.run(
+        ["/bin/bash", "-c", script],
+        env={**os.environ, "CALLS": str(calls)},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == expected, proc.stderr
+    ran = calls.read_text(encoding="utf-8").split()
+    if failed:
+        assert "catch_up_project" not in ran
+    else:
+        assert ran.index("release_project_lock") < ran.index("catch_up_project")

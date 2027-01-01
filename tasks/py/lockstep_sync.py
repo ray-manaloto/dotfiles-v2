@@ -80,6 +80,17 @@ TARGETS = ("mac", "pc", "ctr-pc", "ctr-mac", "vm")
 # Project guests (`proj-<repo>` on pc, docs/project-containers.md) are a dynamic target class: discovered at
 # run time, synced in place with `container:sync --project`, never recreated and never given volumes to lose.
 PROJ_RE = re.compile(r"^proj-[a-z0-9][a-z0-9-]*$")
+# What container:up calls a project's other containers: `proj-<repo>` plus one of these.
+PROJ_EXTRA_RE = re.compile(
+    r"-(?:(?P<candidate>candidate-[A-Za-z0-9]+)(?:-previous)?|failed-[0-9a-f]{12})"
+)
+# The refusal tasks/lib/project-lock.sh prints for a held lock, and the holder line inside it.
+LOCK_BUSY_RE = re.compile(r"a live run holds it \((?P<holder>.*)\); see it with ps")
+LOCK_HOLDER_RE = re.compile(
+    r"\S+ since (?P<since>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4}) (?P<task>\S+) pid "
+)
+# Longer than any rebuild takes: a container:up that holds a guest beyond this is stuck, and the run turns red.
+REBUILD_LIMIT_SECONDS = 3 * 3600
 PROJ_OWNER = "ray-manaloto"
 DEFAULT_HOLD = (
     "pc",
@@ -256,7 +267,12 @@ def known_target(name: str) -> bool:
 
 
 def discover_proj() -> tuple[list[str], str]:
-    """Running `proj-*` guests on pc: (sorted names, error). An error means discovery itself failed."""
+    """Running `proj-*` guests on pc: (sorted names, error). An error means discovery itself failed.
+
+    A project's guest in service is `proj-<repo>`, after its own project label. container:up's other containers
+    of that project are named and left out; a replacement also counts its project in, so the sync of
+    `proj-<repo>` says whether a rebuild holds it.
+    """
     out = probe(
         [
             *pc_docker(),
@@ -264,7 +280,7 @@ def discover_proj() -> tuple[list[str], str]:
             "--filter",
             "name=^proj-",
             "--format",
-            "{{.Names}}",
+            '{{.Names}}|{{.Label "io.dotfiles-v2.project"}}',
         ]
     )
     if out is None:
@@ -272,14 +288,62 @@ def discover_proj() -> tuple[list[str], str]:
             [],
             "could not list running proj-* guests on pc (docker ps over ssh failed)",
         )
-    names = set(out.split())
-    odd = sorted(n for n in names if n.startswith("proj-") and not is_proj(n))
-    if odd:  # never silently out of lock-step
-        return sorted(n for n in names if is_proj(n)), (
-            f"running guest(s) {', '.join(odd)} have names lock-step cannot sync "
-            "(letters, digits and - only)"
+    names: set[str] = set()
+    odd: list[str] = []
+    for line in out.splitlines():
+        name, _, project = line.strip().partition("|")
+        if not name.startswith("proj-"):
+            continue
+        owner, _, repo = project.partition("/")
+        base = f"proj-{repo}" if owner == PROJ_OWNER and repo else ""
+        extra = (
+            PROJ_EXTRA_RE.fullmatch(name.removeprefix(base))
+            if base and name.startswith(base) and is_proj(base)
+            else None
         )
-    return sorted(n for n in names if is_proj(n)), ""
+        if extra:
+            why = "a failed replacement, kept for recovery"
+            if extra["candidate"]:
+                names.add(base)
+                why = "a replacement that is not in service yet"
+            # stderr: `ready:table --json` calls this and prints its own JSON on stdout.
+            sys.stderr.write(f"sync:all: left out {name} of {project}: {why}\n")
+        elif is_proj(name) and base in ("", name):
+            names.add(name)
+        else:
+            odd.append(name)
+    if odd:  # never silently out of lock-step
+        return sorted(names), (
+            f"running guest(s) {', '.join(sorted(odd))} have names lock-step cannot sync "
+            "(proj-<repo> after the project label; letters, digits and - only)"
+        )
+    return sorted(names), ""
+
+
+REBUILT = "being rebuilt"
+
+
+def rebuild_hold(log_text: str, now: float) -> tuple[str, str]:
+    """(why a busy guest is held, who holds it otherwise), from the project lock's refusal in a leaf's log.
+
+    Held only for a container:up that has had the lock for no longer than a rebuild takes; a sync, a removal,
+    a holder that does not say what it is and a stuck rebuild all stay failures.
+    """
+    busy = list(LOCK_BUSY_RE.finditer(log_text))
+    if not busy:
+        return "", ""
+    holder = busy[-1]["holder"]
+    said = LOCK_HOLDER_RE.match(holder)
+    if said and said["task"] == "container:up":
+        since = datetime.strptime(said["since"], "%Y-%m-%d %H:%M:%S %z")
+        age = now - since.timestamp()
+        if age <= REBUILD_LIMIT_SECONDS:
+            return f"{REBUILT}: container:up holds the project lock ({holder})", ""
+        return (
+            "",
+            f"container:up has held the project lock for {format_age(age)}: {holder}",
+        )
+    return "", f"the project lock is held by: {holder}"
 
 
 def held_targets() -> tuple[dict[str, str], str]:
@@ -1799,6 +1863,29 @@ def cmd_target(args: argparse.Namespace) -> int:
             health_failed.append("image housekeeping")
             keep_reason("image housekeeping", cleanup_reason, cleanup_at, cleanup_place)
 
+    busy_reason = busy_holder = ""
+    if rc == EX_BUSY and is_proj(args.name):
+        busy_reason, busy_holder = rebuild_hold(
+            log_path.read_text(encoding="utf-8", errors="replace"), time.time()
+        )
+    if busy_reason:
+        # Not synced and not a failure: the next run, or container:up itself, brings the guest up to date.
+        write_json(
+            run_dir / f"{args.name}.json",
+            {
+                "status": "held",
+                "rc": None,
+                "reason": busy_reason,
+                "pin": args.pin,
+                "started": ns_stamp(started),
+                "started_unix_ns": started,
+                "finished": ns_stamp(),
+                "finished_unix_ns": time.time_ns(),
+                "steps": steps,
+                "log": str(log_path),
+            },
+        )
+        return 0
     health_rcs = [s["rc"] for s in steps[first_health_step:] if s["rc"]]
     result = {
         "status": "ok" if rc == 0 else "failed",
@@ -1831,6 +1918,8 @@ def cmd_target(args: argparse.Namespace) -> int:
         "steps": steps,
         "log": str(log_path),
     }
+    if busy_holder:
+        result["error"] = busy_holder
     write_json(run_dir / f"{args.name}.json", result)
     return 0 if rc == 0 else 1  # the leaf's exit is its rollout verdict
 
@@ -1976,9 +2065,14 @@ def print_summary(receipt: dict, run_dir: Path | None) -> None:
             "unverified; the runner CI-gates and re-syncs that tip\n"
         )
     if receipt.get("held"):
-        out.write(
-            f"sync:all: held: {', '.join(receipt['held'])} (not synced; clear with `mise run sync:hold --off`)\n"
+        set_by_hand = any(
+            not str(receipt.get("targets", {}).get(n, {}).get("reason", "")).startswith(
+                REBUILT
+            )
+            for n in receipt["held"]
         )
+        clear = "; clear with `mise run sync:hold --off`" if set_by_hand else ""
+        out.write(f"sync:all: held: {', '.join(receipt['held'])} (not synced{clear})\n")
     if receipt["status"] == "partial":
         out.write(
             "sync:all: WARNING partial sync: every target was held, nothing synced\n"
