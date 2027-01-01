@@ -179,6 +179,32 @@ def test_a_link_the_install_does_not_restore_fails(
     assert "python" in detail and "rc=7" in detail and "no network" in detail
 
 
+def test_a_failed_repair_install_fails_although_the_link_is_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repair = "ln -s ./1 jq/global && echo no network >&2; exit 7"
+    installs = _installs(tmp_path, monkeypatch, repair)
+    (installs / "jq/global").unlink()
+    ok, detail = rv.check_links()
+    assert (installs / "jq/global").is_symlink()
+    assert not ok and "REPAIRED" not in detail
+    assert "jq" in detail and "rc=7" in detail and "no network" in detail
+
+
+def test_a_tool_that_the_repair_leaves_uninstalled_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installs = _installs(tmp_path, monkeypatch, "cp ../after.json ../ls.json")
+    rows = json.loads((tmp_path / "ls.json").read_text())
+    for version in rows["jq"]:
+        version["installed"] = False
+    (tmp_path / "after.json").write_text(json.dumps(rows))
+    (installs / "jq/global").unlink()
+    ok, detail = rv.check_links()
+    assert not ok and "REPAIRED" not in detail
+    assert "1 tool(s): jq;" in detail
+
+
 def test_an_installs_folder_that_holds_none_of_the_tools_is_an_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -21,6 +21,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 TIMEOUT_S = 300
@@ -119,12 +120,14 @@ def installs_dir() -> Path:
     return Path(os.environ.get("MISE_DATA_DIR") or Path(data) / "mise") / "installs"
 
 
-def tools_without_global_link(listing: str, installs: Path) -> list[str]:
+def tools_without_global_link(
+    listing: str, installs: Path, needed: Sequence[str] = ()
+) -> list[str]:
     """Tools in `mise ls --current --json` that are installed while no `global` link leads to a selected version.
 
     A tool outside `installs` has no such link by nature: a `path:` tool, or one in mise's system folder.
+    One of `needed` also counts when it is not installed there at all.
     """
-    missing = []
     tools = json.loads(listing)
     if not tools:
         raise ValueError("mise lists no tool of the global config")
@@ -139,6 +142,7 @@ def tools_without_global_link(listing: str, installs: Path) -> list[str]:
     }
     if any(installed.values()) and not ours:
         raise ValueError(f"no installed tool is below {installs}")
+    missing = [tool for tool in needed if tool not in ours]
     for tool, paths in ours.items():
         selected = {path.resolve() for path in paths}
         links = [path.parent / "global" for path in paths]
@@ -156,11 +160,11 @@ def check_links() -> tuple[bool, str]:
     # The home folder, not the checkout: `global` follows the global config alone.
     mise = ["mise", "-C", str(Path.home())]
 
-    def missing() -> list[str]:
+    def missing(needed: Sequence[str] = ()) -> list[str]:
         proc = _run([*mise, "ls", "--current", "--json"])
         if proc.returncode:
             raise ValueError(f"`mise ls --current` failed: {_tail(proc)}")
-        return tools_without_global_link(proc.stdout, installs_dir())
+        return tools_without_global_link(proc.stdout, installs_dir(), needed)
 
     before = missing()
     if not before:
@@ -168,10 +172,15 @@ def check_links() -> tuple[bool, str]:
     repair = _run([*mise, "--yes", "--locked", "install"])
     # Into the target's log: mise only warns about a failed postinstall hook and still exits 0.
     sys.stderr.write(repair.stdout + repair.stderr)
-    after = missing()
+    after = missing(before)
     if after:
         return False, (
             f"no `global` link for {_named(after)}; `mise -C ~ install` did not restore it "
+            f"(rc={repair.returncode}): {_tail(repair)}"
+        )
+    if repair.returncode:
+        return False, (
+            f"the `global` link is back for {_named(before)}, but `mise -C ~ install` failed "
             f"(rc={repair.returncode}): {_tail(repair)}"
         )
     return True, (
