@@ -29,7 +29,11 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   `container:up` and sync retry, and the live doctor verifies the resulting policy. Use the pause switch below
   for a container with active work before landing a policy change that requires recreation.
   `container:up` removes or stops a guest if and only if it is idle, and closes the check-then-remove race by pausing it first.
-  It counts `docker exec` IDs and Tailscale SSH login processes (`docker top`); when any exist it defers instead: the guest keeps
+  It counts `docker exec` IDs and every program in the guest (`docker top`, `tasks/py/guest_work.py`) except the guest's own
+  services: Tailscale, pitchfork, Herdr and the daemons named in `SERVICES`. A program that outlived its login, a second copy
+  of a service, an open Herdr pane (an idle shell too) and anything a service started, a short scheduled job too, are work.
+  So is OpenCode's server, because nobody can see from outside whether it is in the middle of an answer.
+  When any exist it defers instead (after a scheduled job, just run it again): the guest keeps
   running, `container:sync` applies the ref in place, and a `pending-recreate-<key>.json` record in the lock-step state dir
   (shown by `sync:all --status` as `recreate deferred: ... pending <age>`) makes the next `ctr-pc` / `ctr-mac` run retry
   the recreate once no session is live. A deferred project guest (`proj-*`) is listed there too, but lock-step does not
@@ -43,7 +47,7 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   unpause (including the EXIT trap) and warns with the manual command if it cannot, a guest an earlier run left paused is
   refused with that hint, and sessions that cannot be read, or a guest that cannot be paused, refuse (fail-closed). <!-- env-policy: ok a paused guest is a sync mechanism, not a rule -->
   Best-effort remainder: an SSH handshake that has not yet spawned a login shell is dropped when the guest goes away,
-  `docker attach` and processes started outside Docker and Tailscale SSH are not counted, and a `SIGKILL` of
+  `docker attach` and OpenCode sessions, which live inside its server (#1138), show in no process list, and a `SIGKILL` of
   `container:up` between the pause and the stop leaves the guest paused (`docker unpause <id>`). While paused the
   guest is briefly off the tailnet; `docker stop` of a paused guest is not delayed (measured: about 1s).
   Pass `--allow-active-sessions` to kill live sessions on purpose (no pause, no count).

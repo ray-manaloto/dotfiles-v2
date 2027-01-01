@@ -1027,16 +1027,17 @@ def test_repeat_trigger_for_same_sha_retries_only_after_failure(
 
 
 def _deferral(key: str, updated: int | str) -> str:
-    return json.dumps(
-        {
-            "key": key,
-            "since_unix": 1,
-            "updated_unix": updated,
-            "exec_sessions": 1,
-            "ssh_logins": 0,
-            "image": "dev",
-        }
-    )
+    data = {
+        "key": key,
+        "since_unix": 1,
+        "updated_unix": updated,
+        # One kind of session is enough, whichever it is.
+        "exec_sessions": int(key == "mac"),
+        "ssh_logins": 0,
+        "image": "dev",
+    }
+    # The mac record is one from before #1138, without this key.
+    return json.dumps(data | ({"other_programs": 1} if key == "pc" else {}))
 
 
 @pytest.mark.parametrize(
@@ -1128,6 +1129,24 @@ def test_repeat_requires_a_deferral_seen_by_the_container_target(
     path.write_text(_deferral("mac", updated))
     os.utime(path, ns=(mtime, mtime))
     assert mod._covered_by_last_sync({"ref": "main", "sha": sha}, sha) is covered
+
+
+@pytest.mark.parametrize("field", ["exec_sessions", "ssh_logins"])
+@pytest.mark.parametrize("value", ["missing", None])
+def test_repeat_refuses_a_deferral_with_an_incomplete_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, value: str | None
+) -> None:
+    mod, path, sha = _repeat_state(tmp_path, monkeypatch, up_ran=True)
+    data = json.loads(_deferral("mac", 12)) | {"exec_sessions": 1, "ssh_logins": 1}
+    path.write_text(json.dumps(data))
+    os.utime(path, ns=(12_500_000_000, 12_500_000_000))
+    assert mod._covered_by_last_sync({"ref": "main", "sha": sha}, sha)
+    data[field] = value
+    if value == "missing":
+        del data[field]
+    path.write_text(json.dumps(data))
+    os.utime(path, ns=(12_500_000_000, 12_500_000_000))
+    assert not mod._covered_by_last_sync({"ref": "main", "sha": sha}, sha)
 
 
 def test_repeat_refuses_a_marker_replaced_during_the_check(
@@ -2326,6 +2345,7 @@ def _status_lines(
     age_s: int,
     exec_sessions: int,
     ssh_logins: int = 0,
+    other_programs: int = 0,
 ) -> list[str]:
     pending = lk.state / f"dotfiles-v2/lockstep/pending-recreate-{key}.json"
     pending.parent.mkdir(parents=True, exist_ok=True)
@@ -2336,6 +2356,7 @@ def _status_lines(
                 "since_unix": FIXED_NOW - age_s,
                 "exec_sessions": exec_sessions,
                 "ssh_logins": ssh_logins,
+                "other_programs": other_programs,
             }
         ),
         encoding="utf-8",
@@ -2356,6 +2377,9 @@ def test_status_reports_a_deferred_recreate_with_its_age(
 ) -> None:
     (line,) = _status_lines(lk, monkeypatch, "pc", 7500, 2, 1)
     assert "recreate deferred: pc pending 2h05m (3 live sessions" in line
+    # Two of these five programs are the exec sessions themselves.
+    (line,) = _status_lines(lk, monkeypatch, "pc", 7500, 2, 1, 5)
+    assert "(6 live sessions" in line
 
 
 def test_status_lists_a_deferred_project_recreate_with_a_manual_hint(

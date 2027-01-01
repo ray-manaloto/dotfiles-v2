@@ -392,6 +392,20 @@ def pending_recreates() -> dict[str, dict[str, Any]]:
     return found
 
 
+def deferred_sessions(data: dict[str, Any]) -> int:
+    """Live sessions in a marker of container:up. A `docker exec` counts there as a session and as a program."""
+    # Records from before #1138 have no other_programs.
+    counts = [
+        data["exec_sessions"],
+        data["ssh_logins"],
+        data.get("other_programs", 0),
+    ]
+    if not all(type(n) is int and n >= 0 for n in counts):
+        raise ValueError("not a session count")
+    execs, ssh, others = counts
+    return ssh + max(execs, others)
+
+
 def _deferrals_covered(state: Path, last: dict) -> bool:
     for name, key in PENDING_KEYS.items():
         path = state / f"pending-recreate-{key}.json"
@@ -405,20 +419,19 @@ def _deferrals_covered(state: Path, last: dict) -> bool:
             start = max(last["started_unix_ns"], target["started_unix_ns"])
             end = min(last["finished_unix_ns"], target["finished_unix_ns"])
             since, updated = data["since_unix"], data["updated_unix"]
-            execs, ssh = data["exec_sessions"], data["ssh_logins"]
+            sessions = deferred_sessions(data)
         except FileNotFoundError:
             continue
-        except (OSError, KeyError, TypeError, RecursionError):
+        except (OSError, KeyError, TypeError, ValueError, RecursionError):
             return False
         # container:up preserves since_unix. Stat after reading to catch same-second rewrites.
         if (
             target.get("up_ran") is not True
             or data.get("key") != key
             or not (isinstance(data.get("image"), str) and data["image"].strip())
-            or not all(type(n) is int for n in (start, end, since, updated, execs, ssh))
+            or not all(type(n) is int for n in (start, end, since, updated))
             or not 0 < since <= updated
-            or min(execs, ssh) < 0
-            or execs + ssh == 0
+            or sessions == 0
             or not start // 1_000_000_000 <= updated <= end // 1_000_000_000
             or not start <= written <= end
         ):
@@ -3626,11 +3639,9 @@ def warn_lines(root: Path, lag: list[str] | None = None) -> list[str]:
     now = time.time()
     for key, data in pending_recreates().items():
         try:
-            sessions = int(data.get("exec_sessions") or 0) + int(
-                data.get("ssh_logins") or 0
-            )
+            sessions = deferred_sessions(data)
             since = float(data.get("since_unix") or now)
-        except (TypeError, ValueError):
+        except (KeyError, TypeError, ValueError):
             sessions, since = 0, now
         if key in PENDING_KEYS.values():
             retry = "the next lock-step run retries it once no session is live"
