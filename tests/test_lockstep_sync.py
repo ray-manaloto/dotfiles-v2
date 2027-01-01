@@ -1151,10 +1151,47 @@ def test_repeat_refuses_a_marker_replaced_during_the_check(
     assert not mod._covered_by_last_sync({"ref": "main", "sha": sha}, sha)
 
 
-@pytest.mark.parametrize("case", ["same", "newer", "held"])
-def test_watch_during_sync_repeats_only_for_newer_sha_or_held_targets(
-    lk: Env, case: str
+@pytest.mark.parametrize(
+    "then,now,failed,covered",
+    [
+        (["pc"], ["pc"], False, True),
+        (["pc"], [], False, False),  # the hold file was removed by hand
+        (["pc"], ["vm"], False, False),  # another target is held now
+        (["pc"], ["pc"], True, False),  # the last sync was red
+        ([], ["pc"], False, False),  # pc was synced, its swap is newer than that
+    ],
+)
+def test_repeat_is_covered_while_the_same_targets_stay_held(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    then: list[str],
+    now: list[str],
+    failed: bool,
+    covered: bool,
 ) -> None:
+    mod, path, sha = _repeat_state(tmp_path, monkeypatch, up_ran=True)
+    monkeypatch.delenv("DOTFILES_LOCKSTEP_HOLD", raising=False)
+    state = mod.state_dir()
+    # The swap of pc's container was postponed long before the last sync.
+    path.with_name("pending-recreate-pc.json").write_text(_deferral("pc", 1))
+    good = mod.read_json(state / "last.json")
+    targets = dict(good["targets"])
+    if then:
+        targets |= {"pc": {"status": "held"}, "ctr-pc": {"status": "held"}}
+    if failed:
+        targets["vm"] = {**targets["vm"], "status": "failed"}
+    last = mod.make_receipt("run", sha, "main", "land", 10_100_000_000, targets, "slot")
+    last |= {k: good[k] for k in ("ci_gate", "finished_unix_ns")}
+    assert last["status"] == ("failed" if failed else "ok")
+    for name in ("last.json", "last-success.json"):
+        mod.write_json(state / name, last)
+    if now:
+        mod.write_json(state / "hold", {"targets": now})
+    assert mod._covered_by_last_sync({"ref": "main", "sha": sha}, sha) is covered
+
+
+@pytest.mark.parametrize("case", ["same", "newer", "held"])
+def test_watch_during_sync_repeats_only_for_newer_sha(lk: Env, case: str) -> None:
     # Give the real watcher a local origin and the real trigger in the fake checkout.
     origin = lk.tmp / "origin"
     git(lk.tmp, "clone", "-q", str(lk.root), str(origin))
@@ -1194,7 +1231,7 @@ def test_watch_during_sync_repeats_only_for_newer_sha_or_held_targets(
         json.loads(p.read_text()) for p in sorted((state / "receipts").glob("*.json"))
     ]
     assert [r["sha"] for r in receipts] == (
-        [first] if case == "same" else [first, watched]
+        [first, watched] if case == "newer" else [first]
     )
     assert all(r["status"] == "ok" for r in receipts)
     assert bool(receipts[0].get("held")) == (case == "held")
