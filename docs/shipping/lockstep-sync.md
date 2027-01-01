@@ -113,8 +113,9 @@ If the inventory is empty, check that `~/.config/mise/conf.d/dotfiles.toml` is l
   them to one detached runner (no plist or crontab). Writers and the runner briefly take `dirty.lock` to update or
   claim the marker. A later land or watch tick preserves a pending force request from `sync:hold --off` or `sync:now`.
   The runner fetches before checking a repeat. It skips only when the marker's full SHA matches the refreshed
-  `origin/main` and `last.json` and `last-success.json` record the same successful run with no held or explicitly
-  selected targets. When CI is required, both the watcher and the runner also require `ci_gate` to record a
+  `origin/main` and `last.json` and `last-success.json` record the same successful run without explicitly selected
+  targets. Every target which that run held must still be held: a repeat would hold it again, and
+  `sync:hold --off` forces its own run. When CI is required, both the watcher and the runner also require `ci_gate` to record a
   successful push or merge queue run for that commit. A manual, bypassed or missing verdict sends the request
   through the CI gate. When rechecking such a success at the same tip, the runner checks CI once, even with
   a hold, pending recreate or later skipped or targeted run. Pending, cancelled or unreadable CI releases the

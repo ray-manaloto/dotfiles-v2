@@ -400,6 +400,8 @@ def _deferrals_covered(state: Path, last: dict) -> bool:
                 return False
             written = path.lstat().st_mtime_ns
             target = last["targets"][name]
+            if target["status"] == "held":
+                continue  # still held (the caller checked): a repeat would not try the swap either
             start = max(last["started_unix_ns"], target["started_unix_ns"])
             end = min(last["finished_unix_ns"], target["finished_unix_ns"])
             since, updated = data["since_unix"], data["updated_unix"]
@@ -3457,14 +3459,15 @@ def _covered_by_last_sync(marker: dict, tip: str) -> bool:
     state = state_dir()
     last = read_json(state / "last.json") or {}
     require_ci = marker.get("require_ci") != "0"
-    # A deliberate hold counts for last-success, but a repeat must catch up held targets.
+    # A deliberate hold counts for last-success. A repeat could only catch up a target that is no longer held;
+    # `sync:hold --off` forces its own run.
     return (
         last.get("status") == "ok"
         and last.get("ref") == "main"
         and sync_watch.covered_sha(last, require_ci=require_ci) == tip
         and isinstance(last.get("run_id"), str)
         and bool(last["run_id"])
-        and last.get("held", []) == []
+        and set(last.get("held", [])) <= set(held_targets()[0])
         and last == read_json(state / "last-success.json")
         and _deferrals_covered(state, last)
     )
