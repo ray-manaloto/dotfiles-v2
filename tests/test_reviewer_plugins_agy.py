@@ -943,11 +943,9 @@ def _codex_home_with_plugin(
     (copy / ".claude-plugin").mkdir()
     (copy / ".claude-plugin/marketplace.json").write_text(catalog, encoding="utf-8")
     (clone / ".git/HEAD").write_text(clone_at + "\n", encoding="utf-8")
+    _write_receipt(clone, SHA)
     if receipt:
-        (copy / ".codex-marketplace-install.json").write_text(
-            json.dumps({"source": "https://github.com/o/r.git", "revision": receipt}),
-            encoding="utf-8",
-        )
+        _write_receipt(copy, receipt)
     (codex / "config.toml").write_text(
         f'[marketplaces.m]\nsource = "https://github.com/o/r.git"\nref = "{SHA}"\n',
         encoding="utf-8",
@@ -955,8 +953,22 @@ def _codex_home_with_plugin(
     return clone, copy
 
 
+def _write_receipt(root: Path, revision: str) -> None:
+    (root / ".codex-marketplace-install.json").write_text(
+        json.dumps({"source": "https://github.com/o/r.git", "revision": revision}),
+        encoding="utf-8",
+    )
+
+
 def _codex_runs(
-    lib: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, add_rcs: list[int]
+    lib: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    add_rcs: list[int],
+    *,
+    upgrade_works: bool = True,
+    upgrade_out: tuple[int, str] = (0, ""),
+    folder: Path | None = None,
 ) -> Any:
     """Return (sync, check, calls); `plugin add` copies the clone, as Codex does, unless its rc says it failed."""
     monkeypatch.delenv("CODEX_HOME", raising=False)
@@ -968,14 +980,21 @@ def _codex_runs(
 
     def run(argv, timeout=180):
         calls.append(" ".join(a for a in argv[2:] if a != "marketplace"))
+        receipt = clone / ".codex-marketplace-install.json"
         if argv[2:] != ["add", "p@m"]:
-            if argv[3] == "add":
+            if argv[3] == "add":  # a fresh clone, and Codex writes no receipt here
                 (clone / ".git/HEAD").write_text(SHA + "\n", encoding="utf-8")
+                receipt.unlink(missing_ok=True)
+            if argv[3] == "upgrade":
+                if upgrade_works:
+                    _write_receipt(clone, SHA)
+                return upgrade_out
             return 0, ""
         rc = next(left)
         if rc == 0:
             shutil.rmtree(copy)
-            shutil.copytree(clone, copy, ignore=lambda d, names: _links(d, names))
+            source = folder or clone
+            shutil.copytree(source, copy, ignore=lambda d, names: _links(d, names))
         return rc, "out"
 
     monkeypatch.setattr(lib, "_run", run)
@@ -1027,6 +1046,7 @@ def test_a_codex_plugin_without_a_receipt_is_compared_with_the_clone(
     assert "hooks/run.sh" in errs[0]
     sync()
     assert calls == ["add p@m"]
+    (copy / ".codex-marketplace-install.json").unlink()  # it is never in a subfolder
     (copy / ".git/index").write_text("refreshed", encoding="utf-8")
     (copy / "hooks/__pycache__").mkdir()
     (copy / "hooks/__pycache__/x.pyc").write_text("x", encoding="utf-8")
@@ -1087,6 +1107,93 @@ def test_a_manifest_that_codex_generated_is_not_drift(monkeypatch, tmp_path) -> 
     assert len(check()) == 1
 
 
+@pytest.mark.parametrize(
+    ("kept", "drift"),
+    [
+        ("0.9.0", 0),
+        ("0.10.0", 0),
+        ("1.0.0-rc.1", 0),
+        ("1.10.0", 1),
+        ("2.0", 1),  # no semver: plain name order
+        ("1.0.0.1", 1),
+        ("0.9", 0),
+    ],
+)
+def test_only_the_version_that_codex_uses_is_compared(
+    monkeypatch, tmp_path, kept: str, drift: int
+) -> None:
+    """`codex:plugin-update` keeps the previous version for running sessions; Codex uses the highest one."""
+    lib = _lib()
+    _, copy = _codex_home_with_plugin(tmp_path, receipt=SHA, installed="new")
+    shutil.copytree(copy, copy.parent / kept)
+    _write_receipt(copy.parent / kept, OLD)
+    sync, check, calls = _codex_runs(lib, monkeypatch, tmp_path, [0])
+    assert len(check()) == drift
+    sync()
+    assert len(calls) == drift
+
+
+def test_prereleases_are_ordered_as_codex_orders_them(monkeypatch, tmp_path) -> None:
+    lib = _lib()
+    _, copy = _codex_home_with_plugin(tmp_path, receipt=SHA, installed="new")
+    for name, revision in (("1.0.1-rc.9", OLD), ("1.0.1-rc.10", SHA)):
+        shutil.copytree(copy, copy.parent / name)
+        _write_receipt(copy.parent / name, revision)
+    _, check, _ = _codex_runs(lib, monkeypatch, tmp_path, [])
+    assert check() == []
+
+
+def test_a_local_copy_wins_over_every_version(monkeypatch, tmp_path) -> None:
+    lib = _lib()
+    _, copy = _codex_home_with_plugin(tmp_path, receipt=SHA, installed="new")
+    shutil.copytree(copy, copy.parent / "local")
+    _write_receipt(copy.parent / "local", OLD)
+    _, check, _ = _codex_runs(lib, monkeypatch, tmp_path, [])
+    assert len(check()) == 1
+
+
+def test_a_plugin_in_a_subfolder_is_compared_with_that_folder(
+    monkeypatch, tmp_path
+) -> None:
+    """Codex copies the plugin's folder only, so the rest of the clone must not count."""
+    lib = _lib()
+    clone, copy = _codex_home_with_plugin(tmp_path, receipt=None, installed="old")
+    (clone / "plugins").mkdir()
+    folder = clone / "plugins/p"
+    folder.mkdir()
+    (clone / "hooks").rename(folder / "hooks")
+    catalog = json.dumps({"plugins": [{"name": "p", "source": "./plugins/p"}]})
+    for root in (clone, copy):
+        (root / ".claude-plugin/marketplace.json").write_text(catalog, encoding="utf-8")
+    (copy / ".claude-plugin/marketplace.json").unlink()
+    sync, check, calls = _codex_runs(lib, monkeypatch, tmp_path, [0], folder=folder)
+    errs = check()
+    assert len(errs) == 1, errs
+    assert "hooks/run.sh" in errs[0]
+    sync()
+    assert calls[-1] == "add p@m"
+    assert check() == []
+
+
+def test_skills_that_codex_generated_from_commands_are_not_drift(
+    monkeypatch, tmp_path
+) -> None:
+    """Codex writes them into the copy at every install, so a reinstall would never settle it."""
+    lib = _lib()
+    clone, copy = _codex_home_with_plugin(tmp_path, receipt=None, installed="new")
+    _, check, _ = _codex_runs(lib, monkeypatch, tmp_path, [])
+    skill = copy / ".codex-plugin/migrated-command-skills/source-command-x/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("x", encoding="utf-8")
+    assert check() == []
+    shipped = clone / ".codex-plugin/migrated-command-skills/own/SKILL.md"
+    shipped.parent.mkdir(parents=True)
+    shipped.write_text("y", encoding="utf-8")
+    errs = check()  # a plugin that brings the folder itself is compared in full
+    assert len(errs) == 1, errs
+    assert "migrated-command-skills/own" in errs[0]
+
+
 @pytest.mark.parametrize("clone_at", [OLD, "ref: refs/heads/main", ""])
 def test_a_codex_clone_not_proven_at_its_registered_pin_is_cloned_again(
     monkeypatch, tmp_path, clone_at
@@ -1099,8 +1206,61 @@ def test_a_codex_clone_not_proven_at_its_registered_pin_is_cloned_again(
     assert len(errs) == 1, errs
     assert (OLD[:12] if clone_at == OLD else "unknown") in errs[0]
     sync()
-    assert calls == ["remove m", f"add o/r@{SHA}", "add p@m"]
+    assert calls == ["remove m", f"add o/r@{SHA}", "upgrade m", "add p@m"]
     assert check() == []
+
+
+@pytest.mark.parametrize("receipt", [None, OLD, "{"])
+def test_sync_has_codex_write_the_receipt_of_a_pinned_clone(
+    monkeypatch, tmp_path, receipt
+) -> None:
+    """Without it, the next Codex start clones and installs again, and the hook approval is void (#1916)."""
+    lib = _lib()
+    clone, _ = _codex_home_with_plugin(tmp_path, receipt=SHA, installed="new")
+    path = clone / ".codex-marketplace-install.json"
+    path.unlink()
+    if receipt == "{":
+        path.write_text("{", encoding="utf-8")
+    elif receipt:
+        _write_receipt(clone, receipt)
+    sync, _, calls = _codex_runs(lib, monkeypatch, tmp_path, [])
+    assert not lib.sync_failed(sync())
+    assert calls == ["upgrade m"]
+    assert sync() == []
+    assert calls == ["upgrade m"]
+
+
+@pytest.mark.parametrize("upgrade_works", [True, False])
+def test_a_failed_upgrade_says_why(monkeypatch, tmp_path, upgrade_works) -> None:
+    """Codex can write the receipt and still fail to install a plugin from it."""
+    lib = _lib()
+    clone, _ = _codex_home_with_plugin(tmp_path, receipt=SHA, installed="new")
+    (clone / ".codex-marketplace-install.json").unlink()
+    out = (1, "no access to https://user" + "@example.com/r")
+    sync, _, _ = _codex_runs(
+        lib, monkeypatch, tmp_path, [], upgrade_works=upgrade_works, upgrade_out=out
+    )
+    log = sync()
+    assert not lib.sync_failed(log)
+    assert len(log) == 1
+    assert log[0].startswith(lib.DEGRADED)
+    assert "rc=1" in log[0]
+    assert "no access to https://<redacted>example.com/r" in log[0]
+
+
+def test_a_receipt_that_codex_did_not_write_is_reported_and_tried_again(
+    monkeypatch, tmp_path
+) -> None:
+    """Codex allows its upgrade 30 seconds. It repeats that by itself, so the sync does not fail."""
+    lib = _lib()
+    clone, _ = _codex_home_with_plugin(tmp_path, receipt=SHA, installed="new")
+    (clone / ".codex-marketplace-install.json").unlink()
+    sync, _, calls = _codex_runs(lib, monkeypatch, tmp_path, [], upgrade_works=False)
+    for _ in range(2):
+        log = sync()
+        assert not lib.sync_failed(log)
+        assert [line.startswith(lib.DEGRADED) for line in log] == [True]
+    assert calls == ["upgrade m", "upgrade m"]
 
 
 @pytest.mark.parametrize(

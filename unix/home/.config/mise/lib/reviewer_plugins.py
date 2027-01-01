@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -163,6 +164,8 @@ CODEX_CATALOGS = (
     ".claude-plugin/marketplace.json",
     ".cursor-plugin/marketplace.json",
 )
+# Codex writes these into the installed copy, from the commands of a plugin that brings none of them itself.
+CODEX_COMMAND_SKILLS = ".codex-plugin/migrated-command-skills/"
 CODEX_MANIFESTS = (
     ".codex-plugin/plugin.json",
     ".claude-plugin/plugin.json",
@@ -189,6 +192,22 @@ def _codex_clone_off_pin(clone: Path, want: str) -> str:
         return ""  # a missing clone is reported with the plugin that needs it
     at = codex_clone_commit(clone)
     return "" if at == want else at[:12] or "unknown"
+
+
+def _codex_receipt(root: Path) -> tuple[str, str]:
+    """(source, revision) of Codex's install receipt in *root*; OSError or ValueError when it can't be read."""
+    data = json.loads((root / CODEX_RECEIPT).read_text(encoding="utf-8"))
+    try:
+        return str(data["source"]), str(data["revision"]).lower()
+    except (KeyError, TypeError) as exc:  # fmt: skip
+        raise ValueError("unusable install receipt") from exc
+
+
+def _codex_receipt_missing(clone: Path, want: str) -> bool:
+    try:
+        return _codex_receipt(clone)[1] != want
+    except (OSError, ValueError):  # fmt: skip
+        return True
 
 
 def _codex_plugin_files(root: Path) -> dict[str, tuple[bool, str]]:
@@ -243,6 +262,42 @@ def _codex_plugin_source(clone: Path, name: str) -> Path | None:
     raise ValueError(f"{name} is not in the catalog of the marketplace clone")
 
 
+_SEMVER = re.compile(
+    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+)
+
+
+def compare_codex_versions(left: str, right: str) -> int:
+    """Codex's `compare_plugin_versions`: semver order when both names are semver, else plain name order.
+
+    https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core-plugin-common/src/installed.rs#L45-L50
+    """
+
+    def key(name: str) -> tuple[Any, ...] | None:
+        found = _SEMVER.fullmatch(name)
+        if found is None:
+            return None
+        pre = [
+            (0, int(part), "") if part.isdigit() else (1, 0, part)
+            for part in (found[4] or "").split(".")
+            if part
+        ]
+        return int(found[1]), int(found[2]), int(found[3]), not pre, pre, name
+
+    ours, theirs = key(left), key(right)
+    if ours is None or theirs is None:
+        return (left > right) - (left < right)
+    return (ours > theirs) - (ours < theirs)
+
+
+def _codex_copy_in_use(copies: list[Path]) -> Path:
+    """The version folder that Codex uses: `local`, else the highest; `codex:plugin-update` keeps older ones."""
+    by_version = functools.cmp_to_key(compare_codex_versions)
+    return max(copies, key=lambda d: (d.name == "local", by_version(d.name)))
+
+
 def codex_install_drift(pid: str, src: str, home: Path) -> str:
     """Why the installed copy of *pid* is not at the commit that *src* pins, "" when it is (#1916).
 
@@ -258,32 +313,37 @@ def codex_install_drift(pid: str, src: str, home: Path) -> str:
         copies = [d for d in sorted(cache.glob("*")) if d.is_dir()]
         if not copies:
             return "no installed copy in the Codex plugin cache"
-        for copy in copies:
-            receipt = copy / CODEX_RECEIPT
-            if receipt.exists():
-                try:
-                    data = json.loads(receipt.read_text(encoding="utf-8"))
-                    have_src, have = str(data["source"]), str(data["revision"])
-                except (ValueError, KeyError, TypeError):  # fmt: skip
-                    return f"unreadable install receipt, pinned {want[:12]}"
-                if have.lower() != want:
-                    return f"installed at {have[:12]}, pinned {want[:12]}"
-                if repo_key(have_src) != repo_key(base):
-                    return f"installed from another repository than {base}"
-                continue
-            source = _codex_plugin_source(clone, name)
-            if source is None:
-                continue  # the pin covers the catalog, not a plugin from another repository
-            ours, theirs = _codex_plugin_files(copy), _codex_plugin_files(source)
-            if not theirs.keys() & set(CODEX_MANIFESTS):
-                # Codex generates a manifest in the copy when the plugin brings none.
-                ours.pop(CODEX_MANIFESTS[0], None)
-            differ = sorted(
-                f for f in ours.keys() | theirs.keys() if ours.get(f) != theirs.get(f)
+        copy = _codex_copy_in_use(copies)
+        if (copy / CODEX_RECEIPT).exists():
+            try:
+                have_src, have = _codex_receipt(copy)
+            except ValueError:
+                return f"unreadable install receipt, pinned {want[:12]}"
+            if have != want:
+                return f"installed at {have[:12]}, pinned {want[:12]}"
+            if repo_key(have_src) != repo_key(base):
+                return f"installed from another repository than {base}"
+            return ""
+        source = _codex_plugin_source(clone, name)
+        if source is None:
+            # The pin covers the catalog, not a plugin from another repository.
+            return ""
+        ours, theirs = _codex_plugin_files(copy), _codex_plugin_files(source)
+        if not theirs.keys() & set(CODEX_MANIFESTS):
+            # Codex generates a manifest in the copy when the plugin brings none.
+            ours.pop(CODEX_MANIFESTS[0], None)
+        if not any(f.startswith(CODEX_COMMAND_SKILLS) for f in theirs):
+            ours = {
+                f: v for f, v in ours.items() if not f.startswith(CODEX_COMMAND_SKILLS)
+            }
+        differ = sorted(
+            f for f in ours.keys() | theirs.keys() if ours.get(f) != theirs.get(f)
+        )
+        if differ:
+            more = f" and {len(differ) - 1} more" if len(differ) > 1 else ""
+            return (
+                f"installed copy differs from pinned {want[:12]} in {differ[0]}{more}"
             )
-            if differ:
-                more = f" and {len(differ) - 1} more" if len(differ) > 1 else ""
-                return f"installed copy differs from pinned {want[:12]} in {differ[0]}{more}"
     except (OSError, ValueError) as exc:  # fmt: skip
         why = str(exc) if type(exc) is ValueError else type(exc).__name__
         return f"cannot compare the installed copy with pinned {want[:12]}: {why}"
@@ -463,19 +523,23 @@ FAIL = "FAIL: "
 OPENCODE_LIST_TRIES = 6
 
 
-def _result(label: str, rc: int, out: str) -> str:
-    """Keep the original Git error, which Claude's SSH fallback can bury."""
-    if rc == 0:
-        return f"{label}: rc=0"
-    message = f"{FAIL}{label}: rc={rc} {out.strip()}".rstrip()
-    message = re.sub(
+def _redacted(text: str) -> str:
+    """*text* without credentials, private host names and the home path."""
+    return re.sub(
         r"(?i)(?<=://)[^/\s]+@|\?\S+|[\w.-]{1,253}\.ts\.net\b|"
         r"(?:authorization|password|token|secret(?:[_-]?(?:access[_-]?)?key)?|"
         r"api[_-]?key|cookie)[\"']?\s*[:=][^\r\n]*|"
         r"\b(?:bearer\s+|basic\s+|gh[pousr]_|github_pat_|sk-)\S+",
         "<redacted>",
-        message.replace(str(Path.home()), "<home>"),
+        text.strip().replace(str(Path.home()), "<home>"),
     )
+
+
+def _result(label: str, rc: int, out: str) -> str:
+    """Keep the original Git error, which Claude's SSH fallback can bury."""
+    if rc == 0:
+        return f"{label}: rc=0"
+    message = _redacted(f"{FAIL}{label}: rc={rc} {out.strip()}")
     if __name__ == "__main__":
         sys.stdout.write(message + "\n")
         sys.stdout.flush()  # A later stall may end the build.
@@ -1294,6 +1358,30 @@ def _sync_codex(
                     else f"rollback to {prev} failed: {out2}"
                 )
             )
+    for name, src in _marketplaces(spec, host).items():
+        want = split_ref(src)[1]
+        clone = _codex_clone(home, name)
+        if not want or name in not_at_pin or not clone.is_dir():
+            continue
+        if _codex_receipt_missing(clone, want):
+            # `marketplace add` writes no receipt. Without one, the next Codex start clones the marketplace again and
+            # installs its plugins again, which voids the hook approval that follows this sync (#1916).
+            rc, out = _run([codex, "plugin", "marketplace", "upgrade", name])
+            label = f"codex marketplace upgrade {name}"
+            missing = _codex_receipt_missing(clone, want)
+            if missing or rc:
+                effect = (
+                    "no receipt, so Codex tries again at its next start, which can void hook approvals until the next sync"
+                    if missing
+                    else "the receipt is written, but Codex reported an error"
+                )
+                log.append(
+                    f"{DEGRADED}{label}: rc={rc}; {effect}: {_redacted(out)}".rstrip(
+                        ": "
+                    )
+                )
+            else:
+                log.append(_result(label, 0, out))
     unverified: dict[str, list[str]] = {}
     drift = {
         pid: why

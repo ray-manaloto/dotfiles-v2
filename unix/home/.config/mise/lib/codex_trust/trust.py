@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import hashlib
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
 from typing import Any
 
 import orjson
+from filelock import FileLock, Timeout
 
 from codex_trust.rpc import (
     CodexAppServerClient,
@@ -26,6 +29,7 @@ from codex_trust.rpc import (
 from codex_trust.sessions import (
     PsRunner,
     SessionScanError,
+    codex_is_running,
     find_stale_sessions,
     iso_local,
     read_trust_changed_ns,
@@ -69,6 +73,9 @@ _MANAGED_MANIFEST = (
 )
 _CODEX_INSTALL_ARTIFACT = ".codex-marketplace-install.json"
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+# A repair takes seconds, or a few minutes when it has to fetch the pinned commits.
+REPAIR_WAIT_S = 300.0
 
 
 def _decl_hash_from_current(current_hash: str) -> str:
@@ -476,16 +483,45 @@ def repair_hook_trust(
     `managed_plugins_only` limits automatic plugin repairs to plugins declared in `reviewer-plugins.json`
     whose installed cache tree matches the marketplace's pinned 40-char commit byte-for-byte.
     """
-    return _run_hook_trust(
-        repair=True,
-        managed_plugins_only=managed_plugins_only,
-        manifest_path=manifest_path,
-        stage_checkout_fn=stage_checkout_fn,
-        cwd=cwd or Path.cwd(),
-        codex_home=codex_home,
-        client=client,
-        ps_runner=ps_runner,
-    )
+    home = (codex_home or default_codex_home()).resolve(strict=False)
+    with contextlib.ExitStack() as alone:
+        if managed_plugins_only:
+            try:
+                alone.enter_context(_one_repair_at_a_time(home))
+            except OSError as exc:
+                ts, ns = now_ns_pair()
+                why = (
+                    f"another repair did not finish within {REPAIR_WAIT_S:.0f} s"
+                    if isinstance(exc, Timeout)
+                    else f"could not lock the repair: {type(exc).__name__}"
+                )
+                return CodexTrustResponse(
+                    command=CodexTrustCommand.HOOK_TRUST,
+                    rc=1,
+                    codex_home=str(home),
+                    cwd=str(cwd or Path.cwd()),
+                    applied=False,
+                    timestamp=ts,
+                    timestamp_unix_ns=ns,
+                    errors=[
+                        CodexTrustErrorEntry(
+                            code=CodexTrustErrorCode.ERR_IO_FAILURE, message=why
+                        )
+                    ],
+                    returns=[
+                        CodexTrustReturnEntry(code=CodexTrustReturnCode.RET_FAILED)
+                    ],
+                )
+        return _run_hook_trust(
+            repair=True,
+            managed_plugins_only=managed_plugins_only,
+            manifest_path=manifest_path,
+            stage_checkout_fn=stage_checkout_fn,
+            cwd=cwd or Path.cwd(),
+            codex_home=codex_home,
+            client=client,
+            ps_runner=ps_runner,
+        )
 
 
 def list_stale_sessions(
@@ -744,6 +780,7 @@ def _verify_managed_plugin_pin(
     resolved_home: Path,
     *,
     stage_checkout_fn: Callable[[str, str, Path, str], tuple[Path, str]] | None = None,
+    pinned_trees: dict[str, Any] | None = None,
 ) -> tuple[bool, str]:
     """Verify an installed plugin matches its declared, commit-pinned tree in reviewer-plugins.json."""
     if managed is None:
@@ -841,19 +878,23 @@ def _verify_managed_plugin_pin(
             return False, f"install receipt source does not match {declared_repo}"
 
     checkout_fn = stage_checkout_fn or _checkout_pinned_plugin_source
+    trees = {} if pinned_trees is None else pinned_trees
     with tempfile.TemporaryDirectory(prefix="codex-trust-pin-") as tmp_str:
         tmp_dir = Path(tmp_str)
         stage_checkout = tmp_dir / "checkout"
         clean_src = tmp_dir / "clean"
+        tree_key = f"{declared_repo}@{pin_sha}:{plugin_name}"
         try:
-            src_root, _ = checkout_fn(
-                f"https://github.com/{declared_repo}.git",
-                pin_sha,
-                stage_checkout,
-                plugin_name,
-            )
-            _copy_clean_bundle(src_root, clean_src)
-            pinned_tree = surface.read_tree(clean_src)
+            if tree_key not in trees:
+                src_root, _ = checkout_fn(
+                    f"https://github.com/{declared_repo}.git",
+                    pin_sha,
+                    stage_checkout,
+                    plugin_name,
+                )
+                _copy_clean_bundle(src_root, clean_src)
+                trees[tree_key] = surface.read_tree(clean_src)
+            pinned_tree = trees[tree_key]
             installed_tree = surface.read_tree(
                 plugin_root,
                 skip_root=(_CODEX_INSTALL_ARTIFACT,),
@@ -878,6 +919,164 @@ def _verify_managed_plugin_pin(
     return True, ""
 
 
+def _stored_approval(config_path: Path, plugin_id: str) -> dict[str, Any] | None:
+    """The `[hooks.state]` entries of *plugin_id*, None when they can't be read."""
+    try:
+        state = (_read_codex_config(config_path)[0].get("hooks") or {}).get("state")
+    except (OSError, ValueError):  # fmt: skip
+        return None
+    rows = state if isinstance(state, dict) else {}
+    return {k: v for k, v in rows.items() if _is_plugin_state_key(k)[1] == plugin_id}
+
+
+@contextlib.contextmanager
+def _one_repair_at_a_time(codex_home: Path) -> Generator[None]:
+    """Two managed repairs at once could each approve a hash that the other one just made void.
+
+    Raises OSError; its subclass filelock.Timeout means that the other repair took longer than REPAIR_WAIT_S.
+    """
+    path = codex_home / ".tmp/hook-trust-repair.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = FileLock(path)
+    try:
+        lock.acquire(timeout=0)
+    except Timeout:
+        sys.stderr.write(
+            f"codex:hook-trust: waiting for another repair, at most {REPAIR_WAIT_S:.0f} s\n"
+        )
+        sys.stderr.flush()
+        lock.acquire(timeout=REPAIR_WAIT_S)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _approve_without_git_data(
+    rows: list[Any],
+    managed: tuple[frozenset[str], dict[str, str]] | None,
+    verify: Callable[[str, Path], tuple[bool, str]],
+    resolved_home: Path,
+    ps_runner: PsRunner | None,
+    approve: Callable[[], CodexTrustResponse],
+) -> tuple[
+    list[CodexTrustReturnEntry], list[CodexTrustErrorEntry], CodexTrustResponse | None
+]:
+    """Move the root `.git` out of installed copies that *verify* proves to be at the pin, then run *approve*.
+
+    Codex counts `.git` as plugin content, so a plain `git status` there rewrites `.git/index` and voids the hook
+    approval (#1916, openai/codex#56793). Codex needs it neither to list nor to upgrade the plugin. The removal
+    changes the hash once too. So a valid approval is left alone while a Codex session could still be using it, and
+    `.git` comes back when no new approval was written. The response is None when nothing changed.
+    """
+    plugins, marketplaces = managed or (frozenset(), {})
+    trusted: dict[tuple[str, Path], bool] = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.get("source") != "plugin":
+            continue
+        pid = str(row.get("pluginId") or "")
+        root = _infer_plugin_root(str(row.get("sourcePath") or ""), pid, resolved_home)
+        pinned = split_ref(marketplaces.get(pid.rpartition("@")[2], ""))[1]
+        if pid not in plugins or not pinned or root is None:
+            continue
+        if (root / ".git").is_symlink() or not (root / ".git").is_dir():
+            continue
+        ok = str(row.get("trustStatus") or "").lower() == "trusted"
+        trusted[pid, root] = trusted.get((pid, root), False) or ok
+    in_use = "Codex is running and the approval is still valid"
+    removed: list[str] = []
+    kept: list[tuple[str, str]] = []
+    errors: list[CodexTrustErrorEntry] = []
+
+    def failed(pid: str, what: str, exc: OSError) -> None:
+        errors.append(
+            CodexTrustErrorEntry(
+                code=CodexTrustErrorCode.ERR_IO_FAILURE,
+                message=f"could not {what} the installed copy of {pid}: {type(exc).__name__}",
+            )
+        )
+
+    # Checks can use the network for minutes, so nothing is moved before the last one is done.
+    proven: list[tuple[str, Path, bool]] = []
+    for (pid, root), approved in trusted.items():
+        ok, why = False, in_use
+        if not approved or not codex_is_running(ps_runner):
+            ok, why = verify(pid, root)
+        if ok:
+            proven.append((pid, root, approved))
+        else:
+            kept.append((pid, why))
+    if any(approved for *_, approved in proven) and codex_is_running(ps_runner):
+        kept += [(pid, in_use) for pid, _, approved in proven if approved]
+        proven = [entry for entry in proven if not entry[2]]
+
+    resp: CodexTrustResponse | None = None
+    held: Path | None = None
+    if proven:
+        try:
+            held = Path(
+                tempfile.mkdtemp(prefix="plugin-git-", dir=resolved_home / ".tmp")
+            )
+        except OSError as exc:
+            for pid, *_ in proven:
+                failed(pid, "remove .git from", exc)
+    if held is not None:
+        config_path = resolved_home / "config.toml"
+        before = {pid: _stored_approval(config_path, pid) for pid, *_ in proven}
+        back: list[tuple[str, Path, Path]] = []
+        stuck = False
+        list_again = False
+        try:
+            for n, (pid, root, approved) in enumerate(proven):
+                if approved:  # noted before the move, so that a signal right after it can't lose the way back
+                    back.append((pid, root / ".git", held / str(n)))
+                try:
+                    # One rename, so a failure leaves the copy and its hash as they were.
+                    os.replace(root / ".git", held / str(n))
+                except FileNotFoundError:
+                    pass  # gone meanwhile, so the hash listed above is void
+                except OSError as exc:
+                    failed(pid, "remove .git from", exc)
+                    continue
+                else:
+                    removed.append(pid)
+                list_again = True
+            if list_again:
+                resp = approve()
+        finally:
+            for pid, git_dir, moved in back:
+                if not moved.exists():
+                    continue  # never moved
+                now, old = _stored_approval(config_path, pid) or {}, before[pid] or {}
+                if any(old.get(key) != entry for key, entry in now.items()):
+                    continue  # the new approval is written; a deleted entry is none
+                try:
+                    os.replace(moved, git_dir)
+                except OSError as exc:
+                    stuck = True
+                    place = moved.relative_to(resolved_home)
+                    failed(pid, f"put .git back from {place} into", exc)
+                else:
+                    removed = [other for other in removed if other != pid]
+                    kept.append((pid, "no new approval was written"))
+            if not stuck:
+                shutil.rmtree(held, ignore_errors=True)
+    notes = [
+        CodexTrustReturnEntry(
+            code=CodexTrustReturnCode.RET_GIT_DATA_REMOVED,
+            message=f"[.git removed] {pid}: a git command there can no longer void the hook approval",
+        )
+        for pid in removed
+    ] + [
+        CodexTrustReturnEntry(
+            code=CodexTrustReturnCode.RET_GIT_DATA_KEPT,
+            message=f"[.git kept] {pid}: {why}; the next sync tries again",
+        )
+        for pid, why in kept
+    ]
+    return notes, errors, resp
+
+
 def _run_hook_trust(
     *,
     repair: bool,
@@ -889,6 +1088,8 @@ def _run_hook_trust(
     manifest_path: Path | None = None,
     stage_checkout_fn: Callable[[str, str, Path, str], tuple[Path, str]] | None = None,
     declared_dir: Path | None = None,
+    pinned_trees: dict[str, Any] | None = None,
+    just_listed: frozenset[str] = frozenset(),
 ) -> CodexTrustResponse:
     if repair and declared_dir is not None:
         raise ValueError(
@@ -1017,6 +1218,56 @@ def _run_hook_trust(
         else None
     )
     pin_cache: dict[tuple[str, Path | None], tuple[bool, str]] = {}
+    pinned_trees = {} if pinned_trees is None else pinned_trees
+    git_notes: list[CodexTrustReturnEntry] = []
+    if repair and managed_plugins_only:
+
+        def verify(pid: str, root: Path) -> tuple[bool, str]:
+            pin_cache[pid, root] = _verify_managed_plugin_pin(
+                pid,
+                root,
+                cfg,
+                managed_spec,
+                resolved_home,
+                stage_checkout_fn=stage_checkout_fn,
+                pinned_trees=pinned_trees,
+            )
+            return pin_cache[pid, root]
+
+        git_notes, git_errors, resp = _approve_without_git_data(
+            live_hooks,
+            managed_spec,
+            verify,
+            resolved_home,
+            ps_runner,
+            # The hashes listed above are void then: list again, and approve only what matches the pinned files now.
+            lambda: _run_hook_trust(
+                repair=True,
+                cwd=cwd,
+                codex_home=codex_home,
+                client=rpc_client,
+                ps_runner=ps_runner,
+                managed_plugins_only=True,
+                manifest_path=manifest_path,
+                stage_checkout_fn=stage_checkout_fn,
+                pinned_trees=pinned_trees,
+                just_listed=just_listed
+                | frozenset(
+                    str(r.get("key")) for r in live_hooks if isinstance(r, dict)
+                ),
+            ),
+        )
+        if resp is not None:
+            listed = {n.message for n in resp.returns}
+            new = [n for n in git_notes if n.message not in listed]
+            return resp.model_copy(
+                update={
+                    "returns": [*resp.returns, *new],
+                    "errors": [*resp.errors, *git_errors],
+                    "rc": int(bool(resp.rc or git_errors)),
+                }
+            )
+        errors.extend(git_errors)
 
     for row in live_hooks:
         if not isinstance(row, dict):
@@ -1131,6 +1382,7 @@ def _run_hook_trust(
                         managed_spec,
                         resolved_home,
                         stage_checkout_fn=stage_checkout_fn,
+                        pinned_trees=pinned_trees,
                     )
                 pin_ok, reason = pin_cache[cache_key]
                 if not pin_ok:
@@ -1148,7 +1400,8 @@ def _run_hook_trust(
     # Detect orphaned plugin keys in [hooks.state.*] absent from live hooks/list
     for skey, sval in sorted(state_tbl.items()):
         is_plugin, pid = _is_plugin_state_key(skey)
-        if not is_plugin or skey in live_plugin_keys:
+        # A hook that was listed right before its .git moved is no orphan: its approval is valid again with .git back.
+        if not is_plugin or skey in live_plugin_keys | just_listed:
             continue
         orphaned_keys.append(skey)
         s_dict = sval if isinstance(sval, dict) else {}
@@ -1328,6 +1581,7 @@ def _run_hook_trust(
                 )
             ]
 
+    returns.extend(git_notes)
     rc = int(bool(errors))
     trust_changed = applied and bool(
         repaired_keys or pruned_orphans or legacy_baselines_pruned

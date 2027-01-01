@@ -171,7 +171,17 @@ before its next push, or `ship-protocol` refuses the changed hk defaults.
 - Codex's `codex-plugin-bundle-v1` content hash covers `.git/` in the installed plugin directory. Upstream
   skips only `__pycache__`, `.venv`, `*.pyc` and `*.egg-info`
   ([plugin_fingerprint.rs](https://github.com/openai/codex/blob/2bf2bdf82c33f4c66ba3f0767b8e4b6a933aac40/codex-rs/hooks/src/engine/plugin_fingerprint.rs#L37-L47),
-  unchanged at `rust-v0.179.0`), and `plugin_content_hash` mirrors it. A re-clone or reinstall of the same commit
-  rewrites `.git/` (packs, index, logs), so it changes the bundle hash and flips the plugin's hooks to `modified`.
-  `codex:hook-trust --repair --managed-plugins-only` handles this: pin verification compares the installed tree
-  with the pinned checkout without the root `.git/`, then trusts the new hash Codex reports.
+  unchanged at `rust-v0.180.0`, reported as [openai/codex#56793](https://github.com/openai/codex/issues/56793)), and
+  `plugin_content_hash` mirrors it. So a new clone of the same commit, or a plain `git status` that rewrites
+  `.git/index`, flips the plugin's hooks to `modified` although no plugin file changed. Two steps prevent that (#1916):
+  - After `codex plugin marketplace add`, the reviewer-plugin sync runs `codex plugin marketplace upgrade <name>` for a
+    pinned marketplace. Only that command writes the install receipt. Without a receipt, the next Codex start clones the
+    marketplace and installs its plugins again, right after the approval. Codex allows the upgrade 30 seconds; when it
+    fails, the sync prints a `DEGRADED` line and the next sync repeats it.
+  - `--repair --managed-plugins-only` removes the root `.git/` of a pinned plugin's installed copy once the content is
+    verified against the pin, then lists and verifies again and trusts the hash Codex reports without it. Codex needs
+    `.git/` neither to list nor to upgrade the plugin and brings it back only with a new install, which a sync repairs.
+    The removal changes the hash once. So a copy whose approval is still valid keeps its `.git/` while a Codex process
+    of the user runs on this host or in this guest, and gets it back when no new approval was written. All copies are
+    verified before the first removal, and managed repairs wait for each other, at most 5 minutes. The output says `[.git removed]` or
+    `[.git kept]` with the reason.
