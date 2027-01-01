@@ -673,8 +673,8 @@ and [amd-pstate](https://github.com/gregkh/linux/blob/v7.3.7/drivers/cpufreq/amd
 
 `pc:sync` bootstraps only `dotfiles,tools,task`, and `pc:up` installs mise and then runs `pc:sync`.
 Neither applies the `files`, `services` or `firewall` parts (nor `packages` or
-`linux-systemd-units`), so a merged change to pc's system files does not reach the host by itself;
-`mise run pc:doctor` reports it as `pc resources differ` with the command to run.
+`linux-systemd-units`); `pc:apply-merged` below does that by itself after a merge. Until then
+`mise run pc:doctor` reports `pc resources differ`.
 
 `mise run pc:apply-system --apply --allow-runner-change` installs `/etc/sysctl.d/90-dotfiles-dev.conf` (the D46
 development values and the job fence's bridge value) and loads it at once. The pc doctor checks the file and the live values.
@@ -684,7 +684,7 @@ development values and the job fence's bridge value) and loads it at once. The p
 1. It takes the `pc-sync.lock` flock, requires a clean checkout on `main` whose HEAD is contained in
    `origin/main`, requires `~/.config/mise` linked to that checkout, and exits 4 when pc is offline.
    It never advances the checkout; run `pc:sync` first to pick up a merged change.
-2. It prints `mise bootstrap plan` classified (`CHANGE`, `RUNNER`, `MANUAL`, `REFUSE`, `RESTART`) plus
+2. It prints `mise bootstrap plan` classified (`CHANGE`, `RUNNER`, `MANUAL`, `STOP`, `REFUSE`) plus
    user-unit drift from `mise bootstrap linux systemd-units status --json` and the
    `--only files,services,firewall,linux-systemd-units --dry-run` output. Without `--apply` it stops here.
 3. Only an allowlist of resources applies without a flag (smartd, scrutiny, disk-health, the hw-watch,
@@ -699,20 +699,48 @@ development values and the job fence's bridge value) and loads it at once. The p
    does not come back). Residual risk: `gha-slot` has no maintenance hook, so a job accepted between the final idle
    check and the stop completing is cancelled by the stop; it never runs beside the apply. A classifier
    crash or unknown exit code also refuses (exit 6).
-4. `--apply` runs `mise bootstrap --only files`, `daemon-reload`, then
-   `--only services,firewall`. When a user unit differs, the task then runs `--only linux-systemd-units`.
-   This part acts on every declared user unit, so the runner guard checks all their names. Files do not notify services, so the task itself runs
-   `systemctl reload-or-restart` for exactly the units that were active before and whose file changed
-   (`cpupower`, `smartd`, `scrutiny`, the `hw-watch`, `hw-heartbeat` and `pc-silent` timers, and `systemd-modules-load` for
-   `br_netfilter.conf`), even when a later stage failed (exit 9). Restarts are queued in
-   `~/.local/state/dotfiles-v2/apply-system.pending-restarts` before the files stage; a failed files stage keeps them
-   queued, the next `--apply` retries them (even on a clean plan) and drops each entry only when its restart
-   succeeds. A changed `90-dotfiles-dev.conf` is queued as `systemd-sysctl.service`, but the task only runs
-   `sysctl -p` on that file: a full run re-applies every sysctl file (systemd's sets `rp_filter` on all interfaces).
-   Both systemd units are queued even when they failed at boot.
-   It never restarts `gha-fence` or the cooling units.
+4. `--apply` runs `mise bootstrap --only files,services,firewall`, then `daemon-reload` and, when a user unit differs,
+   `--only linux-systemd-units` (that part acts on every declared user unit, so the runner guard checks all their names).
+   A changed file takes effect through mise itself, as `config.pc.toml` declares it: `notify` reloads or restarts
+   `cpupower`, `smartd`, `scrutiny` and the `hw-watch`, `hw-heartbeat` and `pc-silent` timers; `on_change` loads the
+   `br_netfilter` module, our own sysctl file, the job fence's rules and ufw. mise repeats a step that a stopped run
+   missed (jdx/mise#17235), also when the plan is clean again. The fence and ufw files are checked before the
+   apply writes them: a broken one is refused (exit 6) and nothing changes. After a run that stopped in the middle of a
+   runner or firewall change, the next one closes the slots again before it makes up the reload. Nothing restarts `gha-slot`, `gha-fence`, the
+   cooling units or Docker.
 5. Without a runner drain it compares every `gha-slot@*` `ActiveEnterTimestampMonotonic` before and after (exit 7 if one
    moved) and re-plans, failing with exit 8 when drift remains.
+
+## Merged changes apply themselves
+
+The user timer `pc-apply-merged-timer` runs `mise run pc:apply-merged` every 15 minutes (D156, D162, D589). `pc:sync` moves
+the checkout after a merge; the next run applies what that commit declares, once:
+
+1. **System files:** `pc:apply-system --apply --allow-runner-change`, with its checks above. "Next time" is the answer to
+   a busy runner or a running user job whose own unit changed (exit 5), a running sync (exit 75), a GitHub that does not
+   answer (exit 4) and a running `pc:update` (Omarchy's update lock). It is also the answer when the checkout or
+   `runner.json` changed after the checks. When such a user job starts during the apply, only the user units wait. A slot
+   that somebody added on pc with `gha-slot slot add` to qualify it holds the apply until a commit declares it: the
+   declared `runner.json` would delete it. pc's first 10 minutes after a start belong to `pc:update --resume`.
+   Waiting for a day counts as a failure. A slot that `runner.json` no longer lists is stopped and disabled, because
+   mise leaves a service alone that is no longer declared. What an apply may reload or restart is the list
+   `PC_APPLY_EFFECTS` in `tasks/py/doctor_checks.py`; `pc-updates-current` is red when a declared reload is missing.
+2. **Report:** a phone message only when something changed or failed, or when the time limit (85 minutes) ended the run.
+   One that was not sent goes out with the next run. A failed version is tried again after 6 hours, a
+   new merge at once. Until a run succeeds the unit stays failed, also while it waits, and `pc:doctor` is red (`timer-health`,
+   `bootstrap-plan`). The last output is in `~/.local/state/dotfiles-v2/pc-apply-merged/log`,
+   and `journalctl --user | grep pc:apply-merged` says why a run waited (`-u` can miss such a line, because journald
+   cannot name the unit of a process that has already ended).
+
+The work runs in a unit of its own (`systemd-run`): mise stops a oneshot service whose unit changed, and a merge can
+change this one.
+
+Four things wait for a hand, and the message says so: a changed cooling unit; Docker's own settings, because a
+restart of dockerd would stop every container; files that only work from pc's next start (`nvidia-cdi-refresh.env`,
+`rr-zen.service`, `zen_workaround.py`, `gha-fence.service`, `acu-trial.service`: sooner with `sudo systemctl restart` of
+their unit; `nct6775.conf`: `sudo modprobe nct6775`); and the runner image. A merge only installs a changed
+`/etc/gha-runner/Dockerfile`: the runners keep the old image until somebody runs `sudo gha-slot build`, and no check
+compares the image with that file. To go back, revert the merge.
 
 ## pc updates
 
@@ -727,7 +755,7 @@ This replaces the earlier rule that upgrading pc needs owner approval each time.
 | `mise run pc:update --plan` | Runs the detector (refreshing `detect.json`) and prints what a run would do. Stops and restarts nothing. |
 | `mise run pc:update --dry-run` | The same preflight and a report of what would be drained and stopped. Takes Omarchy's lock and refreshes `detect.json`, but stops nothing, writes no run state and sends no notice. |
 | `mise run pc:update` | The update: take Omarchy's lock, drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly after naming the busy guests (a run by hand stops them anyway), run `omarchy update -y` (never `pacman`), reboot only when it is needed and pc can start alone (see below), then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
-| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active or a guest is busy: an exec session, a Tailscale SSH login, an agent process, or a guest it cannot read. A container's own health check does not count. It checks the guests again right before the first container stops. A failed run is tried again after 20 hours; a failed or cut-off update pauses the timer (see below). |
+| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active, Omarchy's update lock is held (`pc:apply-merged`) or a guest is busy: an exec session, a Tailscale SSH login, an agent process, or a guest it cannot read. A container's own health check does not count. It checks the guests again right before the first container stops. A failed run is tried again after 20 hours; a failed or cut-off update pauses the timer (see below). |
 | `/usr/local/sbin/hw-notify` | Carries the report to the owner (via `sudo -n`). |
 | doctor `pc-updates-current` | Red while nightly updates are paused. Also red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours (`restart needed, held: <reason>` while the start is unproven). While red, it also names what the last nightly run deferred for: the guest, the kind of session or process, and its age. Skipped in repo scope and when pc is unreachable. |
 | doctor `pc-snapshot-limit` | On pc: red when snapper's live limit differs from the declared one, when more snapshots exist than that, or when snapper cannot be read. |

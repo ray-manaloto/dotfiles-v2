@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+#MISE description="On pc: apply merged system files while the runners are idle (a timer runs it every 15 minutes)"
+#MISE timeout="90m"
+# After a merge pc:sync moves pc's checkout, and the next run of this task applies what it declares (#1821, D156, D162).
+# A busy runner or a running update means: next time, for a day at most. A version that failed is tried again after 6
+# hours, because every try stops the runners. The unit stays failed until a run succeeds, which timer-health reports. See
+# docs/pc-machine-bootstrap.md ("Merged changes apply themselves").
+set -euo pipefail
+
+taskdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=tasks/lib/pc-host.sh
+source "$taskdir/../lib/pc-host.sh"
+if ! pc_on_host; then
+	echo "SKIP: pc:apply-merged (pc host only)"
+	exit 0
+fi
+
+state="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-v2/pc-apply-merged"
+mkdir -p "$state"
+head=$(git -C "$taskdir" rev-parse HEAD)
+
+# mise stops a oneshot service whose unit changed, and a merge can change the unit this task runs in. So the work gets
+# a unit of its own; when mise stops this one, the work goes on and nothing has failed.
+if [[ -n ${INVOCATION_ID:-} && -z ${PC_APPLY_MERGED_UNIT:-} ]]; then
+	trap 'exit 0' TERM
+	if systemctl --user --quiet is-active pc-apply-merged-work; then
+		echo "pc:apply-merged: the last run is still at work"
+		[[ ! -e $state/failed ]] || exit 1
+		exit 0
+	fi
+	systemd-run --user --quiet --wait --collect --same-dir --unit=pc-apply-merged-work \
+		--property=RuntimeMaxSec=85min --property=TimeoutStopSec=10min --description="pc:apply-merged at work" \
+		--setenv=PC_APPLY_MERGED_UNIT=1 --setenv=PATH --setenv=MISE_ENV --setenv=MISE_YES \
+		bash "${BASH_SOURCE[0]}"
+	exit
+fi
+
+# What the next message has to say. It stays until a message went out, so a failed or stopped run loses nothing.
+add() { grep -qxF -- "$1" "$state/message" 2>/dev/null || printf '%s\n' "$1" >>"$state/message"; }
+# The phone message passes through a public service: only our own words, never log text.
+notify() { # $1 = priority, $2 = text, $3 = text before the list of what was applied
+	local text=$2 said
+	[[ ! -s $state/message ]] || text+="$3$(sed '$!s/$/,/' "$state/message" | tr '\n' ' ')"
+	# hw-notify also exits 0 when the send failed (it says so) or when no topic exists.
+	if said=$(sudo -n /usr/local/sbin/hw-notify "$1" "${text% }" 2>&1) && [[ $said != *hw-notify:* ]] &&
+		sudo -n test -s /etc/hw-watch/ntfy-topic; then
+		rm -f "$state/message" "$state/unsent"
+	else
+		echo "pc:apply-merged: the message was not sent; next time" >&2
+	fi
+}
+fail() {
+	# Written before the send, which a shutdown can cut off.
+	printf '%s\n' "pc could not apply a merged update: $1." >"$state/unsent"
+	printf '%s\n' "$head" >"$state/failed"
+	notify high "$(<"$state/unsent")" " Applied or tried: "
+	exit 1
+}
+# "Next time" is no success while a failure is open, whatever version it was, and it does not go on for ever.
+later() { # $1 = why, in our own words
+	echo "pc:apply-merged: $1; next time"
+	[[ ! -e $state/failed ]] || exit 1
+	[[ $(cat "$state/applied" 2>/dev/null) != "$head" ]] || exit 0
+	[[ -e $state/waiting ]] || : >"$state/waiting"
+	[[ -z $(find "$state/waiting" -mmin +1440) ]] || fail "it has waited for a day, because $1"
+	exit 0
+}
+
+# After a restart pc:update finishes its run and tries for the lock below only once.
+if (($(cut -d. -f1 "${PC_APPLY_MERGED_UPTIME:-/proc/uptime}") < 600)); then
+	later "pc has just started"
+fi
+# pc:update holds Omarchy's update lock while it updates and restarts pc; the two never run together.
+if [[ -z ${OMARCHY_UPDATE_LOCK_FD:-} ]]; then
+	rc=0
+	flock -n -E 75 "${XDG_RUNTIME_DIR:?}/omarchy-update.lock" true || rc=$?
+	if ((rc == 75)); then
+		later "an update is running"
+	elif ((rc)); then
+		echo "pc:apply-merged: the update lock could not be checked (flock exit $rc)" >&2
+		exit 1
+	fi
+	OMARCHY_PATH=/usr/share/omarchy exec omarchy-update-lock run bash "${BASH_SOURCE[0]}"
+fi
+
+if [[ -f $state/failed && $(<"$state/failed") == "$head" && -z $(find "$state/failed" -mmin +360) ]]; then
+	echo "pc:apply-merged: this version failed less than 6 hours ago; see $state/log" >&2
+	[[ ! -s $state/unsent ]] || notify high "$(<"$state/unsent")" " Applied or tried: "
+	exit 1
+fi
+# The time limit of the unit ends the run with TERM, and so does a shutdown, which is no failure.
+trap '[[ $(systemctl is-system-running) == stopping ]] || fail "the run was stopped, it may have taken too long"; exit 1' TERM
+slots_at() { git -C "$taskdir" show "$1:./../../unix/home/.config/mise/assets/pc/runner.json" | jq -r '.slots | keys[]'; }
+
+: >"$state/log"
+last=$(cat "$state/applied" 2>/dev/null) || last=
+if [[ $last != "$head" ]]; then
+	# A slot was added by hand to qualify it (`gha-slot slot add`) when no commit declares it: not this one, not the last
+	# applied one, and none tried since, which can have failed halfway. The apply would delete it.
+	declared=$(slots_at "$head") || fail "the declared runner slots could not be read"
+	for commit in $last $(cat "$state/tried" 2>/dev/null); do
+		declared+=$'\n'$(slots_at "$commit" 2>/dev/null) || true
+	done
+	conf=/etc/gha-runner/runner.json
+	live=
+	sum=none
+	if sudo -n test -e "$conf"; then
+		{ sum=$(sudo -n sha256sum "$conf") && live=$(sudo -n jq -r '.slots | keys[]' "$conf"); } || fail "pc's own runner slots could not be read"
+	elif ! sudo -n test ! -e "$conf"; then
+		fail "pc's own runner slots could not be read"
+	fi
+	extra=$(grep -vxF -- "$declared" <<<"$live") || true
+	if [[ -n $extra ]]; then
+		echo "pc:apply-merged: not declared: ${extra//$'\n'/, }"
+		later "a runner slot is being qualified by hand"
+	fi
+	grep -qxF "$head" "$state/tried" 2>/dev/null || printf '%s\n' "$head" >>"$state/tried"
+	rc=0
+	mise run pc:apply-system --apply --allow-runner-change --checked "$head:${sum%% *}" </dev/null >"$state/log" 2>&1 || rc=$?
+	cat "$state/log"
+	# The log names the changes before the runners are stopped, and that can still fail.
+	if grep -q '^WRITING ' "$state/log"; then
+		if grep -q '^MANUAL ' "$state/log"; then add "cooling files (restart the cooling units by hand)"; fi
+		if grep -q '^CHANGE .* file:/etc/docker/daemon.json$' "$state/log"; then
+			add "Docker settings (they start with the next: sudo systemctl restart docker)"
+		fi
+		if grep -q '^CHANGE .* file:/etc/gha-runner/Dockerfile$' "$state/log"; then
+			add "the runner image's Dockerfile (build the image by hand: sudo gha-slot build)"
+		fi
+		if grep -qE '^CHANGE update file:.*/(nvidia-cdi-refresh\.env|zen_workaround\.py|(rr-zen|gha-fence|acu-trial)\.service|nct6775\.conf)$' "$state/log"; then
+			add "start-up files (they work from pc's next start; sooner by hand: docs/pc-machine-bootstrap.md)"
+		fi
+		if ((rc < 7)) && grep -q '^CHANGE ' "$state/log"; then add "system files"; fi
+	fi
+	if grep -q '^RETIRED ' "$state/log"; then add "a removed runner slot is switched off"; fi
+	case $rc in
+	0) ;;
+	4 | 5 | 75)
+		later "GitHub did not answer, a runner or a changed job is busy, or something moved meanwhile"
+		;;
+	*) fail "the system files (exit $rc)" ;;
+	esac
+	printf '%s\n' "$head" >"$state/applied"
+	rm -f "$state/tried" "$state/waiting"
+fi
+
+rm -f "$state/failed"
+[[ ! -e $state/unsent ]] || add "an earlier failure is over"
+[[ ! -s $state/message ]] || notify default "pc applied merged updates:" " "

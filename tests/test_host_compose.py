@@ -10,21 +10,23 @@ import pytest
 
 TASK = Path(__file__).resolve().parents[1] / "unix/home/.config/mise/tasks/host/compose"
 STATE = ".local/state/dotfiles-v2/host-compose"
-# A compose file here holds one version. `now` is the version that runs and `id` its container. Versions in SICK start
-# but never get healthy, and a version in GONE cannot be downloaded.
+# A compose file here holds one version. `now` is the version that runs. Versions in SICK start
+# but never get healthy, a version in GONE cannot be downloaded, and one in STUCK never starts.
 DOCKER = """#!/usr/bin/env bash
 file=$5
+[[ -z "${DOCKER_HOST}${DOCKER_CONFIG}" ]] || exit 9
 case "$6" in
-config) cat "${file}" ;;
-ps) cat "${HOME}/id" 2>/dev/null || true ;;
+config) [[ $7 != --hash ]] || printf 'proxy '; cat "${file}" ;;
+ps) echo "{\"Labels\":\"config-hash=$(<"${HOME}/now")\"}" ;;
+pull)
+	[[ -z ${LATER} ]] || echo "${LATER}" >"${HOME}/docker/mac-agent/compose.yaml"
+	[[ " ${GONE} " != *" $(<"${file}") "* ]]
+	;;
 up)
 	want=$(<"${file}")
 	echo "${want}" >>"${HOME}/ups"
-	[[ " ${GONE} " != *" ${want} "* ]] || exit 1
-	if [[ ${want} != "$(cat "${HOME}/now" 2>/dev/null)" ]]; then
-		echo "${want}" >"${HOME}/now"
-		echo "${RANDOM}${RANDOM}" >"${HOME}/id"
-	fi
+	[[ " ${STUCK} " != *" ${want} "* ]] || exit 1
+	echo "${want}" >"${HOME}/now"
 	[[ " ${SICK} " != *" ${want} "* ]]
 	;;
 esac
@@ -45,7 +47,15 @@ def home(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _run(home: Path, version: str, *, sick: str = "", gone: str = "") -> int:
+def _run(
+    home: Path,
+    version: str,
+    *,
+    sick: str = "",
+    gone: str = "",
+    stuck: str = "",
+    later: str = "",
+) -> int:
     (home / "docker/mac-agent/compose.yaml").write_text(version + "\n")
     (home / "ups").write_text("")
     return subprocess.run(
@@ -56,6 +66,10 @@ def _run(home: Path, version: str, *, sick: str = "", gone: str = "") -> int:
             "DOTFILES_V2_ROOT": str(home),
             "SICK": sick,
             "GONE": gone,
+            "STUCK": stuck,
+            "LATER": later,
+            "DOCKER_HOST": "tcp://elsewhere",
+            "DOCKER_CONFIG": "/elsewhere",
         },
         capture_output=True,
         check=False,
@@ -66,25 +80,31 @@ def _now(home: Path) -> str:
     return (home / "now").read_text().strip()
 
 
-def test_a_failed_download_touches_nothing_and_is_tried_again(home: Path) -> None:
+@pytest.mark.parametrize("left", ["v1", "", "v0"])
+def test_a_failed_download_is_not_blamed_whatever_ran_before(
+    home: Path, left: str
+) -> None:
+    """The good version, no container at all, or what an interrupted run left behind."""
     assert _run(home, "v1") == 0
+    (home / "now").write_text(left + "\n")
     assert _run(home, "v2", gone="v2") == 1
     assert _now(home) == "v1"
+    assert _run(home, "v2") == 0
+    assert _now(home) == "v2"
+
+
+def test_a_version_that_never_started_is_tried_again(home: Path) -> None:
+    assert _run(home, "v1") == 0
+    assert _run(home, "v2", stuck="v2") == 1
     assert not (home / STATE / "bad.yaml").exists()
     assert _run(home, "v2") == 0
     assert _now(home) == "v2"
 
 
-def test_a_failed_download_is_not_blamed_when_the_container_was_gone(
-    home: Path,
-) -> None:
-    assert _run(home, "v1") == 0
-    (home / "now").unlink()
-    (home / "id").unlink()
-    assert _run(home, "v2", gone="v2") == 1
+def test_the_version_that_ran_is_saved_although_the_file_changed(home: Path) -> None:
+    assert _run(home, "v1", later="v2") == 0
     assert _now(home) == "v1"
-    assert _run(home, "v2") == 0
-    assert _now(home) == "v2"
+    assert (home / STATE / "good.yaml").read_text() == "v1\n"
 
 
 def test_a_bad_version_goes_back_and_is_left_alone_until_the_file_changes(
@@ -103,7 +123,6 @@ def test_a_bad_version_goes_back_and_is_left_alone_until_the_file_changes(
 def test_a_run_after_an_interrupted_one_still_goes_back(home: Path) -> None:
     assert _run(home, "v1") == 0
     (home / "now").write_text("v2\n")  # the run was killed while v2 was starting
-    (home / "id").write_text("interrupted\n")
     assert _run(home, "v2", sick="v2") == 1
     assert _now(home) == "v1"
 

@@ -19,7 +19,8 @@ fi
 # DOTFILES_V2_ROOT is the checkout behind ~/.config/mise (conf.d/roots.toml), as in the declaration.
 file="${DOTFILES_V2_ROOT:?}/docker/mac-agent/compose.yaml"
 compose=(docker --context desktop-linux compose)
-unset DOCKER_HOST
+# A caller's own setting of any of these could lead to another engine.
+unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_CONFIG
 umask 077
 
 # One run at a time: the sync, a land and the daily run can meet. macOS lockf keeps the lock until fd 9 closes.
@@ -31,35 +32,52 @@ lockf -t 300 9 || {
 	exit 1
 }
 
+# next: what this run read and starts, so a change of the file in the meantime waits for the next run.
 # good: the last version that was healthy, complete with its options. bad: the version that failed.
+next="${state}/next.yaml"
 good="${state}/good.yaml"
 bad="${state}/bad.yaml"
 declared="$("${compose[@]}" -f "${file}" config)"
+printf '%s\n' "${declared}" >"${next}"
 # Replaces a container only when its image or options changed, and always waits for the health check.
 up() { [[ -f $1 ]] && "${compose[@]}" -f "$1" up -d --wait --wait-timeout 60 --remove-orphans; }
-containers() { "${compose[@]}" -f "${file}" ps -aq --no-trunc; }
 
 if [[ -f ${bad} && "$(<"${bad}")" == "${declared}" ]] && up "${good}"; then
 	echo "host:compose: this version failed here before and the last good one runs; waiting for a change of ${file##*/} (remove ${bad/#"${HOME}"/~} to try again)" >&2
 	exit 0
 fi
 
-before="$(containers)"
-if up "${file}"; then
-	printf '%s\n' "${declared}" >"${good}.new"
-	mv -f "${good}.new" "${good}"
+# Download first: a version that cannot be downloaded never ran, so it is not remembered as bad.
+if ! "${compose[@]}" -f "${next}" pull --policy missing --quiet; then
+	up "${good}" || true
+	echo "FAIL: ${file##*/} could not be downloaded; the next run tries again" >&2
+	exit 1
+fi
+if up "${next}"; then
+	mv -f "${next}" "${good}"
 	rm -f "${bad}"
 	exit 0
 fi
-failed="$(containers)" || failed=""
+# Only a version that ran can be bad: Docker itself can fail before the start, or the port can be taken.
+ran() {
+	local containers hash
+	containers="$("${compose[@]}" -f "${next}" ps -a --status running --status restarting --status exited --status dead --format json)" || return 1
+	while read -r _ hash; do
+		[[ -z ${hash} || ${containers} != *"config-hash=${hash}"* ]] || return 0
+	done < <("${compose[@]}" -f "${next}" config --hash '*')
+	return 1
+}
+blame=0
+if ran; then blame=1; fi
 echo "host:compose: the update failed; putting the last good version back" >&2
-if ! up "${good}"; then
-	echo "FAIL: ${file##*/} could not be applied, and no earlier version became healthy" >&2
-elif [[ -z ${failed} || "$(containers)" == "${before}" ]]; then
-	# A failed download, for example: the version was never started, so the next run tries it again.
-	echo "FAIL: ${file##*/} could not be applied; the last good version runs" >&2
+if up "${good}"; then
+	if ((blame)); then
+		printf '%s\n' "${declared}" >"${bad}"
+		echo "FAIL: ${file##*/} was not healthy; the last good version runs again" >&2
+	else
+		echo "FAIL: ${file##*/} did not start; the last good version runs, the next run tries again" >&2
+	fi
 else
-	printf '%s\n' "${declared}" >"${bad}"
-	echo "FAIL: ${file##*/} was not healthy; the last good version runs again" >&2
+	echo "FAIL: ${file##*/} could not be applied, and no earlier version became healthy" >&2
 fi
 exit 1

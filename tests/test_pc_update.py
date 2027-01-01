@@ -1125,6 +1125,27 @@ def test_the_command_in_the_notice_starts_an_unscheduled_run(tmp_path):
     assert call.endswith(" - run --drain-cap-minutes 30")
 
 
+@pytest.mark.parametrize(("lock", "runs"), [(75, False), (0, True), (1, True)])
+def test_the_window_waits_for_a_held_update_lock(tmp_path, lock, runs):
+    # The real flock answers 1 for a held lock when -E is missing.
+    held = f"-n -E 75 {tmp_path}/omarchy-update.lock"
+    stubs = {"flock": f'[ "$1 $2 $3 $4" = "{held}" ] || exit 1; exit {lock}'}
+    stubs["ssh"] = (
+        'while [ "$1" != pc ]; do shift; done; shift\n'
+        f'case "$1" in */env) echo "$@" >>{tmp_path}/calls;; *) exec "$@";; esac'
+    )
+    for name, body in stubs.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n")
+        (tmp_path / name).chmod(0o755)
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path)}
+    env |= {"usage_scheduled": "true", "XDG_RUNTIME_DIR": str(tmp_path)}
+    done = subprocess.run(
+        ["bash", str(ROOT / "tasks/pc/update")], env=env, stdin=subprocess.DEVNULL
+    )
+    assert done.returncode == 0
+    assert (tmp_path / "calls").exists() is runs
+
+
 def test_a_restart_whose_effect_is_unknown_also_waits(pc):
     pc.reboot.update(required=True, marker=True)
     pc.night()
@@ -1210,6 +1231,55 @@ def test_the_doctor_row_shows_the_pause(monkeypatch, tmp_path, last, running, re
     found = dc.check_pc_updates_current(ROOT)
     assert any(pu.pause_note(None) in line for line in found) is red
     assert any(HELD in line for line in found)
+
+
+@pytest.mark.parametrize(
+    "name", ["config.pc.toml", "config.linux.toml", "conf.d/x.toml"]
+)
+@pytest.mark.parametrize(
+    ("text", "bad"),
+    [
+        ('[a.b]\nnotify = ["smartd.service"]\non_change = "sudo -n ufw reload"', 0),
+        ('[a.b]\n  notify = ["gha-slot@x.service"]', 1),
+        ("[a]\nb = { source = 'x', notify = ['gha-fence.service'] }", 1),
+        ("[a.b]\non_change=['/usr/bin/systemctl  restart docker']", 1),
+        ('[[a.b]]\non_change = [\n  "sudo -n ufw reload",\n  "sudo ufw reload",\n]', 1),
+        ("[a.b]\nnotify = [{ unit = 'docker.service' }]", 1),
+        ("[a.b", 1),
+    ],
+)
+def test_an_apply_only_reloads_what_is_listed(tmp_path, name, text, bad):
+    from tasks_py_loader import load_module
+
+    path = tmp_path / "unix/home/.config/mise" / name
+    path.parent.mkdir(parents=True)
+    path.write_text(text + "\n")
+    found = load_module("doctor_checks")._pc_apply_effects(tmp_path)
+    assert len([line for line in found if " times, " not in line]) == bad
+
+
+@pytest.mark.parametrize(
+    ("text", "missing"),
+    [
+        ('[a]\nnotify = ["x"]\non_change = ["y", "z"]\n[b]\nnotify = ["x"]', []),
+        ('[a]\nnotify = ["x"]\non_change = ["y", "z"]', ["x"]),
+        ('[a]\nnotify = ["x"]\non_change = "z"\n[b]\nnotify = "x"', ["y"]),
+        ("", ["x", "y", "z"]),
+    ],
+)
+def test_a_reload_that_is_no_longer_declared_is_named(
+    tmp_path, monkeypatch, text, missing
+):
+    from tasks_py_loader import load_module
+
+    dc = load_module("doctor_checks")
+    effects = {"notify": {"x": 2}, "on_change": {"y": 1, "z": 1}}
+    monkeypatch.setattr(dc, "PC_APPLY_EFFECTS", effects)
+    path = tmp_path / "unix/home/.config/mise/config.pc.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(text + "\n")
+    found = dc._pc_apply_effects(tmp_path)
+    assert [line.split("'")[1] for line in found] == missing
 
 
 def test_report_transport_failure_after_a_good_detector(monkeypatch, tmp_path):
