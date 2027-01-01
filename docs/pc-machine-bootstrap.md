@@ -727,10 +727,49 @@ This replaces the earlier rule that upgrading pc needs owner approval each time.
 | `mise run pc:update --plan` | Runs the detector (refreshing `detect.json`) and prints what a run would do. Stops and restarts nothing. |
 | `mise run pc:update --dry-run` | The same preflight and a report of what would be drained and stopped. Takes Omarchy's lock and refreshes `detect.json`, but stops nothing, writes no run state and sends no notice. |
 | `mise run pc:update` | The update: take Omarchy's lock, drain the `gha-slot` runners (cap 30 minutes, exit 5 and restore when a job outlives it), stop containers cleanly after naming the busy guests (a run by hand stops them anyway), run `omarchy update -y` (never `pacman`), reboot only when it is needed and pc can start alone (see below), then bring Docker, containers and runners back (`pc-update-resume.service`), run `pc:doctor` and `ready:table --targets pc`, and write `last-report.json`. |
-| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30. It does nothing unless a relevant update is pending, and it defers when a runner job is active or a guest is busy: an exec session, a Tailscale SSH login, an agent process, or a guest it cannot read. A container's own health check does not count. It checks the guests again right before the first container stops. A failed run is tried again after 20 hours; a failed or cut-off update pauses the timer (see below). |
+| `pc-update-window.timer` | Runs `pc:update --scheduled` every 30 minutes from 02:00 to 05:30 local time for a relevant update or an outstanding reboot. Active runner jobs, unreadable guests, Tailscale SSH logins and unmatched processes defer the run. Docker health checks are excluded. See below for Herdr and the exception for unowned Docker execs. A failed run waits 20 hours for another try. A failed or cut-off update pauses the timer. |
 | `/usr/local/sbin/hw-notify` | Carries the report to the owner (via `sudo -n`). |
 | doctor `pc-updates-current` | Red while nightly updates are paused. Also red when a relevant update has been pending longer than one window plus grace (30 hours), when the detector state is older than 3 hours or missing, or when a reboot has been owed for more than 24 hours (`restart needed, held: <reason>` while the start is unproven). While red, it also names what the last nightly run deferred for: the guest, the kind of session or process, and its age. Skipped in repo scope and when pc is unreachable. |
 | doctor `pc-snapshot-limit` | On pc: red when snapper's live limit differs from the declared one, when more snapshots exist than that, or when snapper cannot be read. |
+
+### Nightly restart notices
+
+Start agents in kept Herdr tabs on pc or in a project container. Install the
+[resume hooks](harness-config.md#restoring-herdr-agent-tabs) first (#1522). Run
+`mise run doctor:explain herdr-agent-resume` on both ends. A working agent without a saved
+command holds the nightly run even if the doctor marks the tab as a pre-installation `NOTE`.
+The deferral names it as `cannot come back: <tab>`. Unreadable state also holds the run.
+
+The timer checks Herdr on pc and in guests running it. It matches Docker terminals by container,
+command and process ID. A pc viewer and its guest agent count once. Use `mise run pc:update --plan`
+or `--dry-run` to preview the holds and planned notices. A run by hand still overrides busy guests
+and sends no agent messages.
+
+- Idle, done, blocked and error tabs receive no message and never hold the update. For each of these
+  without a saved command, the report lists the tab and tool under `does not reopen by itself`.
+  The owner receives only the count. After restart the lead reopens any that are still needed by hand.
+- Working agents get one request to finish their step, commit, update the plan, stop background jobs
+  and end the turn. The 25 minutes include the runner drain. The timer checks again before stopping
+  any guest. A missed deadline leaves the containers running and releases the notified agents.
+  Later slots that night watch the late agent without repeating the message.
+- At 05:30 on a second consecutive night, the timer warns again. After 25 minutes it can proceed
+  only if each remaining working agent missed the previous night's deadline, was warned for its
+  current turn and still has a kept resume command. Work since the last save can be lost (D252, D256).
+
+An unmatched Docker exec holds the first night. The report names the container, PID and age.
+Only at 05:30 the next night can the same exec pass, with the same container ID, exec ID and PID.
+It must still have no matching Herdr tab, no other terminal owner and no readable `docker exec`
+client with the same container and command. The timer checks the terminal's session and foreground
+group. It uses `ss` to match local Docker clients. Unidentified connections appear as a count and
+do not hold a session. If `ss` fails, the report says so and the timer proceeds as if no client
+was seen. An attached client that cannot be identified can therefore lose work in this slot.
+The timer never kills a process to clear a hold. An exec with no process is ignored only after a
+second read two seconds later still shows it stopped at PID zero with no exit code.
+
+`detect.json` keeps the missed deadlines and unowned execs. `run.json` records the notified tabs. After restoring the
+containers, `--resume` starts the saved Herdr sessions and sends "pc has restarted, go on" once
+to those agents. A cancelled restart also releases only those agents. The report flags an unavailable
+agent or uncertain delivery for manual follow-up. Retrying recovery never replays a send.
 
 ### Restart only when pc can start alone
 

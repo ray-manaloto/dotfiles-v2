@@ -116,6 +116,19 @@ class Deferral(BaseModel):
     )
     epoch_s: Annotated[StrictInt, Field(ge=0)]
     detail: StrictStr
+    nightly_holds: (
+        dict[
+            Annotated[
+                str,
+                StringConstraints(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", strict=True),
+            ],
+            list[StrictStr],
+        ]
+        | None
+    ) = None
+    """
+    Terminal deadlines missed and unowned Docker execs observed by local night. Only this night and the preceding night are relevant.
+    """
 
 
 class SourceStatus(StrEnum):
@@ -259,6 +272,17 @@ class Step(BaseModel):
     """
 
 
+class AgentNotice(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    tool: StrictStr
+    created_ms: Annotated[StrictInt, Field(ge=0)]
+    turn: Annotated[StrictInt, Field(ge=0)]
+
+
 class Mode(StrEnum):
     PLAN = "plan"
     DRY_RUN = "dry-run"
@@ -340,9 +364,31 @@ class RunReport(BaseModel):
     steps: list[Step]
     drained_units: list[StrictStr]
     stopped_containers: list[StrictStr]
+    notified_agents: (
+        dict[
+            Annotated[
+                str,
+                StringConstraints(
+                    pattern=r"^(?:[a-f0-9]{64}/)?t[0-9a-z]+$", strict=True
+                ),
+            ],
+            AgentNotice,
+        ]
+        | None
+    ) = None
+    """
+    Only agents sent the restart notice, keyed by local terminal address or original container ID and address.
+    """
+    herdr_guests: (
+        list[Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$", strict=True)]]
+        | None
+    ) = None
+    """
+    Original container IDs whose Herdr terminals need recovery after a stop.
+    """
     live_agent_containers: list[LiveAgentContainer]
     """
-    Busy guests and why: an agent or ssh session with the age of its oldest process (`claude 3h`), exec session, or unreadable. A scheduled run defers for them; a run by hand stops them.
+    Reasons for holding each guest. Nightly checks include the PID and age of each unmatched process when available. A manual run reports the oldest process of each kind.
     """
     reboot: Reboot
     verification: Verification
