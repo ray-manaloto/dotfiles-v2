@@ -478,9 +478,12 @@ def test_only_an_acknowledged_missing_codex_mount_can_migrate(
             for c in commands
         )
         # Other fake daemons refuse the replacement launch and must restore the old guest.
-        assert commands[-1].endswith(
-            "rm existing-container-id" if migrate else "start existing-container-id"
-        )
+        if migrate:
+            # The second name of the old image goes only after the container that used it.
+            assert commands[-1].endswith(f"image rm {PREVIOUS}")
+            assert commands[-2].endswith("rm existing-container-id")
+        else:
+            assert commands[-1].endswith("start existing-container-id")
     else:
         assert not {"pause", "stop", "create", "rm"}.intersection(_verbs(log))
         assert "unexpected persistent mounts" in result.stderr
@@ -783,7 +786,14 @@ def test_a_pending_recreate_completes_on_a_later_idle_run(tmp_path: Path) -> Non
     _with_replacement_that_starts(env, hostname="dotfiles-v2-pc")
     result = _run("pc", {**env, "SIMULATE_EXISTING": "true"})
     assert result.returncode == 0, result.stderr
-    assert _verbs(log)[-5:] == ["inspect", "rename", "rename", "inspect", "rm"]
+    assert _verbs(log)[-6:] == [
+        "inspect",
+        "rename",
+        "rename",
+        "inspect",
+        "rm",
+        "image",
+    ]
     assert not marker.exists()
 
 

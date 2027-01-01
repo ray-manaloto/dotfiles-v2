@@ -1711,6 +1711,8 @@ def test_project_reuse_keeps_rollback_through_setup(
             require_persistent_mounts() { :; }
             apt_mirror_image() { echo scratch; }
             needs_recreate() { return 1; }
+            name_previous_image() { :; }
+            drop_unused_previous_image() { :; }
             read_build_image_id() { echo image; }
             require_build_platform() { :; }
             cleanup_build_metadata() { :; }

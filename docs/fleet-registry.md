@@ -130,8 +130,9 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
   it takes the name away without force: Docker refuses while a container was started from the image. So
   `<tag>-previous` and untagged images in use stay as long as their containers do. Afterwards `container:up` removes
   the name, and for a project on pc also the untagged image of the container it replaced. Other untagged images stay
-  until #1927 is done: until then a scheduled `host:reclaim` only reports them. The row `guest-image-present` reports
-  a container without its image. A second `container:up` for the same tag that builds at the same time isn't covered.
+  until #1927 is done: until then `host:reclaim` neither lists nor removes them on the containerd store
+  (`docker image ls --filter dangling=true` shows them). The row `guest-image-present` reports a container without
+  its image. A second `container:up` for the same tag that builds at the same time isn't covered.
 - **Declared GC.** `config.pc.toml` declares `/etc/docker/daemon.json` with `builder.gc` (reserve 30GB, max 80GB =
   the registry cap, min-free 100GB). It is runner-affecting: apply it with
   `mise run pc:apply-system --apply --allow-runner-change` while the slots are idle; dockerd reads it at start, so
