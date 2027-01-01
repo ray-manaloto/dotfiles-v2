@@ -112,6 +112,7 @@ unverified personal OAuth apps). Do not use a Service Account (0 GB personal Dri
 ### Part B — Store Secrets in Doppler and Mint Token
 
 On the Mac, store all three values only in Doppler `dotfiles/dev_personal`. Keep them off pc (D372).
+So the cold archives of `pc-backups` do not reach Drive yet. They stay on pc, see #2014.
 
 1. Copy the Client ID to clipboard and store it: `pbpaste | mise run secret:set RCLONE_GDRIVE_CLIENT_ID`
 
@@ -164,7 +165,7 @@ Only intact copies count for the daily and monthly retention.
 Owner only, with Python 3.15, age and age-keygen. Use a local archive, an exact relative file or folder and a new destination.
 Recovery extracts into a private sibling directory and publishes it only after success, without replacing an existing destination. After a failed selection, retry with the same destination.
 `check` reads the archive to its end and reports counts and a verdict. All modes decode Keychain hex and accept a key, key file, hex or base64 on stdin.
-Decrypt `.age` archives on the Mac using the Keychain `AGE_PRIVATE_KEY` (or via stdin from your
+Read plan archives on the Mac using the Keychain `AGE_PRIVATE_KEY` (or via stdin from your
 backed-up Doppler `AGE_PRIVATE_KEY`):
 
 ```sh
@@ -173,4 +174,10 @@ python3 -I ~/.config/mise/lib/offload/restore.py list "$archive"
 python3 -I ~/.config/mise/lib/offload/restore.py restore "$archive" "$member" ./new-directory
 # Without the Mac, on trusted Linux outside pc, enter Doppler's AGE_PRIVATE_KEY line at the hidden prompt.
 systemd-ask-password 'Recovery key' | python3 -I ~/.config/mise/lib/offload/restore.py check "$archive"
+```
+
+`restore.py` reads only plan archives. For the cold archives in `Offload/mac/backups/` and `Offload/pc/backups/`, such as a ZIP, TAR.GZ or bundle, use `age` on the Mac. This command has not been tested with the real key yet:
+
+```sh
+security find-generic-password -s dotfiles-fnox -a AGE_PRIVATE_KEY -w | age -d -i - -o "./<name>" "./<name>.age"
 ```
