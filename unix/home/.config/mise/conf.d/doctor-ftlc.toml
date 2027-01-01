@@ -33,11 +33,12 @@ if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
   echo "SKIP: libclang for FTLC tools is checked on x86-64 Linux"
   exit 0
 fi
-if [ ! -d /usr/lib/llvm-23/lib ]; then
-  echo "SKIP: LLVM 23 is not installed here"
+if [ "${MISE_ENV:-}" != container ] && [ ! -f /.dockerenv ]; then
+  echo "SKIP: libclang for FTLC tools is checked in the x86-64 Linux container"
   exit 0
 fi
-found=$(find /usr/lib/llvm-23 -name 'libclang.so*' -o -name 'libclang.so' | head -n 1)
+[ -d /usr/lib/llvm-23/lib ] || { echo "ftlc-libclang: /usr/lib/llvm-23/lib is missing" >&2; exit 1; }
+found=$(find /usr/lib/llvm-23 \( -name 'libclang.so' -o -name 'libclang.so.*' \) | head -n 1)
 [ -n "$found" ] || { echo "ftlc-libclang: no libclang under /usr/lib/llvm-23" >&2; exit 1; }
 '''
 hint = "The Ubuntu container image already installs LLVM 23 at /usr/lib/llvm-23. Do not add a second libclang from another repository."
