@@ -64,12 +64,12 @@ def copy_sources(recipe: str) -> list[str] | None:
             return None
         if op not in {"COPY", "ADD"}:
             continue
+        parsed = copy_operands(rest)
+        if parsed is None:
+            return None
+        flags, inputs = parsed
         stage = ""
-        while rest.startswith("--"):
-            parts = rest.split(None, 1)
-            if len(parts) != 2:
-                return None
-            flag, rest = parts
+        for flag in flags:
             if flag.startswith("--from="):
                 stage = flag.removeprefix("--from=")
             elif not flag.startswith(("--chown=", "--chmod=")):
@@ -78,10 +78,7 @@ def copy_sources(recipe: str) -> list[str] | None:
             continue
         if stage:
             return None
-        args = json.loads(rest) if rest.startswith("[") else shlex.split(rest)
-        if not isinstance(args, list) or len(args) < 2:
-            return None
-        for source in args[:-1]:
+        for source in inputs:
             if (
                 not re.fullmatch(r"[\w./ -]+", source)
                 or ".." in Path(source).parts
@@ -92,6 +89,29 @@ def copy_sources(recipe: str) -> list[str] | None:
                 return None
             sources.append(source)
     return sources
+
+
+def copy_operands(rest: str) -> tuple[list[str], list[str]] | None:
+    """Split a COPY/ADD tail into flags and sources, leaving input policy to each caller."""
+    flags = []
+    while rest.startswith("--"):
+        parts = rest.split(None, 1)
+        if len(parts) != 2:
+            return None
+        flag, rest = parts
+        flags.append(flag)
+    try:
+        # The shell form can start with a character-class glob like [ab]*.
+        args = json.loads(rest) if re.match(r'\[\s*"', rest) else shlex.split(rest)
+    except ValueError:
+        return None
+    if (
+        not isinstance(args, list)
+        or len(args) < 2
+        or not all(isinstance(s, str) for s in args)
+    ):
+        return None
+    return flags, args[:-1]
 
 
 def covers(source: str, path: str) -> bool:

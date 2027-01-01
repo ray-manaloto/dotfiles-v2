@@ -61,6 +61,12 @@ timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py dockerignore-secret-guard"
 hint = "Ensure `.dockerignore` re-excludes `**/*.local.*`, `**/__pycache__`, `**/__pycache__/**`, `**/*.pyc`, and `**/.DS_Store` after `!unix/home/.config/mise/**`. Details: `mise run doctor:explain dockerignore-secret-guard`."
 
+[doctor.checks.docker-context]
+description = "The effective .dockerignore admits literal, tracked repository inputs to Dockerfile COPY and ADD"
+timeout = "30s"
+run = "python3 -I -B tasks/py/docker_context.py"
+hint = "Run python3 -I -B tasks/py/docker_context.py to identify excluded inputs. Correct the source or admit only the required paths in the named ignore file, keeping local secrets excluded."
+
 [doctor.checks.image-build-cache]
 description = "CI Image Build reads the per-arch GHCR layer cache; only image-build-export (main push or cache_export dispatch) writes it, with mode=max and ignore-error=true; the lock-step sync's advisory export job names (CI_EXPORT_JOB_NAMES) equal its matrix legs"
 timeout = "60s"
