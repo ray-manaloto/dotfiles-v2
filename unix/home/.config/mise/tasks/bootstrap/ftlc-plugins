@@ -32,7 +32,8 @@ fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-curl -fsSL -o "$work/src.tar.gz" "$source_url" --retry 5 --retry-all-errors --retry-max-time 120 --connect-timeout 20 --max-time 120
+curl -fsSLo "$work/src.tar.gz" "$source_url" --retry 5 --retry-all-errors --retry-max-time 120 --max-time 120 -w '%{stderr}%{url} HTTP %{http_code}\n'
+test -s "$work/src.tar.gz"
 echo "${source_sha}  $work/src.tar.gz" | sha256sum -c
 mkdir -p "$work/src"
 tar -xzf "$work/src.tar.gz" -C "$work/src" --strip-components=1

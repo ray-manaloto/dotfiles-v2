@@ -43,6 +43,9 @@ strip_components = 1
 version = "0.6.2"
 os = ["linux/x64"]
 rename_exe = "ftlc"
+# latest.txt is a release asset with the current version on one line. The GitHub API
+# is not used here: unauthenticated requests hit the rate limit.
+version_list_url = "https://github.com/rysana-os/ftlc/releases/latest/download/latest.txt"
 
 [tools."http:ftlc".platforms.linux-x64]
 url = "https://github.com/rysana-os/ftlc/releases/download/{{ version }}/ftlc-x64-linux"
