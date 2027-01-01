@@ -51,6 +51,7 @@
         "exclude",
         "exclude_roots",
         "exclude_dirs",
+        "known",
         "max_bytes",
         "days",
         "months"
@@ -64,9 +65,20 @@
         "exclude": { "type": "string", "minLength": 1 },
         "exclude_roots": { "type": "string", "minLength": 1 },
         "exclude_dirs": { "type": "string", "minLength": 1 },
+        "known": { "type": "array", "items": { "$ref": "#/$defs/KnownFile" } },
         "max_bytes": { "type": "integer", "minimum": 1, "maximum": 5000000 },
         "days": { "type": "integer", "minimum": 1 },
         "months": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "KnownFile": {
+      "type": "object",
+      "description": "A file name that stays out by name, size or link without a warning.",
+      "additionalProperties": false,
+      "required": ["name", "reason"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 }
       }
     },
     "OffloadHost": {

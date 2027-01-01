@@ -16,23 +16,18 @@ type MacOptionalItem = Summary
 type PcItem = Summary
 
 
-class PlanBackup(BaseModel):
+class KnownFile(BaseModel):
+    """
+    A file name that stays out by name, size or link without a warning.
+    """
+
     model_config = ConfigDict(
         extra="forbid",
         populate_by_name=True,
         frozen=True,
     )
-    mac: Annotated[list[MacItem], Field(min_length=1)]
-    mac_optional: list[MacOptionalItem]
-    pc: Annotated[list[PcItem], Field(min_length=1)]
-    include: Annotated[StrictStr, Field(min_length=1)]
-    notes: Annotated[StrictStr, Field(min_length=1)]
-    exclude: Annotated[StrictStr, Field(min_length=1)]
-    exclude_roots: Annotated[StrictStr, Field(min_length=1)]
-    exclude_dirs: Annotated[StrictStr, Field(min_length=1)]
-    max_bytes: Annotated[StrictInt, Field(ge=1, le=5000000)]
-    days: Annotated[StrictInt, Field(ge=1)]
-    months: Annotated[StrictInt, Field(ge=1)]
+    name: Annotated[StrictStr, Field(min_length=1)]
+    reason: Annotated[StrictStr, Field(min_length=1)]
 
 
 class OffloadHost(StrEnum):
@@ -138,6 +133,26 @@ class OffloadRule(BaseModel):
     """
     mode: OffloadMode
     encryption: OffloadEncryption = OffloadEncryption.AGE
+
+
+class PlanBackup(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+        frozen=True,
+    )
+    mac: Annotated[list[MacItem], Field(min_length=1)]
+    mac_optional: list[MacOptionalItem]
+    pc: Annotated[list[PcItem], Field(min_length=1)]
+    include: Annotated[StrictStr, Field(min_length=1)]
+    notes: Annotated[StrictStr, Field(min_length=1)]
+    exclude: Annotated[StrictStr, Field(min_length=1)]
+    exclude_roots: Annotated[StrictStr, Field(min_length=1)]
+    exclude_dirs: Annotated[StrictStr, Field(min_length=1)]
+    known: list[KnownFile]
+    max_bytes: Annotated[StrictInt, Field(ge=1, le=5000000)]
+    days: Annotated[StrictInt, Field(ge=1)]
+    months: Annotated[StrictInt, Field(ge=1)]
 
 
 class OffloadPolicy(BaseModel):

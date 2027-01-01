@@ -67,7 +67,7 @@ def restore(mode, archive, *selection):
 
 def extract(data, mode, member=None, stage=None):
     count = 0
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r|zst", errorlevel=2) as tar:
+    with tarfile.open(None, "r:zst", io.BytesIO(data), errorlevel=2) as tar:
         for item in tar:
             name = Path(item.name)
             if not item.isfile() or name.is_absolute() or ".." in name.parts:
@@ -83,6 +83,14 @@ def extract(data, mode, member=None, stage=None):
                 assert stream is not None  # Only regular files reach this branch.
                 stream.read()
             count += 1
+        # tarfile takes a damaged later header for the end. Only zeros may follow.
+        raw = tar.fileobj
+        assert raw is not None  # Open for reading.
+        raw.seek(tar.offset)
+        if raw.read(1024) != bytes(1024):
+            raise ValueError
+        if any(map(any, iter(lambda: raw.read(1 << 20), b""))):
+            raise ValueError
     if not count:
         raise ValueError
     return count

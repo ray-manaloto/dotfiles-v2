@@ -145,20 +145,24 @@ fnox --non-interactive -c ~/.config/fnox/config.toml -P gdrive --no-defaults exe
 ```
 
 **Plan archives (D368, D369, D372).** `mise run backup:plans` retries hourly from 06:00 on pc and 06:37 on the Mac through 23:59. Both keep 14 daily and six monthly copies per origin in `~/backups/mac-plan-files`.
-Only the Mac uploads `plans` and `first-plans` to `Offload/mac/plans/`. `mise run backup:plans check` checks both local copies within 48 hours. On the Mac it also checks sign-in and requires a matching Drive receipt from the last 48 hours for the latest copy from each origin. Disk backups continue when Drive fails.
+Only the Mac uploads `plans` and `first-plans` to `Offload/mac/plans/`. `mise run backup:plans check` needs an intact copy captured today or yesterday from each origin. On the Mac it also checks sign-in and requires a matching Drive receipt from the last 48 hours for the latest copy from each origin. Disk backups and the removal of old copies continue when Drive fails.
 
 Each new snapshot reports coverage by source pattern on stderr. Both Mac plan patterns, `phase0-finish`, `work-lead` and both pc patterns are required on their respective hosts.
 Each pattern must match at least one readable directory. An empty match is reported separately. Only `session-sweep` and Claude memory are optional. A snapshot with no eligible files fails.
-Sources reached through symlinks are skipped and reported. Scratch and memory accept Markdown, plain text and TSV. Only `.planning` also accepts JSON, JSON Lines, YAML and TOML.
-Project and worktree names such as `tools` and `src` are allowed. Hidden names and `.noindex` directories stay excluded. A Git checkout at a required source root fails the snapshot.
-Each source reports a count of eligible names skipped for multiple hard links or size over 5 MB. The pc backup container disables Docker logging before streaming data to age.
-The file filter checks whole credential names. Notes can still contain sensitive text, so every archive is encrypted.
+Sources reached through symlinks are skipped and reported. Scratch and memory accept Markdown, plain text and TSV. `.planning` also accepts `plan.json` and `worktree-evidence.json`, no other structured file.
+Projects, worktrees and plans may be called `tools` or `src`. In scratch those names mean build trees and stay out. Hidden names, `.noindex`, `node_modules` and nested Git checkouts stay out everywhere. A Git checkout at a required source root fails the snapshot.
 
-The pc receiver refuses terminal input, more than 1 GiB or 60 seconds without data. Both senders keep damaged pending archives and skip them when selecting the next day.
+Everything left out is counted by reason: `folder` (directories, not their files), `kind` (other file types), `link`, `name` (whole credential names) and `size` (over 5 MB). `new-link`, `new-name` and `new-size` count notes of an accepted type that the policy's `known` list does not name. TSV and TXT files over the limit are raw data, so they count only as `size`.
+On a required source they turn `backup:plans check` red until the next snapshot without them. A loss on pc turns the Mac's check red too, and so does a failed exchange until the next one succeeds. Move the note, or add its file name and the reason to `known` in `offload-policy.json`. That file is public, so never add a name or reason that tells what a private project works on. The list compares file names, not paths: a note of your own called `secrets.md` or `auth.md` is not saved, only counted. Names stay out of the log. For `new-size`, `find <source> -size +5000000c` shows them.
+A hard-linked note is saved once if all its names are inside the source. With a name elsewhere it could be a foreign file, so it stays out.
+The pc backup container disables Docker logging before streaming data to age. Notes can still contain sensitive text, so every archive is encrypted.
+
+The pc receiver refuses terminal input, more than 1 GiB or 60 seconds without data. Both senders keep damaged pending archives and skip them when selecting the next day. The Mac also skips archives over 1 GiB. They stay on the Mac and in Drive, and pc's check turns red if no smaller one follows.
+Only intact copies count for the daily and monthly retention.
 
 Owner only, with Python 3.15, age and age-keygen. Use a local archive, an exact relative file or folder and a new destination.
 Recovery extracts into a private sibling directory and publishes it only after success, without replacing an existing destination. After a failed selection, retry with the same destination.
-`check` reports counts and a verdict. All modes decode Keychain hex and accept a key, key file, hex or base64 on stdin.
+`check` reads the archive to its end and reports counts and a verdict. All modes decode Keychain hex and accept a key, key file, hex or base64 on stdin.
 Decrypt `.age` archives on the Mac using the Keychain `AGE_PRIVATE_KEY` (or via stdin from your
 backed-up Doppler `AGE_PRIVATE_KEY`):
 

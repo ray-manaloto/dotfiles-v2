@@ -6,10 +6,9 @@ import select
 import shutil
 import sys
 import tempfile
-import time
 from datetime import date
 from pathlib import Path
-from subprocess import DEVNULL, PIPE, Popen, check_output, run
+from subprocess import DEVNULL, PIPE, CalledProcessError, Popen, check_output, run
 
 from fleet.core import FleetHost, resolve_target
 from offload import core
@@ -22,15 +21,19 @@ FRESH_SECONDS = 48 * 3600
 def run_with_coverage(cmd, specs, **options):
     # Only relay declared source labels and known states, never raw Docker/SSH errors.
     proc = run(cmd, stderr=PIPE, **options)
+    lost = []
     for line in (proc.stderr or b"").decode(errors="replace").splitlines():
         label, _, state = line.partition(": ")
         if label.removeprefix("plan source ") in specs and re.fullmatch(
             r"(optional )?(present|empty|missing|unreadable|git root refused)"
-            r"( \(symlink refused\))?( \(size or link exclusions=[0-9]+\))?",
+            r"( \(symlink refused\))?( \(left out:( [a-z-]+=[0-9]+)+\))?",
             state,
         ):
             sys.stderr.write(f"{line}\n")
+            if " new-" in state and not state.startswith("optional"):
+                lost.append(line)
     proc.check_returncode()
+    return lost
 
 
 def pack(host, policy, dest):
@@ -45,7 +48,11 @@ def pack(host, policy, dest):
         volumes = query("volume", "ls", "-qf", "label=io.dotfiles-v2.project")
         if len(volumes) > 64_000:
             sys.exit("too many project volumes for one Docker command")
-        image = query("inspect", "-f", "{{.Image}}", "dotfiles-v2")
+        try:
+            # Docker can delete the image that a running guest was started from.
+            image = query("image", "inspect", "-f", "{{.Id}}", "dotfiles-v2:dev")
+        except CalledProcessError:
+            sys.exit("no image dotfiles-v2:dev for the plan backup")
         query("volume", "inspect", "-f", "{{.Name}}", "dotfiles-v2-build")
         cmd = [*docker, "run", "-i", "--rm", "--pull=never"]
         cmd += ["--log-driver=none"]
@@ -64,9 +71,10 @@ def pack(host, policy, dest):
             if host == "pc"
             else policy.plans.mac + policy.plans.mac_optional
         )
-        run_with_coverage(cmd, specs, input=src, stdout=age.stdin, timeout=900)
+        lost = run_with_coverage(cmd, specs, input=src, stdout=age.stdin, timeout=900)
     if age.returncode:
         sys.exit("encryption failed")
+    return lost
 
 
 def owned(p):
@@ -115,16 +123,22 @@ def drive(check=False):
         sys.exit("WARN Google Drive unavailable. Check sign-in, network and quota.")
 
 
+def usable(host, p):
+    # Only the receiver on pc limits the size.
+    return intact(p) and (host == "pc" or p.stat().st_size <= MAX_TRANSFER_BYTES)
+
+
 def rotate(paths, rules, verified):
     today, kept = date.today(), set()
-    for p in paths[1:]:
+    # A damaged or replaced copy never takes the place of a good one.
+    for p in [p for p in paths if intact(p) and owned(p)][1:]:
         stamp = date.fromisoformat(p.name.split("-")[1])
         month = (today.year - stamp.year) * 12 + today.month - stamp.month
         if (today - stamp).days < rules.days:
             continue
         if 0 < month <= rules.months and month not in kept:
             kept.add(month)
-        elif digest(p) in verified and intact(p) and owned(p):
+        elif digest(p) in verified:
             (p.parent.parent / p.name).unlink()
             p.unlink()
 
@@ -144,17 +158,26 @@ def receipts(policy, rule, files, *, max_age_seconds=None):
     )[-512:]  # Bound the SSH command. Leave excess copies for a later run.
 
 
+def record(directory, side, lines):
+    text = "".join(f"{s}\n" for s in dict.fromkeys(lines or ()))
+    (directory / f"left-out-{side}").write_text(text)
+
+
 def exchange(own, tmp, since, verified, specs):
+    # Stays until an exchange succeeds, so a failed one turns the check red.
+    record(own.parent, "pc", [f"no completed exchange with pc since {since}"])
     pc = resolve_target(FleetHost.PC, FleetHost.MAC)
     cmd = ["/usr/local/bin/mise", "run", "-qr", "backup:plans", "exchange"]
     with own.open("rb") as src, tmp.open("x+b") as reply:
         argv = pc.argv([*cmd, key(own), since, *verified])
-        run_with_coverage(argv, specs, stdin=src, stdout=reply, timeout=1800)
+        lost = run_with_coverage(argv, specs, stdin=src, stdout=reply, timeout=1800)
         size = reply.seek(-73, 2)
         expected = reply.read().decode("ascii", errors="replace")
         reply.truncate(size)
         core._durable_sync(reply.fileno())
-    return publish(tmp, own.parent, "pc", expected)
+    peer = publish(tmp, own.parent, "pc", expected)
+    record(own.parent, "pc", lost)
+    return peer
 
 
 def receive(dest):
@@ -190,38 +213,49 @@ def main(mode="run", incoming="", since="00000000", *verified):
     if mode == "check" and host == "mac":
         drive(check=True)
     with core.acquire_run_lock(core.state_dir() / "plans.lock"):
-        files, current = {}, {}
+        files, newest, current = {}, {}, {}
         today = date.today().strftime("%Y%m%d")
+
+        def settle(day):
+            # Before the upload: a damaged old copy makes that fail every time.
+            if day == today:
+                for paths in files.values():
+                    rotate(paths, policy.plans, verified)
+
         for side in ("mac", "pc"):
             paths = sorted(filter(owned, directory.glob(f"{side}-*.age")), reverse=True)
             files[side] = paths
-            if paths and intact(paths[0]):
-                age = time.time() - paths[0].stat().st_mtime
-                lag = (date.today() - date.fromisoformat(key(paths[0])[:8])).days
+            # A damaged copy can have an intact one from the same day next to it.
+            last = [p for p in paths if key(p)[:8] == key(paths[0])[:8]]
+            if good := next(filter(intact, last), None):
+                newest[side] = good
+                # The name holds the capture day. The file time is only its arrival.
+                lag = (date.today() - date.fromisoformat(key(good)[:8])).days
                 if lag == 0:
-                    current[side] = paths[0]
-                if mode == "check" and not (
-                    0 <= age <= FRESH_SECONDS and 0 <= lag <= 2
-                ):
+                    current[side] = good
+                if mode == "check" and lag not in (0, 1):
                     sys.exit(f"WARN stale {side} plan backup (48h limit)")
             elif mode == "check":
                 sys.exit(f"WARN no verified {side} plan backup")
         if mode == "check":
             if host == "mac":
-                latest = {side: paths[:1] for side, paths in files.items()}
+                latest = {"latest": newest.values()}
                 recent = receipts(policy, rule, latest, max_age_seconds=FRESH_SECONDS)
-                if len(recent) != len(latest):
+                if len(recent) != len(newest):
                     sys.exit(
                         "WARN each plan origin needs a matching Drive receipt within 48h"
                     )
+            if lost := "".join(p.read_text() for p in directory.glob("left-out-*")):
+                sys.exit(f"WARN incomplete plan backup\n{lost}")
             return
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=directory) as scratch:
             tmp = Path(scratch) / "out"
             if host not in current:
                 with tmp.open("xb") as dest:
-                    pack(host, policy, dest)
+                    lost = pack(host, policy, dest)
                     core._durable_sync(dest.fileno())
+                record(directory, host, lost)
                 stamp = f"{today}-{core.sha256_file(tmp)}"
                 current[host] = publish(tmp, directory, host, stamp)
             if host == "pc" and mode != "exchange":
@@ -229,15 +263,19 @@ def main(mode="run", incoming="", since="00000000", *verified):
             synced = directory / "exchanged"
             if host == "mac" and synced.is_file(follow_symlinks=False):
                 since = date.fromisoformat(synced.read_text()).strftime("%Y%m%d")
-            own = current[host]
-            for pending in reversed(files[host]):
-                if since < key(pending)[:8] < today:
-                    if intact(pending):
-                        own = pending
-                        break
-                    sys.stderr.write(
-                        f"WARN skipped damaged {host} plan {key(pending)[:8]}\n"
-                    )
+            waiting = [p for p in reversed(files[host]) if since < key(p)[:8] < today]
+            own = None
+            for p in [*waiting, current[host]]:
+                if usable(host, p):
+                    own = p
+                    break
+                sys.stderr.write(
+                    f"WARN skipped damaged or oversized {host} plan {key(p)[:8]}\n"
+                )
+            sent = key(own)[:8] if own else today
+            if own is None:
+                # Repeat an older copy, so that the other machine's copies still arrive.
+                own = next((p for p in files[host] if usable(host, p)), current[host])
             tmp = Path(scratch) / "in"
             if host == "pc":
                 with tmp.open("xb") as dest:
@@ -245,28 +283,31 @@ def main(mode="run", incoming="", since="00000000", *verified):
                     dest.flush()
                     core._durable_sync(dest.fileno())
                 peer = publish(tmp, directory, "mac", incoming)
+                # The Mac's check is the one that runs every day.
+                for p in directory.glob("left-out-pc"):
+                    sys.stderr.write(p.read_text())
                 with own.open("rb") as src:
                     shutil.copyfileobj(src, sys.stdout.buffer)
                 sys.stdout.buffer.write(key(own).encode())
+                settle(min(sent, key(peer)[:8]))
             else:
                 done = since == today and len(current) == 2 and mode == "scheduled"
                 candidates = {"today": current.values()} if done else files
-                verified = receipts(
-                    policy,
-                    rule,
-                    candidates,
-                    max_age_seconds=FRESH_SECONDS if done else None,
-                )
+                age = FRESH_SECONDS if done else None
+                try:
+                    verified = receipts(policy, rule, candidates, max_age_seconds=age)
+                except ValueError:
+                    # Still exchange. Without receipts nothing old is removed.
+                    sys.stderr.write("WARN unreadable Drive upload receipts\n")
+                    verified = ()
                 if done and len(verified) == 2:
                     return
                 try:
                     peer = exchange(own, tmp, since, verified, policy.plans.pc)
+                    reached = min(sent, key(peer)[:8])
                     day = Path(scratch) / "day"
-                    day.write_text(min(key(own), key(peer))[:8])
+                    day.write_text(reached)
                     day.replace(synced)
+                    settle(reached)
                 finally:
                     drive()
-            if min(key(own), key(peer))[:8] != today:
-                return
-            for paths in files.values():
-                rotate(paths, policy.plans, verified)

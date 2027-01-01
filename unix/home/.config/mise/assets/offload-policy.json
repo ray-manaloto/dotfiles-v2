@@ -15,11 +15,16 @@
       ".claude/projects/*-ray-manaloto-dotfiles-v2/memory"
     ],
     "pc": ["*/worktrees/*/*/.planning", "*/research"],
-    "include": "[.](md|tsv|txt|jsonl?|ya?ml|toml)\\Z",
+    "include": "[.](md|tsv|txt)\\Z|^(plan|worktree-evidence)[.]json\\Z",
     "notes": "[.](md|tsv|txt)\\Z",
     "exclude": "[.]env([.].*)?|age[.]txt|[.]?(credentials?|more-credentials|auth|oauth2?|tokens?|key-token|(access|refresh|id)[-_]?token|secrets?|client[-_]?secret|passwords?|sign[-_]?in|login|cookies?|session[-_]?log|transcript|service[-_]?account|(private|access|api)[-_]?key|keyfile)[.][^.]+",
-    "exclude_roots": "[.]noindex\\Z",
+    "exclude_roots": "^[.]|[.]noindex\\Z|^(node_modules|__pycache__)\\Z",
     "exclude_dirs": "[.]noindex\\Z|^([.](git|ssh|aws|config|venv|claude|codex|gemini)|sessions?|chats?|__pycache__|node_modules|downloads?|tools|vendor|out|src|apm-1-0-1|ci-1464|six|six-scratch-4d)\\Z",
+    "known": [
+      { "name": "auth.md", "reason": "Documentation page about sign-in" },
+      { "name": "secrets.md", "reason": "Documentation page about secret handling" },
+      { "name": "vcpkg-version.txt", "reason": "Link inside a build tool" }
+    ],
     "max_bytes": 5000000,
     "days": 14,
     "months": 6

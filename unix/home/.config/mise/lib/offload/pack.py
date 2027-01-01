@@ -11,6 +11,8 @@ from collections import Counter
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+LEFT_OUT = ("folder", "kind", "link", "name", "size")
+
 
 def roots(path, parts, skip, states, parent=None):
     # glob silently treats permission errors as no matches, even mid-pattern.
@@ -30,7 +32,8 @@ def roots(path, parts, skip, states, parent=None):
             for entry in entries:
                 if not fnmatchcase(entry.name, pattern):
                     continue
-                if "*" in pattern and (entry.name.startswith(".") or skip(entry.name)):
+                if "*" in pattern and skip(entry.name):
+                    states["folder"] += entry.is_dir(follow_symlinks=False)
                     continue
                 if entry.is_symlink():
                     states["symlink"] += 1
@@ -40,17 +43,36 @@ def roots(path, parts, skip, states, parent=None):
         os.close(fd)
 
 
+def load(path, st, fd=None):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    name = path if fd is None else path.name
+    with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as f:
+        # Finish the bounded read before writing a streaming tar header.
+        data = f.read(st.st_size)
+        if len(data) != st.st_size:
+            raise OSError("short plan read")
+        yield path, st, io.BytesIO(data)
+        end = os.fstat(f.fileno())
+        if (st.st_ctime_ns, st.st_ino, st.st_dev) != (
+            end.st_ctime_ns,
+            end.st_ino,
+            end.st_dev,
+        ):
+            sys.exit("plan changed while reading")
+
+
 def sources(base, spec, rules, states):
     def fail(error):
         raise error
 
     skip_root = re.compile(rules["exclude_roots"], re.I).search
-    skip = re.compile(rules["exclude_dirs"], re.I).search
     exclude = re.compile(rules["exclude"], re.I).fullmatch
+    known = {row["name"] for row in rules["known"]}
     parts = list(Path(spec).parts)
-    include = re.compile(
-        rules["include" if parts[-1] == ".planning" else "notes"], re.I
-    )
+    planning = parts[-1] == ".planning"
+    include = re.compile(rules["include" if planning else "notes"], re.I)
+    # A plan may be called tools or src. Those names mean build trees only in scratch.
+    skip = skip_root if planning else re.compile(rules["exclude_dirs"], re.I).search
     if parts[0].startswith("$"):
         base = Path(os.environ.get(parts.pop(0)[1:], ""))
         if not base.is_absolute():
@@ -59,34 +81,60 @@ def sources(base, spec, rules, states):
         if base.resolve() != base:
             states["symlink"] += 1
             return
+        seen, linked = Counter(), {}
         for root, directory in roots(base, parts, skip_root, states):
             states["empty"] += 1
             for folder, dirs, files, fd in os.fwalk(dir_fd=directory, onerror=fail):
                 if ".git" in dirs or ".git" in files:
-                    if folder == ".":
-                        states["git root refused"] += 1
+                    states["git root refused" if folder == "." else "folder"] += 1
                     dirs.clear()
                     continue
-                dirs[:] = [d for d in dirs if not skip(d)]
+                for name in dirs[:]:
+                    if skip(name):
+                        states["folder"] += 1
+                        dirs.remove(name)
+                    elif stat.S_ISLNK(os.lstat(name, dir_fd=fd).st_mode):
+                        states["link"] += 1  # os.fwalk lists it but never enters it.
                 for name in files:
-                    if not include.search(name) or exclude(name):
+                    path = Path(root, folder, name)
+                    note = include.search(name)
+                    try:
+                        st = os.lstat(name, dir_fd=fd)
+                    except FileNotFoundError:
+                        if note:
+                            raise
+                        continue  # Lock and temporary files come and go.
+                    inode = (st.st_dev, st.st_ino)
+                    if st.st_nlink != 1 and not exclude(name):
+                        seen[inode] += 1
+                    if not note:
+                        states["kind"] += 1
                         continue
-                    st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                    if not stat.S_ISREG(st.st_mode):
+                    regular = stat.S_ISREG(st.st_mode)
+                    if exclude(name) or not regular or st.st_size > rules["max_bytes"]:
+                        reason = (
+                            "name" if exclude(name) else "size" if regular else "link"
+                        )
+                        states[reason] += 1
+                        # Raw data can be huge. A hand-written note never is.
+                        raw = reason == "size" and name.lower().endswith(
+                            (".tsv", ".txt")
+                        )
+                        states[f"new-{reason}"] += not raw and name not in known
                         continue
-                    if st.st_nlink != 1 or st.st_size > rules["max_bytes"]:
-                        states["filtered"] += 1
+                    if st.st_nlink != 1:
+                        linked.setdefault(inode, []).append((path, st))
                         continue
-                    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                    with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as f:
-                        # Finish the bounded read before writing a streaming tar header.
-                        data = f.read(st.st_size)
-                        if len(data) != st.st_size:
-                            raise OSError("short plan read")
-                        yield Path(root, folder, name), st, io.BytesIO(data)
-                        end = os.fstat(f.fileno())
-                        if st.st_ctime_ns != end.st_ctime_ns or st.st_ino != end.st_ino:
-                            sys.exit("plan changed while reading")
+                    yield from load(path, st, fd)
+        for inode, notes in linked.items():
+            # A name outside the source could be a foreign file. Otherwise save it once.
+            path, st = notes[0]
+            states["link"] += len(notes)
+            if seen[inode] != st.st_nlink:
+                states["new-link"] += len(notes)
+                continue
+            states["link"] -= 1
+            yield from load(path, st)
     except OSError:
         states["unreadable"] += 1
 
@@ -122,8 +170,10 @@ def pack(base, rules, host, output):
                 failed = True
             label = "" if required else "optional "
             note = " (symlink refused)" if "symlink" in states else ""
-            if states["filtered"]:
-                note += f" (size or link exclusions={states['filtered']})"
+            # "new": a note of an allowed kind that the policy does not declare as known.
+            reasons = [*LEFT_OUT, *(f"new-{s}" for s in LEFT_OUT)]
+            left = "".join(f" {s}={states[s]}" for s in reasons if states[s])
+            note += f" (left out:{left})" if left else ""
             sys.stderr.write(f"plan source {spec}: {label}{state}{note}\n")
     if not count:
         sys.exit("no plan files found")

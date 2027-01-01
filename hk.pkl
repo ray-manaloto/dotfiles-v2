@@ -251,11 +251,6 @@ local const fastSteps: Mapping<String, Step | Group> = (picked) {
     check = "uv run --offline --locked datamodel-codegen --check"
     fix = "mise run py:codegen --force"
   }
-  ["offload-rule-ids"] = new Step {
-    glob = "unix/home/.config/mise/assets/offload-policy.json"
-    check =
-      #"jq -e '([.rules[].id] | sort) == ["first-plans","mac-backups","pc-backups","plans"]' {{ files }}"#
-  }
   ["schema-first-ast"] = new Step {
     glob = List("**/*.py")
     check = "python3 -I -B tasks/py/schema_first_ast.py {{ files }}"
@@ -1278,7 +1273,6 @@ local const prePushSteps: Mapping<String, Step | Group> = new {
     cache = false
     cache_inputs = null
   }
-  ["offload-rule-ids"] = fastSteps["offload-rule-ids"]
   ["schema-first-ast"] = fastSteps["schema-first-ast"]
   ["schema-contract-check"] = fastSteps["schema-contract-check"]
   ["pytest"] = (pytestStep) {

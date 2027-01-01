@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from compression import zstd
 
 from offload import core, pack, plans, restore
 
@@ -170,12 +171,22 @@ def test_credential_words_in_plan_names(policy):
     worktrees = Path(os.environ["DOTFILES_WORKTREE_ROOT"]) / "repo"
     notes = [write(work_notes() / "author-notes.md")]
     notes.append(write(worktrees / "src/.planning/topic/findings.md"))
-    write(worktrees / "src/.planning/src/unwanted.md")
+    notes.append(write(worktrees / "src/.planning/src/findings.md"))
+    notes.append(write(worktrees / "src/.planning/tools/task_plan.md"))
     for slug in ("auth-refresh", "login-fix", "tokenizer", "credential-hardening"):
         folder = worktrees / slug / ".planning" / slug
         notes.append(write(folder / "findings.md"))
         notes.append(write(folder / "plan.json"))
-        for name in ("token.json", "OAuth.json", ".env.txt", "credentials.yaml"):
+        write(folder / "node_modules/readme.md")
+        for name in (
+            "token.json",
+            ".env.txt",
+            "credentials.txt",
+            "settings.json",
+            "account.yaml",
+            "custom.toml",
+            "data.jsonl",
+        ):
             write(folder / name)
     write(work_notes() / "ordinary.md")
     assert set(contents(packed(policy, home, "mac"))) == {
@@ -236,13 +247,54 @@ def test_required_source_failure_prevents_publication(
     assert str(Path.home()) not in err and "local note" not in err
 
 
-def test_size_and_link_exclusions_reach_the_caller(local, tmp_path, capfd):
-    write(work_notes() / "oversized.md", b"x" * 5_000_001)
-    (work_notes() / "alias.md").hardlink_to(write(tmp_path / "outside.md"))
+def test_everything_left_out_is_counted_and_a_lost_note_turns_the_check_red(
+    local, monkeypatch, tmp_path, capfd
+):
+    root, _ = local
+    monkeypatch.setattr(core, "default_offload_runner", lambda *_: (0, "{}", ""))
+    notes = work_notes()
+    write(notes / "oversized.md", b"x" * 5_000_001)
+    write(notes / "raw.TSV", b"x" * 5_000_001)
+    write(notes / "raw.txt", b"x" * 5_000_001)
+    write(notes / "login.md")
+    (notes / "alias.md").hardlink_to(write(tmp_path / "outside.md"))
+    for name in ("src/probe.py", "tools/run.sh", "x/.git/HEAD", "Makefile", "a.py"):
+        write(notes / name)
     plans.main()
     err = capfd.readouterr().err
-    assert "work-lead: present (size or link exclusions=2)" in err
-    assert "oversized.md" not in err and "alias.md" not in err
+    line = (
+        "work-lead: present (left out: folder=3 kind=2 link=1 name=1 size=3"
+        " new-link=1 new-name=1 new-size=1)"
+    )
+    assert line in err
+    assert not any(s in err for s in ("oversized", "login", "alias", "probe", "raw"))
+    receipt(archive(Path.home(), "pc", date.today()))
+    (own,) = root.glob("mac-*.age")
+    receipt(root / ".owned" / own.name)
+    with pytest.raises(SystemExit, match="left out") as red:
+        plans.main("check")
+    assert line in str(red.value)
+    # Declared names and raw data are still counted. They do not turn the check red.
+    for name in ("oversized.md", "login.md", "alias.md"):
+        (notes / name).unlink()
+    write(notes / "secrets.md")
+    for path in (own, root / ".owned" / own.name):
+        path.unlink()
+    plans.main()
+    assert "kind=2 name=1 size=2)" in capfd.readouterr().err
+    (own,) = root.glob("mac-*.age")
+    receipt(root / ".owned" / own.name)
+    plans.main("check")
+
+
+def test_hard_links_inside_the_source_are_saved_once(policy, capsys):
+    note = write(work_notes() / "a/note.md")
+    (work_notes() / "b.md").hardlink_to(note)
+    (work_notes() / "c").hardlink_to(note)
+    settings = write(work_notes() / "credentials.json", b"inert")
+    (work_notes() / "d.md").hardlink_to(settings)
+    assert list(contents(packed(policy, Path.home(), "mac")).values()) == [b"note"]
+    assert "(left out: kind=2 link=2 new-link=1)" in capsys.readouterr().err
 
 
 def test_source_coverage_and_nested_failure(policy, capsys):
@@ -503,6 +555,26 @@ def test_recovery_rejects_links_and_parent_traversal(policy, tmp_path, kind):
     assert not (tmp_path / "escaped").exists()
 
 
+@pytest.mark.parametrize("flaw", ["header", "no-end", "one-zero", "late-junk"])
+def test_recovery_reads_the_archive_to_its_end(flaw):
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tar:
+        for name in ("first.md", "a" * 300 + "/second.md"):
+            info = tarfile.TarInfo(name)
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+    data = raw.getvalue()
+    assert restore.extract(zstd.compress(data), "check") == 2
+    bad = {
+        "header": data[:1024] + b"!" + data[1025:],
+        "no-end": data[:1024],
+        "one-zero": data[:1024] + bytes(512),
+        "late-junk": data + b"x",
+    }[flaw]
+    with pytest.raises((ValueError, tarfile.TarError)):
+        restore.extract(zstd.compress(bad), "check")
+
+
 @pytest.mark.parametrize("failure", ["no-match", "late-link"])
 def test_failed_restore_is_retryable(policy, tmp_path, failure):
     key, recipient = disposable()
@@ -584,6 +656,7 @@ def test_pack_pc_reads_only_build_volumes(local, monkeypatch, tmp_path):
     paths = {f"{v}/research/decisions.md": v.encode() for v in names}
     for name, value in paths.items():
         write(source / name, value)
+    images = []
     runner = subprocess.run
     monkeypatch.setattr(core, "detect_offload_host", lambda runner: core.OffloadHost.PC)
 
@@ -595,8 +668,10 @@ def test_pack_pc_reads_only_build_volumes(local, monkeypatch, tmp_path):
         if "volume" in cmd:
             assert cmd[-1] == names[0]
             return names[0]
-        assert cmd[-1] == "dotfiles-v2"
-        return "image"
+        # A running guest can outlive its image. Only the tag names one that exists.
+        if "image" not in cmd or cmd[-1] != "dotfiles-v2:dev" or not images:
+            raise subprocess.CalledProcessError(1, cmd)
+        return images[0]
 
     def container(cmd, **kwargs):
         if "docker" not in cmd:
@@ -620,6 +695,11 @@ def test_pack_pc_reads_only_build_volumes(local, monkeypatch, tmp_path):
 
     monkeypatch.setattr(plans, "check_output", lookup)
     monkeypatch.setattr(plans, "run", container)
+    with pytest.raises(SystemExit, match="no image dotfiles-v2:dev"):
+        plans.main()
+    with pytest.raises(SystemExit, match="no verified"):
+        plans.main("check")
+    images.append("image")
     plans.main()
     (first,) = root.glob("pc-*.age")
     decrypted = runner(
@@ -784,15 +864,11 @@ def test_doctor_known_bad_and_recovery(policy, monkeypatch, host):
     with pytest.raises(SystemExit, match="no verified pc"):
         plans.main("check")
     # A newly received archive can contain data from before a long outage.
-    archive(home, "pc", date.today() - timedelta(days=3))
-    with pytest.raises(SystemExit, match="stale pc"):
-        plans.main("check")
-    peer = archive(home, "pc", date.today())
-    stale = time.time() - 172801
-    os.utime(peer, (stale, stale))
-    with pytest.raises(SystemExit, match="stale pc"):
-        plans.main("check")
-    os.utime(peer)
+    for days in (3, 2):
+        archive(home, "pc", date.today() - timedelta(days=days))
+        with pytest.raises(SystemExit, match="stale pc"):
+            plans.main("check")
+    peer = archive(home, "pc", date.today() - timedelta(days=1))
     if host == "mac":
         receipt(own)
         receipt(peer)
@@ -851,6 +927,78 @@ def test_rotation_requires_verified_unchanged_task_file(policy):
     assert plans.owned(old)
 
 
+def test_damaged_monthly_copy_does_not_replace_the_good_one(policy):
+    month = date.today().replace(day=1) - timedelta(days=32)
+    copies = [
+        archive(Path.home(), "mac", day)
+        for day in (date.today(), month.replace(day=9), month.replace(day=8))
+    ]
+    copies[1].write_bytes(b"damaged")
+    plans.rotate(copies, policy.plans, {plans.digest(p) for p in copies})
+    assert all(plans.owned(p) for p in copies)
+
+
+def test_damaged_old_copy_does_not_stop_rotation(policy, monkeypatch):
+    today = date.today()
+    monkeypatch.setattr(core, "detect_offload_host", lambda _: core.OffloadHost.MAC)
+    archive(Path.home(), "mac", today)
+    peer = archive(Path.home(), "pc", today)
+    bad = archive(Path.home(), "mac", today - timedelta(days=310))
+    bad.write_bytes(b"damaged")
+    old = archive(Path.home(), "mac", today - timedelta(days=330))
+    receipt(old)
+    (old.parent / "exchanged").write_text(f"{today - timedelta(days=1):%Y%m%d}")
+    monkeypatch.setattr(plans, "exchange", lambda *_: peer)
+
+    def refused():
+        raise SystemExit("WARN Google Drive unavailable")
+
+    monkeypatch.setattr(plans, "drive", refused)
+    with pytest.raises(SystemExit, match="Drive"):
+        plans.main("scheduled")
+    assert plans.owned(bad) and not old.exists()
+
+
+@pytest.mark.parametrize("big", [(4,), (4, 0), (4, 3, 0)])
+def test_oversized_mac_archive_does_not_block_later_days(policy, monkeypatch, big):
+    today = date.today()
+    monkeypatch.setattr(core, "detect_offload_host", lambda _: core.OffloadHost.MAC)
+    monkeypatch.setattr(plans, "MAX_TRANSFER_BYTES", 30)
+    monkeypatch.setattr(plans, "drive", lambda **_: None)
+    copies = {
+        days: archive(
+            Path.home(),
+            "mac",
+            today - timedelta(days=days),
+            b"x" * 40 if days in big else b"note",
+        )
+        for days in (5, 4, 3, 0)
+    }
+    synced = copies[5].parent / "exchanged"
+    synced.write_text(f"{today - timedelta(days=5):%Y%m%d}")
+    peer = archive(Path.home(), "pc", today)
+    sent = []
+
+    def exchange(own, *_):
+        sent.append(own)
+        return peer
+
+    monkeypatch.setattr(plans, "exchange", exchange)
+    plans.main("scheduled")
+    plans.main("scheduled")
+    # A catch-up day first, then today's. An older copy only if nothing else fits.
+    expected = {(4,): (3, 0), (4, 0): (3, 3), (4, 3, 0): (5, 5)}[big]
+    assert sent == [copies[day] for day in expected]
+    assert synced.read_text() == f"{today:%Y%m%d}"
+    assert all(plans.owned(p) for p in copies.values())
+    # Even a skipped archive has to reach Drive, which the Mac uploads to itself.
+    receipt(peer)
+    with pytest.raises(SystemExit, match="matching Drive receipt"):
+        plans.main("check")
+    receipt(copies[0])
+    plans.main("check")
+
+
 def test_receipts_require_matching_remote_and_checksum(policy):
     files = [
         archive(Path.home(), "pc", date.today() - timedelta(days=i)) for i in range(4)
@@ -886,7 +1034,10 @@ def test_expired_sign_in_sanitized_before_rclone_stderr_is_shortened(
 
 @pytest.mark.parametrize(
     "failure",
-    ["none", "down", "cut", "expired", "full", "torn", "catchup", "damaged", "io"],
+    [
+        *("none", "down", "cut", "expired", "full", "torn", "catchup", "damaged", "io"),
+        "lost",
+    ],
 )
 def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, failure):
     mac, pc = Path.home(), tmp_path / "pc"
@@ -910,10 +1061,12 @@ def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, fa
     ).read_bytes()
     pack_origin = plans.pack
     visits = []
+    loss = f"plan source {policy.plans.pc[0]}: present (left out: size=1 new-size=1)"
 
     def prepare(side, rules, dest):
         if side == "pc":
             dest.write(pc_data)
+            return [loss] if failure == "lost" else []
         else:
             pack_origin(side, rules, dest)
 
@@ -942,7 +1095,7 @@ def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, fa
         args = shlex.split(cmd[-1])
         assert args[:4] == ["/usr/local/bin/mise", "run", "-qr", "backup:plans"]
         send = options["stdin"].read()
-        reply = io.BytesIO()
+        reply, notes = io.BytesIO(), io.StringIO()
         with monkeypatch.context() as guest, (tmp_path / "wire").open("w+") as wire:
             guest.setenv("HOME", str(pc))
             guest.setenv("XDG_STATE_HOME", str(pc / "state"))
@@ -950,6 +1103,7 @@ def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, fa
             wire.seek(0)
             guest.setattr(sys, "stdin", wire)
             guest.setattr(sys, "stdout", SimpleNamespace(buffer=reply))
+            guest.setattr(sys, "stderr", notes)
             if failure == "full":
                 original = core._durable_sync
 
@@ -962,7 +1116,8 @@ def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, fa
             plans.main(*args[4:])
         data = reply.getvalue()
         options["stdout"].write(data[:-1] if failure == "torn" else data)
-        return subprocess.CompletedProcess(cmd, 0)
+        diagnostics = f"{notes.getvalue()}private path\n".encode()
+        return subprocess.CompletedProcess(cmd, 0, stderr=diagnostics)
 
     monkeypatch.setattr(plans, "run", transport)
     monkeypatch.setattr(plans, "pack", prepare)
@@ -1004,6 +1159,26 @@ def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, fa
                     == 1
                 )
         return
+    if failure == "lost":
+        # pc packed earlier in the day. The exchange still has to bring its loss.
+        for _ in range(2):
+            plans.main()
+            with pytest.raises(SystemExit) as red:
+                plans.main("check")
+            assert red.value.code == f"WARN incomplete plan backup\n{loss}\n"
+        (pc / relative / ".owned/left-out-pc").write_text("")
+        plans.main()
+        plans.main("check")
+        # Both copies and uploads are fresh. Only the failed exchange is new.
+        failure = "down"
+        with pytest.raises(subprocess.CalledProcessError):
+            plans.main()
+        with pytest.raises(SystemExit, match=f"with pc since {date.today():%Y%m%d}"):
+            plans.main("check")
+        failure = "none"
+        plans.main()
+        plans.main("check")
+        return
     if failure == "none":
         plans.main("scheduled")
         plans.main("scheduled")
@@ -1041,3 +1216,41 @@ def test_mac_and_pc_exchange_without_live_keys(policy, monkeypatch, tmp_path, fa
         assert not list((mac / relative).glob("pc-*.age"))
         if failure != "torn":
             assert not list((pc / relative).glob("mac-*.age"))
+
+
+def test_intact_copy_of_the_same_day_is_used(policy, monkeypatch):
+    monkeypatch.setattr(core, "detect_offload_host", lambda _: core.OffloadHost.MAC)
+    monkeypatch.setattr(plans, "drive", lambda **_: None)
+    monkeypatch.setattr(plans, "pack", lambda *_: pytest.fail("packed again"))
+    pair = [archive(Path.home(), "mac", date.today(), d) for d in (b"one", b"two")]
+    good, bad = sorted(pair)
+    bad.write_bytes(b"damaged")
+    peer = archive(Path.home(), "pc", date.today())
+    sent = []
+    monkeypatch.setattr(plans, "exchange", lambda own, *_: sent.append(own) or peer)
+    plans.main()
+    assert sent == [good]
+    receipt(good)
+    receipt(peer)
+    plans.main("check")
+
+
+def test_unreadable_receipts_do_not_stop_the_exchange(policy, monkeypatch, capsys):
+    monkeypatch.setattr(core, "detect_offload_host", lambda _: core.OffloadHost.MAC)
+    today = date.today()
+    archive(Path.home(), "mac", today)
+    peer = archive(Path.home(), "pc", today)
+    old = archive(Path.home(), "mac", today - timedelta(days=366))
+    write(core.state_dir() / "uploads.jsonl", b"\xff")
+    sent, uploads = [], []
+
+    def exchange(own, tmp, since, verified, specs):
+        sent.append(verified)
+        return peer
+
+    monkeypatch.setattr(plans, "exchange", exchange)
+    monkeypatch.setattr(plans, "drive", lambda: uploads.append(1))
+    plans.main("scheduled")
+    plans.main("scheduled")
+    assert sent == [(), ()] and len(uploads) == 2 and plans.owned(old)
+    assert "unreadable Drive upload receipts" in capsys.readouterr().err
