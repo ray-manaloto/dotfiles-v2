@@ -114,6 +114,9 @@ def codex(step: dict, damage: str, patch: str, base: str) -> int:
 
 
 def claude(step: dict, damage: str, patch: str, args: list[str]) -> int:
+    if damage == "signed out":
+        sys.stderr.write("Not logged in. Please run /login\n")
+        return 1
     findings = [
         {
             "file": "a.py",
