@@ -179,5 +179,7 @@ systemd-ask-password 'Recovery key' | python3 -I ~/.config/mise/lib/offload/rest
 `restore.py` reads only plan archives. For the cold archives in `Offload/mac/backups/` and `Offload/pc/backups/`, such as a ZIP, TAR.GZ or bundle, use `age` on the Mac. This command has not been tested with the real key yet:
 
 ```sh
-security find-generic-password -s dotfiles-fnox -a AGE_PRIVATE_KEY -w | age -d -i - -o "./<name>" "./<name>.age"
+security find-generic-password -s dotfiles-fnox -a AGE_PRIVATE_KEY -w | age -d -i - -o "./<file>" "./<file>.age"
 ```
+
+`<file>` is the full file name without `.age`, such as `photos.zip`. If `age` rejects the key, the Keychain returned it as hex: put `xxd -r -p |` before `age`.
