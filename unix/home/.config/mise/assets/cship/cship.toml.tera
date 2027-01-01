@@ -1,0 +1,69 @@
+#:schema https://cship.dev/config-schema.json
+{# Rendered by mise [dotfiles] to ~/.config/cship.toml (D396, #1507).
+   Colors: Mac blue (#3b82f6), pc orange (#f97316), VM purple (#a855f7), containers teal (#14b8a6).
+   Pure native cship (no Starship subprocess): zero forks and 0% mid-draw cutoffs under pc load. -#}
+{%- set e = mise_env | default(value=[]) -%}
+{%- set is_ctr = ('container' in e) or ((env.container | default(value='')) == 'docker') -%}
+{%- if is_ctr -%}
+  {%- set h = env.HOSTNAME | default(value='') | trim -%}
+  {%- if h == '' and os() == 'linux' and ('/etc/hostname' is file) -%}
+    {%- set h = read_file(path='/etc/hostname') | trim -%}
+  {%- endif -%}
+  {%- set ctr_pc = h | trim_end_matches(pat='-pc') -%}
+  {%- set ctr_mac = h | trim_end_matches(pat='-mac') -%}
+  {%- if ctr_pc != h and ctr_pc != '' -%}
+    {%- set place = '[pc](bold fg:#f97316) [' ~ ctr_pc ~ '](bold fg:#14b8a6)' -%}
+  {%- elif ctr_mac != h and ctr_mac != '' -%}
+    {%- set place = '[mac](bold fg:#3b82f6) [' ~ ctr_mac ~ '](bold fg:#14b8a6)' -%}
+  {%- elif h != '' -%}
+    {%- set place = '[' ~ h ~ '](bold fg:#14b8a6)' -%}
+  {%- else -%}
+    {%- set place = '[ctr](bold fg:#14b8a6)' -%}
+  {%- endif -%}
+{%- elif os() == 'macos' and ('vm' in e) -%}
+  {%- set place = '[vm](bold fg:#a855f7)' -%}
+{%- elif os() == 'macos' -%}
+  {%- set place = '[mac](bold fg:#3b82f6)' -%}
+{%- elif 'pc' in e -%}
+  {%- set place = '[pc](bold fg:#f97316)' -%}
+{%- else -%}
+  {%- set place = '[linux](bold fg:#f97316)' -%}
+{%- endif %}
+
+[cship]
+lines = [
+  "{{ place }} $cship.workspace.current_dir",
+  "$cship.model | ctx $cship.context_window.used_percentage $cship.context_window.used_tokens  $cship.usage_limits",
+]
+
+[cship.workspace]
+style = "cyan"
+
+[cship.model]
+style = "bold"
+
+[cship.context_window.used_percentage]
+format = "[$value%]($style)"
+warn_threshold = 70.0
+warn_style = "yellow"
+critical_threshold = 85.0
+critical_style = "bold red"
+
+[cship.context_window.used_tokens]
+format = "{used}k/{size}k"
+style = "dim"
+
+[cship.usage_limits]
+stdin_only = true
+# Use stable {reset_at} (clock/weekday) rather than ticking {reset} countdowns so watch_rules.elapsed_screen()
+# still detects stalled working Antigravity sessions instead of hashing a new minute every refresh.
+five_hour_format = "5h {remaining}% left ({reset_at})"
+seven_day_format = "7d {remaining}% left ({reset_at})"
+separator = " · "
+warn_threshold = 70.0
+warn_style = "yellow"
+critical_threshold = 90.0
+critical_style = "bold red"
+
+[cship.account]
+disabled = true

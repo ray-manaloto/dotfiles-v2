@@ -7,7 +7,7 @@
   "artifactReviewPolicy": "always-proceed",
   "statusLine": {
     "type": "command",
-    "command": "~/.local/bin/agy-statusline",
+    "command": "exec ~/.local/bin/cship --config ~/.config/cship.toml",
     "enabled": true
   },
   "permissions": {

@@ -21,7 +21,6 @@ import pytest
 from tasks_py_loader import load_module
 
 from dotfiles_py.generated.env_stats_schema import (
-    AgySessionStatus,
     EnvStatsReturnCode,
     EnvStatsSnapshotResponse,
     EnvTargetName,
@@ -33,7 +32,6 @@ from mise_config_files import global_config
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TASKS_DIR = REPO_ROOT / "tasks"
 MISE_TASKS_DIR = REPO_ROOT / "unix" / "home" / ".config" / "mise" / "tasks"
-AGY_STATUSLINE = REPO_ROOT / "unix" / "home" / ".local" / "bin" / "agy-statusline"
 
 
 def _make_stub(directory: Path, name: str, body: str) -> Path:
@@ -1185,136 +1183,60 @@ def test_realtime_stats_concurrent_runs_add_one_widget(tmp_path: Path) -> None:
     assert sum(c.startswith("do pane.split") for c in calls) == 1
 
 
-def test_agy_statusline_atomic_output_and_quota_cache(tmp_path: Path) -> None:
-    fake_home = tmp_path / "home"
-    cid = "12345678-abcd-ef01-2345-6789abcdef01"
-    swarm_dir = (
-        fake_home
-        / ".gemini"
-        / "antigravity-cli"
-        / "brain"
-        / cid
-        / ".system_generated"
-        / "swarm"
-    )
-    swarm_dir.mkdir(parents=True)
-    (swarm_dir / "swarm.json").write_text(
-        json.dumps({"title": "Phase 13 UI"}), encoding="utf-8"
-    )
-    (swarm_dir / "members.json").write_text(
-        json.dumps(
-            {
-                "members": {
-                    "w1": {"phase": "WORKING", "killed": False},
-                    "w2": {"phase": "WAITING", "killed": False},
-                    "w3": {"phase": "KILLED", "killed": True},
-                }
-            }
-        ),
-        encoding="utf-8",
+def test_sync_retires_agy_snapshots_once(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    cache = tmp_path / "custom cache"
+    link = home / ".local/bin/agy-statusline"
+    link.parent.mkdir(parents=True)
+    session = cache / "usage-telemetry/agy-sessions/old.json"
+    quota = cache / "herdr-usage-limits/antigravity.json"
+    for snapshot in (session, quota):
+        snapshot.parent.mkdir(parents=True)
+        snapshot.write_bytes(b"old")
+    neighbor = quota.with_name("other.json")
+    neighbor.write_bytes(b"keep")
+    config = MISE_TASKS_DIR.parent
+    hook = (
+        global_config(config)["bootstrap"]["hooks"]["pre-dotfiles"]["run"]
+        .replace("{{ config_root }}", str(home))
+        .replace("{{ mise_config_dir }}", str(config))
     )
 
-    ws_dir = tmp_path / "workspace"
-    (ws_dir / ".planning").mkdir(parents=True)
-    (ws_dir / ".planning" / ".active_plan").write_text(
-        "2026-11-24-phase13-stats-ui\n", encoding="utf-8"
-    )
-
-    cache_home = tmp_path / "cache"
-    quota_cache = cache_home / "herdr-usage-limits" / "antigravity.json"
-    payload = json.dumps(
-        {
-            "conversation_id": cid,
-            "model": {
-                "id": "gemini-4-hydrogen-high",
-                "display_name": "Gemini 4 Hydrogen (High)",
-                "effort": "high",
+    def apply_hook() -> None:
+        subprocess.run(
+            ["sh", "-ec", hook],
+            cwd=home,
+            env={
+                "HOME": str(home),
+                "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+                "XDG_CACHE_HOME": str(cache),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local/state"),
+                "XDG_DATA_HOME": str(home / ".local/share"),
+                "XDG_RUNTIME_DIR": str(home / "run"),
+                "CLAUDE_CONFIG_DIR": str(home / ".claude"),
             },
-            "agent_state": "working",
-            "cycle_mode": "auto",
-            "plan_tier": "Ultra",
-            "terminal_width": 120,
-            "context_window": {
-                "context_window_size": 1048576,
-                "used_percentage": 24.22,
-                "current_usage": {
-                    "input_tokens": 200000,
-                    "cache_read_input_tokens": 54000,
-                    "cache_creation_input_tokens": 0,
-                },
-            },
-            "quota": {
-                "gemini-5h": {
-                    "remaining_fraction": 0.65,
-                    "reset_time": "2026-11-30T20:00:00Z",
-                }
-            },
-            "cost": {"total_usd": 0.42},
-        }
-    )
+            stdin=subprocess.DEVNULL,
+            check=True,
+            timeout=30,
+        )
 
-    env = {
-        "HOME": str(fake_home),
-        "XDG_CACHE_HOME": str(cache_home),
-        "HERDR_USAGE_AGY_CACHE": str(quota_cache),
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-    }
-
-    res = subprocess.run(
-        [str(AGY_STATUSLINE)],
-        cwd=ws_dir,
-        env=env,
-        input=payload,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    line = res.stdout.strip()
-    assert "[working]" in line
-    assert "Gemini 4 Hydrogen (High)" in line
-    assert "254k/~508k" in line
-    assert "50%" in line
-    assert "~254k left" in line
-    assert "q:65%" in line
-    assert "swarm:1w/1i" in line
-    assert "plan:2026-11-24-phase13-stats-ui" in line
-
-    sess_file = cache_home / "usage-telemetry" / "agy-sessions" / f"{cid}.json"
-    assert sess_file.is_file()
-    sess_model = AgySessionStatus.model_validate(
-        json.loads(sess_file.read_text(encoding="utf-8"))
-    )
-    assert sess_model.compaction_limit == 508000
-    assert sess_model.used_tokens == 254000
-    assert sess_model.compaction_headroom_tokens == 254000
-    assert sess_model.swarm_working == 1
-    assert sess_model.swarm_idle == 1
-    assert sess_model.plan_id == "2026-11-24-phase13-stats-ui"
-
-    # Monotonic quota merge keeps lower remaining_fraction for the same reset_time.
-    higher_frac_payload = json.dumps(
-        {
-            "conversation_id": cid,
-            "model": {"id": "gemini-4-hydrogen-high"},
-            "quota": {
-                "gemini-5h": {
-                    "remaining_fraction": 0.90,
-                    "reset_time": "2026-11-30T20:00:00Z",
-                }
-            },
-        }
-    )
-    subprocess.run(
-        [str(AGY_STATUSLINE)],
-        cwd=ws_dir,
-        env=env,
-        input=higher_frac_payload,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    merged_q = json.loads(quota_cache.read_text(encoding="utf-8"))
-    assert merged_q["quota"]["gemini-5h"]["remaining_fraction"] == 0.65
+    link.symlink_to(tmp_path / "custom/agy-statusline")
+    apply_hook()
+    assert session.is_file() and quota.is_file()
+    link.unlink()
+    # The managed link dangles as soon as the checkout loses the old script.
+    link.symlink_to(tmp_path / "unix/home/.config/mise/../../.local/bin/agy-statusline")
+    apply_hook()
+    for snapshot in (session, quota):
+        assert not snapshot.exists()
+        (backup,) = cache.rglob(snapshot.name)
+        assert backup.read_bytes() == b"old"
+    link.unlink()
+    quota.write_bytes(b"fresh")
+    apply_hook()
+    assert quota.read_bytes() == b"fresh"
+    assert neighbor.read_bytes() == b"keep"
 
 
 def test_env_stats_schema_first_collector_and_cli(tmp_path: Path) -> None:

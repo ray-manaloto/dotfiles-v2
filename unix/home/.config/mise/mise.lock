@@ -825,6 +825,29 @@ url = "https://github.com/ray-manaloto/shipkit/releases/download/v0.1.10/shipkit
 url_api = "https://api.github.com/repos/ray-manaloto/shipkit/releases/assets/962667350"
 provenance = "github-attestations"
 
+[[tools."github:stephenleo/cship"]]
+version = "3.0.0"
+backend = "github:stephenleo/cship"
+specifiers = ["3.0.0"]
+
+[tools."github:stephenleo/cship".options]
+asset_pattern = 'cship-{% if os() == "macos" %}aarch64-apple-darwin{% elif arch() == "arm64" %}aarch64-unknown-linux-musl{% else %}x86_64-unknown-linux-musl{% endif %}'
+
+[tools."github:stephenleo/cship"."platforms.linux-arm64"]
+checksum = "sha256:7b06d77f3ce16d9d669d0135d897e450a8d6bcb88e24a0613ba61d92b3729ec2"
+url = "https://github.com/stephenleo/cship/releases/download/v3.0.0/cship-aarch64-unknown-linux-musl"
+url_api = "https://api.github.com/repos/stephenleo/cship/releases/assets/950598019"
+
+[tools."github:stephenleo/cship"."platforms.linux-x64"]
+checksum = "sha256:e9240e3d787cc50bfb4db5b83e088b19882c9d56471f24e81fbc812b12eaa0f6"
+url = "https://github.com/stephenleo/cship/releases/download/v3.0.0/cship-x86_64-unknown-linux-musl"
+url_api = "https://api.github.com/repos/stephenleo/cship/releases/assets/950598016"
+
+[tools."github:stephenleo/cship"."platforms.macos-arm64"]
+checksum = "sha256:7efebec103627f74fb40d561d1bb7bda8d40d2b2ead879bd1f01ebd1f23df9ce"
+url = "https://github.com/stephenleo/cship/releases/download/v3.0.0/cship-aarch64-apple-darwin"
+url_api = "https://api.github.com/repos/stephenleo/cship/releases/assets/950598018"
+
 [[tools.hadolint]]
 version = "2.17.0"
 backend = "aqua:hadolint/hadolint"

@@ -13,10 +13,11 @@ command = "{{env.HOME}}/.config/agent-secrets/bin/gh"
 command = "{{env.HOME}}/.config/agent-secrets/bin/pinact"
 
 [settings]
-# The guest wrapper owns gh. Array settings replace the base list, so repeat its names.
+# The guest wrapper owns gh and postinstall owns ~/.local/bin/cship. Array settings replace the base list, so repeat its names.
 shims.exclude = [
   "agentsview",
   "board",
+  "cship",
   "gh",
   "pinact",
   "repowise-augment",
