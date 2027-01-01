@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+#MISE description="Build the FTLC 0.6.2 plugin compiler from the pinned source tarball (linux/x64 only)"
+#MISE hide=false
+set -euo pipefail
+
+if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
+	echo "bootstrap:ftlc-plugins: SKIP: FTLC plugins are built only on x86-64 Linux" >&2
+	exit 0
+fi
+
+pins="${MISE_CONFIG_DIR:-$HOME/.config/mise}/assets/ftlc/pins.toml"
+if [[ ! -f $pins ]]; then
+	echo "bootstrap:ftlc-plugins: missing $pins" >&2
+	exit 1
+fi
+
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$pins")
+source_url=$(sed -n 's/^source_url = "\(.*\)"$/\1/p' "$pins")
+source_sha=$(sed -n 's/^source_sha256 = "\(.*\)"$/\1/p' "$pins")
+want_sha=$(sed -n 's/^sha256 = "\(.*\)"$/\1/p' "$pins")
+
+ftlc=$(MISE_AUTO_INSTALL=0 mise which ftlc)
+got=$(sha256sum "$ftlc" | awk '{print $1}')
+if [[ $got != "$want_sha" ]]; then
+	echo "bootstrap:ftlc-plugins: ftlc digest $got does not match $want_sha" >&2
+	exit 1
+fi
+if [[ $("$ftlc" --version) != "ftlc ${version} (x64-linux)" ]]; then
+	echo "bootstrap:ftlc-plugins: ftlc reports $("$ftlc" --version), want ftlc ${version} (x64-linux)" >&2
+	exit 1
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+curl -fsSL -o "$work/src.tar.gz" "$source_url"
+echo "${source_sha}  $work/src.tar.gz" | sha256sum -c
+mkdir -p "$work/src"
+tar -xzf "$work/src.tar.gz" -C "$work/src" --strip-components=1
+(
+	cd "$work/src"
+	FTLC="$ftlc" sh plugins/build.sh
+)
+install -m 0755 "$work/src/ftlc-plugins" "$(dirname "$ftlc")/ftlc-plugins"
+echo "bootstrap:ftlc-plugins: installed $(dirname "$ftlc")/ftlc-plugins"

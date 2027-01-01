@@ -1,0 +1,43 @@
+# FTLC is installed only in the x86-64 Linux container. Other platforms skip.
+
+[doctor.checks.ftlc-pinned]
+description = "On x86-64 Linux the container FTLC pin is installed, reports 0.6.2, and matches the release SHA-256; other platforms skip because those FTLC builds are experimental"
+timeout = "30s"
+run = '''
+set -eu
+if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
+  echo "SKIP: FTLC is experimental on $(uname -s) $(uname -m); the pin is linux/x64 only"
+  exit 0
+fi
+if [ "${MISE_ENV:-}" != container ] && [ ! -f /.dockerenv ]; then
+  echo "SKIP: FTLC is pinned for the x86-64 Linux container"
+  exit 0
+fi
+pins="${MISE_CONFIG_DIR:-$HOME/.config/mise}/assets/ftlc/pins.toml"
+want_ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$pins")
+want_sha=$(sed -n 's/^sha256 = "\(.*\)"$/\1/p' "$pins")
+bin=$(MISE_AUTO_INSTALL=0 mise which ftlc) || { echo "ftlc-pinned: mise which ftlc failed" >&2; exit 1; }
+got_sha=$(sha256sum "$bin" | awk '{print $1}')
+[ "$got_sha" = "$want_sha" ] || { echo "ftlc-pinned: $bin sha256 $got_sha, want $want_sha" >&2; exit 1; }
+got_ver=$("$bin" --version)
+[ "$got_ver" = "ftlc ${want_ver} (x64-linux)" ] || { echo "ftlc-pinned: $bin reports '$got_ver'" >&2; exit 1; }
+'''
+hint = "In the pc container run `MISE_ENV=container mise install --locked http:ftlc`. The pin is unix/home/.config/mise/config.container.toml. Do not download FTLC from another repository."
+
+[doctor.checks.ftlc-libclang]
+description = "On x86-64 Linux the container LLVM 23 tree provides libclang for ftlc-refactor; other platforms skip"
+timeout = "15s"
+run = '''
+set -eu
+if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
+  echo "SKIP: libclang for FTLC tools is checked on x86-64 Linux"
+  exit 0
+fi
+if [ ! -d /usr/lib/llvm-23/lib ]; then
+  echo "SKIP: LLVM 23 is not installed here"
+  exit 0
+fi
+found=$(find /usr/lib/llvm-23 -name 'libclang.so*' -o -name 'libclang.so' | head -n 1)
+[ -n "$found" ] || { echo "ftlc-libclang: no libclang under /usr/lib/llvm-23" >&2; exit 1; }
+'''
+hint = "The Ubuntu container image already installs LLVM 23 at /usr/lib/llvm-23. Do not add a second libclang from another repository."

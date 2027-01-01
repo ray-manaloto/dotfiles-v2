@@ -3,6 +3,7 @@
 
 [tool_alias]
 tailscale = "http:tailscale"
+ftlc = "http:ftlc"
 
 # Its unversioned shims (clang, clang++, clangd, ...) are suppressed by `[settings] shims.exclude` below so LLVM 23 owns them.
 # Keep this version equal to the macOS pin in config.toml; the reflection probe reads either file.
@@ -32,6 +33,20 @@ url = "https://pkgs.tailscale.com/stable/tailscale_{{ version }}_amd64.tgz"
 checksum_url = "https://pkgs.tailscale.com/stable/tailscale_{{ version }}_amd64.tgz.sha256"
 format = "tar.gz"
 strip_components = 1
+
+# FTLC 0.6.2 is the optional fast C++ compiler for agent iteration. Only x86-64 Linux is a stable
+# FTLC target, so this pin is container-only and linux/x64-only. linux/arm64 (the Mac container)
+# and macos-arm64 stay off: those FTLC builds are experimental. The GitHub release asset is a bare
+# binary, not an archive. checksum is the digest from that release's checksums.txt. Do not use the
+# upstream curl-to-shell installer. Other repos consume this pin; they do not download FTLC.
+[tools."http:ftlc"]
+version = "0.6.2"
+os = ["linux/x64"]
+rename_exe = "ftlc"
+
+[tools."http:ftlc".platforms.linux-x64]
+url = "https://github.com/rysana-os/ftlc/releases/download/{{ version }}/ftlc-x64-linux"
+checksum = "sha256:67616cd9ab90d3e6ac9d6ac946d29fc38cf2ae6886465ee05f58a2b10b506d68"
 
 # qmd, the knowledge-base search index and its loopback HTTP hub, runs in proj-knowledge-base-v2 (owner, 2026-12-19:
 # "KB owns all; hub runs in its container"). Its install is about 900 MB of native modules (better-sqlite3, sqlite-vec,
