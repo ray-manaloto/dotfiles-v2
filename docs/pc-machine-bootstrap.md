@@ -561,6 +561,19 @@ line with it is cut. If the copy or the scan fails, the entry stays and the run 
 warning names. An entry with more than 500 MB or 100,000 files to save stays without failing the run. Entries that
 other tools put into the Trash are not saved.
 
+The filter can be wrong, so what it refuses or cuts is never moved: if our list beside the copy names a file as
+`possible key, password or cookie`, `sign-in or cookie file`, `not plain text` or with lines removed, the whole entry
+stays where it is (#1855). Each run then prints one `KEEP` line with the name of our list and does not fail. The name is
+`NOT-SAVED.1.txt` and so on when the entry brings a `NOT-SAVED.txt` itself. Line 1 of our list holds a code of its copy
+and the number of files that the filter refused or cut; that number counts, so deleting lines below it frees nothing. If
+no list there has such a line 1 (copies made before #1855 have none), the entry stays and the run fails. Create the
+folder `aside` beside `scratch` and `tmp`, where the cleanup never looks, and move that copy into it; the
+next run saves the entry again. To let an entry go, look at the originals that our list names, copy elsewhere what you
+need, and delete those originals and their second copies (`same content as`); the rest is moved 7 days later. Where it
+says `(a name that holds a key or password)`, look in the entry for a file with such a name, or delete the entry. A file
+left out for its name (`name of a secret`), its kind or its size does not hold the entry back. `--dry-run` does not run
+the filter, so it lists such an entry under `WOULD TRASH`.
+
 An old entry stays if anything in its folders was added or removed in the last 7 days, for example by
 `mv build ~/.Trash/build`. On the Mac this also holds after a removal that stopped half way: the rest goes 7 days later.
 
@@ -578,6 +591,15 @@ The `trash-retention` doctor check uses the same scanner without writing. It fai
 unsafe layout or clock, inspection errors, or a live Trash entry more than two days past retention. On Linux an entry
 without a deletion date is named in a warning and does not fail the check. On macOS it fails, because the file system
 dates every entry, also one put into the Trash by hand.
+
+On the Mac, macOS lets a program started in the background move things into `~/.Trash` but not open or list it (#1793).
+The nightly run therefore only moves. Entries are deleted by a run that may list the folder: a landing
+(`tasks/pr/land-after`, which never fails the land) or `mise run host:prune --apply` from a terminal. After a purge
+that went through, landings leave the Trash alone for 20 hours. A landing's purge stops between two entries after 60
+seconds and the next one goes on; a removal that is cut off half way (300 second limit) counts as new again. An entry
+whose move still waits for its second look is kept. Two deleting runs do not overlap: the second finds the lock on
+`~/.Trash` and says that another purge is running. A run that may not list says so, with the time of the last purge;
+the check fails only when no purge run has finished for three days. Every other error fails as before.
 
 Quote the path. If your shell expands `~` to the local home, the
 task maps it back to the remote home. Add `--dry-run` to preview the move.

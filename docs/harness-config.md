@@ -67,6 +67,25 @@ UserPromptSubmit, PostToolUse) are checked by their text only, because running t
 Remove the links and the check when a shim start on pc costs under 20 ms, or when a harness can load `mise env` for its
 hooks.
 
+### When the dcg hook itself fails
+
+Claude Code runs the command anyway when a PreToolUse hook cannot start, exits with a code other than 0 and 2, or reaches
+its timeout, unless the hook sets [`onFailure: "block"`](https://code.claude.com/docs/en/hooks) (2.1.295 or later). The dcg
+hook sets it (#817), so a dcg that hangs for 10 s blocks the command instead of letting it through. The matcher names
+`Monitor` besides `Bash`, so dcg gets the Monitor call's own input. The check `claude-dcg-fails-closed` holds both.
+
+dcg's own limit is separate: when its verdict takes longer than 1000 ms, dcg answers with a refusal (#1784).
+
+If the hook blocks everything:
+
+- With dcg missing or crashing, the session can still run a plain `mise install`, `mise doctor` or
+  `mise self-update <version> --yes`.
+- When the hook cannot start, or dcg hangs until the timeout, no command of the session gets through. Repair it from
+  an ordinary terminal (`mise dot apply` for the hook,
+  `mise install --force github:Dicklesworthstone/destructive_command_guard` for a bad dcg), or start one session
+  without hooks:
+  `claude --settings '{"disableAllHooks": true}'`. That session has no guard, so use it for the repair only.
+
 ### Claude Code compaction
 
 Compaction runs on Claude Code's own defaults (D149): no `CLAUDE_CODE_AUTO_COMPACT_WINDOW` env pin, no
@@ -210,6 +229,14 @@ for a commit-pinned marketplace, installs its plugins again, so that the hook ap
 version. The `reviewer-plugins` doctor check fails on different folders, and when a plugin's folder moved upstream,
 where Codex keeps the old plugin version without a warning. It does not see a moved catalog folder: Codex then keeps
 the old clone and warns at every start.
+
+For a commit-pinned marketplace, both also look at what is installed, not only at the marketplace (#1916). The
+installed copy must carry an install receipt (`.codex-marketplace-install.json`) with the pinned commit. Codex writes
+that file only into the root of a clone that it has upgraded itself, so a plugin in a subfolder has none; such a copy
+must have the same files as the clone, and the clone must be at the pin. Not covered is a plugin that the pinned
+catalog takes from another repository, because the pin says nothing about it; none is declared. If a copy or clone
+doesn't match, the check fails and names both commits or the first differing file, and every sync installs the plugin
+again until it matches.
 
 The `session-takeover` plugin is not an npm package: `bootstrap:session-takeover`
 copies the opencode-utils-owned `packages/typescript/src/plugin/session-takeover/*.ts`

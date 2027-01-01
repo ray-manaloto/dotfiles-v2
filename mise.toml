@@ -138,7 +138,8 @@ exclude_tools = [
   "http:webclaw",
   "chrome-headless-shell",
   "http:chrome-headless-shell",
-  "lychee",                     # Re-enable when a release restores the Apple Silicon build missing from 0.25.0.
+  "lychee",                      # Re-enable when a release restores the Apple Silicon build missing from 0.25.0.
+  "github:ray-manaloto/shipkit", # 0.2.0 would merge by itself. Remove once it has shipped and landed one real pull request (#1905).
 ]
 bump = true
 

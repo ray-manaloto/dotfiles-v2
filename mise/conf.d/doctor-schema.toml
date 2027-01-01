@@ -23,3 +23,15 @@ description = "Enabled MCP servers and plugins match the approved policy; manage
 timeout = "60s"
 run = "python3 -I -B tasks/py/doctor_checks.py mcp-policy"
 hint = "Follow the fix command in each diagnostic; MCP decisions are recorded in unix/home/.config/mise/assets/mcp-policy.json, Claude permission fixes go in the settings fragment the diagnostic names."
+
+[doctor.checks.existing-solutions-settings]
+description = "existing-solutions.json matches its schema (a broken file on main refuses every edit of tooling), and the schema's defaults equal the built-in limits of the check, which other projects compare with (#1292)"
+timeout = "60s"
+run = '''sh -c 'check-jsonschema --schemafile schemas/existing_solutions.schema.json existing-solutions.json && python3 -I -B -c "
+import json, runpy
+schema = json.load(open(\"schemas/existing_solutions.schema.json\"))[\"properties\"]
+limits = runpy.run_path(\"unix/home/.config/mise/lib/existing_solutions.py\")[\"BUILT_IN\"]
+bad = [key for key in limits if key != \"version\" and schema[key].get(\"default\") != limits[key]]
+raise SystemExit(f\"schema default differs from BUILT_IN: {bad}\" if bad else 0)
+"' '''
+hint = "Fix the key check-jsonschema names in existing-solutions.json, or make the default in schemas/existing_solutions.schema.json equal BUILT_IN in unix/home/.config/mise/lib/existing_solutions.py. Details: `mise run doctor:explain existing-solutions-settings`."

@@ -1,0 +1,7 @@
+diff --git a/mise.toml b/mise.toml
+index 000000000..111111111 100644
+--- a/mise.toml
++++ b/mise.toml
+@@ -9,0 +10,2 @@
++[tasks.example.env]
++A = "1"

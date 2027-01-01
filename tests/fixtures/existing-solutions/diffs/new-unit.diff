@@ -1,0 +1,7 @@
+diff --git a/assets/example.service b/assets/example.service
+new file mode 100644
+index 000000000..111111111
+--- a/assets/example.service
++++ b/assets/example.service
+@@ -9,0 +10,1 @@
++[Service]

@@ -249,6 +249,9 @@ bootstrap_phase2() {
 		fi
 		# Existing guests need a first complete pass even when no tool triggered the postinstall hook.
 		mise -E container,linux -C "${HOME}" run host:harden-bins --quiet </dev/null
+		# The doctor only reads what the last pass over the owners in the mise cache found (#1861).
+		timeout 300 python3 -I -B "${HOME}/.config/mise/lib/mise_cache_owner.py" </dev/null ||
+			echo "container:sync: WARN no pass over the owners in the mise cache (doctor mise-cache-writable)" >&2
 		# Seed agy login, onboarding cache and move aside stale unified files now, not only on a login shell.
 		if [ -r "${HOME}/.config/agent-secrets/env.sh" ]; then
 			(set +eu +o pipefail; . "${HOME}/.config/agent-secrets/env.sh") ||

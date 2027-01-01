@@ -433,16 +433,18 @@ def _capture(root, *cmd, timeout=2, env=None):
 
 def _decision_ids(cells):
     for lo, hi in re.findall(r"\bD(\d{1,4})(?:-D?(\d{1,4}))?\b", "\n".join(cells)):
-        yield from range(int(lo), int(hi or lo) + 1)
+        # D402-5 is part 5 of D402, not a range.
+        yield from range(int(lo), max(int(lo), int(hi or lo)) + 1)
 
 
 def _missing_requests(folder, text):
-    requests = folder / "requests.md"
-    if not requests.exists():
+    # Long plans move finished rows to requests-done.md. Moving a row must not change the result.
+    paths = [folder / name for name in ("requests.md", "requests-done.md")]
+    if not any(map(os.path.lexists, paths)):
         return 0
-    rows = _contents(requests).decode()
+    rows, done = (_contents(path).decode() for path in paths)
     pattern = r"(?:^|[\x60(\s])([~/\w.-]*(?:decision-ids|decisions)[\w-]*\.md)\b"
-    link = re.search(pattern, rows + "\n" + text)
+    link = re.search(pattern, "\n".join((rows, text, done)))
     if not link:
         return 0
     path = (folder / Path(link[1]).expanduser()).resolve()
@@ -451,7 +453,8 @@ def _missing_requests(folder, text):
         raise ValueError("missing decision list")
     heads = r"(?m)^[ \t#*|-]*(D\d+(?:-D?\d+)?)\b"
     wanted = _decision_ids(re.findall(heads, _contents(path).decode()))
-    covered = _decision_ids(re.findall(r"(?m)^[ \t]*\|([^|\n]+)\|", rows))
+    cells = re.findall(r"(?m)^[ \t]*\|([^|\n]+)\|", rows + "\n" + done)
+    covered = _decision_ids(cells)
     return len(set(wanted) - set(covered))
 
 

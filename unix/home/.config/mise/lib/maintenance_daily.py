@@ -107,7 +107,7 @@ STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
         "--apply",
         None,
         "run `mise run host:prune --apply` and fix the first ERROR/FAILED/BLOCKED line; mise cache entries another user owns "
-        "are a WARN line, not a failure, and the mise-cache-writable doctor row prints their sudo chown fix",
+        "are a WARN line with their sudo chown fix, not a failure",
     ),
     (
         "host:harden-bins",
@@ -170,8 +170,8 @@ STEPS: tuple[tuple[str, str | None, str | None, str], ...] = (
 )
 
 RECLAIM_FIX = (
-    "run `mise run host:reclaim --apply` and read its FAILED line; mise cache entries another user owns skip "
-    "mise_cache (not a failure) and the mise-cache-writable doctor row prints their sudo chown fix"
+    "run `mise run host:reclaim --apply` and read its FAILED line; mise cache entries another user owns are a "
+    "SKIPPED mise_cache line with their sudo chown fix, not a failure"
 )
 
 

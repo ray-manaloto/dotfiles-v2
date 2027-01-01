@@ -1,0 +1,12 @@
+# Task Plan: #1 Example
+
+## Existing solutions
+
+1. **Own tools:** mise 2026.12.22 has no such task option (https://mise.jdx.dev/tasks/), hk 2.19.0 neither.
+2. **Ready-made:** https://github.com/example/one and https://github.com/example/two
+3. Before:
+   - Earlier work: Searched: closed pull requests and branches for "example", none
+4. **Verdict:** one: not taken, it has no macOS build. two: not taken, it needs a server.
+5. **Left to build:** one function
+
+## Phases

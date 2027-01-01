@@ -1,0 +1,9 @@
+diff --git a/tasks/example/run b/tasks/example/run
+new file mode 100755
+index 000000000..111111111
+--- /dev/null
++++ b/tasks/example/run
+@@ -0,0 +1,3 @@
++line 0
++line 1
++line 2

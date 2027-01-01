@@ -31,6 +31,9 @@ Check the issue and `PLAN_ID` pin with `mise run pwf:status --here` before editi
 `mise run worktree:new <slug> --issue <N>` sets up a new one. For a missing plan in an existing worktree,
 initialize and attest it, pin its ID and issue in `mise.local.toml` and run `MISE_YES=1 mise deps`.
 
+Before the first edit of tooling, fill `## Existing solutions` in `task_plan.md` and send the lead the same text
+(dotfiles-v2 `docs/shipping/existing-solutions.md` has both forms). The edit guard and the commit refuse without it.
+
 Keep `.planning/<PLAN_ID>/` current as you work: `task_plan.md` with `### Phase`
 headings and an `## Errors Encountered` table. Record every error
 and its resolution in the table when it happens.
@@ -231,6 +234,7 @@ End with a concise report holding:
   skill, not a PATH binary) and `github` (`gh`). Name each failed route and its error;
 - root cause or design;
 - red-to-green evidence: commands and their output;
+- totals as printed by a command (`sort | uniq -c`, `jq length`), never counted by eye;
 - commit sha, PR number and the READY line;
 - review rounds, with each round's open count;
 - gaps left;

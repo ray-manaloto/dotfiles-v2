@@ -746,6 +746,10 @@ shasum -a 256 "$dir/task_plan.md" | cut -d" " -f1 > "$dir/.attestation"
         if doctor_fails:
             assert "ERROR: live doctor on main failed" in result.stderr
             assert "FAIL fake-check: boom" in result.stdout
+            assert (
+                "pr:land: landed; only the live doctor is red"
+                in result.stdout + result.stderr
+            )
         if case == "plan-close":
             kept = main / ".planning" / env["PLAN_ID"]
             landing = f"- Landed: PR #1 merged {merged} (plan closed by pr:land)"
@@ -1747,3 +1751,40 @@ exit 0
                 with contextlib.suppress(OSError):
                     os.kill(int(raw), 9)
         raise
+
+
+@pytest.mark.parametrize(("ostype", "purges"), [("darwin27", 1), ("linux-gnu", 0)])
+def test_land_after_purges_the_trash_on_the_mac_only_and_never_fails_for_it(
+    tmp_path: Path, ostype: str, purges: int
+) -> None:
+    main = tmp_path / "main"
+    (main / "tasks/py").mkdir(parents=True)
+    (main / "tasks/py/mise_host_floor.py").write_text("", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "mise.log"
+    (bin_dir / "mise").write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log}\n"
+        'case "$*" in *trash_retention*) exit 1 ;; esac\n',
+        encoding="utf-8",
+    )
+    (bin_dir / "mise").chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "OSTYPE": ostype,
+    }
+    done = subprocess.run(
+        ["bash", str(LAND.parent / "land-after"), str(main), "--sync-only"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    calls = [c for c in log.read_text().splitlines() if "trash_retention" in c]
+    assert len(calls) == purges, done.stderr
+    if purges:
+        assert calls[0].endswith("trash_retention.py --apply --trash-only --if-due")
+        assert "the Trash purge failed" in done.stderr
+    # --sync-only ends non-zero here only because this fixture has no lock-step script.
+    assert "missing" in done.stderr
