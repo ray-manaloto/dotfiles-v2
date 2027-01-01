@@ -12,8 +12,10 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -1589,7 +1591,11 @@ def test_a_stop_ends_a_run_whose_output_nobody_reads(tmp_path, where, reader):
         stdout=write,
         stderr=subprocess.PIPE,
         text=True,
+        # a caller can hand down a blocked SIGALRM, and the stop must end the run all the same
+        preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM}),
     ) as proc:
+        watchdog = threading.Timer(60, proc.kill)  # ends every read below
+        watchdog.start()
         try:
             if where == "at the last line":
                 assert proc.stderr and "REFUSED" in proc.stderr.readline()
@@ -1609,6 +1615,7 @@ def test_a_stop_ends_a_run_whose_output_nobody_reads(tmp_path, where, reader):
                 assert row["result"] == "refused"
             code = proc.wait(timeout=10)
         finally:
+            watchdog.cancel()
             proc.kill()
             os.close(read)
             if write != -1:

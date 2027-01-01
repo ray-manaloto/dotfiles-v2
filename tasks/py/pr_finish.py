@@ -1538,6 +1538,8 @@ def end_soon(code: int) -> None:
     for number in STOP_SIGNALS:
         signal.signal(number, signal.SIG_IGN)
     signal.signal(signal.SIGALRM, lambda *_: os._exit(code))
+    # the caller may have handed down a blocked SIGALRM
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
     signal.alarm(2)
 
 
