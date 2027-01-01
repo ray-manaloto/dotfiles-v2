@@ -105,7 +105,11 @@ def report_aside(directory):
         sys.stderr.write(f"WARN damaged plan copies set aside: {count}\n")
 
 
-def publish(tmp, directory, host, expected):
+def loss_list(p):
+    return p.with_name(f"left-out-{p.name}")
+
+
+def publish(tmp, directory, host, expected, lost=()):
     stamp, _, sha = expected.partition("-")
     if not tmp.stat().st_size or core.sha256_file(tmp) != sha:
         sys.exit("checksum mismatch")
@@ -115,6 +119,8 @@ def publish(tmp, directory, host, expected):
         (directory.parent / link.name).unlink()
         link.rename(directory / f"damaged-{time.time_ns()}-{link.name}")
         report_aside(directory)
+    # Each copy has its own list, and the list is there first.
+    record(directory, link.name, lost)
     # An interrupted publish can leave only the private link.
     if not link.is_file(follow_symlinks=False) or core.sha256_file(link) != sha:
         link.hardlink_to(tmp)
@@ -154,6 +160,7 @@ def rotate(paths, rules, verified):
         elif digest(p) in verified:
             (p.parent.parent / p.name).unlink()
             p.unlink()
+            loss_list(p).unlink(missing_ok=True)
 
 
 def receipts(policy, rule, files, *, max_age_seconds=None):
@@ -190,8 +197,7 @@ def exchange(own, tmp, since, verified, specs):
         expected = reply.read().decode("ascii", errors="replace")
         reply.truncate(size)
         core._durable_sync(reply.fileno())
-    peer = publish(tmp, own.parent, "pc", expected)
-    record(own.parent, "pc", lost)
+    peer = publish(tmp, own.parent, "pc", expected, lost)
     record(own.parent, "exchange", ())
     return peer
 
@@ -267,7 +273,8 @@ def main(mode="run", incoming="", since="00000000", *verified):
                     sys.exit(
                         "WARN each plan origin needs a matching Drive receipt within 48h"
                     )
-            if lost := "".join(p.read_text() for p in directory.glob("left-out-*")):
+            lists = [directory / "left-out-exchange", *map(loss_list, newest.values())]
+            if lost := "".join(p.read_text() for p in lists if p.is_file()):
                 sys.exit(f"WARN incomplete plan backup\n{lost}")
             return
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -277,12 +284,8 @@ def main(mode="run", incoming="", since="00000000", *verified):
                 with tmp.open("xb") as dest:
                     lost = pack(host, policy, dest)
                     core._durable_sync(dest.fileno())
-                record(directory, "next", lost)
                 stamp = f"{today}-{core.sha256_file(tmp)}"
-                current[host] = publish(tmp, directory, host, stamp)
-            # Until the new copy is published, the check reads the old list as well.
-            if (lost := directory / "left-out-next").is_file():
-                lost.replace(directory / f"left-out-{host}")
+                current[host] = publish(tmp, directory, host, stamp, lost)
             if host == "pc" and mode != "exchange":
                 return
             synced = directory / "exchanged"
@@ -309,8 +312,8 @@ def main(mode="run", incoming="", since="00000000", *verified):
                     core._durable_sync(dest.fileno())
                 peer = publish(tmp, directory, "mac", incoming)
                 # The Mac's check is the one that runs every day.
-                for p in directory.glob("left-out-pc"):
-                    sys.stderr.write(p.read_text())
+                if (lost := loss_list(own)).is_file():
+                    sys.stderr.write(lost.read_text())
                 with own.open("rb") as src:
                     shutil.copyfileobj(src, sys.stdout.buffer)
                 sys.stdout.buffer.write(key(own).encode())

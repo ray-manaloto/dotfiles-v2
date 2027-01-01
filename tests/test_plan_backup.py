@@ -1194,7 +1194,8 @@ def test_mac_and_pc_exchange_without_live_keys(
             with pytest.raises(SystemExit) as red:
                 plans.main("check")
             assert red.value.code == f"WARN incomplete plan backup\n{loss}\n"
-        (pc / relative / ".owned/left-out-pc").write_text("")
+        (copy,) = (pc / relative / ".owned").glob("pc-*.age")
+        plans.loss_list(copy).write_text("")
         plans.main()
         plans.main("check")
         # Both copies and uploads are fresh. Only the failed exchange is new.
@@ -1300,42 +1301,72 @@ def test_unreadable_receipts_do_not_stop_the_exchange(policy, monkeypatch, capsy
     assert "unreadable Drive upload receipts" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("stop", ["before", "after"])
+@pytest.mark.parametrize("fault", ["none", "cut", "unreadable"])
 @pytest.mark.parametrize("new", [[], ["new loss"]])
 @pytest.mark.parametrize("host", list(core.OffloadHost))
-def test_loss_counts_until_its_copy_is_replaced(local, monkeypatch, host, new, stop):
+def test_loss_counts_until_its_copy_is_replaced(local, monkeypatch, host, new, fault):
+    day = date.today() - timedelta(days=1)
+    clock = type("Clock", (date,), {"today": staticmethod(lambda: day)})
+    monkeypatch.setattr(plans, "date", clock)
     monkeypatch.setattr(core, "detect_offload_host", lambda _: host)
     monkeypatch.setattr(core, "default_offload_runner", lambda *_: (0, "{}", ""))
-    for side in ("mac", "pc"):
-        link = archive(Path.home(), side, date.today() - timedelta(days=1))
-        receipt(link)
-    plans.record(link.parent, host, ["old loss"])
+    other = archive(Path.home(), "pc" if host == "mac" else "mac", day)
+    receipt(other)
     publish = plans.publish
 
-    def pack_new(side, rules, dest):
-        dest.write(b"new")
-        return new
+    def backup(lost, stop=""):
+        def stopped(*args):
+            if stop == "after":
+                publish(*args)
+            raise OSError(errno.ENOSPC, "full")
 
-    def stopped(*args):
-        if stop == "after":
-            publish(*args)
-        raise OSError(errno.ENOSPC, "full")
+        with monkeypatch.context() as run:
+            run.setattr(plans, "pack", lambda *args: args[2].write(b"new") and lost)
+            if not stop:
+                return plans.main()
+            # A list that cannot be written must keep its copy from counting.
+            run.setattr(plans, "record" if stop == "list" else "publish", stopped)
+            with pytest.raises(OSError):
+                plans.main()
 
     def check():
-        for path in link.parent.glob(f"{host}-*"):
+        for path in other.parent.glob(f"{host}-*"):
             receipt(path)
         try:
             plans.main("check")
         except SystemExit as red:
-            return sorted(str(red.code).splitlines()[1:])
+            return str(red.code).splitlines()[1:]
         return []
 
-    monkeypatch.setattr(plans, "pack", pack_new)
+    backup(["old loss"], "after" if fault == "cut" else "")
     assert check() == ["old loss"]
-    with monkeypatch.context() as disk:
-        disk.setattr(plans, "publish", stopped)
-        with pytest.raises(OSError):
-            plans.main()
-    assert check() == [*new, "old loss"]
-    plans.main()
+    if fault == "unreadable":
+        # A clean pack that is never published says nothing about the first copy.
+        with monkeypatch.context() as disk:
+            disk.setattr(plans, "intact", lambda _: False)
+            backup([], "before")
+        backup([])
+        assert check() == ["old loss"]
+    day = date.today()
+    for stop in ("list", "before"):
+        backup(new, stop)
+        assert check() == ["old loss"]
+    backup(new, "after")
     assert check() == new
+    backup(new)
+    assert check() == new
+
+
+def test_pc_sends_the_loss_list_of_the_copy_it_sends(local, monkeypatch, capsys):
+    monkeypatch.setattr(core, "detect_offload_host", lambda _: core.OffloadHost.PC)
+    monkeypatch.setattr(plans, "receive", lambda dest: dest.write(b"from the Mac"))
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=io.BytesIO()))
+    sent = core.sha256_file(write(Path.home() / "sent", b"from the Mac"))
+    for days, loss in ((1, "old loss"), (0, "new loss")):
+        link = archive(Path.home(), "pc", date.today() - timedelta(days=days))
+        plans.loss_list(link).write_text(loss)
+    for since, loss in ((2, "old loss"), (1, "new loss")):
+        day = date.today() - timedelta(days=since)
+        plans.main("exchange", f"{date.today():%Y%m%d}-{sent}", f"{day:%Y%m%d}")
+        assert capsys.readouterr().err == loss
