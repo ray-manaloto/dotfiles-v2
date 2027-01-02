@@ -1,6 +1,9 @@
 # shellcheck shell=bash
 # Runs inside the guest, wrapping the bootstrap command supplied as arguments.
 set -euo pipefail
+if command -v cpp-core-container-mise-rollback >/dev/null 2>&1; then
+	exec cpp-core-container-mise-rollback "$@"
+fi
 config="${HOME}/.config/mise"
 if [[ -L ${config} || ! -e ${config} ]]; then
 	exec "$@"

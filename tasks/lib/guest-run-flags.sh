@@ -22,6 +22,16 @@
 #    --network host Docker copies the host's /etc/hosts, so without the entry
 #    every sudo stalls on a DNS lookup of the guest name.
 guest_run_flags() {
+	if command -v cpp-core-guest-run-flags >/dev/null 2>&1; then
+		local printed flag
+		printed="$(cpp-core-guest-run-flags "$@")" || return
+		guest_flags=()
+		while IFS= read -r flag; do
+			[[ -n ${flag} ]] || continue
+			guest_flags+=("${flag}")
+		done <<<"${printed}"
+		return 0
+	fi
 	local target="$1" hostname="${2:-}"
 	guest_flags=(
 		--init

@@ -5,6 +5,9 @@
 # It only ever runs `git fetch` and `git merge --ff-only`. It never resets, stashes or checks out, because
 # agents' work lives in this checkout. Every outcome is one `project checkout:` line; a skip is not an error.
 set -euo pipefail
+if command -v cpp-core-project-checkout-ff >/dev/null 2>&1; then
+	exec cpp-core-project-checkout-ff "$@"
+fi
 
 dir="${1:-/project}"
 g() { git -C "${dir}" -c core.hooksPath=/dev/null "$@"; }

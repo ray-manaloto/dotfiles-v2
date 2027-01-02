@@ -4,6 +4,10 @@
 # Identify whether this machine is a Docker-capable fleet host (pc or Mac host), VM, or container.
 # Matches maintenance:daily's fleet_target() and host:reclaim.
 host_role() {
+	if command -v cpp-core-host-role >/dev/null 2>&1; then
+		cpp-core-host-role "$1"
+		return
+	fi
 	case "$(uname -s)" in
 	Darwin)
 		local vmm
