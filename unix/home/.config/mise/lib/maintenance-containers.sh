@@ -56,39 +56,62 @@ run_local_docker() {
 # A lock-step sync freezes a guest for some seconds while it changes its checkout, and Docker refuses `exec` meanwhile.
 # The caller supplies guest_docker <docker arguments...>.
 wait_for_thaw() {
-	local name="$1" tries=0 paused
+	# By the clock, not by polls: each `docker inspect` can itself take a minute.
+	local name="$1" limit="${MAINTENANCE_THAW_SECONDS:-120}" paused
+	local end=$((SECONDS + limit))
 	while :; do
-		paused="$(guest_docker inspect --format '{{.State.Paused}}' "${name}" 2>/dev/null </dev/null)" || paused=""
+		paused="$(guest_docker inspect --format '{{.State.Paused}}' "${name}" </dev/null)" || paused=""
 		[[ ${paused} != false ]] || return 0
 		# Only "false" means it can run: no answer, or another one, is not "not frozen".
 		if [[ ${paused} != true ]]; then
-			echo "cannot tell whether ${name} is paused: docker inspect answered neither true nor false" >&2
+			echo "cannot tell whether ${name} is paused: docker inspect gave no true or false answer" >&2
 			return 1
 		fi
-		if ((tries++ >= 24)); then
-			echo "${name} is still paused after two minutes" >&2
+		if ((SECONDS >= end)); then
+			echo "${name} is still paused after ${limit} seconds" >&2
 			return 1
 		fi
 		sleep 5
 	done
 }
 
+# Whether Docker refused the command for a freeze, so that it never ran. Arguments: exit status, stdout file, stderr file.
+refused_for_a_freeze() {
+	local rc="$1" last
+	local paused='^(Error response from daemon: )?Container [^ ]+ is paused, unpause the container before exec$'
+	((rc != 1)) || ! grep -q "Error response from daemon: .* is paused, unpause the container before exec" "$3" || return 0
+	# A pause that lands after Docker accepted the exec is reported on stdout, with 128 or even 0, and ends in CRLF.
+	# The exit 0 form has no daemon prefix (#1831).
+	last="$(LC_ALL=C awk '{ sub(/\r$/, "") } NF { line = $0 } END { print line }' "$2")"
+	[[ ${last} =~ ${paused} ]] && ((rc == 0 || rc == 1 || rc == 128)) && return 0
+	((rc == 128)) && [[ ${last} == "cannot exec in a paused state"* ||
+		${last} == "OCI runtime exec failed:"*paused* ]]
+}
+
 # Run a command against a guest once it is not frozen, and once more when Docker refused it for a freeze.
 # The caller sets pipefail.
 past_a_freeze() {
-	local name="$1" errors rc=0 refused=false
+	local name="$1" output errors rc=0 attempt
 	shift
-	wait_for_thaw "${name}" || return 1
-	errors="$(mktemp)" || return 1
-	{ "$@" 2>&1 1>&3 3>&- | tee "${errors}" >&2; } 3>&1 || rc=$?
-	# Only Docker's refusal means the command never ran. Any other failure stands.
-	if ((rc == 1)) && grep -q "Error response from daemon: .* is paused, unpause the container before exec" "${errors}"; then
-		refused=true
-	fi
-	rm -f "${errors}"
-	[[ ${refused} == true ]] || return "${rc}"
-	wait_for_thaw "${name}" || return 1
-	"$@"
+	output="$(mktemp)" || return 1
+	errors="$(mktemp)" || {
+		rm -f "${output}"
+		return 1
+	}
+	for attempt in 1 2; do
+		wait_for_thaw "${name}" || {
+			rc=1
+			break
+		}
+		rc=0
+		{ { "$@" 2>&1 1>&3 3>&- | tee "${errors}" >&2; } 3>&1 | tee "${output}"; } || rc=$?
+		# Only Docker's refusal means the command never ran. Any other result stands.
+		refused_for_a_freeze "${rc}" "${output}" "${errors}" || break
+		# Refused both times: it is not done, whatever Docker's exit status says.
+		((attempt < 2 || rc != 0)) || rc=1
+	done
+	rm -f "${output}" "${errors}"
+	return "${rc}"
 }
 
 # The calling task supplies run_guest_check <name> <timeout>.
@@ -147,7 +170,8 @@ run_container_checks() {
 			inspect_out="$(run_local_docker 60 inspect --format '{{.State.Running}}' "${cname}" </dev/null 2>&1)" || inspect_rc=$?
 			if ((inspect_rc == 0)) && [[ ${inspect_out} == "false" ]]; then
 				echo "SKIP: ${task} [container:${cname}] stopped before check finished"
-			elif ((inspect_rc != 0)) && [[ ${inspect_out} == *"No such container"* || ${inspect_out} == *"No such object"* ]]; then
+			# Docker 29 writes "no such object" in lower case (#1849).
+			elif ((inspect_rc != 0)) && [[ ${inspect_out} == *[Nn]"o such container"* || ${inspect_out} == *[Nn]"o such object"* ]]; then
 				echo "SKIP: ${task} [container:${cname}] removed before check finished"
 			elif ((inspect_rc != 0)); then
 				echo "FAIL: ${task} [container:${cname}] (rc=${rc}; docker inspect failed rc=${inspect_rc}: ${inspect_out})" >&2

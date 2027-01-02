@@ -1995,6 +1995,11 @@ def test_maintenance_daily_staggers_default_hour_on_vm_without_mise_env(
         "really-fails",
         "failed-during-a-freeze",
         "timed-out",
+        "refused-on-stdout",
+        "refused-yet-zero",
+        "128-for-real",
+        "refused-by-runc",
+        "refused-twice",
     ],
 )
 def test_a_guest_frozen_for_a_moment_is_waited_for(
@@ -2007,6 +2012,23 @@ def test_a_guest_frozen_for_a_moment_is_waited_for(
     (state / "frozen").write_text({"thaws": "3", "stays-frozen": "9999"}.get(case, "0"))
     if case == "froze-in-between":
         (state / "fail-once").touch()
+    # What Docker prints on stdout when a pause lands after it accepted the exec (#1831), as 29.10.2 writes it.
+    exited_zero = f"Container {'9f' * 32} is paused, unpause the container before exec"
+    refusal = {
+        "refused-on-stdout": ("cannot exec in a paused state", 128),
+        "refused-yet-zero": (exited_zero, 0),
+        "refused-twice": (exited_zero, 0),
+        "refused-by-runc": (
+            "OCI runtime exec failed: exec failed: cannot exec in a paused container: unknown",
+            128,
+        ),
+        "128-for-real": ("fatal: not a git repository", 128),
+    }.get(case)
+    if refusal:
+        (state / "said-once").write_text(refusal[0] + "\r\n")
+        (state / "said-rc").write_text(str(refusal[1]))
+        if case == "refused-twice":
+            (state / "again").touch()
     if case in ("really-fails", "failed-during-a-freeze", "timed-out"):
         (state / "fail").write_text("124" if case == "timed-out" else "1")
     if case in ("failed-during-a-freeze", "timed-out"):
@@ -2039,6 +2061,9 @@ exec)
     echo "Error response from daemon: Container proj-a is paused, unpause the container before exec" >&2
     exit 1
   fi
+  if [ -e "$S/said-once" ]; then
+    cat "$S/said-once"; [ -e "$S/again" ] || rm "$S/said-once"; exit "$(<"$S/said-rc")"
+  fi
   [ ! -e "$S/fail" ] || {{ echo "the check says no" >&2; exit "$(<"$S/fail")"; }} ;;
 esac
 """,
@@ -2058,17 +2083,105 @@ esac
     else:
         (home / "installs").mkdir()
         env.update(usage_dir=str(home / "installs"), usage_scheduled="true")
+    env["MAINTENANCE_THAW_SECONDS"] = "1" if case == "stays-frozen" else "120"
 
     proc = subprocess.run(
         ["bash", str(script)], env=env, capture_output=True, text=True, check=False
     )
 
     ran = (state / "exec.log").read_text().split()
-    wanted = {"thaws": 1, "stays-frozen": 0, "froze-in-between": 2}
+    wanted = {
+        "thaws": 1,
+        "stays-frozen": 0,
+        "froze-in-between": 2,
+        "refused-on-stdout": 2,
+        "refused-yet-zero": 2,
+        "refused-by-runc": 2,
+        "refused-twice": 2,
+    }
     said = proc.stdout + proc.stderr
     assert ran.count("proj-a") == wanted.get(case, 1), said
     assert ran.count("dotfiles-v2") == 1, said
-    assert proc.returncode == (case not in ("thaws", "froze-in-between")), said
+    good = ("thaws", "froze-in-between", "refused-on-stdout", "refused-yet-zero")
+    good += ("refused-by-runc",)
+    assert proc.returncode == (case not in good), said
     assert ("proj-a is still paused" in proc.stderr) == (case == "stays-frozen"), said
     # What the command itself reports on stderr still comes through.
-    assert ("the check says no" in proc.stderr) == (case not in wanted), said
+    told = ("really-fails", "failed-during-a-freeze", "timed-out")
+    assert ("the check says no" in proc.stderr) == (case in told), said
+
+
+@pytest.mark.parametrize("task", ["host/harden-bins", "host/mise-update"])
+@pytest.mark.parametrize(
+    ("words", "removed"),
+    [
+        ("error: no such object: dotfiles-v2", True),
+        ("Error: No such object: dotfiles-v2", True),
+        ("Cannot connect to the Docker daemon", False),
+        # 29.10.2 with its socket gone: "no such" of something else is no removed guest.
+        (
+            "failed to connect to the docker API: dial unix: no such file or directory",
+            False,
+        ),
+    ],
+)
+def test_a_guest_whose_state_cannot_be_read_gets_no_step(
+    tmp_path: Path, task: str, words: str, removed: bool
+) -> None:
+    """A removed guest is a SKIP (#1849); any other unreadable state fails and shows what Docker said."""
+    bin_stub, home, _ = _daily_env(tmp_path)
+    ran = tmp_path / "exec.log"
+    _make_stub(bin_stub, "python3", "exit 0")
+    _make_stub(bin_stub, "mise", """echo '{'; echo '  "latest": "2026.12.20",'""")
+    _make_stub(
+        bin_stub,
+        "docker",
+        f"""[ "$1 $2" = "--context desktop-linux" ] && shift 2
+case "$1" in
+ps) echo 'dotfiles-v2|' ;;
+inspect) echo; echo '{words}' >&2; exit 1 ;;
+exec) echo x >>"{ran}" ;;
+esac""",
+    )
+    tasks = tmp_path / "config/tasks/host"
+    tasks.mkdir(parents=True)
+    shutil.copy(MISE_TASKS_DIR / task, tasks)
+    shutil.copytree(MISE_TASKS_DIR.parent / "lib", tmp_path / "config/lib")
+    (tasks / "mise-install").write_text("true\n")
+    (home / "installs").mkdir()
+    env = {"HOME": str(home), "PATH": f"{bin_stub}:/usr/bin:/bin"}
+    env.update(usage_apply="true", usage_dir=str(home / "installs"))
+    env["usage_scheduled"] = "true"
+
+    proc = subprocess.run(
+        ["bash", str(tasks / task.removeprefix("host/"))],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    said = proc.stdout + proc.stderr
+    assert not ran.exists(), said
+    assert proc.returncode == (not removed), said
+    assert words in proc.stderr and ("SKIP:" in proc.stdout) == removed, said
+
+
+def test_the_wait_for_a_frozen_guest_ends_by_the_clock(tmp_path: Path) -> None:
+    """A slow `docker inspect` must not stretch the wait (#1831): it used to count polls."""
+    calls = tmp_path / "calls"
+    library = MISE_TASKS_DIR.parent / "lib/maintenance-containers.sh"
+    script = f"""set -euo pipefail
+source "{library}"
+guest_docker() {{ echo x >>"{calls}"; /bin/sleep 1; echo true; }}
+sleep() {{ :; }}
+MAINTENANCE_THAW_SECONDS=2 wait_for_thaw proj-a
+"""
+
+    proc = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=False, timeout=60
+    )
+
+    assert proc.returncode == 1
+    assert "proj-a is still paused after 2 seconds" in proc.stderr
+    assert len(calls.read_text().split()) <= 4
