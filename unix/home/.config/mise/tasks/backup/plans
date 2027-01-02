@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Exchange daily encrypted plans or check freshness with 'check'"
+set -euo pipefail
+umask 077
+lib="$(cd "$(dirname "$0")/../../lib" && pwd -P)"
+run='import sys
+sys.path.insert(0,sys.argv.pop(1))
+from offload.plans import main
+try: main(*sys.argv[1:])
+except Exception: sys.exit("Plan backup failed. Check age, disk space, Docker and the pc connection.")'
+exec "${lib}/../../../../../.venv/bin/python" -I -B -c "${run}" "${lib}" "$@"

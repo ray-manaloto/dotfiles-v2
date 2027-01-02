@@ -394,6 +394,26 @@ on the PR with `fixed` and the commit or a reason it does not apply. Include eve
   rules are unproven. Keep the rules inline: `/code-review` skips an `@` include of a file in another folder without saying
   so, and the `review-md-eval` doctor check fails on any `@` line.
 
+### Leaving one AI out of the review (`--without`)
+
+`~/.local/bin/dotfiles-sanctioned pr:ship --without codex "<reason>"` doesn't ask that AI and sends it nothing of the change (#1935).
+`pr:reship` and `pr:review-prepush` have the same option.
+
+- **Allowed for one case only:** the provider's content check stopped that AI's work on this change, and another AI finished it. It isn't
+  a way around a strict reviewer, a slow one or an empty allowance; the step already skips an AI without allowance.
+- **Only `codex`:** `--without claude` is refused, because Codex findings are advice (D259) and nobody could stop the push then. The lead decides.
+- **Give it each time:** in every `pr:ship`, `pr:reship` and `pr:review-prepush` of the change, also after a new commit and from another
+  container or clone. Nothing remembers it, and a run without it asks the AI again.
+- **It's public:** the name and the reason are in the receipt and in the PR comment ("did not review: left out (...)"). Use general words,
+  without a private project or what was stopped. Secrets, home folders and tailnet names are masked as in other answers.
+- **Another AI must review.** When `--without` starts a new review, the change needs its full number of reviews from the other AIs: one, or two for risky files.
+  If they can't give them, or their review fails, it stops (exit 3) before the upload, names the risky files, and the lead decides.
+  Without the option, a missing second review is only named in the PR, as before.
+- **Refused as well:** an unknown name, a missing or empty reason, and `--without` together with `--no-ai`.
+- **An earlier review stays valid,** also one by the AI that is now left out: the same tree isn't reviewed again, its findings stay in the PR
+  and its blocker still needs an answer. That holds for a risky change with only one earlier review too, as without the option.
+  The PR then shows that review, not the option.
+
 ### Shipping without any AI (`--no-ai`)
 
 `~/.local/bin/dotfiles-sanctioned pr:ship --no-ai "<reason>"`, typed by the owner in their own terminal, starts no reviewer and needs no Stage 1/2 receipt. Tests, leak scans,

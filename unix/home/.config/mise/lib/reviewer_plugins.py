@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -154,6 +155,199 @@ def codex_marketplace_differs(
     if want and (have_ref != want or repo_key(have_src) != repo_key(base)):
         return True
     return bool(want or folders) and have_folders != folders
+
+
+CODEX_RECEIPT = ".codex-marketplace-install.json"
+CODEX_CATALOGS = (
+    ".agents/plugins/marketplace.json",
+    ".agents/plugins/api_marketplace.json",
+    ".claude-plugin/marketplace.json",
+    ".cursor-plugin/marketplace.json",
+)
+# Codex writes these into the installed copy, from the commands of a plugin that brings none of them itself.
+CODEX_COMMAND_SKILLS = ".codex-plugin/migrated-command-skills/"
+CODEX_MANIFESTS = (
+    ".codex-plugin/plugin.json",
+    ".claude-plugin/plugin.json",
+    ".cursor-plugin/plugin.json",
+)
+
+
+def _codex_clone(home: Path, marketplace: str) -> Path:
+    return codex_dir(home) / ".tmp" / "marketplaces" / marketplace
+
+
+def codex_clone_commit(clone: Path) -> str:
+    """The commit a pinned clone has checked out (Codex detaches HEAD), "" when it can't be read."""
+    try:
+        head = (clone / ".git" / "HEAD").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):  # fmt: skip
+        return ""
+    return head if COMMIT_REF.fullmatch(head) else ""
+
+
+def _codex_clone_off_pin(clone: Path, want: str) -> str:
+    """The commit of a clone that isn't proven to be at *want* ("unknown" when unreadable), else ""."""
+    if not want or not clone.is_dir():
+        return ""  # a missing clone is reported with the plugin that needs it
+    at = codex_clone_commit(clone)
+    return "" if at == want else at[:12] or "unknown"
+
+
+def _codex_receipt(root: Path) -> tuple[str, str]:
+    """(source, revision) of Codex's install receipt in *root*; OSError or ValueError when it can't be read."""
+    data = json.loads((root / CODEX_RECEIPT).read_text(encoding="utf-8"))
+    try:
+        return str(data["source"]), str(data["revision"]).lower()
+    except (KeyError, TypeError) as exc:  # fmt: skip
+        raise ValueError("unusable install receipt") from exc
+
+
+def _codex_receipt_missing(clone: Path, want: str) -> bool:
+    try:
+        return _codex_receipt(clone)[1] != want
+    except (OSError, ValueError):  # fmt: skip
+        return True
+
+
+def _codex_plugin_files(root: Path) -> dict[str, tuple[bool, str]]:
+    """Path -> (executable, SHA-256) of what Codex copies: no links, no Git data, no receipt, no bytecode.
+
+    `plugins_update.surface` does this for updates; the image build copies this file alone.
+    """
+    files: dict[str, tuple[bool, str]] = {}
+
+    def fail(err: OSError) -> None:
+        raise err
+
+    for folder, dirs, names in os.walk(root, onerror=fail):
+        at_root = Path(folder) == root
+        dirs[:] = [
+            d for d in dirs if d != "__pycache__" and not (at_root and d == ".git")
+        ]
+        for name in names:
+            path = Path(folder) / name
+            if name.endswith(".pyc") or (at_root and name in (".git", CODEX_RECEIPT)):
+                continue
+            mode = path.lstat().st_mode
+            if stat.S_ISREG(mode):
+                files[path.relative_to(root).as_posix()] = (
+                    bool(mode & 0o111),
+                    hashlib.sha256(path.read_bytes()).hexdigest(),
+                )
+    return files
+
+
+def _codex_plugin_source(clone: Path, name: str) -> Path | None:
+    """The plugin's folder in its marketplace clone; None when the catalog names another repository.
+
+    Raises ValueError when the clone has no usable entry for it.
+    """
+    catalog = next((clone / c for c in CODEX_CATALOGS if (clone / c).is_file()), None)
+    data = json.loads(catalog.read_text(encoding="utf-8")) if catalog else None
+    plugins = data.get("plugins") if isinstance(data, dict) else None
+    for entry in plugins if isinstance(plugins, list) else []:
+        if not isinstance(entry, dict) or entry.get("name") != name:
+            continue
+        source = entry.get("source")
+        if isinstance(source, dict):
+            if source.get("source") != "local":
+                return None
+            source = source.get("path")
+        if isinstance(source, str):
+            folder = (clone / source).resolve()
+            if folder.is_relative_to(clone.resolve()) and folder.is_dir():
+                return folder
+        raise ValueError(f"{name} has no usable folder in the marketplace clone")
+    raise ValueError(f"{name} is not in the catalog of the marketplace clone")
+
+
+_SEMVER = re.compile(
+    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+)
+
+
+def compare_codex_versions(left: str, right: str) -> int:
+    """Codex's `compare_plugin_versions`: semver order when both names are semver, else plain name order.
+
+    https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core-plugin-common/src/installed.rs#L45-L50
+    """
+
+    def key(name: str) -> tuple[Any, ...] | None:
+        found = _SEMVER.fullmatch(name)
+        if found is None:
+            return None
+        pre = [
+            (0, int(part), "") if part.isdigit() else (1, 0, part)
+            for part in (found[4] or "").split(".")
+            if part
+        ]
+        return int(found[1]), int(found[2]), int(found[3]), not pre, pre, name
+
+    ours, theirs = key(left), key(right)
+    if ours is None or theirs is None:
+        return (left > right) - (left < right)
+    return (ours > theirs) - (ours < theirs)
+
+
+def _codex_copy_in_use(copies: list[Path]) -> Path:
+    """The version folder that Codex uses: `local`, else the highest; `codex:plugin-update` keeps older ones."""
+    by_version = functools.cmp_to_key(compare_codex_versions)
+    return max(copies, key=lambda d: (d.name == "local", by_version(d.name)))
+
+
+def codex_install_drift(pid: str, src: str, home: Path) -> str:
+    """Why the installed copy of *pid* is not at the commit that *src* pins, "" when it is (#1916).
+
+    Codex writes the receipt into the root of a marketplace clone, and only when it upgrades the clone itself.
+    So a plugin from a subfolder never has one, and one from the root lacks it right after `marketplace add`.
+    Those are compared with the clone, file by file, which stays quiet after a reinstall.
+    """
+    base, want = split_ref(src)
+    name, _, marketplace = pid.rpartition("@")
+    clone = _codex_clone(home, marketplace)
+    try:
+        cache = codex_dir(home) / "plugins" / "cache" / marketplace / name
+        copies = [d for d in sorted(cache.glob("*")) if d.is_dir()]
+        if not copies:
+            return "no installed copy in the Codex plugin cache"
+        copy = _codex_copy_in_use(copies)
+        if (copy / CODEX_RECEIPT).exists():
+            try:
+                have_src, have = _codex_receipt(copy)
+            except ValueError:
+                return f"unreadable install receipt, pinned {want[:12]}"
+            if have != want:
+                return f"installed at {have[:12]}, pinned {want[:12]}"
+            if repo_key(have_src) != repo_key(base):
+                return f"installed from another repository than {base}"
+            return ""
+        source = _codex_plugin_source(clone, name)
+        if source is None:
+            # The pin covers the catalog, not a plugin from another repository.
+            return ""
+        ours, theirs = _codex_plugin_files(copy), _codex_plugin_files(source)
+        if not theirs.keys() & set(CODEX_MANIFESTS):
+            # Codex generates a manifest in the copy when the plugin brings none.
+            ours.pop(CODEX_MANIFESTS[0], None)
+        if not any(f.startswith(CODEX_COMMAND_SKILLS) for f in theirs):
+            ours = {
+                f: v for f, v in ours.items() if not f.startswith(CODEX_COMMAND_SKILLS)
+            }
+        differ = sorted(
+            f for f in ours.keys() | theirs.keys() if ours.get(f) != theirs.get(f)
+        )
+        if differ:
+            more = f" and {len(differ) - 1} more" if len(differ) > 1 else ""
+            return (
+                f"installed copy differs from pinned {want[:12]} in {differ[0]}{more}"
+            )
+    except (OSError, ValueError) as exc:  # fmt: skip
+        why = str(exc) if type(exc) is ValueError else type(exc).__name__
+        return f"cannot compare the installed copy with pinned {want[:12]}: {why}"
+    return ""
 
 
 GUARD_LINE = "Disables the auto-approved Bash rewrite (dotfiles-v2 repowise guard)."
@@ -329,19 +523,23 @@ FAIL = "FAIL: "
 OPENCODE_LIST_TRIES = 6
 
 
-def _result(label: str, rc: int, out: str) -> str:
-    """Keep the original Git error, which Claude's SSH fallback can bury."""
-    if rc == 0:
-        return f"{label}: rc=0"
-    message = f"{FAIL}{label}: rc={rc} {out.strip()}".rstrip()
-    message = re.sub(
+def _redacted(text: str) -> str:
+    """*text* without credentials, private host names and the home path."""
+    return re.sub(
         r"(?i)(?<=://)[^/\s]+@|\?\S+|[\w.-]{1,253}\.ts\.net\b|"
         r"(?:authorization|password|token|secret(?:[_-]?(?:access[_-]?)?key)?|"
         r"api[_-]?key|cookie)[\"']?\s*[:=][^\r\n]*|"
         r"\b(?:bearer\s+|basic\s+|gh[pousr]_|github_pat_|sk-)\S+",
         "<redacted>",
-        message.replace(str(Path.home()), "<home>"),
+        text.strip().replace(str(Path.home()), "<home>"),
     )
+
+
+def _result(label: str, rc: int, out: str) -> str:
+    """Keep the original Git error, which Claude's SSH fallback can bury."""
+    if rc == 0:
+        return f"{label}: rc=0"
+    message = _redacted(f"{FAIL}{label}: rc={rc} {out.strip()}")
     if __name__ == "__main__":
         sys.stdout.write(message + "\n")
         sys.stdout.flush()  # A later stall may end the build.
@@ -1083,7 +1281,9 @@ def _sync_codex(
     installed, mps, blocked = state
     log: list[str] = []
     moved: set[str] = set()
-    refs = codex_marketplace_refs(home or Path.home())
+    not_at_pin: set[str] = set()
+    home = home or Path.home()
+    refs = codex_marketplace_refs(home)
     for name, src in _marketplaces(spec, host).items():
         want = split_ref(src)[1]
         folders = spec.get("sparse", {}).get(name, [])
@@ -1091,6 +1291,7 @@ def _sync_codex(
             continue
         if name in mps and refs is None:
             # Never re-point (remove + re-clone) on a config it could not read: fail closed.
+            not_at_pin.add(name)
             log.append(
                 f"{FAIL}codex marketplace {name}: cannot read codex config.toml ref"
             )
@@ -1100,11 +1301,18 @@ def _sync_codex(
         if name in mps and not old_src:
             # Codex lists it but config.toml has no usable source: never remove what we could
             # not restore; report the mismatch instead.
+            not_at_pin.add(name)
             log.append(
                 f"{FAIL}codex marketplace {name}: no source in codex config.toml; left untouched"
             )
             continue
-        if name in mps and not codex_marketplace_differs(src, folders, live):
+        # A clone that isn't at its registered pin would install its old commit again at every `plugin add`.
+        off_pin = _codex_clone_off_pin(_codex_clone(home, name), want)
+        if (
+            name in mps
+            and not off_pin
+            and not codex_marketplace_differs(src, folders, live)
+        ):
             continue
         if name in mps:
             # Codex refuses to re-add a marketplace at another ref or with other folders;
@@ -1113,13 +1321,14 @@ def _sync_codex(
             log.append(
                 _result(
                     f"codex marketplace remove {name} "
-                    f"(ref {old or 'unpinned'} -> {want or 'unpinned'}, "
+                    f"(ref {off_pin or old or 'unpinned'} -> {want or 'unpinned'}, "
                     f"folders {old_folders or 'all'} -> {folders or 'all'})",
                     rc,
                     out,
                 )
             )
             if rc != 0:
+                not_at_pin.add(name)
                 continue
         rc, out = _run(
             [codex, "plugin", "marketplace", "add", src, *sparse_args(folders)],
@@ -1130,6 +1339,8 @@ def _sync_codex(
             # Install the pinned plugin version now, not at the next Codex start: the hook approval step
             # that follows every sync accepts only the version it finds installed.
             moved.add(name)
+        if rc != 0:
+            not_at_pin.add(name)
         if rc != 0 and name in mps:
             # Roll back to the exact previous registration (raw source, so a fork stays a fork
             # and ssh stays ssh) so installed plugins keep a marketplace.
@@ -1147,10 +1358,42 @@ def _sync_codex(
                     else f"rollback to {prev} failed: {out2}"
                 )
             )
+    for name, src in _marketplaces(spec, host).items():
+        want = split_ref(src)[1]
+        clone = _codex_clone(home, name)
+        if not want or name in not_at_pin or not clone.is_dir():
+            continue
+        if _codex_receipt_missing(clone, want):
+            # `marketplace add` writes no receipt. Without one, the next Codex start clones the marketplace again and
+            # installs its plugins again, which voids the hook approval that follows this sync (#1916).
+            rc, out = _run([codex, "plugin", "marketplace", "upgrade", name])
+            label = f"codex marketplace upgrade {name}"
+            missing = _codex_receipt_missing(clone, want)
+            if missing or rc:
+                effect = (
+                    "no receipt, so Codex tries again at its next start, which can void hook approvals until the next sync"
+                    if missing
+                    else "the receipt is written, but Codex reported an error"
+                )
+                log.append(
+                    f"{DEGRADED}{label}: rc={rc}; {effect}: {_redacted(out)}".rstrip(
+                        ": "
+                    )
+                )
+            else:
+                log.append(_result(label, 0, out))
     unverified: dict[str, list[str]] = {}
+    drift = {
+        pid: why
+        for pid, why in _codex_drift(spec, host, installed, home).items()
+        # From a clone that isn't at the pin, `plugin add` would only install the old commit again.
+        if pid.rpartition("@")[2] not in not_at_pin
+    }
     for pid in spec.get("plugins", []):
         mp = pid.rpartition("@")[2]
-        if (pid not in installed or mp in moved) and _applies(spec, pid, host):
+        if (pid not in installed or mp in moved or pid in drift) and _applies(
+            spec, pid, host
+        ):
             if blocked.get(mp) == UNREACHABLE:
                 # `plugin add` would re-download the same catalog and time out the same way.
                 unverified.setdefault(mp, []).append(pid)
@@ -1167,13 +1410,29 @@ def _sync_codex(
                     f"SKIP: codex plugin add {pid}: needs a ChatGPT sign-in (codex login)"
                 )
                 continue
-            log.append(_result(f"codex plugin add {pid}", rc, out))
+            why = f" ({drift[pid]})" if pid in drift else ""
+            log.append(_result(f"codex plugin add {pid}{why}", rc, out))
     log += [
         f"SKIP: {_unreachable_note(mp)}; not installed or verified: {', '.join(pids)}"
         for mp, pids in unverified.items()
     ]
     log += _local_record_notes(spec, host, blocked)
     return log
+
+
+def _codex_drift(
+    spec: dict, host: dict[str, str], installed: set[str], home: Path
+) -> dict[str, str]:
+    """Installed plugins of pinned marketplaces that are not at the pin -> why."""
+    sources = _marketplaces(spec, host)
+    return {
+        pid: why
+        for pid in spec.get("plugins", [])
+        if pid in installed
+        and _applies(spec, pid, host)
+        and split_ref(src := sources.get(pid.rpartition("@")[2], ""))[1]
+        and (why := codex_install_drift(pid, src, home))
+    }
 
 
 def _local_record_notes(
@@ -1407,26 +1666,43 @@ def check(
                     "cannot read codex config.toml to verify marketplace refs and folders"
                 )
                 refs = {}
+            behind = set()
             for m in managed:
                 live = refs.get(m, ("", "", []))
                 have_src, have_ref, have_folders = live
                 folders = sparse.get(m, [])
+                want = split_ref(src_of[m])[1]
+                clone = _codex_clone(home, m)
+                off_pin = _codex_clone_off_pin(clone, want)
                 if codex_marketplace_differs(src_of[m], folders, live):
+                    behind.add(m)
                     errors.append(
                         f"codex marketplace {m} at {repo_key(have_src) or '?'}@{have_ref or 'unpinned'} "
                         f"folders {have_folders or 'all'}, want {src_of[m]} folders {folders or 'all'} "
                         "(run `mise run bootstrap:reviewer-plugins`)"
                     )
                     continue
+                if off_pin:
+                    behind.add(m)
+                    errors.append(
+                        f"codex marketplace {m}: clone at {off_pin}, pinned {want[:12]} "
+                        "(run `mise run bootstrap:reviewer-plugins`)"
+                    )
+                    continue
                 # Codex keeps the old plugin version without a warning when its folder moves upstream.
                 # (When the catalog folder moves, it keeps the whole old clone and warns at every start.)
-                clone = codex_dir(home) / ".tmp" / "marketplaces" / m
                 errors += [
                     f"codex marketplace {m}: no folder {folder} in its clone; if it moved upstream, "
                     "fix codex.sparse in reviewer-plugins.json"
                     for folder in folders
                     if not (clone / folder).is_dir()
                 ]
+            # The marketplace says what Codex would install, not what it did install.
+            errors += [
+                f"codex plugin {pid}: {why} (run `mise run bootstrap:reviewer-plugins`)"
+                for pid, why in _codex_drift(spec, host, have, home).items()
+                if pid.rpartition("@")[2] not in behind
+            ]
             # sync reports a remote install that needs a ChatGPT sign-in as a SKIP, so check must
             # not call the same plugin missing while that sign-in is the only thing absent.
             # codex_state already recorded which remote catalogs are blocked: no per-plugin re-query.

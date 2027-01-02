@@ -18,6 +18,8 @@ from typing import Any
 import pytest
 from test_container_up_preflight import (
     CONTAINER_UP,
+    LIVE,
+    PC_STANDARD_IMAGE_ID,
     REPO_ROOT,
     _function_source,
     _harness,
@@ -382,7 +384,8 @@ def test_project_guest_gets_its_own_name_volumes_registration_and_tag(
     build = next(args for args in pc if "buildx build" in args)
     launch = next(args for args in pc if args.startswith("create --init"))
     name = "proj-cpp-core"
-    assert "-t dotfiles-v2:proj-cpp-core " in build
+    assert " -t " not in build  # #1937: the tag moves after the build
+    assert f"tag {PC_STANDARD_IMAGE_ID} dotfiles-v2:proj-cpp-core" in pc
     assert f"--name {name} " in launch
     assert f"--hostname {name}-pc " in launch
     assert "-e container=docker" in launch
@@ -468,9 +471,8 @@ def test_default_run_is_still_the_dotfiles_v2_container(tmp_path: Path) -> None:
 
     assert result.returncode != 0
     pc = [args for host, args in _records(log) if host == "ssh://pc"]
-    build = next(args for args in pc if "buildx build" in args)
     launch = next(args for args in pc if "run -d" in args)
-    assert "-t dotfiles-v2:dev " in build
+    assert f"tag {PC_STANDARD_IMAGE_ID} dotfiles-v2:dev" in pc
     assert "--name dotfiles-v2 " in launch
     assert "/project" not in launch
     assert "io.dotfiles-v2.project" not in launch
@@ -1711,6 +1713,8 @@ def test_project_reuse_keeps_rollback_through_setup(
             require_persistent_mounts() { :; }
             apt_mirror_image() { echo scratch; }
             needs_recreate() { return 1; }
+            name_built_image() { :; }
+            drop_untagged_image() { :; }
             read_build_image_id() { echo image; }
             require_build_platform() { :; }
             cleanup_build_metadata() { :; }
@@ -2044,9 +2048,10 @@ def test_codex_backup_does_not_relax_project_mounts(tmp_path: Path) -> None:
     assert not any(a.startswith(("stop ", "create ", "rm ")) for _, a in _records(log))
 
 
-@pytest.mark.parametrize("kind", ["ACTIVE_EXECS", "ACTIVE_SESSIONS"])
+@pytest.mark.parametrize("allow", [False, True])
+@pytest.mark.parametrize("kind", LIVE)
 def test_project_recreate_defers_for_live_sessions_with_the_real_helpers(
-    tmp_path: Path, kind: str
+    tmp_path: Path, kind: str, allow: bool
 ) -> None:
     # No helper is stubbed: the real session_gate reads the live guest, writes the pending record
     # under the project key and returns before the guest is stopped, removed or replaced.
@@ -2055,11 +2060,16 @@ def test_project_recreate_defers_for_live_sessions_with_the_real_helpers(
         _live_project_guest(env, tmp_path, **{kind: "true"}),
         target="pc",
         project="ray-manaloto/cpp-core",
+        allow_active_sessions=str(allow).lower(),
     )
 
+    records = [args for _, args in _records(log)]
+    if allow:
+        assert any(a.startswith("stop ") for a in records), result.stderr
+        assert "WARN recreate deferred: " not in result.stderr
+        return
     assert result.returncode == 0, result.stderr
     assert "WARN recreate deferred: " in result.stderr
-    records = [args for _, args in _records(log)]
     assert not any(
         a.startswith(("stop ", "rm ", "create ", "pause ")) or "run -d" in a
         for a in records
@@ -2070,10 +2080,13 @@ def test_project_recreate_defers_for_live_sessions_with_the_real_helpers(
     )
     data = json.loads(marker.read_text(encoding="utf-8"))
     assert data["key"] == "proj-cpp-core"
-    assert data["exec_sessions"] + data["ssh_logins"] > 0
+    assert data[LIVE[kind][0]] > 0
+    assert LIVE[kind][1] in result.stderr
 
 
-@pytest.mark.parametrize("kind", ["EXEC_APPEARS_ON_PAUSE", "SSH_APPEARS_ON_PAUSE"])
+@pytest.mark.parametrize(
+    "kind", ["EXEC_APPEARS_ON_PAUSE", "SSH_APPEARS_ON_PAUSE", "AGENT_APPEARS_ON_PAUSE"]
+)
 def test_project_session_appearing_during_the_pause_unpauses_and_defers(
     tmp_path: Path, kind: str
 ) -> None:

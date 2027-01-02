@@ -1,0 +1,476 @@
+#!/usr/bin/env bash
+#MISE description="Run a probe command hermetically (env -i, scratch HOME, XDG, harness and mise state) and fail when live harness or mise state changed"
+#USAGE flag "--keep" help="Keep the scratch dir and print its path"
+#USAGE flag "--pass <name>" var=#true help="Also pass this variable through, for example HTTPS_PROXY (repeatable; only proxy and CA variables, CI, NO_COLOR, COLORTERM and names ending in _TOKEN or _API_KEY)"
+#USAGE flag "--cwd <dir>" help="Run the command in this directory, with its mise tools (default: a scratch work dir)"
+#USAGE flag "--timeout <seconds>" help="Stop the command after this time and exit 124 (default: 600)"
+#USAGE flag "--self-test" help="Run the canary instead of a command: it writes through every state variable and fails if a write reached live state"
+#USAGE arg "[cmd]..." var=#true double_dash="required" help="The probe command and its arguments; put it after --"
+#
+# The one sanctioned way to probe an installer or a config tool (#1176). Overriding HOME alone is not isolation:
+# absolute variables such as CLAUDE_CONFIG_DIR (set by the guest image), CODEX_HOME, XDG_*_HOME and MISE_*_DIR still
+# point at live state, so a "throwaway HOME" probe wrote into a guest's live ~/.claude (2026-12-20), deleted
+# ~/.local/bin/mise (2026-12-19) and orphaned 60 mise dotfiles entries (2026-12-20). This task starts the command with
+# only an allowlist: PATH (the toolset's real bin dirs first, mise shims dropped), TERM, LANG, LC_ALL, USER, LOGNAME,
+# SHELL and any --pass names. HOME, every XDG base dir, CLAUDE_CONFIG_DIR, CODEX_HOME, TMPDIR and every mise
+# config, data, state, cache and system dir point into one scratch dir. Before and after, it fingerprints a listed set of
+# live files and dir listings (not whole dirs: live sessions rewrite .claude.json and transcripts all the time) and fails
+# with exit 70 naming each that changed (a tripwire for the incident shapes, not proof of isolation: the env allowlist is
+# the isolation, and another process writing the same paths also trips it). Otherwise it exits with the command's status.
+# --self-test is the doctor row: its verdict is the canary alone, and a fingerprint change there is only reported.
+# More that a probe must not reach: the guest image's /etc files export live values again in login shells and in every
+# zsh, so the scratch HOME gets shell files that undo what the system's own files change. npm's global folder is in
+# scratch and pip needs a virtualenv, since both would else write next to the live node and python. A pre-push hook
+# refuses pushes (Git 2.54+, as doctor-git asks for), because the hooks that check one are in the hidden ~/.gitconfig.
+# Whatever skips that hook has no way out: git over ssh is refused, and git and gh find no login. What the probe leaves
+# running in the background is stopped when its command ends.
+# stdin is /dev/null unless it is a pipe or a file.
+# Known limits: `zsh -f` in a guest reads /etc/zsh/zshenv but no file of the scratch HOME, so it sees the live values;
+# so does every zsh there once the probe replaces the scratch .zshenv, for example with the link of our own dotfiles;
+# and where the system's files set PATH, a PATH that the command itself extends is lost in the shells that read them.
+# A login bash in a guest sees the live folders again once the probed command has created .bash_profile or .bash_login,
+# because it then skips .profile. A new skill or mise tool written there ends with exit 70; a write to a live file that
+# is not in the list below ends with exit 0 and goes unnoticed (#1187).
+# This is no sandbox: the command runs as the same user and can read any file whose full path it knows.
+# A direct `ssh` takes the home folder from the user database, so it uses the live ~/.ssh. A process that starts a
+# session of its own (setsid) is not stopped.
+# Must run on macOS /bin/bash 3.2.
+# The dcg pack custom.probe_hermetic refuses a bare HOME= override and names this task.
+set -uo pipefail
+
+keep=false self_test=false cwd="" limit=600
+unset CDPATH
+pass=()
+# mise hands a file task its raw arguments as well as usage_* variables; parse the raw ones so the command keeps its
+# exact words (usage_cmd is one joined string).
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--keep) keep=true ;;
+	--self-test) self_test=true ;;
+	--pass)
+		[ $# -ge 2 ] || {
+			echo "probe:hermetic: --pass needs a variable name" >&2; exit 2
+		}
+		pass+=("$2")
+		shift
+		;;
+	--pass=*) pass+=("${1#--pass=}") ;;
+	--cwd)
+		[ $# -ge 2 ] || {
+			echo "probe:hermetic: --cwd needs a directory" >&2; exit 2
+		}
+		cwd=$2
+		shift
+		;;
+	--cwd=*) cwd=${1#--cwd=} ;;
+	--timeout)
+		[ $# -ge 2 ] || {
+			echo "probe:hermetic: --timeout needs a number of seconds" >&2; exit 2
+		}
+		limit=$2
+		shift
+		;;
+	--timeout=*) limit=${1#--timeout=} ;;
+	--)
+		shift; break
+		;;
+	*) break ;;
+	esac
+	shift
+done
+if [ "${self_test}" = true ] && [ $# -gt 0 ]; then
+	echo "probe:hermetic: --self-test takes no command" >&2
+	exit 2
+fi
+if [ "${self_test}" = false ] && [ $# -eq 0 ]; then
+	echo "probe:hermetic: give the probe command after --, or --self-test" >&2
+	exit 2
+fi
+# env would read a leading NAME=value as one more assignment, over the scratch values.
+case "${1-}" in *=*)
+	echo "probe:hermetic: the command starts with an assignment; use --pass, or set it inside: -- sh -c ..." >&2
+	exit 2
+	;;
+esac
+# The harness rules refuse these behind this task too. One that gets here behind another word finds no login, unless a
+# token is passed.
+first=${1-}
+case "${first##*/}" in gh | fnox | doppler)
+	echo "probe:hermetic: run ${first##*/} itself, not in a probe" >&2
+	exit 2
+	;;
+esac
+case "${limit}" in '' | *[!0-9]* | 0* | ??????*)
+	echo "probe:hermetic: --timeout ${limit}: not a number of seconds" >&2
+	exit 2
+	;;
+esac
+for name in "${pass[@]+"${pass[@]}"}"; do
+	case "${name}" in
+	'' | *[!A-Za-z0-9_]* | [0-9]*)
+		echo "probe:hermetic: --pass ${name}: not a variable name" >&2
+		exit 2
+		;;
+	HTTP_PROXY | HTTPS_PROXY | ALL_PROXY | NO_PROXY | http_proxy | https_proxy | all_proxy | no_proxy | NODE_USE_ENV_PROXY) ;;
+	NODE_EXTRA_CA_CERTS | SSL_CERT_FILE | SSL_CERT_DIR | CURL_CA_BUNDLE | REQUESTS_CA_BUNDLE | GIT_SSL_CAINFO) ;;
+	CI | NO_COLOR | COLORTERM | *_TOKEN | *_API_KEY) ;;
+	*)
+		echo "probe:hermetic: --pass ${name}: only proxy and CA variables, CI, NO_COLOR, COLORTERM, *_TOKEN and *_API_KEY pass; others can name live state" >&2
+		exit 2
+		;;
+	esac
+done
+
+live_home=${HOME:?probe:hermetic: HOME is unset}
+for name in HOME CLAUDE_CONFIG_DIR CODEX_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME MISE_CONFIG_DIR MISE_DATA_DIR MISE_STATE_DIR; do
+	case "${!name-}" in '' | /*) ;; *)
+		echo "probe:hermetic: ${name} is not an absolute path, so its live state cannot be watched" >&2
+		exit 2
+		;;
+	esac
+done
+live_claude=${CLAUDE_CONFIG_DIR:-${live_home}/.claude}
+live_claude_json=${CLAUDE_CONFIG_DIR:-${live_home}}/.claude.json
+live_codex=${CODEX_HOME:-${live_home}/.codex}
+live_xdg_config=${XDG_CONFIG_HOME:-${live_home}/.config}
+live_xdg_data=${XDG_DATA_HOME:-${live_home}/.local/share}
+live_xdg_state=${XDG_STATE_HOME:-${live_home}/.local/state}
+live_mise_config=${MISE_CONFIG_DIR:-${live_xdg_config}/mise}
+live_mise_data=${MISE_DATA_DIR:-${live_xdg_data}/mise}
+live_mise_state=${MISE_STATE_DIR:-${live_xdg_state}/mise}
+
+# kind:path. file = content checksum; meta = inode, size and time of a big file; dir = sorted entry names; tree = checksum of every file below; keys = the
+# mcpServers names of a Claude state file.
+watched=(
+	"file:${live_claude}/settings.json"
+	"dir:${live_claude}/skills"
+	"dir:${live_claude}/agents"
+	"dir:${live_claude}/commands"
+	"file:${live_claude}/plugins/installed_plugins.json"
+	"file:${live_claude}/plugins/known_marketplaces.json"
+	"keys:${live_claude_json}"
+	"file:${live_codex}/config.toml"
+	"file:${live_codex}/hooks.json"
+	"dir:${live_codex}/skills"
+	"file:${live_mise_config}/config.toml"
+	"tree:${live_mise_state}/dotfiles"
+	"dir:${live_mise_data}/installs"
+	"dir:${live_home}/.agents/skills"
+	"dir:${live_home}/.local/bin"
+	"meta:${live_home}/.local/bin/mise"
+	"dir:/usr/local/bin"
+	"meta:/usr/local/bin/mise"
+	"file:${live_home}/.gemini/antigravity-cli/settings.json"
+	"file:${live_home}/.ssh/known_hosts"
+)
+
+# Absent is only what the nearest existing parent lets us look for.
+absent() {
+	local p=$1
+	while [ ! -e "${p}" ]; do
+		p=${p%/*}
+		[ -n "${p}" ] || p=/
+	done
+	[ ! -d "${p}" ] || [ -x "${p}" ]
+}
+
+fingerprint_one() {
+	local kind=${1%%:*} p=${1#*:}
+	local out
+	if [ ! -e "${p}" ]; then
+		if absent "${p}"; then echo absent; else echo "unreadable-$$-${RANDOM}"; fi
+		return
+	fi
+	case "${kind}" in
+	file) if [ -f "${p}" ]; then out=$(cksum <"${p}"); else out=absent; fi ;;
+	meta) out=$(ls -ldLi "${p}") ;;
+	dir) if [ -d "${p}" ]; then out=$(find "${p}/" -mindepth 1 -maxdepth 1 | LC_ALL=C sort | cksum); else out=absent; fi ;;
+	tree) if [ -d "${p}" ]; then out=$( (cd "${p}" && find -L . -type f | LC_ALL=C sort | while IFS= read -r f; do
+		printf '%s ' "${f}"
+		cksum <"${f}" || exit 1
+	done) | cksum); else out=absent; fi ;;
+	keys)
+		if [ ! -f "${p}" ]; then
+			out=absent
+		elif command -v jq >/dev/null 2>&1; then
+			out=$(jq -c '(.mcpServers // {}) | keys' "${p}" | cksum)
+		else
+			out=$(python3 -I -B -c 'import json,sys; print(sorted((json.load(open(sys.argv[1])).get("mcpServers") or {})))' "${p}" | cksum)
+		fi
+		;;
+	esac
+	# pipefail makes any failed read in the pipeline non-zero; an unreadable path must never compare equal.
+	# shellcheck disable=SC2181 # the status of the assignment above
+	if [ $? -ne 0 ] || [ -z "${out}" ]; then out="unreadable-$$-${RANDOM}"; fi
+	printf '%s\n' "${out}"
+}
+
+fingerprint() {
+	local w
+	for w in "${watched[@]}"; do
+		printf '%s\t%s\n' "$(fingerprint_one "${w}" 2>/dev/null)" "${w}"
+	done
+}
+
+scratch=$(mktemp -d /tmp/probe-hermetic.XXXXXXXX) || {
+	echo "probe:hermetic: mktemp failed" >&2; exit 2
+}
+if [ "${keep}" = true ]; then
+	echo "probe:hermetic: scratch kept at ${scratch}" >&2
+else
+	# Folders only: a file here can be a hard link to a live one.
+	trap 'find "${scratch}" -type d -exec chmod u+rwx {} + 2>/dev/null; rm -rf "${scratch}"' EXIT
+fi
+h=${scratch}/home
+mkdir -p "${h}/.config" "${h}/.local/share" "${h}/.local/state" "${h}/.cache" "${h}/.claude" "${h}/.codex" "${scratch}/tmp" "${scratch}/work" "${scratch}/etc-mise" "${scratch}/share-mise"
+
+[ "${self_test}" = false ] && [ -n "${cwd}" ] || cwd=${scratch}/work
+case "${cwd}" in /*) ;; *) cwd=${MISE_ORIGINAL_CWD:-${PWD}}/${cwd} ;; esac
+cd "${cwd}" || {
+	echo "probe:hermetic: cannot enter ${cwd}" >&2
+	exit 2
+}
+
+# PATH: the --cwd toolset's real bin dirs (shims would resolve against the scratch MISE_DATA_DIR and find nothing),
+# then the caller's PATH without mise shims dirs and without the guest's wrappers, which load the live agent tokens.
+probe_path=""
+if command -v mise >/dev/null 2>&1; then
+	bin_paths=$(MISE_AUTO_INSTALL=0 timeout 60 mise bin-paths 2>"${scratch}/bin-paths.err") || {
+		echo "probe:hermetic: mise cannot name the tools of ${cwd}:" >&2
+		cat "${scratch}/bin-paths.err" >&2
+		exit 2
+	}
+	while IFS= read -r d; do
+		[ -n "${d}" ] && probe_path="${probe_path:+${probe_path}:}${d}"
+	done <<<"${bin_paths}"
+fi
+IFS=: read -r -a caller_path <<<"${PATH:-/usr/bin:/bin}"
+for d in "${caller_path[@]+"${caller_path[@]}"}"; do
+	case "${d}" in '' | */shims | */agent-secrets/bin | [!/]*) continue ;; esac
+	probe_path="${probe_path:+${probe_path}:}${d}"
+done
+
+envv=(
+	"PATH=${probe_path}"
+	"HOME=${h}"
+	"TMPDIR=${scratch}/tmp"
+	"XDG_CONFIG_HOME=${h}/.config"
+	"XDG_DATA_HOME=${h}/.local/share"
+	"XDG_STATE_HOME=${h}/.local/state"
+	"XDG_CACHE_HOME=${h}/.cache"
+	"CLAUDE_CONFIG_DIR=${h}/.claude"
+	"CODEX_HOME=${h}/.codex"
+	"MISE_CONFIG_DIR=${h}/.config/mise"
+	"MISE_DATA_DIR=${h}/.local/share/mise"
+	"MISE_STATE_DIR=${h}/.local/state/mise"
+	"MISE_CACHE_DIR=${h}/.cache/mise"
+	"MISE_SYSTEM_CONFIG_DIR=${scratch}/etc-mise"
+	"MISE_SYSTEM_DATA_DIR=${scratch}/share-mise"
+	"NPM_CONFIG_PREFIX=${h}/.npm-global"
+	"PIP_REQUIRE_VIRTUALENV=1"
+	"MISE_AUTO_INSTALL=0"
+	"MISE_NOT_FOUND_AUTO_INSTALL=0"
+	"MISE_CEILING_PATHS=${live_home}"
+	"GIT_SSH_COMMAND=echo probe:hermetic: no git over ssh from a probe >&2; exit 1; :"
+	"GIT_CONFIG_COUNT=3"
+	"GIT_CONFIG_KEY_0=hook.probe-hermetic.event"
+	"GIT_CONFIG_VALUE_0=pre-push"
+	"GIT_CONFIG_KEY_1=hook.probe-hermetic.command"
+	"GIT_CONFIG_VALUE_1=echo probe:hermetic: no push from a probe >&2; exit 1; :"
+	# Homebrew's git names the macOS keychain as its login helper; the empty value removes it, as our own config does.
+	"GIT_CONFIG_KEY_2=credential.helper"
+	"GIT_CONFIG_VALUE_2="
+	"PROBE_HERMETIC=1"
+)
+# The second copy is for the shell files: they give a passed value back without holding it.
+for name in "${pass[@]+"${pass[@]}"}"; do envv+=("PROBE_HERMETIC_PASS_${name}=${!name-}"); done
+for name in TERM LANG LC_ALL USER LOGNAME SHELL "${pass[@]+"${pass[@]}"}"; do
+	if [ -n "${!name+x}" ]; then envv+=("${name}=${!name}"); fi
+done
+
+# clean <seconds> <command...>: run it with exactly the variables of envv. They go through a pipe and not to env as
+# arguments, because a --pass token would be readable there in the process list. It replaces the shell, so call it only
+# with & or in <(...); $! is then timeout itself.
+timeout_bin=$(command -v timeout) || {
+	echo "probe:hermetic: timeout is not installed" >&2; exit 2
+}
+clean() {
+	# shellcheck disable=SC2016 # expands in the empty environment
+	exec env -i /bin/bash -c 'while IFS= read -r -d "" kv; do export "$kv"; done <&3; exec 3<&-; unset kv OLDPWD; exec "$0" -k 10 "$@"' \
+		"${timeout_bin}" "$@" 3< <(printf '%s\0' "${envv[@]}")
+}
+
+# restore <shell...>: shell code that undoes what the system's own files change in this kind of shell. Only that: a
+# variable the probed command sets for its own shells must survive. A --pass value is never written to disk. Fails when
+# the shell did not get to the end, because then there may be more to undo.
+allowed="PWD OLDPWD SHLVL _"
+for kv in "${envv[@]}"; do allowed="${allowed} ${kv%%=*}"; done
+restore() {
+	local kv want n complete=1
+	while IFS= read -r -d '' kv; do
+		case "${kv}" in "end of env") complete=0 ;; esac
+		n=${kv%%=*}
+		case "${n}" in PWD | OLDPWD | SHLVL | _ | *[!A-Za-z0-9_]*) continue ;; esac
+		for want in "${envv[@]}"; do
+			case "${want}" in
+			"${kv}") continue 2 ;;
+			"${n}="*)
+				case " ${pass[*]-} " in *" ${n} "*)
+					# shellcheck disable=SC2016 # expands in the shell file
+					printf 'export %s="$PROBE_HERMETIC_PASS_%s"\n' "${n}" "${n}"
+					continue 2
+					;;
+				esac
+				printf 'export %s=%q\n' "${n}" "${want#*=}"
+				continue 2
+				;;
+			esac
+		done
+		printf 'unset %s\n' "${n}"
+	done < <(clean 20 "$@" -c "${source_first}"'/usr/bin/env -0 && printf "end of env\0"' 2>/dev/null </dev/null)
+	return "${complete}"
+}
+# Measured before any of the files exists. bash and sh both read .profile when there is no .bash_profile. An interactive
+# zsh is not measured: it can hang without a terminal, and .zshenv already covers what every zsh reads first.
+rc_files=${scratch}/rc
+mkdir "${rc_files}"
+measured=() source_first=""
+measure() {
+	command -v "$2" >/dev/null || return 0
+	restore "${@:2}" >"${rc_files}/$1" &
+	measured+=("$!:${*:2}")
+}
+measure .profile bash -l
+# Not with -i: an interactive bash can stop itself when the task runs in a terminal. PS1 is what the file asks for.
+source_first='PS1=x; [ ! -r /etc/bash.bashrc ] || . /etc/bash.bashrc; ' measure .bashrc bash
+measure .zshenv zsh
+measure .zprofile zsh -l
+for m in "${measured[@]}"; do
+	wait "${m%%:*}" || {
+		echo "probe:hermetic: cannot tell what the system's files change in: ${m#*:}" >&2
+		exit 2
+	}
+done
+# A dotfiles tool appends to .profile, and in a guest the line it adds reads the system's files again (#1192). So .profile
+# first runs itself to the end and then undoes that. A state variable or a folder that points into scratch stays.
+{
+	# shellcheck disable=SC2016 # all of it expands in the shell file
+	{
+		printf 'if [ -z "${probe_again-}" ]; then\nprobe_again=1; . %q; unset probe_again\n' "${h}/.profile"
+		for kv in "${envv[@]}"; do
+			case "${kv#*=}" in "${scratch}"/*)
+				printf 'case "${%s-}" in "%s"/*) ;; *) export %s=%q ;; esac\n' "${kv%%=*}" "${scratch}" "${kv%%=*}" "${kv#*=}"
+				;;
+			esac
+		done
+		grep -vF -e "=${scratch}/" -e 'export PATH=' "${rc_files}/.profile"
+		# PATH: new folders in scratch, then the probe's own PATH in its order, then other new folders.
+		printf 'probe_rest=$PATH: PATH= probe_last=\nwhile [ -n "$probe_rest" ]; do\nprobe_dir=${probe_rest%%%%:*} probe_rest=${probe_rest#*:}\n'
+		printf 'case "$probe_dir" in *"%s"/*) PATH=$PATH$probe_dir: ;; "" | */shims | */agent-secrets/bin) ;;\n' "${scratch}"
+		printf '*) case :%q: in *":$probe_dir:"*) ;; *) probe_last=$probe_last:$probe_dir ;; esac ;; esac\ndone\n' "${probe_path}"
+		printf 'PATH=$PATH%q$probe_last\nunset probe_rest probe_dir probe_last\nreturn\nfi\n' "${probe_path}"
+	}
+	cat "${rc_files}/.profile"
+} >"${h}/.profile"
+rm "${rc_files}/.profile"
+find "${rc_files}" -type f -size +0 -exec mv {} "${h}/" \;
+
+if [ "${self_test}" = true ]; then
+	# What a dotfiles tool may append; the login shells below must not see it.
+	# shellcheck disable=SC2016 # expands in the login shells
+	echo 'export CLAUDE_CONFIG_DIR=/live MISE_DATA_DIR=/live PATH="/live/shims:/bin:$PATH"' >>"${h}/.profile"
+	nonce="probe-canary-$$-${RANDOM}${RANDOM}"
+	# The names are listed here and not read from envv: a variable that envv drops or points elsewhere must fail (#1192).
+	state_vars="HOME TMPDIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME CLAUDE_CONFIG_DIR CODEX_HOME MISE_CONFIG_DIR MISE_DATA_DIR MISE_STATE_DIR MISE_CACHE_DIR MISE_SYSTEM_CONFIG_DIR MISE_SYSTEM_DATA_DIR NPM_CONFIG_PREFIX"
+	# In the probe: each variable must be set and inside scratch before its marker file is written, so a broken table never
+	# writes to live state; then no name outside the table may be exported, and PATH must be the one built here. The same
+	# again in login shells, which read the system's own files first.
+	# shellcheck disable=SC2016 # expands in the probe shell
+	canary='bad=0; root=$(cd "$4" && pwd -P) || exit 1
+for n in $3; do
+	d=$(printenv "$n") || { echo "probe:hermetic: $n is unset in the probe" >&2; bad=1; continue; }
+	case "$d" in "$2"*) shown="~/${d#"$2"}" ;; *) shown=$d ;; esac
+	case "$d/" in */../*) in=no ;; "$4"/*) in=yes ;; *) in=no ;; esac
+	if [ "$in" = yes ]; then
+		mkdir -p "$d" || { bad=1; continue; }
+		case "$(cd "$d" && pwd -P)" in "$root"/*) : >"$d/$1" || bad=1; continue ;; esac
+	fi
+	echo "probe:hermetic: $n=$shown is outside scratch" >&2; bad=1
+done
+for n in $(env | sed -n "s/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p"); do
+	case " $5 " in *" $n "*) ;; *) echo "probe:hermetic: $n is exported in the probe, but nobody passed it" >&2; bad=1 ;; esac
+done
+[ "$PATH" = "$6" ] || { echo "probe:hermetic: PATH is not the one the task built" >&2; bad=1; }
+exit $bad'
+	# shellcheck disable=SC2016 # expands in the probe shell
+	set -- /bin/sh -c 's=$1; shift; bad=0; /bin/sh -c "$s" canary "$@" || bad=1
+for shell in sh bash zsh; do
+	command -v "$shell" >/dev/null || continue
+	"$shell" -l -c "exec /bin/sh \"\$@\"" login -c "$s" canary "$@" || { echo "probe:hermetic: the lines above come from a login $shell" >&2; bad=1; }
+done
+exit $bad' all "${canary}" "${nonce}" "${live_home}/" "${state_vars}" "${scratch}" "${allowed}" "${probe_path}"
+fi
+
+before=$(fingerprint)
+[ -p /dev/stdin ] || [ -f /dev/stdin ] || exec </dev/null
+SECONDS=0
+# Job control only here: without it bash starts a background command with Ctrl-C ignored.
+set -m
+clean "${limit}" "$@" <&0 &
+child=$!
+set +m
+# timeout passes the signal on to the probe; scratch goes only after the probe has ended.
+trap 'kill "${child}" 2>/dev/null' INT TERM HUP
+wait "${child}"
+rc=$?
+while kill -0 "${child}" 2>/dev/null; do
+	wait "${child}"
+	rc=$?
+done
+trap - INT TERM HUP
+if [ "${SECONDS}" -ge "${limit}" ]; then
+	case "${rc}" in 124 | 137)
+		echo "probe:hermetic: stopped after ${limit} s (--timeout)" >&2
+		rc=124
+		;;
+	esac
+fi
+# The probe has a process group of its own. What is left of it would go on writing after the check below.
+if kill -TERM -"${child}" 2>/dev/null; then
+	echo "probe:hermetic: stopped what the command left running in the background" >&2
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		kill -0 -"${child}" 2>/dev/null || break
+		sleep 0.2
+	done
+	kill -KILL -"${child}" 2>/dev/null
+fi
+after=$(fingerprint)
+
+if [ "${self_test}" = true ]; then
+	for kv in "${envv[@]}"; do
+		case "${kv#*=}" in "${scratch}"/*) ;; *) continue ;; esac
+		d=${kv#*=}
+		[ -e "${d}/${nonce}" ] || {
+			echo "probe:hermetic: the canary did not reach scratch ${d}" >&2
+			[ "${rc}" -ne 0 ] || rc=1
+		}
+	done
+fi
+
+if [ "${before}" != "${after}" ]; then
+	changed=$(diff <(printf '%s\n' "${before}") <(printf '%s\n' "${after}") | awk -F'\t' '/^[<>] / { print "  " $2 }' | LC_ALL=C sort -u)
+	tilde='~'
+	changed=${changed//"${live_home}"/${tilde}}
+	if [ "${self_test}" = true ]; then
+		echo "probe:hermetic: note: listed live paths changed while the canary ran (another process; the canary decides):" >&2
+		printf '%s\n' "${changed}" >&2
+	else
+		echo "probe:hermetic: LIVE STATE CHANGED during the probe (command exit ${rc}; another process writing the same paths also shows here):" >&2
+		printf '%s\n' "${changed}" >&2
+		rc=70
+	fi
+fi
+if [ "${self_test}" = true ] && [ "${rc}" -eq 0 ]; then
+	echo "probe:hermetic: self-test ok (canary stayed in scratch through every redirected variable)"
+fi
+exit "${rc}"

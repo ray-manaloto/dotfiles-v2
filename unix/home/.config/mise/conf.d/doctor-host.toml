@@ -39,6 +39,12 @@ run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "doc
 hint = "Run `mise run disk:check` for the details. Preview what can go with `mise run host:reclaim`, then add --apply; start the watch with `mise run host:services --apply-files` (docs/disk-watch.md)."
 timeout = "60s"
 
+[doctor.checks.backups-offsite]
+description = "Warn when a verified plan copy is missing, over 48 hours old or Drive sign-in has expired"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" != repo ] && [ -z "${CI:-}" ]; then MISE_AUTO_INSTALL=0 mise -C ~ run -q backup:plans check; fi'
+hint = "Run mise run backup:plans and check the pc connection and Mac Drive sign-in. See docs/offload.md."
+timeout = "150s"
+
 [doctor.checks.trash-retention]
 description = "Trash holds no unfinished prune or entry older than DOTFILES_TRASH_RETENTION_DAYS + 2 days"
 run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else python3 -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/trash_retention.py" --check; fi'
@@ -241,63 +247,13 @@ hint = "Delete finished copies and worktrees (`mise run worktree:audit`), then r
 timeout = "30s"
 
 # A root-owned entry in the mise cache (inferred: a past `sudo mise` run) makes `mise cache prune` fail, which failed
-# host:prune and host:reclaim every night on the Mac (2026-12). mise resolves its cache from XDG_CACHE_HOME in a shell
-# but from the OS default under launchd/pitchfork, so the row checks both directories.
-# mise doctor runs `run` under its inline shell, `sh -o errexit -c` (#1125): a failing command substitution such as
-# `grep -c` on zero matches or a non-zero find ends the script silently, so every status is captured with `|| rc=$?`.
-# An entry that vanishes mid-scan (a concurrent prune or install) is not a failure; any other find error (an unreadable
-# directory) is, because the ownership of what lies beneath it is unproven.
+# host:prune and host:reclaim every night on the Mac (2026-12). The row reads what the last pass over the
+# cache found and never looks there itself: under load that took up to two minutes (#1861). lib/mise_cache_owner.py says who
+# makes the passes and when.
 [doctor.checks.mise-cache-writable]
-description = "Every entry in the mise cache directories (mise cache path and the OS default) is owned by this user and readable"
-run = '''
-if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; exit 0; fi
-case "$(uname -s)" in Darwin) os_default="$HOME/Library/Caches/mise" ;; *) os_default="${XDG_CACHE_HOME:-$HOME/.cache}/mise" ;; esac
-resolved=$(MISE_AUTO_INSTALL=0 mise cache path 2>/dev/null) || resolved=
-uid=$(id -u); user=$(id -un); bad=0; seen=
-errf=$(mktemp); hitf=$(mktemp); err2=$(mktemp); hit2=$(mktemp); trap 'rm -f "$errf" "$hitf" "$err2" "$hit2"' EXIT
-enoent=': No such file or directory$'
-for d in "${MISE_CACHE_DIR:-}" "$resolved" "$os_default"; do
-  [ -n "$d" ] && [ -d "$d" ] || continue
-  case "|$seen|" in *"|$d|"*) continue ;; esac
-  seen="$seen|$d"
-  # Hits are NUL-separated, so a name holding a newline stays one entry.
-  rc=0; LC_ALL=C find "$d" ! -user "$uid" -print0 >"$hitf" 2>"$errf" || rc=$?
-  errs=$(grep -v "$enoent" "$errf") || errs=
-  # GNU find lists an entry that vanished between readdir and stat as a `! -user` match, so after a scan that saw a
-  # vanished entry the hits are re-checked in batches (only then: a large foreign-owned tree stays fast). The re-check
-  # keeps its errors: only a vanished entry is ignored, any other error line turns the row red.
-  if [ -s "$hitf" ] && grep -q "$enoent" "$errf"; then
-    # Each batch decides on its own: find's exit 1 with error lines becomes 0 (the lines go on to the filter), which
-    # keeps the xargs status portable (GNU xargs returns 123 for a child's exit 1, BSD xargs returns 1); an exit 1 with
-    # no error line (find could not write its output) or any other status exits 2, so xargs fails and the row is red.
-    batch='e=$(mktemp) || exit 2; s=0; find "$@" -prune ! -user "$0" -print0 2>"$e" || s=$?
-cat "$e" >&2 || s=2; [ "$s" -ne 1 ] || [ -s "$e" ] || { echo "re-check find exited 1 without an error line" >&2; s=2; }
-rm -f "$e"; [ "$s" -le 1 ]'
-    xrc=0; LC_ALL=C xargs -0 sh -c "$batch" "$uid" <"$hitf" >"$hit2" 2>"$err2" || xrc=$?
-    errs2=$(grep -v "$enoent" "$err2") || errs2=
-    if [ "$xrc" -ne 0 ]; then errs2="${errs2:+$errs2
-}re-check exited $xrc"; fi
-    if [ -n "$errs2" ]; then errs="${errs:+$errs
-}$errs2"; fi
-    cp "$hit2" "$hitf"
-  fi
-  n=$(tr -cd '\000' <"$hitf" | wc -c | tr -d ' ')
-  if [ "$n" -gt 0 ]; then
-    first=$(tr '\n\000' '?\n' <"$hitf" | head -1)
-    echo "mise-cache-writable: $n entries in $d are not owned by $user (first: $first); fix (needs your password): sudo chown -R \"\$(id -un)\" \"$d\"" >&2
-    bad=1
-  fi
-  if [ -n "$errs" ]; then
-    echo "mise-cache-writable: find could not read all of $d (exit $rc: $(printf '%s\n' "$errs" | head -1)), so ownership is unproven; inspect with: find \"$d\" ! -user \"$user\"" >&2
-    bad=1
-  elif [ "$rc" -ne 0 ] && [ ! -s "$errf" ]; then
-    echo "mise-cache-writable: find exited $rc on $d without an error line, so ownership is unproven; inspect with: find \"$d\" ! -user \"$user\"" >&2
-    bad=1
-  fi
-done
-exit "$bad"
-'''
-hint = "Run the one-line `sudo chown -R \"$(id -un)\" <dir>` the message prints (macOS: ~/Library/Caches/mise; Linux: ~/.cache/mise); it needs the owner's password. Never run mise with sudo; on macOS the sudo-resets-home row keeps new ones from appearing. Details: `mise run doctor:explain mise-cache-writable`."
+description = "The last pass over the mise cache directories, under 36 h old, found every entry owned by this user and readable"
+run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else python3 -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/mise_cache_owner.py" --check; fi'
+hint = "Run the one line the message prints: the `sudo chown -R` needs the owner's password, and `mise -C ~ run host:harden-bins --full` makes a new pass, whose record this row reads. Never run mise with sudo; on macOS the sudo-resets-home row keeps new ones from appearing. Details: `mise run doctor:explain mise-cache-writable`."
 timeout = "60s"
 
 # The stock macOS sudoers keeps the caller's HOME, so any sudo that reaches mise (sudo mise, sudo <shimmed tool>) writes

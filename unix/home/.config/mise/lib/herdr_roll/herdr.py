@@ -717,7 +717,7 @@ class LiveClient:
             and isinstance(row.get("address"), str)
             and bool(row["address"])
             and isinstance(row.get("state"), str)
-            and (row["state"] != "live" or isinstance(row.get("where"), str))
+            and (row["state"] != "live" or isinstance(row.get("where"), str | None))
             for row in raw_terminals
         )
         listed = (

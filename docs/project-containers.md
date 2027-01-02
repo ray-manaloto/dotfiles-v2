@@ -209,7 +209,10 @@ owner token still matches and recovery is complete.
 Unattended jobs (default `container:sync`, `env:doctor`, the lock-step sync, harness upgrades) address only the
 `dotfiles-v2` container, so they never recreate or change a project guest. Re-run
 `container:up --project ray-manaloto/<repo>` by hand to move a guest to a newer dotfiles-v2 commit; it keeps the
-volumes and recreates the container only when its image or runtime settings changed. The fleet
+volumes and recreates the container only when its image or runtime settings changed. Every re-run on a running guest stops it
+for a moment, also with an unchanged image, so nothing but the guest's services may run in it; otherwise the run is deferred and
+`/workspace` stays as it is ([what counts](shipping/lockstep-sync.md)). Files outside the volumes, such as `/tmp` and most of the home folder, go with the old
+container: copy what you still need first. The fleet
 registry declares `proj-*` containers and volumes, so `host:reclaim` leaves them alone.
 
 ### Git identity and VCPKG_ROOT in every shell
@@ -257,7 +260,10 @@ time is at least as recent as the start of the last complete hardening pass. Onl
 pass records that time. A missing or day-old record forces a full scan. `maintenance:daily` runs a full pass
 on the host and in each running development guest. To check an older installation immediately, use
 `mise run host:harden-bins --full --dry-run`, then omit `--dry-run` to repair it. The separate
-`mise-cache-writable` check still checks every owner because cache entries can change inside existing directories.
+`mise-cache-writable` check never looks into the cache, because opening every folder there took up to two minutes under
+load (#1861). It reads what the last pass over all owners found, and fails when that is over 36 hours old.
+`maintenance:daily` makes a pass on the host and in each running guest. `container:up` and `container:sync` make one before the
+guest's doctor when there is none, or the last one found something or is over 12 hours old, for at most 300 seconds. So a new foreign entry shows within about a day.
 
 ## Recording with rr on pc
 
@@ -451,6 +457,36 @@ both, and `theme` is not needed (first runs captured in a scratch copy of a gues
 
 The image sets `CLAUDE_CONFIG_DIR=/home/dev/.claude`, so guest Claude reads `~/.claude/.claude.json` and ignores
 `~/.claude.json`. The container config renders the onboarding flag and the MCP servers into that file.
+It stays because `~/.claude` is the persistent volume and `~/.claude.json` sits outside it, in the container layer a
+recreate discards; Claude Code's own development-container guide sets `CLAUDE_CONFIG_DIR` to the volume path for this
+reason (code.claude.com/docs/en/devcontainer). A symlink `~/.claude.json -> .claude/.claude.json` would persist it without the variable (Claude Code
+2.1.353 writes through a one-level link and keeps it), but `mise dot apply` refuses to merge into a symlinked target
+(mise 2026.12.14: "target is a symlink; replace it with a copy of the real file before merging"), and every target merges
+the `~/.claude.json/*` entries in `config.toml` (checked in a throwaway guest container, #1176). <!-- env-policy: ok the volume layout is a mechanism; probe:hermetic and its doctor row are the one check -->
+So a probe that overrides only `HOME` still writes the live volume in a guest, and on any target where the caller set
+`XDG_*`, `CODEX_HOME` or a `MISE_*` dir. Run probes with `mise run probe:hermetic -- <cmd>`: it starts the command under
+`env -i` with HOME, every XDG base dir, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `TMPDIR` and the mise dirs in one scratch
+dir, and exits 70 when a listed live file changed. The `probe-hermetic` doctor row runs its canary on every target, and
+the dcg pack `custom.probe_hermetic` refuses a bare `HOME=` override in Claude, Codex and agy.
+
+- **Call it exactly like that**, from any folder. Claude's rules refuse `mise -C <dir> run`, `mise run -q`, `mise r` and
+  `mise probe:hermetic`, even around a harmless command. To run in a certain folder:
+  `mise run probe:hermetic --cwd <dir> -- <cmd>`.
+- **Right after `--`** Claude's rules refuse a full path, `mise x`, `mise exec`, `git`, `gh`, `fnox`, `doppler` and
+  wrappers such as `env`, `timeout`, `nice` or `sudo`. Run a script by its path with `-- bash <path>`, use the task's own
+  `--timeout <seconds>`, and set a variable inside: `-- sh -c 'NAME=value <cmd>'`.
+- **It is no sandbox.** The command runs as the same user and can read any file whose full path it knows, real sign-in
+  files included. It gets no ssh agent and no `gh` login, but a direct `ssh` still uses the live `~/.ssh`. It guards
+  against accidents, not against hostile code.
+- `--pass GH_TOKEN` hands the command that token, and it can use it as freely as any command in the calling shell. Pass a
+  token only to a command you would trust with it.
+- **Exit 0 does not prove that an installer left live state alone.** The guest's `/etc` login files and `/etc/zsh/zshenv`
+  export the live values again, so the scratch home has a `.profile`, `.bashrc`, `.zshenv` and `.zprofile` that restore
+  the scratch ones. That holds only while a shell reads those files; one that skips them gets the live folders and the
+  guest's sign-ins back. A login bash does so once the command has created `.bash_profile` or `.bash_login`, and every
+  zsh once it has replaced `.zshenv`. A new skill or mise tool written that way ends with exit 70, but a write to a live
+  file that is not listed ends with exit 0 and goes unnoticed (#1187).
+
 Every sync path (`container:up`, `container:sync`, `pc:sync`, `vm:up`, `vm:sync` and `pr:land` on the Mac host) runs
 `host:trust` and then `codex:hook-trust --repair --managed-plugins-only` (D37, D103). The repair trusts managed
 Codex plugin hooks and repo-declared user hooks in `hooks.json`. Other modified or untrusted hooks require

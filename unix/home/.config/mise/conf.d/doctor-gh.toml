@@ -98,3 +98,78 @@ echo "ok: gh auth git-credential, fill returned (exit $rc)"
 '''
 hint = "Something in ~/.gitconfig (git-credential-manager configure, osxkeychain, `gh auth setup-git`) resets credential.helper after the managed ~/.config/git/config. In the Tart VM, `mise run vm:sync` retires the base image's Git Credential Manager; elsewhere remove the offending ~/.gitconfig [credential] lines. Details: `mise run doctor:explain gh-credential-helper`."
 timeout = "30s"
+
+# Check local workflows even without a GitHub ruleset. Match regular PR gates first,
+# leaving path-filtered canaries alone. For projects without those gates, check
+# hosted PRs, branch pushes and manual-only qualification or publication workflows.
+# Warn-only until every active project has its caller (#1827), so a project still waiting for one can ship.
+[doctor.checks.github-hosted-retry]
+description = "Warn-only, always passes (doctor:matrix and doctor:explain print it): hosted CI has a completed workflow_run listener for the shared shipkit retry"
+run = '''
+set -eu
+[ -d .github/workflows ] || exit 0
+unknown() { echo "WARN: cannot tell whether hosted CI is restarted (reason above, #1827)"; exit 0; }
+root=$(jq -nr --arg dir "$(pwd -P)" '$dir | split("/") | map(@uri) | join("/")') || unknown
+workflows=$(pkl eval --no-project -p "root=$root" - <<'PKL'
+import "pkl:yaml"
+local parser = new yaml.Parser { mode = "1.2"; useMapping = true }
+local root = read("prop:root")
+output {
+  renderer = new JsonRenderer { omitNullProperties = false }
+  value = new Mapping {
+    for (ext in List("yml", "yaml")) {
+      for (path, file in read*("file:\(root)/.github/workflows/*.\(ext)")) {
+        [path.split("/").last] = parser.parse(file.text)
+      }
+    }
+  }
+}
+PKL
+) || unknown
+missing=$(printf '%s' "$workflows" | jq -r '
+def events: .on | if type == "object" then . else [.] | flatten | map({key:., value:null}) | from_entries end;
+def hosted: any(.jobs[]."runs-on" | select(. != null);
+  [.. | strings | ascii_downcase] | index("self-hosted") == null);
+def checking: map(select(.value | events | has("workflow_run") | not)) |
+  map(select(.value | events | has("merge_group") or
+    (has("pull_request") and .pull_request.paths == null and .pull_request."paths-ignore" == null))) as $pr |
+  if ($pr | length) > 0 then $pr else
+    map(select(.value | events | has("pull_request") or
+      (has("push") and .push.tags == null) or keys == ["workflow_dispatch"]))
+  end;
+def array: if type == "array" then . else [.] end;
+def known_jobs($check):
+  ($check.value.jobs | to_entries | map(.value.name // .key)) as $names |
+  (.with.aggregates // "[]" | fromjson) as $aggregates |
+  (.with.skipped // "[]" | fromjson) as $skipped |
+  if ($aggregates | type) != "array" or ($skipped | type) != "array" then
+    error("expected job name arrays for " + $check.key)
+  elif any($aggregates[]; . as $name | ([$names[] | select(. == $name)] | length) != 1) or
+    (($skipped - $names) | length) > 0 then
+    error("unknown or ambiguous retry job name for " + $check.key)
+  else true end;
+def listens($check; $local):
+  (events.workflow_run // {}) as $event |
+  (($event.types | array | index("completed")) != null) and
+  (($event.workflows | array | index($check.value.name // $check.key)) != null) and
+  any(.jobs[];
+    (.uses // "" | test("^ray-manaloto/shipkit/\\.github/workflows/retry-unassigned\\.yml@[a-f0-9]{40}$")
+      or ($local and . == "$/.github/workflows/retry-unassigned.yml")) and
+    (.with.workflow // "ci.yml") == $check.key and
+    .permissions.actions == "write" and .permissions.issues == "write" and known_jobs($check));
+(.["retry-unassigned.yml"] | . != null and (events | has("workflow_call"))) as $local |
+to_entries as $all |
+# A called workflow hides its machine. It counts only when no checking workflow names one itself.
+(if any($all | map(select(any(.value.jobs[]; has("runs-on")))) | checking[]; true)
+ then $all | map(select(.value | hosted)) | checking else $all | checking end) as $checks |
+[$checks[] as $c | select(any($all[].value; listens($c; $local)) | not) | $c.key] |
+if ($checks | length) == 0 then "-" else join(", ") end
+') || unknown
+case "$missing" in
+  "") echo "ok: hosted CI is restarted when GitHub finds no runner" ;;
+  -) echo "ok: no checking workflow runs on GitHub's machines" ;;
+  *) echo "WARN: hosted CI is not restarted when GitHub finds no runner: $missing (#1827)" ;;
+esac
+'''
+hint = "Add a workflow_run caller for the listed workflow. Use shipkit's retry-ci.yml example, match the workflow name and filename, and pin the reusable workflow to a commit on main."
+timeout = "15s"

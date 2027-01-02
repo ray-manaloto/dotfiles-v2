@@ -22,7 +22,7 @@ keywords:
 
 safe_patterns:
   - name: mise-cli-readonly-and-managed
-    pattern: ^\s*(?:MISE_[A-Z0-9_]+=[A-Za-z0-9_./:-]+\s+)*mise\s+(?:-C\s+[A-Za-z0-9_./~-]+\s+)?(?:install|upgrade|prune|ls|which|bin-paths|doctor|lock|tasks|run|skills)(?:\s+[A-Za-z0-9_./:=,@~+-]+)*\s*$
+    pattern: ^\s*(?:MISE_[A-Z0-9_]+=[A-Za-z0-9_./:-]+\s+)*mise\s+(?:-C\s+[A-Za-z0-9_./~-]+\s+)?(?:install|upgrade|prune|ls|which|bin-paths|doctor|lock|tasks|run|skills)(?:\s+(?!probe:hermetic\s)[A-Za-z0-9_./:=,@~+-]+)*\s*$
     description: Allow managed mise CLI workflows without triggering path-protection rules.
   - name: process-list-only
     pattern: ^\s*(?:ps|pgrep)\s+(?:-[A-Za-z]+\s+)+(?:'[A-Za-z0-9_.:/*?+^ -]+'|[A-Za-z0-9_.:/*?+^-]+)(?:\s+[A-Za-z0-9_.:/*?+^-]+)*\s*$

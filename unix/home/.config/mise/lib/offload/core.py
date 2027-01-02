@@ -137,6 +137,8 @@ def default_offload_runner(argv: Sequence[str], timeout: float) -> tuple[int, st
         return 124, "", f"timed out after {timeout:.0f}s: {shlex.join(argv)}"
     except OSError as exc:
         return 1, "", str(exc)
+    if proc.returncode and argv[0] == "rclone" and "invalid_grant" in proc.stderr:
+        return proc.returncode, "", "Google Drive sign-in expired or revoked"
     return proc.returncode, proc.stdout or "", proc.stderr or ""
 
 
@@ -382,6 +384,10 @@ def acquire_run_lock(lock_path: Path) -> Generator[None]:
             fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
+
+
+def age_command(policy: OffloadPolicy) -> list[str]:
+    return ["age", "-r", policy.age_recipient]
 
 
 def sha256_file(path: Path) -> str:
@@ -656,13 +662,14 @@ def _has_symlink_component(base: Path, rel: str) -> bool:
 
 
 def _load_upload_receipts(
-    uploads_path: Path, *, strict: bool = True
+    uploads_path: Path, *, strict: bool = True, max_age_seconds: int | None = None
 ) -> dict[tuple[str, str], str]:
     """Map `(remote_path, plaintext_sha256) -> remote_sha256` from previous encrypted uploads.
 
     `strict` (apply path) raises on a malformed line so the same-name overwrite guard can never
     be weakened; verify passes `strict=False` because a skipped receipt there only fails the file.
     """
+    now = time.time_ns()
     receipts: dict[tuple[str, str], str] = {}
     try:
         lines = uploads_path.read_text(encoding="utf-8").splitlines()
@@ -702,6 +709,13 @@ def _load_upload_receipts(
             if strict:
                 raise malformed
             continue
+        if max_age_seconds is not None:
+            stamp = row.get("timestamp_unix_ns")
+            if (
+                not isinstance(stamp, int)
+                or not 0 <= now - stamp <= max_age_seconds * 10**9
+            ):
+                continue
         receipts[(row["remote_path"], pt)] = rt
     return receipts
 
@@ -915,9 +929,7 @@ def _process_candidate_apply(
                 stage_path = Path(raw_stage)
                 arc, _, aerr = runner(
                     [
-                        "age",
-                        "-r",
-                        policy.age_recipient,
+                        *age_command(policy),
                         "-o",
                         str(stage_path),
                         str(cand.source_path),

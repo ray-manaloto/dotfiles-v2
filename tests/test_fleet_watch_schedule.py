@@ -363,6 +363,27 @@ def test_manual_snapshot_matches_qualified_requester(scan, monkeypatch):
     ]
 
 
+@pytest.mark.parametrize(
+    ("where", "name", "expected"),
+    [
+        (None, None, "t1"),
+        (None, "worker", "worker"),
+        ("space / demo", None, "demo"),
+        (7, "worker", None),
+        (["x"], "worker", None),
+    ],
+)
+def test_tab_name_without_place_label(scan, monkeypatch, where, name, expected):
+    row = {"address": "t1", "state": "live", "agent": "codex", "where": where}
+    monkeypatch.setattr(
+        herdr, "run_json", lambda _: {"terminals": [row | {"name": name}]}
+    )
+    snap = watch.collect({}, scheduled_host=core.FleetHost.PC)
+    assert [tab.name for tab in snap.tabs] == ([expected] if expected else [])
+    malformed = "hc ls unavailable or malformed" in [e.message for e in snap.errors]
+    assert malformed == (expected is None)
+
+
 def test_open_menu_is_reported_until_it_is_gone(scan, capsys):
     """The scan of 27 December ended at its first finding, and one esc left a menu open."""
     menu = "Switch to gpt-6-luna for lower credit usage?\n  enter select · esc back"

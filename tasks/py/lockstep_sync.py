@@ -392,6 +392,20 @@ def pending_recreates() -> dict[str, dict[str, Any]]:
     return found
 
 
+def deferred_sessions(data: dict[str, Any]) -> int:
+    """Live sessions in a marker of container:up. A `docker exec` counts there as a session and as a program."""
+    # Records from before #1138 have no other_programs.
+    counts = [
+        data["exec_sessions"],
+        data["ssh_logins"],
+        data.get("other_programs", 0),
+    ]
+    if not all(type(n) is int and n >= 0 for n in counts):
+        raise ValueError("not a session count")
+    execs, ssh, others = counts
+    return ssh + max(execs, others)
+
+
 def _deferrals_covered(state: Path, last: dict) -> bool:
     for name, key in PENDING_KEYS.items():
         path = state / f"pending-recreate-{key}.json"
@@ -400,23 +414,24 @@ def _deferrals_covered(state: Path, last: dict) -> bool:
                 return False
             written = path.lstat().st_mtime_ns
             target = last["targets"][name]
+            if target["status"] == "held":
+                continue  # still held (the caller checked): a repeat would not try the swap either
             start = max(last["started_unix_ns"], target["started_unix_ns"])
             end = min(last["finished_unix_ns"], target["finished_unix_ns"])
             since, updated = data["since_unix"], data["updated_unix"]
-            execs, ssh = data["exec_sessions"], data["ssh_logins"]
+            sessions = deferred_sessions(data)
         except FileNotFoundError:
             continue
-        except (OSError, KeyError, TypeError, RecursionError):
+        except (OSError, KeyError, TypeError, ValueError, RecursionError):
             return False
         # container:up preserves since_unix. Stat after reading to catch same-second rewrites.
         if (
             target.get("up_ran") is not True
             or data.get("key") != key
             or not (isinstance(data.get("image"), str) and data["image"].strip())
-            or not all(type(n) is int for n in (start, end, since, updated, execs, ssh))
+            or not all(type(n) is int for n in (start, end, since, updated))
             or not 0 < since <= updated
-            or min(execs, ssh) < 0
-            or execs + ssh == 0
+            or sessions == 0
             or not start // 1_000_000_000 <= updated <= end // 1_000_000_000
             or not start <= written <= end
         ):
@@ -3457,14 +3472,15 @@ def _covered_by_last_sync(marker: dict, tip: str) -> bool:
     state = state_dir()
     last = read_json(state / "last.json") or {}
     require_ci = marker.get("require_ci") != "0"
-    # A deliberate hold counts for last-success, but a repeat must catch up held targets.
+    # A deliberate hold counts for last-success. A repeat could only catch up a target that is no longer held;
+    # `sync:hold --off` forces its own run.
     return (
         last.get("status") == "ok"
         and last.get("ref") == "main"
         and sync_watch.covered_sha(last, require_ci=require_ci) == tip
         and isinstance(last.get("run_id"), str)
         and bool(last["run_id"])
-        and last.get("held", []) == []
+        and set(last.get("held", [])) <= set(held_targets()[0])
         and last == read_json(state / "last-success.json")
         and _deferrals_covered(state, last)
     )
@@ -3623,11 +3639,9 @@ def warn_lines(root: Path, lag: list[str] | None = None) -> list[str]:
     now = time.time()
     for key, data in pending_recreates().items():
         try:
-            sessions = int(data.get("exec_sessions") or 0) + int(
-                data.get("ssh_logins") or 0
-            )
+            sessions = deferred_sessions(data)
             since = float(data.get("since_unix") or now)
-        except (TypeError, ValueError):
+        except (KeyError, TypeError, ValueError):
             sessions, since = 0, now
         if key in PENDING_KEYS.values():
             retry = "the next lock-step run retries it once no session is live"

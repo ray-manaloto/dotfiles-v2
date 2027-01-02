@@ -156,13 +156,14 @@ def test_recreate_protects_legacy_codex_state(
                     *io.dotfiles-v2.cuda*) printf '\n' ;;
                     *State.Restarting*) printf 'false|true|4242|0\n' ;;
                     *State.Paused*) printf 'false\n' ;;
+                    '{{.State.Pid}}') printf '4242\n' ;;
                     *State.Running*) printf 'true\n' ;;
                     *ExecIDs*) printf '0\n' ;;
                     *) printf '%s\n' "$CODEX_VOLUME" ;;
                 esac
                 ;;
             'top '*)
-                printf 'PID COMMAND\n1 sleep\n'
+                printf 'PID PPID STAT COMMAND\n4242 900 Ssl tailscaled\n'
                 ;;
             'pause '*|'unpause '*)
                 ;;
@@ -181,7 +182,7 @@ def test_recreate_protects_legacy_codex_state(
             "/bin/bash",
             "-c",
             functions + '\nrollback_cmd=(:); prepare_replacement "$2" "$1"',
-            "bash",
+            str(CONTAINER_UP),
             str(docker),
             "none|false|false" if container == "absent" else "existing|false|true",
         ],

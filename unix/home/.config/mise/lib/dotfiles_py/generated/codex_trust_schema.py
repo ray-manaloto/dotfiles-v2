@@ -97,6 +97,8 @@ class CodexTrustReturnCode(StrEnum):
     RET_NO_CHANGES = "RET_NO_CHANGES"
     RET_FAILED = "RET_FAILED"
     RET_RESTART_SESSIONS = "RET_RESTART_SESSIONS"
+    RET_GIT_DATA_REMOVED = "RET_GIT_DATA_REMOVED"
+    RET_GIT_DATA_KEPT = "RET_GIT_DATA_KEPT"
 
 
 class CodexTrustErrorEntry(BaseModel):

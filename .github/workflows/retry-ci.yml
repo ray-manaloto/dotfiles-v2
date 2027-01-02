@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Retry CI
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] D582 through 2027-03-31. Only default-branch code, no PR checkout or artifacts.
+    workflows: [CI, Workflow lockfile]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: retry-listener-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    name: Retry unassigned jobs
+    if: ${{ github.event.workflow_run.name == 'CI' }}
+    uses: ray-manaloto/shipkit/.github/workflows/retry-unassigned.yml@8a186e9de321ece221f54912a6cd306a393df50c # main # zizmor: ignore[ref-version-mismatch,stale-action-refs] No shipkit release has this commit yet.
+    permissions:
+      actions: write # Restart unassigned jobs.
+      checks: read # Check GitHub's acquisition annotation.
+      contents: read # Check the branch tip.
+      pull-requests: read # Check the PR head.
+      issues: write # Report an exhausted head.
+    with:
+      aggregates: '["Lint, Gates, and Tests","Image Build"]'
+      # GitHub leaves the literal matrix expression in skipped job names.
+      skipped: '["Image Build ($\u007b\u007b matrix.platform \u007d\u007d)","Lint and gates","Compose Config","Bootstrap Convergence","Pytest shard $\u007b\u007b matrix.shard \u007d\u007d","Lint, Gates, and Tests","Image Cache Leak Scan ($\u007b\u007b matrix.scope \u007d\u007d)","Image Build Health"]'
+
+  retry-lockfile:
+    name: Retry lockfile verification
+    if: ${{ github.event.workflow_run.name == 'Workflow lockfile' }}
+    uses: ray-manaloto/shipkit/.github/workflows/retry-unassigned.yml@8a186e9de321ece221f54912a6cd306a393df50c # main # zizmor: ignore[ref-version-mismatch,stale-action-refs] No shipkit release has this commit yet.
+    permissions:
+      actions: write # Restart unassigned jobs.
+      checks: read # Check GitHub's acquisition annotation.
+      contents: read # Check the branch tip.
+      pull-requests: read # Check the PR head.
+      issues: write # Report an exhausted head.
+    with:
+      workflow: actions-lock.yml

@@ -2297,9 +2297,9 @@ class CommandCheck:
             inner = names[k + 1 :]
             if "--" in inner and (
                 (names[k] == "fnox" and "proxy" in inner)
-                or (names[k] == "mise" and "gate:slot" in inner)
+                or (names[k] == "mise" and {"gate:slot", "probe:hermetic"} & set(inner))
             ):
-                k = names.index("--", k) + 1  # both run the command behind it
+                k = names.index("--", k) + 1  # all three run the command behind it
                 continue
             if names[k] not in WRAPPERS or words[k].dynamic:
                 return at

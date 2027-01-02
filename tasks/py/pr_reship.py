@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import sys
 import tomllib
 from pathlib import Path
@@ -171,7 +172,13 @@ def check(
     return reasons, facts
 
 
-def ship_argv(trusted: Path, title: str, body_file: str, base: str = "") -> list[str]:
+def ship_argv(
+    trusted: Path,
+    title: str,
+    body_file: str,
+    base: str = "",
+    without: str | None = None,
+) -> list[str]:
     argv = ["mise", "-C", str(trusted), "run", "pr:ship", "--skip-local-gates"]
     if base:  # an open PR's own target, main included; else pr:ship resolves it
         argv += ["--base", base]
@@ -179,6 +186,8 @@ def ship_argv(trusted: Path, title: str, body_file: str, base: str = "") -> list
         argv += ["--title", title]
     if body_file:
         argv += ["--body-file", os.path.realpath(body_file)]
+    if without is not None:  # mise hands on both values as one shell-quoted text
+        argv += ["--without", *shlex.split(without)]
     return argv
 
 
@@ -208,6 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("worktree")
     parser.add_argument("--title", default="")
     parser.add_argument("--body-file", default="")
+    parser.add_argument("--without")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     trusted = os.environ.get("DOTFILES_TRUSTED_ROOT", "")
@@ -224,8 +234,17 @@ def main(argv: list[str] | None = None) -> int:
     if reasons:
         sys.stderr.writelines(f"pr:reship: refused: {r}\n" for r in reasons)
         return EX_REFUSED
+    if args.without is not None:  # what pr:ship would refuse, also in a dry run
+        sys.path.insert(0, str(REPO))
+        from tasks.py import prepush_review
+
+        try:
+            prepush_review.left_out(REPO, args.without)
+        except SystemExit:
+            return EX_REFUSED
     pr = facts["pr"]
-    command = ship_argv(REPO, args.title, args.body_file, pr["base"] if pr else "")
+    base = pr["base"] if pr else ""
+    command = ship_argv(REPO, args.title, args.body_file, base, args.without)
     sys.stdout.write(
         f"pr:reship: {facts['branch']} at {facts['head'][:8]} is finished (Stage 1, Stage 2 and local gates at HEAD"
         + (
@@ -240,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
             "pr:reship: dry run; would run in "
             + facts["path"]
             + ": "
-            + " ".join(command)
+            + shlex.join(command)
             + "\n"
         )
         return 0

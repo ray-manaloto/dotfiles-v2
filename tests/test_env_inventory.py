@@ -23,6 +23,7 @@ from dotfiles_py.generated.env_inventory_schema import (
     InventoryErrorCode,
     InventoryHistoryRunRecord,
     InventoryReturnCode,
+    InventoryReturnEntry,
     InventoryTargetKind,
     MiseInventory,
     TargetInventory,
@@ -650,6 +651,38 @@ def test_buildx_stale_metadata_ignored_and_down_container_arch_normalized(
     assert resp_uninspected.inventories[0].container is not None
     assert resp_uninspected.inventories[0].container.inspected is False
     assert resp_uninspected.inventories[0].container.buildx_metadata_present is False
+
+
+@pytest.mark.parametrize(
+    ("record", "image_id", "counts"),
+    [
+        ({"containerimage.digest": "sha256:a"}, "sha256:a", True),
+        ({"containerimage.digest": "sha256:a"}, "sha256:b", False),
+        ({}, "sha256:a", False),
+        ({"containerimage.digest": "sha256:a"}, None, False),
+    ],
+)
+def test_a_build_record_without_a_name_needs_a_matching_digest(
+    tmp_path: Path, record: dict[str, str], image_id: str | None, counts: bool
+) -> None:
+    # container:up builds without a name and tags afterwards (#1937): Docker records a placeholder instead.
+    (tmp_path / "buildx-mac.metadata.json").write_text(
+        json.dumps({"image.name": "moby-dangling@sha256:a", **record})
+    )
+    image = {"Id": image_id, "RepoTags": ["dotfiles-v2:dev"]}
+    returns: list[InventoryReturnEntry] = []
+    found = collector_mod._probe_container_oci(
+        InventoryTargetKind.MAC,
+        "dotfiles-v2:dev",
+        tmp_path,
+        ["docker"],
+        lambda *_: (0, json.dumps([image]), ""),
+        [],
+        returns,
+    )
+    assert found.inspected
+    assert found.buildx_metadata_present is counts
+    assert any("ignored stale" in (r.message or "") for r in returns) is not counts
 
 
 def test_collect_inventory_timeouts_failures_and_degraded_targets(
