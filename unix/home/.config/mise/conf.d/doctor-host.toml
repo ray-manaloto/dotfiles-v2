@@ -55,7 +55,7 @@ fi
 pc_days={{ vars.agentsview_pc_days | quote }}
 mac_days={{ vars.agentsview_macos_days | quote }}
 {% if 'pc' in mise_env | default(value=[]) %}pc_days="${DOTFILES_AGENTSVIEW_RETENTION_DAYS:-}"
-{% elif 'macos' in mise_env | default(value=[]) %}mac_days="${DOTFILES_AGENTSVIEW_RETENTION_DAYS:-}"
+{% elif os() == 'macos' %}mac_days="${DOTFILES_AGENTSVIEW_RETENTION_DAYS:-}"
 {% else %}if "$live" && [ -n "${DOTFILES_AGENTSVIEW_RETENTION_DAYS:-}" ]; then echo "cleanup-limits: unexpected chat limit" >&2; exit 1; fi
 {% endif %}
 set -- trash_days {{ vars.trash_days | quote }} "${DOTFILES_TRASH_RETENTION_DAYS:-}" \
