@@ -26,6 +26,7 @@ hint = "Preview what can go with `mise run host:reclaim`, then add --apply (docs
 
 [doctor.checks.rollback-containers-protected]
 description = "The fleet registry protects dated rollback containers on both Docker hosts"
+timeout = "30s"
 run = '''
 jq -e '
   [.workloads[] | select(.kind == "container" and .name == ("before-" + "[0-9]" * 8 + "-?*")
