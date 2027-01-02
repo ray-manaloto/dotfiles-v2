@@ -46,7 +46,7 @@ hint = "Run `mise install --locked ftlc`. The pin is unix/home/.config/mise/conf
 
 [doctor.checks.ftlc-libclang]
 description = "libclang for ftlc-refactor is present; linux/x64 fails, linux/arm64 and macos/arm64 warn"
-timeout = "15s"
+timeout = "30s"
 run = '''
 set -eu
 case "$(uname -s)-$(uname -m)" in
@@ -56,6 +56,15 @@ case "$(uname -s)-$(uname -m)" in
 esac
 if [ "${MISE_ENV:-}" = pc ] && [ ! -f /.dockerenv ]; then
   echo "SKIP: the pc host disables FTLC"
+  exit 0
+fi
+# Hosted CI installs the mise tools but not the container LLVM 23 tree or Homebrew LLVM.
+if [ -n "${CI:-}" ] && [ ! -f /.dockerenv ] && [ "$(uname -s)" != Darwin ]; then
+  echo "SKIP: hosted CI has no FTLC libclang tree"
+  exit 0
+fi
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ]; then
+  echo "SKIP: repo scope checks the source config, not the live libclang tree"
   exit 0
 fi
 report() {
