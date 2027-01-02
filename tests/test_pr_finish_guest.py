@@ -483,14 +483,18 @@ def test_guest_sessions_bound_across_merge(tmp_path, case):
 
 
 @pytest.mark.parametrize(
-    "case", ["hidden", "skip", "main", "common", "repin", "corrupt"]
+    "case", ["hidden", "skip", "mode", "main", "common", "repin", "corrupt"]
 )
 def test_guest_keeps_plan_on_unsafe_cleanup(tmp_path, case):
     f, mac, hold = container_fx(tmp_path)
-    if case in ("hidden", "skip"):
-        flag = "--assume-unchanged" if case == "hidden" else "--skip-worktree"
+    if case in ("hidden", "skip", "mode"):
+        flag = "--skip-worktree" if case == "skip" else "--assume-unchanged"
         git(f.wt, "update-index", flag, ".gitignore")
-        (f.wt / ".gitignore").write_text(".planning/\nmise.local.toml\nlocal\n")
+        hidden = f.wt / ".gitignore"
+        if case == "mode":
+            hidden.chmod(0o755)
+        else:
+            hidden.write_text(".planning/\nmise.local.toml\nlocal\n")
         assert not git(f.wt, "status", "--porcelain")
     elif case in ("main", "common"):
         archive = f.main if case == "main" else f.main / ".git"

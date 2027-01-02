@@ -162,19 +162,22 @@ def prepare(wt, pin, before, sha, branch, pr, merge, close):
         git(".", "symbolic-ref", "HEAD").strip() != b"refs/heads/main"
         or git(wt, "rev-parse", "HEAD").strip() != sha.encode()
         or git(wt, "symbolic-ref", "HEAD").strip() != branch.encode()
-        or git(wt, "status", "--porcelain", "--ignore-submodules=none")
+        or git(wt, "status", "--porcelain", "-uall", "--ignore-submodules=none")
     ):
         sys.exit("the worktree changed since it was verified")
     for entry in git(wt, "ls-files", "-v", "-z").split(b"\0"):
         if entry[:1].islower() or entry.startswith(b"S "):
             name = os.fsdecode(entry[2:])
             path = wt / name
-            if os.path.lexists(path) and (
-                path.is_symlink()
-                or not path.is_file()
-                or git(wt, "hash-object", "--no-filters", "--", name)
-                != git(wt, "rev-parse", f"HEAD:{name}")
-            ):
+            try:
+                mode = b"100755" if path.lstat().st_mode & 0o100 else b"100644"
+            except FileNotFoundError:
+                continue  # Sparse checkout.
+            if path.is_symlink() or not path.is_file():
+                sys.exit("cannot verify a hidden tracked file, keeping the worktree")
+            tree = git(wt, "--literal-pathspecs", "ls-tree", "HEAD", "--", name)
+            oid = git(wt, "hash-object", "--no-filters", "--", name).strip()
+            if tree.partition(b"\t")[0] != mode + b" blob " + oid:
                 sys.exit("Git is ignoring a changed tracked file, keeping the worktree")
     remove = not close or can_remove(wt, sha, branch, merge)
     retire(wt, before)

@@ -333,10 +333,12 @@ the guest. Let the work finish, resolve the occupancy and retry. An unreadable i
 An unreadable file holds all targets. A `pc` hold also covers `ctr-pc` and project containers.
 `--dry-run` shows the reason and skipped steps. A held guest still goes through the merge and learn checks.
 It fetches `origin/main` without moving its main checkout (`/workspace` for dotfiles containers), closes the pinned plan
-and saves it. It skips guest `pr:land`, dependency updates, dotfiles changes and hook approvals.
+and saves it. It skips guest `pr:land`, dependency updates, dotfiles re-application and hook approvals.
 Shipkit 0.1.10 can remove the tree before `git branch -d` refuses the branch. The lead runs unforced `worktree:rm`
 only if the task commit is on fetched `origin/main` and the branch's upstream, or local HEAD when no upstream is set.
 Otherwise both tree and branch stay in place and the result is `merged-held` (exit 14).
+The standard `worktree:rm` task refreshes project and folder trust through `host:trust`. Hook approvals belong to
+`codex:hook-trust` in the skipped `land-after` step.
 
 **Plan copies.** Before either removal, the guest checks for uncommitted changes, including present files marked
 assume-unchanged or skip-worktree. It refuses a plan name collision in main or the shared Git directory.

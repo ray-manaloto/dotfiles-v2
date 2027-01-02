@@ -2160,7 +2160,7 @@ def _finish(args, proposals: list, local: str = "") -> int:
         if hold:
             say(
                 f"{guest.name} on hold ({hold}): fetch only, keep guest main unchanged. "
-                "Skip guest pr:land, dependencies, dotfiles and hook approvals."
+                "Skip guest pr:land, dependencies, dotfiles re-apply and hook approvals."
             )
         msha = args.merge.commit
         if not args.dry_run:
