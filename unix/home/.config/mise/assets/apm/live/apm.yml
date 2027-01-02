@@ -11,4 +11,4 @@ description: Plugins that apm alone installs on every dotfiles-v2 machine
 targets: [claude]
 dependencies:
   apm:
-    - ray-manaloto/skills/catalog-live#v1.2.0
+    - ray-manaloto/skills/catalog-live#v1.2.10
