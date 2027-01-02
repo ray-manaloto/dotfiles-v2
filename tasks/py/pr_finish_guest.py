@@ -390,6 +390,7 @@ class Guest:
             f"sec ref\ngit show-ref --verify --quiet {ref} </dev/null; echo $?\n"
             f"sec main\nif git merge-base --is-ancestor {sha} main </dev/null 2>/dev/null; then echo yes\n"
             f"elif {str(held).lower()} && git merge-base --is-ancestor {sha} refs/remotes/origin/main </dev/null 2>/dev/null; then\n"
+            '  if [ -n "${ZSH_VERSION-}" ]; then setopt nullglob; fi\n'
             f"  for d in .planning/saved-*-{sha}-*; do "
             'if [ -d "$d" ] && [ ! -L "$d" ]; then echo yes; break; fi; done\nfi\n'
         )
