@@ -68,9 +68,22 @@ def _isolated(monkeypatch, tmp_path):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))
 
 
+def meter(ai: str, verdict: str) -> dict:
+    left = {"yes": 50, "no": 0, "unknown": None}[verdict]
+    quota = {
+        "can_review": verdict,
+        "probe_ok": True,
+        "fresh": left is not None,
+        "percent_left": left,
+        "reason": "no numbers for this login" if left is None else "said so",
+    }
+    return {"harness": ai, "quota": quota}
+
+
 def readings(monkeypatch, codex: str = "yes", claude: str = "yes") -> None:
-    said = {"codex": (codex, "said so"), "claude": (claude, "said so")}
-    monkeypatch.setattr(pr, "read_allowance", lambda _root: said)
+    # Stub the meter so the real read_allowance handles missing and low balances.
+    rows = [meter("codex", codex), meter("claude", claude)]
+    monkeypatch.setattr(pr.agent_allowance, "readings", lambda *_: rows)
 
 
 @pytest.fixture
@@ -143,16 +156,18 @@ A, X = "claude", "codex"
         (CODEX_WROTE, "yes", "no", False, [X]),
         # Unknown comes after every yes, even after the author's own AI, but before nothing at all.
         (CLAUDE_WROTE, "unknown", "yes", False, [A]),
+        (CODEX_WROTE, "yes", "unknown", False, [X]),
         (CLAUDE_WROTE, "unknown", "unknown", False, [X]),
         (CODEX_WROTE, "unknown", "unknown", False, [A]),
         (CLAUDE_WROTE, "unknown", "no", False, [X]),
         (CLAUDE_WROTE, "no", "no", False, []),
-        # Risky files: a second reviewer, but only one that is known to have allowance.
+        # Risky files: try both, even when neither balance can be read.
         (CLAUDE_WROTE, "yes", "yes", True, [X, A]),
         (CODEX_WROTE, "yes", "yes", True, [A, X]),
         (CLAUDE_WROTE, "yes", "no", True, [X]),
-        (CLAUDE_WROTE, "unknown", "yes", True, [A]),
-        (CLAUDE_WROTE, "unknown", "unknown", True, [X]),
+        (CLAUDE_WROTE, "unknown", "yes", True, [A, X]),
+        (CLAUDE_WROTE, "unknown", "unknown", True, [X, A]),
+        (CODEX_WROTE, "unknown", "unknown", True, [A, X]),
         (CLAUDE_WROTE, "no", "no", True, []),
     ],
 )
@@ -167,6 +182,79 @@ def test_order(repo, tmp_path, monkeypatch, wrote, codex, claude, risky, expecte
         assert len(calls(tmp_path, ai)) == (ai in expected)
     assert last(repo)["status"] == ("reviewed" if expected else "not_reviewed")
     assert refused(repo) == []  # an empty service never blocks a push (D3)
+
+
+@pytest.mark.parametrize("codex", ["yes", "unknown"])
+@pytest.mark.parametrize("blocker", [False, True])
+def test_risky_change_tries_an_unknown_second_reviewer(
+    repo, tmp_path, monkeypatch, gh, codex, blocker
+):
+    monkeypatch.setattr(pr, "ADVICE_ONLY", ADVICE_ONLY)
+    edit(repo, 3, name="hk.pkl")
+    readings(monkeypatch, codex, "unknown")
+    args = install(tmp_path, codex=[P0], claude=[BLOCKER if blocker else {}])
+    assert run(repo, *args) == (3 if blocker else 0)
+    assert last(repo)["wanted"] == 2
+    assert asked(repo) == [(X, True), (A, True)]
+    assert len(calls(tmp_path, X)) == len(calls(tmp_path, A)) == 1
+    assert [f["ai"] for f in last(repo)["findings"]] == ([A] if blocker else [])
+    assert bool(refused(repo)) is blocker
+    (said,) = gh()
+    assert "- Claude reviewed" in said and "no second AI" not in said
+
+
+@pytest.mark.parametrize(
+    ("codex", "claude", "damage", "reason"),
+    [
+        ("yes", "unknown", "limit", "usage limit reached"),
+        ("yes", "unknown", "signed out", "not signed in"),
+        ("yes", "unknown", "crash", "failed (exit 1)"),
+        ("yes", "no", "", "no allowance"),
+        ("unknown", "unknown", "no log", "does not show that it read the diff"),
+    ],
+)
+def test_missing_second_review_explained_in_receipt_and_pr(
+    repo, tmp_path, monkeypatch, gh, codex, claude, damage, reason
+):
+    edit(repo, 3, name="hk.pkl")
+    readings(monkeypatch, codex, claude)
+    assert run(repo, *install(tmp_path, claude=[{"damage": damage}])) == 0
+    rnd = last(repo)
+    (said,) = gh()
+    assert rnd["wanted"] == 2 and rnd["status"] == "reviewed"
+    assert [p["ai"] for p in rnd["passes"] if p["ok"]] == [X]
+    assert reason in rnd["reason"] and reason in said
+    (missed,) = [p for p in rnd["passes"] if not p["ok"]]
+    assert missed["ai"] == A and reason in missed["reason"]
+    assert f"claude: {missed['reason']}" in rnd["reason"]
+    assert f"- Claude did not review: {missed['reason']}." in said
+    assert len(calls(tmp_path, A)) == (1 if damage else 0)
+
+
+@pytest.mark.parametrize(
+    ("first_fails", "reason"),
+    [(False, "under 5% left"), (False, None), (True, "under 5% left")],
+)
+def test_a_measured_low_balance_can_only_give_the_first_proven_review(
+    repo, tmp_path, monkeypatch, gh, first_fails, reason
+):
+    edit(repo, 3, name="hk.pkl")
+    low = meter(A, "unknown")
+    low["quota"].update(fresh=True, percent_left=1, reason=reason)
+    rows = [meter(X, "yes"), low]
+    monkeypatch.setattr(pr.agent_allowance, "readings", lambda *_: rows)
+    first = {"damage": "crash"} if first_fails else {}
+    assert run(repo, *install(tmp_path, codex=[first])) == 0
+    (said,) = gh()
+    if first_fails:
+        assert asked(repo) == [(X, False), (A, True)]
+        assert "- Claude reviewed" in said
+    else:
+        assert calls(tmp_path, A) == []
+        why = last(repo)["passes"][1]["reason"]
+        assert (reason or "below the review minimum") in why and "1%" in why
+        assert why in last(repo)["reason"] and why in said
+        assert "no allowance" not in said
 
 
 def test_reading_comes_from_env_quota_and_a_failed_one_is_unknown(
@@ -193,6 +281,13 @@ def test_reading_comes_from_env_quota_and_a_failed_one_is_unknown(
     for broken in ("exit 1", "echo nonsense", "echo '{\"readings\": [{}]}'"):
         assert read(broken) == ["unknown", "unknown"]
     assert "every AI counts as unknown" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("verdicts", [("no", "unknown"), ("unknown", "no")])
+def test_a_fresh_no_wins_over_an_unknown_reading(tmp_path, monkeypatch, verdicts):
+    rows = [meter(X, "yes"), *(meter(A, verdict) for verdict in verdicts)]
+    monkeypatch.setattr(pr.agent_allowance, "readings", lambda *_: rows)
+    assert pr.read_allowance(tmp_path)[A][0] == "no"
 
 
 # --- one AI left out by hand (#1935) ---
@@ -275,6 +370,21 @@ def test_with_an_ai_left_out_a_risky_change_needs_two_of_the_others(
     assert calls(tmp_path, A) == []  # no review is paid for and then thrown away
 
 
+def test_without_does_not_count_an_unknown_second_reviewer(
+    repo, tmp_path, monkeypatch, capsys
+):
+    # Leave two candidates after the exclusion so only the allowance check can stop them.
+    monkeypatch.setitem(
+        pr.REVIEWERS, "third", lambda *_: pytest.fail("excluded AI ran")
+    )
+    edit(repo, 3, name="hk.pkl")
+    readings(monkeypatch, claude="unknown")
+    said = stopped(repo, capsys, *install(tmp_path), "--without=third unavailable")
+    assert "needs 2 review(s)" in said and "third: left out" in said
+    assert calls(tmp_path, X) == calls(tmp_path, A) == []
+    assert not (repo / ".git/prepush-review").exists()
+
+
 def test_an_earlier_review_by_the_ai_left_out_stays_valid(repo, tmp_path, gh):
     args = install(tmp_path, codex=[P0])
     assert run(repo, *args) == 3
@@ -307,6 +417,7 @@ ONLY = {
     },
     A: {
         "a skill ran": "the built-in /code-review did not run",
+        "signed out": "not signed in",
         "cut off": "failed (exit 0)",
         "no log": "does not show that it read the diff",
         "no rules": "it did not read REVIEW.md",

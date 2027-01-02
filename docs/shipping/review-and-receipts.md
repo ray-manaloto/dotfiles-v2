@@ -355,7 +355,8 @@ on the PR with `fixed` and the commit or a reason it does not apply. Include eve
 - **Who reviews:** the step reads `env:quota` once and picks one AI with allowance left. An AI that did not write the change goes first
   (from the `Co-Authored-By` lines of its commits); the author's own AI goes last, in a new session. An AI whose reading says `no` is
   skipped, and one whose reading is `unknown` comes after every `yes`. When no commit names an AI, nobody is put last and the PR says so.
-- **Risky files get a second AI** if another one is known to have allowance: `RISKY_FILES` in `tasks/py/mise_upgrade_policy.py`.
+- **Risky files** (`RISKY_FILES` in `tasks/py/mise_upgrade_policy.py`) get a second review attempt even when both readings are unknown.
+  A measured balance below the review minimum can cover only the first proven review. The receipt and PR explain any missing review.
 - **Codex:** `codex -p prepush -s read-only exec review --json --effort medium --base <sha>`, 10 minutes. Its P0 does
   not stop the push yet: the PR lists it as serious, until the comparison on old PRs has gone well (`ADVICE_ONLY`, #1449). The profile
   `~/.codex/prepush.config.toml` sets the effort, ties P0 to the blocker section of `REVIEW.md` and hides the installed skills. Codex
