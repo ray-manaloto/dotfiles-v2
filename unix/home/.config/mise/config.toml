@@ -16,15 +16,15 @@ firebase = "npm:firebase-tools"
 age = "1.4.0"
 agent-browser = "0.45.1"
 apm = "1.0.2"
-arbitre = { version = "3.2.0", minimum_release_age = "0s", identity_prefix = "https://github.com/jdx/arbitre/.github/workflows/release-v3.yaml@", issuer = "https://token.actions.githubusercontent.com" }
+arbitre = { version = "3.3.0", minimum_release_age = "0s", identity_prefix = "https://github.com/jdx/arbitre/.github/workflows/release-v3.yaml@", issuer = "https://token.actions.githubusercontent.com" }
 bat = "0.27.0"
 betterleaks = "2.0.3"
 bottom = "0.16.1"
 bun = "1.5.0"
 cloud-sql-proxy = "2.28.4"
 cmake = "4.5.2"
-communique = { version = "1.12.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
-delta = "0.25.0"
+communique = { version = "1.19.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
+delta = "0.26.3"
 docker-cli = { version = "29.10.2", os = ["macos"] }
 docker-compose = { version = "5.8.1", os = ["macos"] }
 doppler = "3.77.1"
@@ -32,7 +32,7 @@ doctl = "2.20.0"
 editorconfig-checker = "4.1.0"
 fd = "10.5.2"
 firebase = "16.0.1"
-fnox = { version = "1.55.0", workflow = "release.yml", minimum_release_age = "0s" }
+fnox = { version = "1.59.0", workflow = "release.yml", minimum_release_age = "0s" }
 fzf = "0.77.0"
 # webclaw installs the prebuilt browser artifact published by
 # .github/workflows/webclaw-browser-release.yml: upstream release assets are plain
@@ -61,7 +61,7 @@ fzf = "0.77.0"
 # fails when it dangles after a prune. Releases ship per-arch tarballs with the bare binary at the archive root.
 "github:DeusData/codebase-memory-mcp" = { version = "0.13.0", minimum_release_age = "0s", asset_pattern = '{% raw %}codebase-memory-mcp-{{ os(macos="darwin") }}-{{ arch(x64="amd64") }}{% if os() == "linux" %}-portable{% endif %}.tar.gz{% endraw %}', postinstall = { when = "always", run = '''s="${HOME%/}/.local/share"; case "$MISE_TOOL_INSTALL_PATH" in "$s"/mise/installs/* | /opt/mise/installs/*) ;; *) echo "throwaway install: shared links under $s left alone" >&2; exit 0 ;; esac; d="$HOME/.local/share/codebase-memory-mcp/bin"; b="$MISE_TOOL_INSTALL_PATH/codebase-memory-mcp"; [ -x "$b" ] || b="$(find "$MISE_TOOL_INSTALL_PATH" -type f -name codebase-memory-mcp | head -n 1)"; [ -n "$b" ] || { echo "codebase-memory-mcp binary not found under $MISE_TOOL_INSTALL_PATH" >&2; exit 1; }; mkdir -p "$d" && ln -sfn "$b" "$d/codebase-memory-mcp"''' } }
 "github:Dicklesworthstone/destructive_command_guard" = { version = "0.18.1", bin = "dcg", asset_pattern = '{% raw %}dcg-{% if os() == "macos" %}aarch64-apple-darwin{% elif arch() == "arm64" %}aarch64-unknown-linux-gnu{% else %}x86_64-unknown-linux-musl{% endif %}.tar.xz{% endraw %}' }
-"github:agent-sh/agnix" = { version = "0.68.0", minimum_release_age = "0s" }
+"github:agent-sh/agnix" = { version = "0.69.0", minimum_release_age = "0s" }
 # gh extensions: mise owns the pinned binary; the postinstall hook links it into gh's extension dir with a pinned
 # manifest (what `gh extension install --pin` writes), so `gh extension upgrade` leaves it alone and `mise upgrade --pr` bumps
 # the version here. Releases ship bare per-platform binaries, so select by OS and architecture and rename the executable.
@@ -73,41 +73,41 @@ fzf = "0.77.0"
 "github:ray-manaloto/shipkit" = { version = "0.1.10", minimum_release_age = "0s" }
 ghalint = "1.6.0"
 github-cli = "2.108.0"
-hadolint = "2.17.0"
+hadolint = "2.20.0"
 # hk 2.19.0 validates every project hk.pkl. knowledge-base-v2 and cpp-core compare their own hk pin with this one (doctor hk-pin-match): move them right after it (#1443).
 hk = { version = "2.19.0", workflow = "release.yml", minimum_release_age = "0s" }
 hyperfine = "2.0.0"
 jq = "1.8.2"
-jscpd = "5.4.4"
+jscpd = "5.5.0"
 kingfisher = "2.25.0"
 lychee = "0.24.2"
 # mbx and packslip are declared for their skills (mise skills sync installs every jdx tool's skills/).
-mbx = { version = "2.6.1", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
+mbx = { version = "2.7.1", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 mold = { version = "3.1.0", os = ["linux"] }
 ninja = "1.13.2"
 node = "26.15.1"
-"npm:@opencode/browse" = { version = "0.5.2", minimum_release_age = "0s" }
-"npm:@vercel/board" = { version = "0.88.0", minimum_release_age = "0s" }
+"npm:@opencode/browse" = { version = "0.5.4", minimum_release_age = "0s" }
+"npm:@vercel/board" = { version = "0.89.0", minimum_release_age = "0s" }
 "npm:apify-cli" = "1.15.0"
-"npm:ctx7" = { version = "0.13.9", minimum_release_age = "0s" }
+"npm:ctx7" = { version = "0.13.10", minimum_release_age = "0s" }
 "npm:firecrawl-cli" = { version = "1.32.0", minimum_release_age = "0s" }
-"npm:skills" = { version = "1.12.2", minimum_release_age = "0s" }
+"npm:skills" = { version = "1.13.1", minimum_release_age = "0s" }
 "npm:typescript" = "7.1.2"
-"npm:zcode-app-cli" = { version = "4.2.1-56", prerelease = true, minimum_release_age = "0s" }
+"npm:zcode-app-cli" = { version = "4.2.1-57", prerelease = true, minimum_release_age = "0s" }
 osv-scanner = "2.8.1"
-oxfmt = "0.84.0"
+oxfmt = "0.85.0"
 packslip = { version = "1.13.0", minimum_release_age = "0s", identity_prefix = "https://github.com/jdx/packslip/.github/workflows/release.yml@", issuer = "https://token.actions.githubusercontent.com", list_identity_prefix = "https://github.com/jdx/packslip/.github/workflows/packslip-releases.yml@" }
 pinact = "5.0.2"
 "pypi:check-jsonschema" = "0.40.0"
 "pypi:gcovr" = { version = "8.9", python = "3.14" }
 "pypi:google-colab-cli" = { version = "0.8.1", python = "3.13" }
-"pypi:graphifyy" = { version = "0.9.135", python = "3.14" }
+"pypi:graphifyy" = { version = "0.9.139", python = "3.14" }
 "pypi:modal" = { version = "1.7.1", python = "3.13" }
 "pypi:oci-cli" = { version = "3.99.1", python = "3.13" }
 # swig 4.x is SWIG_EXECUTABLE of the clang-p2996 darwin lldb Python build; declared so `mise prune` keeps it.
 # Linux gets swig from apt (config.container-cpp.toml).
 "pypi:swig" = { version = "4.5.1", os = ["macos"] }
-pitchfork = { version = "2.41.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
+pitchfork = { version = "2.42.0", workflow = "release.yml@refs/heads/main", minimum_release_age = "0s" }
 pkl = "0.33.2"
 pnpm = { version = "12.30.1", os = ["macos"] }
 prettier = "3.10.3"
@@ -115,7 +115,7 @@ python = "3.15.3"
 rclone = "1.76.1"
 ripgrep = "16.0.0"
 ruff = "0.17.8"
-rumdl = "0.4.4"
+rumdl = "0.5.0"
 # mise sets RUSTUP_TOOLCHAIN from this pin, overriding a project's rust-toolchain.toml
 # host-wide (project [tools] rust still wins); profile minimal = rustc+rust-std+cargo.
 rust = { version = "1.101.0", profile = "minimal" }
@@ -125,13 +125,13 @@ shfmt = "3.15.0"
 starship = "1.28.1"
 syft = "1.58.0"
 tart = { version = "2.43.0", os = ["macos"] }
-tombi = "1.12.8"
+tombi = "1.12.11"
 ty = "1.5.0"
-typos = "1.53.0"
-usage = { version = "7.8.0", workflow = "publish-cli.yml", minimum_release_age = "0s" }
+typos = "1.54.0"
+usage = { version = "8.0.0", workflow = "publish-cli.yml", minimum_release_age = "0s" }
 uv = "0.14.0"
 yt-dlp = "2026.12.12"
-zizmor = "1.33.1"
+zizmor = "1.34.0"
 zoxide = "0.11.0"
 
 [tools."aqua:docker/buildx"]
@@ -170,7 +170,7 @@ with = ["six==1.17.0"]
 # wheel, mise's locked pypi install never builds from source, and the container has no compiler.
 # The repowise guard task falls back to stdlib checks without the CLI.
 [tools."pypi:repowise"]
-version = "0.65.0"
+version = "0.66.0"
 python = "3.13"
 minimum_release_age = "0s"
 os = ["macos", "linux/x64"]
