@@ -40,6 +40,9 @@ _Avoid_: Sibling directory, worktree dir
 `<dev root>/tmp`, mise var `scratch_root` and env `DOTFILES_SCRATCH_ROOT`; disposable per-task working files that are never committed.
 _Avoid_: Temp dir, sandbox dir
 
+**Clean-up limit**:
+How long an unused item is kept before automatic clean-up moves or removes it. Each limit is set once for all projects.
+
 ## Shipping and sync
 
 **Sanctioned task**:

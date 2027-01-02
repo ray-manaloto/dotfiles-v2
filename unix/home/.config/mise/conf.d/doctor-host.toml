@@ -39,6 +39,27 @@ run = '[ -f "$HOME/.config/dotfiles-v2/vm-env.sh" ] || [ "${container:-}" = "doc
 hint = "Run `mise run disk:check` for the details. Preview what can go with `mise run host:reclaim`, then add --apply; start the watch with `mise run host:services --apply-files` (docs/disk-watch.md)."
 timeout = "60s"
 
+[doctor.checks.cleanup-limits]
+description = "Clean-up limits match the installed mise declarations and the dotfiles-v2 checkout"
+run = '''
+installed={{ mise_config_dir | quote }}/conf.d/dotfiles.toml
+root=$(GIT_OPTIONAL_LOCKS=0 git -C {{ cwd | quote }} rev-parse --show-toplevel 2>/dev/null) || root={{ cwd | quote }}
+repo="$root/unix/home/.config/mise"
+set -- trash_days {{ vars.trash_days | quote }} "${DOTFILES_TRASH_RETENTION_DAYS:-}" \
+       scratch_days {{ vars.scratch_days | quote }} "${DOTFILES_SCRATCH_RETENTION_DAYS:-}"
+while [ "$#" -gt 0 ]; do
+  value=$(mise config get -f "$installed" "vars.$1") || exit 1
+  case "$value" in ''|0*|*[!0-9]*) echo "cleanup-limits: invalid $1" >&2; exit 1 ;; esac
+  [ "$2" = "$value" ] && [ "$3" = "$value" ] || { echo "cleanup-limits: $1 overridden" >&2; exit 1; }
+  if [ -d "$repo" ]; then
+    source_value=$(mise config get -f "$repo/conf.d/dotfiles.toml" "vars.$1") || exit 1
+    [ "$value" = "$source_value" ] || { echo "cleanup-limits: $1 differs from the checkout" >&2; exit 1; }
+  fi
+  shift 3
+done
+'''
+hint = "Check the project and local overrides against the clean-up limits in conf.d/dotfiles.toml. An intentional pause fails this check. Keep it until the rollout is verified."
+
 [doctor.checks.trash-retention]
 description = "Trash holds no unfinished prune or entry older than DOTFILES_TRASH_RETENTION_DAYS + 2 days"
 run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else python3 -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/trash_retention.py" --check; fi'

@@ -8,12 +8,13 @@ last30days_memory_dir = "{% if os() == 'macos' %}{{ [xdg_data_home, 'last30days'
 codex_astra_model = "{{ read_json(path='../data/models.json')['codex']['astra']['model'] }}"
 codex_astra_effort = "{{ read_json(path='../data/models.json')['codex']['astra']['effort'] }}"
 
+# Clean-up limits. Restore the shorter Trash period when #2002 is complete.
+trash_days = "30"
+scratch_days = "7"
+
 [env]
-# Restore the 7-day Trash limit only after #2002 checks for users before moving and deleting entries.
-# The trash-retention doctor check allows two more days.
-DOTFILES_TRASH_RETENTION_DAYS = "30"
-# Unused scratch, ~/.cache/gate-remote.* and container /tmp still move to Trash after 7 days (D191 / #1348).
-DOTFILES_SCRATCH_RETENTION_DAYS = "7"
+DOTFILES_TRASH_RETENTION_DAYS = "{{ vars.trash_days }}"
+DOTFILES_SCRATCH_RETENTION_DAYS = "{{ vars.scratch_days }}"
 LAST30DAYS_CONFIG_DIR = "{{ vars.last30days_config_dir }}"
 LAST30DAYS_MEMORY_DIR = "{{ vars.last30days_memory_dir }}"
 # YouTube search and transcripts via local yt-dlp only, so an empty ScrapeCreators balance (HTTP 402)

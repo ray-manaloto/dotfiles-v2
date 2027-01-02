@@ -510,14 +510,15 @@ check and its removal; the source tree is not isolated during the copy.
 
 `maintenance:daily` runs `host:prune --apply` on the Mac, pc host and VM, and `host:prune` runs the same retention
 script sequentially inside running `dotfiles-v2` and `proj-*` containers (via `lib/maintenance-containers.sh`).
-Each machine and container loads its own mise settings. Sync every guest before lifting the pause for #2002.
-`DOTFILES_SCRATCH_RETENTION_DAYS` controls when unused scratch moves to Trash, including
+Each machine and container loads the shared mise variables from `unix/home/.config/mise/conf.d/dotfiles.toml`.
+Change them only in dotfiles-v2. Sync every guest before lifting the pause for #2002.
+`scratch_days` (`DOTFILES_SCRATCH_RETENTION_DAYS`) controls when unused scratch moves to Trash, including
 `DOTFILES_SCRATCH_ROOT`, `~/.cache/gate-remote.*` and dev-owned container `/tmp` entries.
-`DOTFILES_TRASH_RETENTION_DAYS` controls when Trash entries expire. A missing or invalid limit stops both
+`trash_days` (`DOTFILES_TRASH_RETENTION_DAYS`) controls when Trash entries expire. A missing or invalid limit stops both
 stages before any changes. A Trash-only run needs just the Trash limit. Preview with `mise run host:prune`.
 
-Trash age starts at the later of the deletion
-date in the `.trashinfo` file (on macOS the date the file system gives an entry when it comes into a folder, because
+Trash age starts at the later of the deletion date in the `.trashinfo` file (on macOS the date the file system
+gives an entry when it comes into a folder, because
 Spotlight has none for `~/.Trash`) and the timestamp in the entry name. Entries with no usable
 date or a different owner stay in place. Orphan records must also be older than the retention period by modification
 time. Unused scratch folders are moved to Trash only when their deepest entry mtime is older than the limit and no
