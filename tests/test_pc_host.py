@@ -250,7 +250,9 @@ def test_pc_overlay_and_zsh(tmp_path: Path) -> None:
     (tmp_path / ".zshenv").symlink_to(ROOT / "unix/home/.zshenv")
     (tmp_path / ".bashrc").write_text("return\n")
     (tmp_path / ".profile").write_text("export MISE_ENV=old\n")
-    (tmp_path / "mise.toml").write_text(source)
+    (tmp_path / "mise.toml").write_text(
+        source + '\n[vars]\nagentsview_pc_days = "43"\n'
+    )
     env = {
         "HOME": str(tmp_path),
         "PATH": os.defpath,

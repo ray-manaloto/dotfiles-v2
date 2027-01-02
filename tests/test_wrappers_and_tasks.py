@@ -538,6 +538,8 @@ def test_host_prune_cleans_zsh_completions_and_reads_imported_fnox_secrets(
     env = {
         "HOME": str(fake_home),
         "MISE_DATA_DIR": str(tmp_path / "mise_data"),
+        "DOTFILES_TRASH_RETENTION_DAYS": "23",
+        "DOTFILES_SCRATCH_RETENTION_DAYS": "5",
         "PATH": f"{bin_stub}:{Path(sys.executable).parent}:/usr/bin:/bin:/usr/sbin:/sbin",
     }
     dry = subprocess.run(
@@ -721,6 +723,8 @@ def test_host_prune_removes_dangling_unix_home_symlinks_in_local_bin(
     env = {
         "HOME": str(fake_home),
         "MISE_DATA_DIR": str(tmp_path / "mise_data"),
+        "DOTFILES_TRASH_RETENTION_DAYS": "23",
+        "DOTFILES_SCRATCH_RETENTION_DAYS": "5",
         "PATH": f"{bin_stub}:{Path(sys.executable).parent}:/usr/bin:/bin:/usr/sbin:/sbin",
     }
 
