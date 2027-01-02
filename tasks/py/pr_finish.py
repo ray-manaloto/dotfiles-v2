@@ -52,6 +52,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lockstep_sync
 import main_checkout_ff
 from pr_ship_receipts import first_commit_ns, iso_to_ns, matches_land, state_dir
 
@@ -121,6 +122,7 @@ EXIT_LATER_STEP = 10  # merged, but a step after the merge failed
 EXIT_QUEUED = 11  # GitHub still has the PR in the merge queue
 EXIT_UNKNOWN = 12  # GitHub could not be read, so nothing is claimed
 EXIT_CHECKS_RED = 13  # merged and landed, but live doctor checks are red
+EXIT_HELD = 14  # merged, but removing the guest worktree must wait for the hold
 # Printed by tasks/pr/land-after and the Herdr worker when every other landing step passed.
 LAND_ONLY_DOCTOR_RED = "pr:land: landed; only the live doctor is red"
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
@@ -149,6 +151,7 @@ class Merge:
             None  # check -> "red" or "flaky" before the merge; None when not known
         )
         self.landed = False  # every step ended, only live checks are red
+        self.waiting_for_hold = False
         self.live_checks: list = []  # red live doctor checks of a land that is otherwise complete
 
 
@@ -1452,6 +1455,7 @@ def main(argv: list, signals: tuple = ()) -> int:
     if failure:
         label = {
             "merged-incomplete": f"MERGED as {args.merge.commit}, but a later step failed",
+            "merged-held": f"MERGED as {args.merge.commit}, landing waits for the hold",
             "merged-checks-red": f"MERGED as {args.merge.commit} and landed, but the live doctor is red",
             "queued": "NOT MERGED YET, still in the merge queue",
             "unknown": "UNKNOWN whether it merged",
@@ -1504,6 +1508,8 @@ def read_result(args, failure: str) -> tuple:
             return "queued", EXIT_QUEUED
     if merge.commit and merge.landed:
         return "merged-checks-red", EXIT_CHECKS_RED
+    if merge.commit and merge.waiting_for_hold:
+        return "merged-held", EXIT_HELD
     if merge.commit:
         return ("merged-incomplete", EXIT_LATER_STEP) if failure else ("merged", 0)
     return "left-queue" if merge.left else "refused", EXIT_NOT_MERGED
@@ -1647,6 +1653,9 @@ def read_guest(args, proposals: list, local_root: Path | None = None):
     guest = guest_call(
         mod.Guest, args.guest, TRUSTED_ROOT, repo["name"], local_root=local_root
     )
+    hold = None
+    if not local_root and args.base == "main":
+        hold = lockstep_sync.hold_reason(args.guest)
     if (view.get("state"), view.get("headRefOid"), view.get("baseRefName")) == (
         "MERGED",
         args.sha,
@@ -1665,7 +1674,7 @@ def read_guest(args, proposals: list, local_root: Path | None = None):
             and view.get("headRefOid") == args.sha
             and FULL_SHA.match(msha)
             and args.base == "main"
-            and guest_call(guest.landed, branch, msha)
+            and guest_call(guest.landed, branch, msha, bool(hold))
         ):
             if project:
                 say(f"{branch} already landed in guest {args.guest}; nothing is left")
@@ -1696,7 +1705,7 @@ def read_guest(args, proposals: list, local_root: Path | None = None):
         raise Fail(
             f"plan file .planning/{state['plan_id']}/task_plan.md not found in guest {args.guest}"
         )
-    needed = [*mod.REQUIRED_TASKS]
+    needed = ["worktree:rm" if hold else "pr:land", "learn:record-review"]
     if proposals:
         needed.append("learn:propose")
     if args.closes_proposal:
@@ -1707,7 +1716,7 @@ def read_guest(args, proposals: list, local_root: Path | None = None):
             args,
             f"guest {args.guest} has no mise task {', '.join(missing)}; the merge would strand the learn and land steps",
         )
-    if project and not facts["wt_land"]:
+    if project and not hold and not facts["wt_land"]:
         soft_fail(
             args,
             f"guest {args.guest}'s worktree has no mise task pr:land, which a project guest runs from the worktree after the merge",
@@ -1724,7 +1733,7 @@ def read_guest(args, proposals: list, local_root: Path | None = None):
             + (" with tracked changes" if facts["main_dirty"] else "")
             + "; pr:land there would refuse after the merge",
         )
-    if not facts["gh_auth"]:
+    if not hold and not facts["gh_auth"]:
         soft_fail(
             args,
             f"guest {args.guest} cannot authenticate gh, so shipkit pr land cannot verify the merge there",
@@ -1739,6 +1748,7 @@ def read_guest(args, proposals: list, local_root: Path | None = None):
         ledger.rows(name)
     return {
         "guest": guest,
+        "hold": hold,
         "repo": repo,
         "view": view,
         "root": root,
@@ -1838,6 +1848,8 @@ def finish(args) -> int:
 
 def _finish(args, proposals: list, local: str = "") -> int:
     guest = ledger = receipt = None
+    hold = None
+    sessions = []
     repo: dict = {}
     view: dict = {}
     if args.guest:
@@ -1858,6 +1870,7 @@ def _finish(args, proposals: list, local: str = "") -> int:
         )
         plan_key = f"{root}/.planning/{plan_id}/task_plan.md"
         no_ai = ctx["no_ai"]
+        hold = ctx["hold"]
     else:
         root = run(["git", "rev-parse", "--show-toplevel"]).strip()
         plan_id = resolve_plan_id(root)
@@ -1986,6 +1999,13 @@ def _finish(args, proposals: list, local: str = "") -> int:
             sys.stdout.write(out)
             return out
         return run_step(args, argv, cwd=cwd, label=label)
+
+    if guest and not local and args.base == "main":
+        sessions = guest_call(guest.cleanup, "sessions")
+        for address, agent, state, _ in sessions:
+            say(f"guest {guest.name}: {address} {agent} {state}")
+        if not sessions:
+            say(f"guest {guest.name}: no Herdr sessions in {root}")
 
     if not merged:
         if args.base != "main":
@@ -2133,6 +2153,42 @@ def _finish(args, proposals: list, local: str = "") -> int:
     if args.base != "main":
         say(f"Stack parent {args.base}; pr:land deferred until the stack reaches main.")
         return 0
+    saved = ""
+    if guest and not local:
+        # The merge queue can take a long time. Honour a hold set while we waited, too.
+        hold = lockstep_sync.hold_reason(guest.name) or hold
+        if hold:
+            say(
+                f"{guest.name} on hold ({hold}): fetch only, keep guest main unchanged. "
+                "Skip guest pr:land, dependencies, dotfiles and hook approvals."
+            )
+        msha = args.merge.commit
+        if not args.dry_run:
+            if not FULL_SHA.fullmatch(msha):
+                raise Fail("missing merge commit, keeping the guest worktree")
+            params = dict(before=sessions, pr=args.pr, merge=msha, close=bool(hold))
+            prepared = guest_call(guest.cleanup, "prepare", **params)
+            saved = prepared["saved"]
+            say(f"SAVED compared guest plan copy {saved}")
+            if not hold and lockstep_sync.hold_reason(guest.name):
+                raise Fail(f"{guest.name} put on hold during cleanup, retry pr:finish")
+        if hold:
+            if args.dry_run:
+                say(
+                    "would close and save the plan, then run worktree:rm only if the branch can be deleted safely"
+                )
+            elif prepared["remove"]:
+                step(mise_run("worktree:rm", slug), label="worktree:rm")
+                if not guest_call(guest.landed, branch, msha, True):
+                    raise Fail(f"cannot confirm removal of {branch} in {guest.name}")
+            if not guest_module().project_repo(guest.name):
+                finish_main_checkout(args, main_root, msha)
+            if not args.dry_run and not prepared["remove"]:
+                args.merge.waiting_for_hold = True
+                raise Fail(
+                    f"kept worktree {root} and branch {branch} in {guest.name}, retry after the hold"
+                )
+            return 0
     land_error = None
     if local and not args.dry_run:
         # Project land removes the caller's worktree. Keep a valid cwd for the final gh read.
@@ -2174,6 +2230,12 @@ def _finish(args, proposals: list, local: str = "") -> int:
                     f"pr:land ran in guest {args.guest} but {branch} remains or {msha} is not on its main; "
                     "re-run pr:finish after fixing the guest"
                 )
+            if saved:
+                extras = guest_call(
+                    guest.cleanup, "check", saved=saved, pr=args.pr, merge=msha
+                )
+                if extras:
+                    say(f"kept only in {saved}: {json.dumps(extras)}")
         # A project guest has no dotfiles main checkout here: its own pr:land fast-forwarded its main and ran its hooks.
         result = (
             0

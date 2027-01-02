@@ -305,31 +305,35 @@ def held_targets() -> tuple[dict[str, str], str]:
             held[name] = "DOTFILES_LOCKSTEP_HOLD"
         source = "env DOTFILES_LOCKSTEP_HOLD"
     hold_file = state_dir(False) / "hold"
-    if hold_file.exists():
-        try:
-            raw = hold_file.read_text(encoding="utf-8", errors="replace").strip()
-        except OSError:
-            raw = "unreadable hold file"
-        names, reason = list(DEFAULT_HOLD), raw[:200]
-        try:
-            obj = json.loads(raw)
-        except ValueError:
-            obj = None
-        if isinstance(obj, dict):
-            targets = obj.get("targets")
-            listed = (
-                [t for t in targets if t in TARGETS]
-                if isinstance(targets, list)
-                else []
-            )
-            names = listed or names
-            reason = str(obj.get("reason", ""))[:200]
+    try:
+        if not stat.S_ISREG(hold_file.lstat().st_mode):
+            raise OSError
+        raw = hold_file.read_text(encoding="utf-8").strip()
+        obj = json.loads(raw) if raw.startswith("{") else {"reason": raw}
+        names = obj.get("targets", list(DEFAULT_HOLD))
+        if not names or not isinstance(names, list):
+            raise ValueError
+        if any(t not in TARGETS for t in names):
+            raise ValueError
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        # The unreadable list may name any target, including ctr-mac.
+        return dict.fromkeys(TARGETS, "unreadable hold file"), str(hold_file)
+    else:
+        reason = str(obj.get("reason", ""))[:200]
         for name in names:
             held.setdefault(name, reason or "hold file")
         source = f"{source} + {hold_file}" if source else str(hold_file)
     if "pc" in held:
         held.setdefault("ctr-pc", held["pc"])
     return held, source
+
+
+def hold_reason(name: str, held: dict[str, str] | None = None) -> str | None:
+    if held is None:
+        held, _ = held_targets()
+    return held.get(name) or (held.get("pc") if is_proj(name) else None)
 
 
 def target_name(value: str) -> str:
@@ -2762,9 +2766,6 @@ def _cmd_run_locked(
     elif "mac" in wanted and not held.get("mac"):
         refresh_main_deps(root)
 
-    def hold_reason(name: str) -> str | None:
-        return held.get(name) or (held.get("pc") if is_proj(name) else None)
-
     pin = pin_fingerprint(root, sha)
     recorded = read_json(state_dir() / "targets.json") or {}
     run_dir = state_dir() / "runs" / run_id
@@ -2844,7 +2845,7 @@ def _cmd_run_locked(
 
     try:
         for name in wanted:
-            reason = hold_reason(name)
+            reason = hold_reason(name, held)
             if reason is not None:
                 results[name] = {
                     "status": "held",
