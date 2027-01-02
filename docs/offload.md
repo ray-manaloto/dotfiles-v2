@@ -14,7 +14,7 @@ the Mac host and `pc` to Google Drive (`My Drive/Offload/`) using pinned `rclone
 - **Rules (`offload-policy.json`):**
   - `mac-backups` (`mac`): watches `~/dev/github/ray-manaloto/_backups` (`*.tar.zst`,
     `*.tar.zst.age`, `*.bundle`, `*.tar.gz`, `*.zip`), uploads to `Offload/mac/backups/`, `age`
-    encrypted by default (`mode: "offload"`, `min_age_days: 14`).
+    encrypted by default (`mode: "offload"`).
   - `pc-backups` (`pc`): watches `~/backups`, uploads to `Offload/pc/backups/`, `age` encrypted
     by default, and deletes a local file only after its remote checksum is verified
     (`mode: "offload"`, same three-stage rule as the Mac; owner-approved 2026-12-11).
@@ -25,8 +25,12 @@ the Mac host and `pc` to Google Drive (`My Drive/Offload/`) using pinned `rclone
 
 ## 3-Stage Pipeline and Safety Invariants
 
-Never rely on single-shot `rclone move`. `offload:run` is **dry-run by default** and under `--apply`
-enforces three strict stages per candidate file:
+Both hosts use `backup_local_days` from `unix/home/.config/mise/conf.d/dotfiles.toml`. If mise supplies
+no valid `DOTFILES_BACKUP_LOCAL_DAYS`, `offload:run` stops before uploading or deleting any file.
+Copy rules always keep the local file. Their optional `min_age_days: 0` is only a placeholder.
+
+Avoid a single `rclone move`. `offload:run` previews the plan by default. With `--apply` it processes each
+candidate in three stages.
 
 1. **Stage A (Stage & Upload):** When `encryption == "age"` and the filename does not already end
    in `.age`, encrypt with `age -r <age_recipient>` into `$XDG_STATE_HOME/dotfiles-v2/offload/stage/`
@@ -39,7 +43,7 @@ enforces three strict stages per candidate file:
    deletes** the local copy.
 3. **Stage C (TOCTOU-Guarded Delete):** Delete occurs **only** when `--apply` is
    set, `mode == "offload"`, Stage B verified the remote hash, and `mtime` age is at least
-   `min_age_days`:
+   `backup_local_days`.
    - Re-`lstat` the source file and confirm `(size, mtime_ns, inode)` matches Stage A.
    - Append and `fsync` an `OffloadManifestRecord` entry to
      `$XDG_STATE_HOME/dotfiles-v2/offload/manifest.jsonl` (`0600`) **before** unlinking.

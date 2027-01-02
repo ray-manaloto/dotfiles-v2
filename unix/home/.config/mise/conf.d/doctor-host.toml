@@ -64,6 +64,7 @@ set -- trash_days {{ vars.trash_days | quote }} "${DOTFILES_TRASH_RETENTION_DAYS
        image_unused_days {{ vars.image_unused_days | quote }} "${DOTFILES_IMAGE_UNUSED_DAYS:-}" \
        build_cache_keep_hours {{ vars.build_cache_keep_hours | quote }} "${DOTFILES_BUILD_CACHE_KEEP_HOURS:-}" \
        tart_cache_older_than_days {{ vars.tart_cache_older_than_days | quote }} "${DOTFILES_TART_CACHE_OLDER_THAN_DAYS:-}" \
+       backup_local_days {{ vars.backup_local_days | quote }} "${DOTFILES_BACKUP_LOCAL_DAYS:-}" \
        agentsview_pc_days {{ vars.agentsview_pc_days | quote }} "$pc_days" \
        agentsview_macos_days {{ vars.agentsview_macos_days | quote }} "$mac_days"
 while [ "$#" -gt 0 ]; do

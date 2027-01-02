@@ -21,6 +21,7 @@ from typing import Any
 
 import orjson
 
+from dotfiles_py.cleanup import cleanup_limit
 from dotfiles_py.generated.common.envelope_schema import CommonReturnCode, ReturnEntry
 from dotfiles_py.generated.fleet_registry_schema import FleetHost
 from dotfiles_py.generated.offload_policy_schema import (
@@ -791,6 +792,7 @@ def _process_candidate_apply(
     sdir: Path,
     upload_receipts: dict[tuple[str, str], str],
     *,
+    min_age_days: int,
     remaining_budget: int | None = None,
 ) -> tuple[OffloadFileAction, list[OffloadErrorEntry], int, bool]:
     """Run Stage A->B->C for one candidate; returns `(action, errors, uploaded_bytes, limit_hit)`."""
@@ -1051,7 +1053,7 @@ def _process_candidate_apply(
         # Stage C: delete only if mode == offload AND aged past min_age_days
         if (
             cand.rule.mode is OffloadMode.OFFLOAD
-            and cand.age_days >= cand.rule.min_age_days
+            and cand.age_days >= min_age_days
             and receipt_saved
         ):
             if (toctou_msg := _check_candidate_unchanged(cand)) is not None:
@@ -1129,7 +1131,7 @@ def _process_candidate_apply(
             if not receipt_saved
             else "verified (copy mode; local copy kept)"
             if cand.rule.mode is OffloadMode.COPY
-            else f"verified (age {cand.age_days:.1f}d < min_age_days {cand.rule.min_age_days}d; local copy kept)"
+            else f"verified (age {cand.age_days:.1f}d < min_age_days {min_age_days}d; local copy kept)"
         )
         return (
             OffloadFileAction(
@@ -1165,6 +1167,7 @@ def run_offload(
     env: Mapping[str, str] | None = None,
 ) -> OffloadReportResponse:
     """Plan (default) or apply verified 3-stage offload for *host*."""
+    min_age_days = cleanup_limit("DOTFILES_BACKUP_LOCAL_DAYS", env)
     candidates = plan_candidates(policy, host, now, home=home, rule_id=rule_id)
     collisions = _colliding_remotes(candidates)
     if not apply:
@@ -1206,7 +1209,7 @@ def run_offload(
                             + (
                                 " and delete after verify"
                                 if c.rule.mode is OffloadMode.OFFLOAD
-                                and c.age_days >= c.rule.min_age_days
+                                and c.age_days >= min_age_days
                                 else " and keep local copy"
                             )
                         ),
@@ -1290,6 +1293,7 @@ def run_offload(
                 conf_path,
                 sdir,
                 receipts,
+                min_age_days=min_age_days,
                 remaining_budget=remaining if transferred_bytes > 0 else None,
             )
             transferred_bytes += up_bytes
