@@ -6,6 +6,10 @@ min_version = "2026.12.19"
 
 [tool_alias]
 chrome-headless-shell = "http:chrome-headless-shell"
+# FTLC is not in the mise or aqua registries. The github backend needs no registry entry.
+# ftlc-plugins is the same repository: mise installs the source tarball, then the postinstall builds the plugin compiler.
+ftlc = "github:rysana-os/ftlc"
+ftlc-plugins = "github:rysana-os/ftlc"
 # Upstream aqua:firebase/firebase-tools ships an x86_64-only macOS binary and lacks linux-arm64;
 # alias the canonical short name to npm:firebase-tools so all three platforms run natively on Node.
 firebase = "npm:firebase-tools"
@@ -178,6 +182,59 @@ os = ["macos", "linux/x64"]
 [tools.gcloud]
 version = "596.0.2"
 os = ["linux", "macos/arm64"]
+
+# FTLC 0.6.2. linux/x64 is the stable build; linux/arm64 and macos/arm64 are experimental and still installed.
+# The release also ships CUDA, Windows, WASI and FTL TS assets, so the asset name is explicit.
+# The pc host disables both tools: D120 keeps compilers off that runtime host.
+# These tables sit after the inline [tools] keys so they do not capture later assignments.
+[tools.ftlc]
+version = "0.6.2"
+os = ["linux/x64", "linux/arm64", "macos/arm64"]
+asset_pattern = '{% raw %}ftlc-{{ arch(x64="x64", arm64="a64") }}-{{ os() }}{% endraw %}'
+format = "raw"
+bin = "ftlc"
+minimum_release_age = "0s"
+
+[tools.ftlc-plugins]
+version = "0.6.2"
+os = ["linux/x64", "linux/arm64", "macos/arm64"]
+depends = ["ftlc", "github:rysana-os/ftlc"]
+asset_pattern = '{% raw %}ftlc-{{ version }}-src.tar.gz{% endraw %}'
+format = "tar.gz"
+strip_components = 1
+bin_path = "bin"
+minimum_release_age = "0s"
+postinstall = '''
+set -eu
+root="$MISE_TOOL_INSTALL_PATH"
+if [ ! -f "$root/plugins/build.sh" ]; then
+  found=$(find "$root" -path '*/plugins/build.sh' | head -n 1)
+  [ -n "$found" ] || { echo "ftlc-plugins: plugins/build.sh is missing under $root" >&2; exit 1; }
+  root=$(dirname "$(dirname "$found")")
+fi
+# The sibling ftlc install is the reliable path: depends does not always put the
+# alias on PATH before this postinstall starts.
+ftlc=$(command -v ftlc || true)
+sibling="$(dirname "$(dirname "$MISE_TOOL_INSTALL_PATH")")/ftlc/${MISE_TOOL_VERSION}/ftlc"
+if [ -z "$ftlc" ] || [ ! -x "$ftlc" ]; then
+  n=0
+  while [ ! -x "$sibling" ] && [ "$n" -lt 30 ]; do
+    n=$((n + 1))
+    sleep 1
+  done
+  ftlc="$sibling"
+fi
+[ -x "$ftlc" ] || { echo "ftlc-plugins: ftlc is not installed beside this tool" >&2; exit 1; }
+cd "$root"
+FTLC="$ftlc" sh plugins/build.sh
+mkdir -p bin
+if command -v install >/dev/null 2>&1; then
+  install -m 0755 ftlc-plugins bin/ftlc-plugins
+else
+  cp ftlc-plugins bin/ftlc-plugins
+  chmod 0755 bin/ftlc-plugins
+fi
+'''
 
 # Keep the explicit backend in the tool key; lock checks match that identity.
 # rename_exe = "chrome" is load-bearing: chromey PATH-searches `chrome`, never

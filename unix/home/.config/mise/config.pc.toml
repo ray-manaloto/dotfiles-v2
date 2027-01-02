@@ -33,6 +33,10 @@ disable_tools = [
   "npm:opencode-ai",
   "opencode",
   "http:webclaw",
+  # D120: the pc host is a runtime host and carries no compiler pin. FTLC installs in the containers and on the Mac.
+  "ftlc",
+  "ftlc-plugins",
+  "github:rysana-os/ftlc",
 ]
 
 [env]

@@ -1,0 +1,7 @@
+# Community FTLC tools have no release assets. They stay unbuilt until a reviewed
+# recipe pins a source archive digest. Recorded commits are the tips read on 2027-01-01.
+# The compiler and plugin compiler are the mise github:rysana-os/ftlc tools in config.toml.
+# Their checksums live in mise.lock.
+
+ftlc_format_commit = "02cf8f9262921f5c52b8c9f929decfe4a806d42c"
+krampus_commit = "38c6468a95cf2c60abac8f66fee037e0347cbd51"
