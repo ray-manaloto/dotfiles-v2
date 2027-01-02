@@ -113,7 +113,7 @@ LAUNCHER_ENV_CHECK = (
     "print('ok' if not bad else 'fail:' + ','.join(bad))"
 )
 
-# Runs inside `mise exec` in the project checkout (see PROBE). The `for n in` list is shipkit 0.2.0's landing
+# Runs inside `mise exec` in the project checkout (see PROBE). The `for n in` list is shipkit 0.3.0's landing
 # allowlist. Compare it with `shipkit pr land --print-helper-env` when changing the pin.
 # land_fetch: the network and credential half of the land's `git pull --ff-only origin <base>`; never moves a checkout.
 # git_credential: the helper answers even for a public origin, where a fetch never asks it. No credential is printed.
@@ -129,7 +129,7 @@ sk=$(timeout -k 3 10 mise which shipkit </dev/null) &&
     }
 case "$sk_version" in
     0.1.10) unset MISE_DATA_DIR MISE_CONFIG_DIR MISE_CACHE_DIR MISE_STATE_DIR SHIPKIT_LOG ;;
-    0.2.0) ;;
+    0.3.0) ;;
     *) for key in land_fetch git_credential land_names; do echo "$key=fail:$version_error"; done; exit 1 ;;
 esac
 set --
@@ -235,7 +235,7 @@ if test -z "$land_bad"; then
 else echo "land=fail:$land_bad"; fi
 
 # The land's real path. `mise run pr:land` activates mise, which puts $MISE_DATA_DIR/command-wrappers/bin first on
-# PATH. Shipkit keeps PATH, but only 0.2.0 keeps MISE_DATA_DIR during rollout.
+# PATH. Both releases keep PATH. The rollback release (0.1.10) drops MISE_DATA_DIR.
 # LAND_ROUTE runs through `mise exec` from the project checkout, never on this login shell's PATH (a login-shell
 # probe passed while the real land was refused on 2026-12-19). GIT_CONFIG_OVERLAY (--git-config) stands in for an
 # unmerged ~/.config/git/config through GIT_CONFIG_GLOBAL, a name shipkit keeps.

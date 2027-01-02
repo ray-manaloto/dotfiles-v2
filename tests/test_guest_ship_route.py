@@ -64,10 +64,11 @@ def test_green_report_has_no_problems() -> None:
     ("version", "stalled", "fetch"),
     [
         ("0.1.10", "", "fail"),
-        ("0.2.0", "", "ok"),
+        ("0.3.0", "", "ok"),
+        ("0.2.0", "", "fail:shipkit-version"),
         ("unknown", "", "fail:shipkit-version"),
-        ("0.2.0", "mise", "fail:shipkit-version-timeout"),
-        ("0.2.0", "shipkit", "fail:shipkit-version-timeout"),
+        ("0.3.0", "mise", "fail:shipkit-version-timeout"),
+        ("0.3.0", "shipkit", "fail:shipkit-version-timeout"),
     ],
 )
 def test_land_fetch_uses_guest_shipkit(
