@@ -15,6 +15,10 @@ fi
 
 # need_venv <task>: stop with one message when neither checkout has a venv.
 need_venv() {
+	if command -v cpp-core-venv >/dev/null 2>&1; then
+		cpp-core-venv need "$1" "${repo_root}" || exit 1
+		return
+	fi
 	[[ -x ${venv_py} ]] && return
 	echo "$1: missing .venv/bin/python; run 'mise deps uv'" >&2
 	exit 1

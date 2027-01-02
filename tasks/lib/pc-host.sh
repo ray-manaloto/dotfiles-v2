@@ -4,6 +4,10 @@
 # every container (MISE_ENV=container, even one running on pc) never carries that token, so
 # the check needs no hostname guess and `ssh pc` is never attempted from the host itself.
 pc_on_host() {
+	if command -v cpp-core-pc-host >/dev/null 2>&1; then
+		cpp-core-pc-host on-host
+		return
+	fi
 	[[ ,${MISE_ENV-}, == *,pc,* ]]
 }
 
@@ -15,6 +19,10 @@ pc_on_host() {
 # pc:doctor`) still sees it is on pc instead of dialling the alias `pc`. Arguments must be plain words (ssh
 # re-parses them remotely).
 pc_run() {
+	if command -v cpp-core-pc-host >/dev/null 2>&1; then
+		cpp-core-pc-host run "$@"
+		return
+	fi
 	local host="$1" name
 	local -a scrub=()
 	shift

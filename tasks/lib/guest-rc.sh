@@ -12,6 +12,10 @@ guest_rc_unset_env='env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHR
 
 # guest_rc_check_name <task> <name>: exit 1 unless the name is safe to put in a command line.
 guest_rc_check_name() {
+	if command -v cpp-core-guest-rc >/dev/null 2>&1; then
+		cpp-core-guest-rc check-name "$1" "$2"
+		return
+	fi
 	if [[ ! $2 =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]]; then
 		echo "$1: --name must be letters, digits, '.', '_' or '-', got '$2'" >&2
 		exit 1
@@ -21,12 +25,20 @@ guest_rc_check_name() {
 # guest_rc_shell_quote <string>: emit a POSIX single-quoted literal safe in both bash and zsh
 # (never expands leading =, ~, $, globs, or backticks).
 guest_rc_shell_quote() {
+	if command -v cpp-core-guest-rc >/dev/null 2>&1; then
+		cpp-core-guest-rc shell-quote "$1"
+		return
+	fi
 	local sq="'"
 	printf '%s' "${sq}${1//${sq}/${sq}\\${sq}${sq}}${sq}"
 }
 
 # guest_rc_launch <name> [prompt]: print the command to run in the guest.
 guest_rc_launch() {
+	if command -v cpp-core-guest-rc >/dev/null 2>&1; then
+		cpp-core-guest-rc launch "$@"
+		return
+	fi
 	local line="exec ${guest_rc_unset_env} ${guest_rc_bin} --name $1 --remote-control $1"
 	if [[ -n ${2:-} ]]; then
 		line+=" -- $(guest_rc_shell_quote "$2")"
