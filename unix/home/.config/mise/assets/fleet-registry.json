@@ -1,11 +1,7 @@
 {
   "$schema": "../../../../../schemas/fleet_registry.schema.json",
   "retention": {
-    "image_unused_days": 14,
-    "container_exited_days": 7,
-    "build_cache_keep_hours": 168,
     "build_cache_max_used_gb": 80,
-    "tart_cache_older_than_days": 14,
     "disk_warn_percent": 85,
     "disk_fail_percent": 95
   },

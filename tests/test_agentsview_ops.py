@@ -116,7 +116,7 @@ def _env(tmp_path: Path) -> dict[str, str]:
         "FAKE_AGENTSVIEW": str(bin_dir / "agentsview"),
         "MISE_DATA_DIR": str(home / ".local/share/mise"),
         "FAKE_TASK": str(MAINTENANCE),
-        "DOTFILES_AGENTSVIEW_RETENTION_DAYS": "365",
+        "DOTFILES_AGENTSVIEW_RETENTION_DAYS": "59",
         "NO_PROXY": os.environ.get("NO_PROXY", ""),
     }
 

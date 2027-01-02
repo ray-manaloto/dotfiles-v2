@@ -11,10 +11,20 @@ codex_astra_effort = "{{ read_json(path='../data/models.json')['codex']['astra']
 # Clean-up limits. Restore the shorter Trash period when #2002 is complete.
 trash_days = "30"
 scratch_days = "7"
+container_exited_days = "7"
+image_unused_days = "14"
+build_cache_keep_hours = "168"
+tart_cache_older_than_days = "14"
+agentsview_pc_days = "365"
+agentsview_macos_days = "90"
 
 [env]
 DOTFILES_TRASH_RETENTION_DAYS = "{{ vars.trash_days }}"
 DOTFILES_SCRATCH_RETENTION_DAYS = "{{ vars.scratch_days }}"
+DOTFILES_CONTAINER_EXITED_DAYS = "{{ vars.container_exited_days }}"
+DOTFILES_IMAGE_UNUSED_DAYS = "{{ vars.image_unused_days }}"
+DOTFILES_BUILD_CACHE_KEEP_HOURS = "{{ vars.build_cache_keep_hours }}"
+DOTFILES_TART_CACHE_OLDER_THAN_DAYS = "{{ vars.tart_cache_older_than_days }}"
 LAST30DAYS_CONFIG_DIR = "{{ vars.last30days_config_dir }}"
 LAST30DAYS_MEMORY_DIR = "{{ vars.last30days_memory_dir }}"
 # YouTube search and transcripts via local yt-dlp only, so an empty ScrapeCreators balance (HTTP 402)

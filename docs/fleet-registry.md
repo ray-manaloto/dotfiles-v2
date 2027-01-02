@@ -1,7 +1,7 @@
 # Fleet registry, drift and disk reclaim
 
 `unix/home/.config/mise/assets/fleet-registry.json` declares every long-running workload that should
-exist on the Mac host, pc and the Tart VM, plus the retention policy for reclaiming disk. The schema
+exist on the Mac host, pc and the Tart VM, plus the size and disk thresholds for reclaiming space. The schema
 is `schemas/fleet_registry.schema.json`.
 
 ## Lifecycles
@@ -48,9 +48,11 @@ skips.
 | `mise run host:reclaim --target all --apply` | Fans out the same way: the Mac leaf runs locally, the pc leaf runs `host:reclaim` over ssh, and the VM leaf runs it through `tart exec`. Leaves resolve `host:reclaim` from the same mise config dir as the invoking task. Each remote leaf is told which host it must be (`--target pc` or `--target vm`) and refuses before planning if it is not that machine. A remote leaf counts as successful only when it exits 0 and returns exactly one report for its own target and mode; a matching report from a failed leaf is still shown, so you can see which actions ran. `--registry` is refused here and for any remote target, because each remote leaf applies its own installed registry. |
 | `mise run host:reclaim --include-volumes --apply` | Also removes unused volumes the registry does not declare. Volumes hold state, so this flag is never scheduled. |
 
-## Retention policy (`retention` in the registry)
+## Retention policy
 
-`host:reclaim` calls only built-in tools:
+`host:reclaim` reads the age limits below from the shared `[vars]` block in
+`unix/home/.config/mise/conf.d/dotfiles.toml` through mise's environment. Each host checks all four ages before
+planning any removals. The registry's `retention` block supplies the BuildKit size cap and disk thresholds.
 
 Every Docker and BuildKit command is pinned to the target's own context and builder
 (`desktop-linux` on the Mac, `default` on pc) and runs with `DOCKER_HOST`, `DOCKER_CONTEXT`,
@@ -147,8 +149,8 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
 
 `maintenance:daily` runs `host:prune --apply`, `agentsview:maintenance --scheduled`
 (prune, then `db compact` when something was pruned) and `host:lock-reap` (kernel-proven lock cleanup, see "Lock reaper" in
-`docs/shipping/lockstep-sync.md`) on the fleet host. `DOTFILES_AGENTSVIEW_RETENTION_DAYS` holds each machine's limit: 365 days in
-`config.pc.toml`, 90 in `config.macos.toml` (D288). On `pc` the hub owns the archive, so the clean-up stops the hub's systemd
+`docs/shipping/lockstep-sync.md`) on the fleet host. The machine profile sets `DOTFILES_AGENTSVIEW_RETENTION_DAYS`
+from `agentsview_pc_days` on pc or `agentsview_macos_days` on the Mac and VM (D288). On `pc` the hub owns the archive, so the clean-up stops the hub's systemd
 unit: at most once a week, from 02:00 to 05:00, under the Omarchy update lock, and only when a session is past the limit.
 One that could not run prints `DUE`, which `maintenance-last-run` repeats as a warning; after two weeks it fails the run. It also runs the read-only
 `gh:login-check` (owner `gh` login scopes and email probe, `docs/secrets.md`), so a narrowed or expired login fails the

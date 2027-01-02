@@ -30,6 +30,12 @@ NOW = datetime(2026, 12, 1, 22, 0, tzinfo=UTC)
 OLD = "2026-10-01 10:00:00 -0600 CST"
 NEW = "2026-11-30 10:00:00 -0600 CST"
 Usage = namedtuple("Usage", "total used free")
+FLEET_AGES = {
+    "DOTFILES_CONTAINER_EXITED_DAYS": "8",
+    "DOTFILES_IMAGE_UNUSED_DAYS": "11",
+    "DOTFILES_BUILD_CACHE_KEEP_HOURS": "57",
+    "DOTFILES_TART_CACHE_OLDER_THAN_DAYS": "13",
+}
 
 
 def jl(*rows: dict) -> str:
@@ -54,7 +60,9 @@ class FakeRunner:
 
 
 @pytest.fixture
-def registry():
+def registry(monkeypatch):
+    for name, value in FLEET_AGES.items():
+        monkeypatch.setenv(name, value)
     return core.load_registry()
 
 
@@ -385,6 +393,27 @@ def by_source(actions, source):
     return [a for a in actions if a.source is source]
 
 
+@pytest.mark.parametrize("name", FLEET_AGES)
+@pytest.mark.parametrize("bad", [None, "", "0", "later"])
+def test_reclaim_refuses_bad_age_before_any_command(
+    registry, monkeypatch, name, bad
+) -> None:
+    if bad is None:
+        monkeypatch.delenv(name)
+    else:
+        monkeypatch.setenv(name, bad)
+    runner = FakeRunner(mac_docker_table())
+    with pytest.raises(ValueError, match=name):
+        reclaim.plan(
+            registry,
+            core.Target(FleetHost.MAC, [], local=True),
+            runner,
+            NOW,
+            scheduled=True,
+        )
+    assert runner.calls == []
+
+
 def test_plan_selects_only_undeclared_aged_objects(registry, monkeypatch) -> None:
     actions = plan_for(registry, monkeypatch)
     (containers,) = by_source(actions, ReclaimSource.DOCKER_CONTAINERS)
@@ -405,7 +434,7 @@ def test_build_cache_keeps_cache_mounts_and_is_bounded(registry, monkeypatch) ->
     assert len(cache) == 2
     for action in cache:
         assert "type!=exec.cachemount" in action.argv
-    assert "until=168h" in cache[0].argv
+    assert "until=57h" in cache[0].argv
     assert cache[1].argv[-2:] == ["--max-used-space", "80gb"]
 
 
@@ -430,7 +459,7 @@ def test_plan_never_prunes_vms_mise_installs_or_forces_uv(
         for f in flat
     )
     (tart,) = by_source(actions, ReclaimSource.TART_CACHES)
-    assert tart.argv == ["tart", "prune", "--entries", "caches", "--older-than", "14"]
+    assert tart.argv == ["tart", "prune", "--entries", "caches", "--older-than", "13"]
     (uv,) = by_source(actions, ReclaimSource.UV_CACHE)
     assert uv.argv == ["env", "UV_LOCK_TIMEOUT=300", "uv", "cache", "prune"]
     (mc,) = by_source(actions, ReclaimSource.MISE_CACHE)
@@ -573,7 +602,7 @@ def test_scheduled_reclaims_caches_only(registry, monkeypatch) -> None:
     assert not any("rm" in c or "rmi" in c for c in runner.calls)
     tart_calls = [c for c in runner.calls if c[0] == "tart"]
     assert tart_calls == [
-        ["tart", "prune", "--entries", "caches", "--older-than", "14"]
+        ["tart", "prune", "--entries", "caches", "--older-than", "13"]
     ]
 
 
@@ -842,7 +871,7 @@ def test_scheduled_build_cache_keeps_the_age_bound_only(registry, monkeypatch) -
         registry, target, FakeRunner(mac_docker_table()), NOW, scheduled=True
     )
     age, cap = by_source(actions, ReclaimSource.DOCKER_BUILD_CACHE)
-    assert age.status is ReclaimStatus.PLANNED and "until=168h" in age.argv
+    assert age.status is ReclaimStatus.PLANNED and "until=57h" in age.argv
     assert cap.status is ReclaimStatus.SKIPPED and "--max-used-space" in cap.argv
     runner = FakeRunner({"": (0, "", "")})
     reclaim.apply_actions(actions, runner)
@@ -1050,7 +1079,7 @@ def test_scheduled_cap_rechecks_disk_after_the_age_prune(
             cap.note or ""
         )
         assert calls == ["gate"]
-        assert any("until=168h" in c for c in runner.calls)  # the age prune ran first
+        assert any("until=57h" in c for c in runner.calls)  # the age prune ran first
         assert not any("--max-used-space" in c for c in runner.calls)
         with pytest.raises(OSError):
             os.fstat(fd)  # the skipped cap still releases the lock
