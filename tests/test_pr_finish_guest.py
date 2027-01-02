@@ -1,6 +1,6 @@
 """pr:finish --guest: the guest reader's parsing and refusals, and the whole flow against a fake transport.
 
-The fake transport is a stub `mise` that answers `vm:shell` by running the piped script with `sh -s` inside a real
+The stub `mise` runs the piped script with `sh -s` (bash or zsh in the retry test) inside a real
 "guest" repository (the fixture's main checkout plus its `wt/fixture` worktree), so every guest read in the product
 code runs against fixtures. Stub gh, mise, Herdr and the plan writer. The Mac side is a clone of the guest's main.
 """
@@ -127,7 +127,7 @@ def red_doctor(check: str) -> str:
     return f"echo 'FAIL {check}: x'; echo '{pf.LAND_ONLY_DOCTOR_RED}' >&2; exit 1;"
 
 
-def guest_fx(tmp_path: Path):
+def guest_fx(tmp_path: Path, shell="sh"):
     f = make_fx(tmp_path)
     guest_main = f.main
     git(guest_main, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -167,7 +167,7 @@ case "$*" in
   *vm:shell*|*container:shell*)
     [ ! -e '{f.fx}/transport-fail' ] || {{ echo "tart: VM is not running" >&2; exit 1; }}
     export PWF_SCRIPTS_DIR='{f.fx}'
-    cd '{guest_main}' && exec sh -s ;;
+    cd '{guest_main}' && exec {shell} -s ;;
   *"exec -- gh auth status"*) [ ! -e '{f.fx}/no-gh-auth' ] || exit 1 ;;
   "tasks ls"*)
     for t in pr:land worktree:rm learn:record-review learn:propose learn:mark; do
@@ -264,8 +264,8 @@ def guest_finish(f, mac, *extra, sha="", env=None, guest="vm"):
     )
 
 
-def container_fx(tmp_path, *, tracked=True):
-    f, mac = guest_fx(tmp_path)
+def container_fx(tmp_path, *, tracked=True, shell="sh"):
+    f, mac = guest_fx(tmp_path, shell)
     plan = f.wt / ".planning/PID/task_plan.md"
     plan.write_text(
         "### Phase 1: Work\n- [x] Checked\n- **Status:** in_progress\n"
@@ -808,6 +808,23 @@ def test_a_vanished_worktree_without_a_landed_merge_is_refused(tmp_path):
         and "has no worktree on wt/fixture" in r.stderr
     )
     assert "land-after" not in f.log()
+
+
+@pytest.mark.parametrize(("guest", "shell"), [("vm", "zsh -f"), ("ctr-mac", "bash")])
+def test_missing_held_copy_stops_retry_before_host_sync(tmp_path, guest, shell):
+    if not shutil.which(shell.split()[0]):
+        pytest.skip(f"{shell} unavailable")
+    f, mac, hold = container_fx(tmp_path, shell=shell)
+    hold.write_text(json.dumps({"targets": [guest]}))
+    git(f.main, "update-ref", "refs/remotes/origin/main", f.sha)
+    (f.fx / "merged").touch()
+    view = json.loads((f.fx / "view_merged.json").read_text())
+    f.put("view_merged.json", {**view, "headRefName": "wt/missing"})
+
+    r = guest_finish(f, mac, *NO_NEW, guest=guest)
+    assert r.returncode == pf.EXIT_LATER_STEP
+    assert "has no worktree on wt/missing" in r.stderr, r.stderr
+    assert "land-after" not in f.log() and "pr merge" not in f.log()
 
 
 def test_foreign_origin_refusal_does_not_echo_credentials(tmp_path):
