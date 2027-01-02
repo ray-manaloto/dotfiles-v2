@@ -358,7 +358,7 @@ def authors(root: Path, merge_base: str) -> set[str]:
 
 
 def read_allowance(root: Path, *, live: bool = False) -> dict[str, tuple[str, str]]:
-    """{ai: (yes, no or unknown, reason)} from one `env:quota` reading; an AI without a usable answer is unknown."""
+    """Keep a measured 'unknown' below the review minimum as 'low', distinct from an unreadable balance."""
     found = {}
     try:
         rows = agent_allowance.readings(
@@ -377,16 +377,21 @@ def read_allowance(root: Path, *, live: bool = False) -> dict[str, tuple[str, st
             ):
                 raise ValueError("no fresh allowance reading")
             until = f", resets {quota['resets_at']}" if quota.get("resets_at") else ""
-            found[row["harness"]] = (quota["can_review"], f"{quota['reason']}{until}")
+            ai, verdict = row["harness"], quota["can_review"]
+            if ai in found and found[ai][0] == "no":
+                continue
+            left = quota.get("percent_left") if quota.get("fresh") is True else None
+            if verdict == "unknown" and type(left) in (int, float):
+                reason = quota.get("reason") or "below the review minimum"
+                found[ai] = ("low", f"{reason} (measured {left:g}%)")
+            elif verdict in ("yes", "no"):
+                found[ai] = (verdict, f"{quota['reason']}{until}")
     except (Unproven, OSError, ValueError, KeyError, TypeError):
         if live:
             raise
         say(f"{WHO}: env:quota gave no reading; every AI counts as unknown", err=True)
     unread = ("unknown", "its allowance could not be read")
-    return {
-        ai: found[ai] if found.get(ai, unread)[0] in ("yes", "no") else unread
-        for ai in REVIEWERS
-    }
+    return {ai: found.get(ai, unread) for ai in REVIEWERS}
 
 
 def queue(reading: dict[str, tuple[str, str]], wrote: set[str]) -> list[str]:
@@ -437,13 +442,17 @@ def review(
     found: list[dict] = []
     done = 0
     asked = queue(reading, wrote)
-    # As in the loop, an "unknown" AI can only give the first review.
+    # With --without, only the first slot can count an uncertain allowance.
     able = len(asked[:1]) + sum(reading[ai][0] == "yes" for ai in asked[1:])
     if without and able < wanted:
         asked = []  # the change stops below, so nobody is asked for nothing
     for ai in asked:
-        if done == wanted or (done and reading[ai][0] != "yes"):
+        if done == wanted:
             break
+        if done and reading[ai][0] == "low":
+            reason = public(root, reading[ai][1])
+            passes.append({"ai": ai, "ok": False, "reason": reason})
+            continue
         say(f"{WHO}: {ai} reviews ({reading[ai][1]})")
         entry: dict[str, Any] = {"ai": ai, "ok": False, "author": ai in wrote}
         t0 = time.monotonic()
