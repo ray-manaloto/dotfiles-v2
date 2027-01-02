@@ -4441,10 +4441,11 @@ def test_a_purge_runs_at_most_once_in_twenty_hours_and_skips_a_busy_trash(
 
 
 def test_a_mac_trash_record_is_still_ours_after_a_restart_changed_the_device_number(
-    tmp_path: Path, mod: ModuleType
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
 ) -> None:
     from contextlib import ExitStack
 
+    monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
     trash, info = tmp_path / ".Trash", tmp_path / "info"
     trash.mkdir()
     info.mkdir()
