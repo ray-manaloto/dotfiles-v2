@@ -111,8 +111,8 @@ unverified personal OAuth apps). Do not use a Service Account (0 GB personal Dri
 
 ### Part B — Store Secrets in Doppler and Mint Token
 
-Run from the Mac host after the PR lands (replicates to `pc` via Doppler config `pc` / `dev_personal`
-references):
+On the Mac, store all three values only in Doppler `dotfiles/dev_personal`. Keep them off pc (D372).
+So the cold archives of `pc-backups` do not reach Drive yet. They stay on pc, see #2014.
 
 1. Copy the Client ID to clipboard and store it: `pbpaste | mise run secret:set RCLONE_GDRIVE_CLIENT_ID`
 
@@ -128,8 +128,8 @@ references):
 
    Then: `pbpaste | mise run secret:set RCLONE_GDRIVE_TOKEN`
 
-4. Verify on Mac and `pc`:
-   `mise run offload:quota --json && ssh -o BatchMode=yes pc 'mise run offload:quota --json'`
+4. Verify on the Mac with `mise run offload:quota --refresh`. In [Testing](https://developers.google.com/identity/protocols/oauth2#expiration),
+   renew after seven days by repeating step 3 with `mise run secret:set RCLONE_GDRIVE_TOKEN --replace`.
 
 ## Restore
 
@@ -145,9 +145,41 @@ fnox --non-interactive -c ~/.config/fnox/config.toml -P gdrive --no-defaults exe
 '
 ```
 
-Decrypt `.age` archives on the Mac using the Keychain `AGE_PRIVATE_KEY` (or via stdin from your
+**Plan archives (D368, D369, D372).** `mise run backup:plans` retries hourly from 06:00 on pc and 06:37 on the Mac through 23:59. Both keep 14 daily and six monthly copies per origin in `~/backups/mac-plan-files`.
+Only the Mac uploads `plans` and `first-plans` to `Offload/mac/plans/`. `mise run backup:plans check` needs an intact copy captured today or yesterday from each origin. On the Mac it also checks sign-in and requires a matching Drive receipt from the last 48 hours for the latest copy from each origin. Disk backups and the removal of old copies continue when Drive fails.
+
+Each new snapshot reports coverage by source pattern on stderr. Both Mac plan patterns, `phase0-finish`, `work-lead` and both pc patterns are required on their respective hosts.
+Each pattern must match at least one readable directory. An empty match is reported separately. Only `session-sweep` and Claude memory are optional. A snapshot with no eligible files fails.
+Sources reached through symlinks are skipped and reported. Scratch and memory accept Markdown, plain text and TSV. `.planning` also accepts `plan.json` and `worktree-evidence.json`, no other structured file.
+Projects, worktrees and plans may be called `tools` or `src`. In scratch, Claude memory and `research` those names mean build trees and stay out. `.noindex`, `node_modules` and nested Git checkouts stay out everywhere. Hidden projects, worktrees and folders inside plans stay out too. In the other sources only the hidden folders listed in `exclude_dirs` do. A hidden note counts like any other note. A file stays out everywhere when its whole name matches `exclude`, such as `token.txt` or `.token.txt`. In TXT and TSV files any of these words as a separate word is enough, as in `github-token.txt`. Not covered are words glued to others, such as `mytoken.txt`, and Markdown: notes often have such words in their titles, so `github-token.md` is saved. Folder names are not checked against `exclude`. A Git checkout at a required source root fails the snapshot.
+
+Everything left out is counted by reason: `folder` (directories, not their files), `kind` (other file types), `link`, `name` (credential names) and `size` (over 5 MB). `new-link`, `new-name` and `new-size` count notes of an accepted type that the policy's `known` list does not name. TSV and TXT files over the limit are raw data, so they count only as `size`.
+On a required source they turn `backup:plans check` red until the next snapshot without them. A loss on pc turns the Mac's check red too, and so does a failed exchange until the next one succeeds. Move the note, or add its file name and the reason to `known` in `offload-policy.json`. That file is public, so never add a name or reason that tells what a private project works on. The list compares file names, not paths: a note of your own called `secrets.md` or `auth.md` is not saved, only counted. Names stay out of the log. For `new-size`, `find <source> -size +5000000c` shows them.
+A hard-linked note is saved once if all its names are inside the source. With a name elsewhere it could be a foreign file, so it stays out.
+A linked folder counts only as `link` and does not turn the check red. Notes behind it are saved only from their real place, if a source covers that.
+The pc backup container disables Docker logging before streaming data to age. Notes can still contain sensitive text, so every archive is encrypted.
+
+The pc receiver refuses terminal input, more than 1 GiB or 60 seconds without data. Both senders keep damaged pending archives and skip them when selecting the next day. A damaged received copy moves to `.owned/damaged-*` and the good one takes its place. Nothing uploads, counts or deletes the moved file. The run and the check say how many there are. The Mac also skips archives over 1 GiB. They stay on the Mac and in Drive, and pc's check turns red if no smaller one follows.
+Only intact copies count for the daily and monthly retention.
+
+Owner only, with Python 3.15, age and age-keygen. Use a local archive, an exact relative file or folder and a new destination.
+Recovery extracts into a private sibling directory and publishes it only after success, without replacing an existing destination. After a failed selection, retry with the same destination.
+`check` reads the archive to its end and reports counts and a verdict. All modes decode Keychain hex and accept a key, key file, hex or base64 on stdin.
+Read plan archives on the Mac using the Keychain `AGE_PRIVATE_KEY` (or via stdin from your
 backed-up Doppler `AGE_PRIVATE_KEY`):
 
 ```sh
-security find-generic-password -s dotfiles-fnox -a AGE_PRIVATE_KEY -w | age -d -i - -o "./<name>.tar.zst" "./<name>.tar.zst.age"
+python3 -I ~/.config/mise/lib/offload/restore.py check "$archive"
+python3 -I ~/.config/mise/lib/offload/restore.py list "$archive"
+python3 -I ~/.config/mise/lib/offload/restore.py restore "$archive" "$member" ./new-directory
+# Without the Mac, on trusted Linux outside pc, enter Doppler's AGE_PRIVATE_KEY line at the hidden prompt.
+systemd-ask-password 'Recovery key' | python3 -I ~/.config/mise/lib/offload/restore.py check "$archive"
 ```
+
+`restore.py` reads only plan archives. For the cold archives in `Offload/mac/backups/` and `Offload/pc/backups/`, such as a ZIP, TAR.GZ or bundle, use `age` on the Mac. This command has not been tested with the real key yet:
+
+```sh
+security find-generic-password -s dotfiles-fnox -a AGE_PRIVATE_KEY -w | age -d -i - -o "./<file>" "./<file>.age"
+```
+
+`<file>` is the full file name without `.age`, such as `photos.zip`. If `age` rejects the key, the Keychain returned it as hex: put `xxd -r -p |` before `age`.
