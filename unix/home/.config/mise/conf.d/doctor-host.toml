@@ -42,17 +42,25 @@ timeout = "60s"
 [doctor.checks.cleanup-limits]
 description = "Clean-up limits match the installed mise declarations and the dotfiles-v2 checkout"
 run = '''
-installed={{ mise_config_dir | quote }}/conf.d/dotfiles.toml
 root=$(GIT_OPTIONAL_LOCKS=0 git -C {{ cwd | quote }} rev-parse --show-toplevel 2>/dev/null) || root={{ cwd | quote }}
-repo="$root/unix/home/.config/mise"
+repo="$root/unix/home/.config/mise/conf.d"
+config={{ mise_config_dir | quote }}/conf.d/dotfiles.toml
+live=true
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then
+  # Other projects and branches predating this check have no declarations to validate.
+  grep -Fqx '[doctor.checks.cleanup-limits]' "$repo/doctor-host.toml" 2>/dev/null || { echo "SKIP: host check"; exit 0; }
+  config="$repo/dotfiles.toml"
+  live=false
+fi
 set -- trash_days {{ vars.trash_days | quote }} "${DOTFILES_TRASH_RETENTION_DAYS:-}" \
        scratch_days {{ vars.scratch_days | quote }} "${DOTFILES_SCRATCH_RETENTION_DAYS:-}"
 while [ "$#" -gt 0 ]; do
-  value=$(mise config get -f "$installed" "vars.$1") || exit 1
+  value=$(mise config get -f "$config" "vars.$1") || exit 1
   case "$value" in ''|0*|*[!0-9]*) echo "cleanup-limits: invalid $1" >&2; exit 1 ;; esac
+  if ! "$live"; then shift 3; continue; fi
   [ "$2" = "$value" ] && [ "$3" = "$value" ] || { echo "cleanup-limits: $1 overridden" >&2; exit 1; }
   if [ -d "$repo" ]; then
-    source_value=$(mise config get -f "$repo/conf.d/dotfiles.toml" "vars.$1") || exit 1
+    source_value=$(mise config get -f "$repo/dotfiles.toml" "vars.$1") || exit 1
     [ "$value" = "$source_value" ] || { echo "cleanup-limits: $1 differs from the checkout" >&2; exit 1; }
   fi
   shift 3
