@@ -1763,10 +1763,18 @@ def test_malformed_hold_files_hold_pc_and_never_crash(lk: Env) -> None:
     hold = lk.state / "dotfiles-v2/lockstep/hold"
     hold.parent.mkdir(parents=True)
     hold.write_text(json.dumps({"targets": None, "reason": "x"}))
-    assert lk.run("hold").stdout.count("pc") >= 1
+    held = lk.run("hold").stdout
+    assert held.count("pc") >= 1 and "ctr-mac" in held
+    for unreadable in (b"\xff", b'{"targets":["ctr-mac"'):
+        hold.write_bytes(unreadable)
+        assert "ctr-mac" in lk.run("hold").stdout
+    hold.unlink()
+    hold.symlink_to("missing")
+    assert "ctr-mac" in lk.run("hold").stdout
     hold.unlink()
     hold.mkdir()  # unreadable as a file
-    assert "HELD" in lk.run("hold").stdout
+    result = lk.run("hold")
+    assert "HELD" in result.stdout and "ctr-mac" in result.stdout
     assert lk.run("doctor").returncode == 1
 
 

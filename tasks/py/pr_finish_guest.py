@@ -3,10 +3,10 @@
 A task agent in a guest ships its PR to READY there, so the plan, the Stage 1/2 receipts, the review ledger and the
 branch live in the guest's worktree and git dir. A lead in a project worktree reads those facts locally and merges
 with the mounted App lease. A remote lead uses `pr:finish --guest <name>` and the declared transport (`vm:shell`
-or `container:shell`). Both record the learn review and run `pr:land` where `shipkit pr land` reads its ledger.
+or `container:shell`). Both record the learn review where shipkit reads its ledger.
 
-Everything here is a read-only script piped to the transport shell, or one named `mise run` task in the verified
-worktree. Each script is bracketed by nonce-marked sections, so login-shell noise is ignored and a missing end marker
+The transport runs trusted reads, post-merge cleanup and named mise tasks. Each script is bracketed
+by nonce-marked sections, so login-shell noise is ignored and a missing end marker
 (a truncated or failed transport) fails closed. Nothing is copied by hand and nothing is decided by a heuristic: the
 worktree is the one entry of `git worktree list --porcelain` whose branch is the PR's head branch, in a checkout whose
 origin is the repository, at exactly the READY sha.
@@ -22,6 +22,7 @@ Stdlib only; imported by pr_finish.py (which owns the refusal type, so this modu
 from __future__ import annotations
 
 import base64
+import json
 import os
 import re
 import secrets
@@ -33,9 +34,6 @@ from pathlib import Path
 PROJECT_GUEST = re.compile(r"proj-([a-z0-9][a-z0-9-]*)")
 PROJECT_OWNER = "ray-manaloto"
 PLAN_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
-# Tasks the guest always runs after the merge; their absence is found before the merge, never after it.
-# (learn:propose and learn:mark are added by pr:finish only when the run uses them.)
-REQUIRED_TASKS = ("pr:land", "learn:record-review")
 READ_TIMEOUT_S = 120.0
 TASK_TIMEOUT_S = 1800.0
 RECEIPTS_SCRIPT = Path(__file__).with_name("pr_ship_receipts.py")
@@ -182,6 +180,7 @@ class Guest:
         self.path = ""  # the verified worktree's guest path, once its state is read
         self.sha = ""  # the READY sha it was verified at
         self.branch = ""  # and the branch it was verified on
+        self.plan_id = ""
 
     # ------------------------------------------------------------------ transport
 
@@ -300,7 +299,10 @@ class Guest:
             raise GuestError(
                 "the guest worktree has no mise.local.toml, so no PLAN_ID is pinned"
             )
-        self.plan_id = local_plan_id(got["local"])
+        pin = local_plan_id(got["local"])
+        if self.plan_id and pin != self.plan_id:
+            raise GuestError("the guest worktree changed its pinned PLAN_ID")
+        self.plan_id = pin
         return {"dirty": got["status"].strip(), "plan_id": self.plan_id}
 
     def facts(
@@ -380,18 +382,40 @@ class Guest:
                 f"the guest ledger {name} could not be read back"
             ) from None
 
-    def landed(self, branch: str, merge_sha: str) -> bool:
-        """True only with positive evidence: the branch is gone and the merge commit is on the guest's main."""
+    def landed(self, branch: str, merge_sha: str, held: bool = False) -> bool:
+        """A held checkout has the merge on fetched origin/main, not necessarily on local main."""
         ref = shlex.quote("refs/heads/" + branch)
+        sha = shlex.quote(merge_sha)
         got = self.sh(
             f"sec ref\ngit show-ref --verify --quiet {ref} </dev/null; echo $?\n"
-            f"sec main\ngit merge-base --is-ancestor {shlex.quote(merge_sha)} main </dev/null >/dev/null 2>&1 && echo yes || echo no\n"
+            f"sec main\nif git merge-base --is-ancestor {sha} main </dev/null 2>/dev/null; then echo yes\n"
+            f"elif {str(held).lower()} && git merge-base --is-ancestor {sha} refs/remotes/origin/main </dev/null 2>/dev/null; then\n"
+            '  if [ -n "${ZSH_VERSION-}" ]; then setopt nullglob; fi\n'
+            f"  for d in .planning/saved-*-{sha}-*; do "
+            'if [ -d "$d" ] && [ ! -L "$d" ]; then echo yes; break; fi; done\nfi\n'
         )
         if got["ref"].strip() not in ("0", "1"):
             raise GuestError(f"the {self.name} ref lookup for {branch} failed")
         return got["ref"].strip() == "1" and got["main"].strip() == "yes"
 
-    # ------------------------------------------------------------------ the one write path
+    def cleanup(self, action: str, **data):
+        """Run the host's checks even when the guest is held at an older revision."""
+        source = Path(__file__).with_name("pr_finish_cleanup.py").read_text()
+        if action != "check":
+            data["wt"] = self.path
+        if action != "sessions":
+            data["pin"] = self.plan_id
+        if action == "prepare":
+            data.update(sha=self.sha, branch=self.branch)
+            if data["close"]:
+                data["close"] = Path(__file__).with_name("plan_close.py").read_text()
+        cmd = shlex.join(["python3", "-I", "-B", "-c", source, action])
+        got = self.sh(
+            f"sec cleanup\n{cmd} <<'GUEST_INPUT' || exit 1\n{json.dumps(data)}\nGUEST_INPUT\n"
+        )
+        return json.loads(got["cleanup"])
+
+    # ------------------------------------------------------------------ pinned mise tasks
 
     def run_task(self, args: list, in_worktree: bool = True) -> str:
         """`mise run <args>` with the task definitions of the guest's project (main) checkout and the verified worktree as

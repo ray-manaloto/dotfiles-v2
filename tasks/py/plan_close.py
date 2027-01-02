@@ -191,6 +191,7 @@ def say(message: str, *, err: bool = False) -> None:
 def main(argv: list) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--main-root", required=True)
+    parser.add_argument("--worktree-only", action="store_true")
     parser.add_argument("--plan-id", required=True)
     parser.add_argument("--pr", default="")
     parser.add_argument("--merge-sha", default="")
@@ -209,7 +210,7 @@ def main(argv: list) -> int:
     main_root = Path(args.main_root).resolve()
     roots = [
         r
-        for r in plan_roots(main_root)
+        for r in ([main_root] if args.worktree_only else plan_roots(main_root))
         if (r / ".planning" / plan_id / "task_plan.md").is_file()
         and not (r / ".planning" / plan_id).is_symlink()
         and not (r / ".planning" / plan_id / "task_plan.md").is_symlink()

@@ -1,8 +1,8 @@
 """pr:finish --guest: the guest reader's parsing and refusals, and the whole flow against a fake transport.
 
-The fake transport is a stub `mise` that answers `vm:shell` by running the piped script with `sh -s` inside a real
+The stub `mise` runs the piped script with `sh -s` (bash or zsh in the retry test) inside a real
 "guest" repository (the fixture's main checkout plus its `wt/fixture` worktree), so every guest read in the product
-code runs for real; only `gh` and `mise` are stubs. The Mac side is a clone of the guest's main on `main`.
+code runs against fixtures. Stub gh, mise, Herdr and the plan writer. The Mac side is a clone of the guest's main.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from test_pr_finish import (
     env_for,
     git,
     make_fx,
+    outcome,
     pf,
     queue_facts,
     seed_review_receipt,
@@ -126,7 +127,7 @@ def red_doctor(check: str) -> str:
     return f"echo 'FAIL {check}: x'; echo '{pf.LAND_ONLY_DOCTOR_RED}' >&2; exit 1;"
 
 
-def guest_fx(tmp_path: Path):
+def guest_fx(tmp_path: Path, shell="sh"):
     f = make_fx(tmp_path)
     guest_main = f.main
     git(guest_main, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -163,12 +164,13 @@ def guest_fx(tmp_path: Path):
         f"""#!/bin/sh
 echo "mise $*" >> '{f.calls}'
 case "$*" in
-  *vm:shell*)
+  *vm:shell*|*container:shell*)
     [ ! -e '{f.fx}/transport-fail' ] || {{ echo "tart: VM is not running" >&2; exit 1; }}
-    cd '{guest_main}' && exec sh -s ;;
+    export PWF_SCRIPTS_DIR='{f.fx}'
+    cd '{guest_main}' && exec {shell} -s ;;
   *"exec -- gh auth status"*) [ ! -e '{f.fx}/no-gh-auth' ] || exit 1 ;;
   "tasks ls"*)
-    for t in pr:land learn:record-review learn:propose learn:mark; do
+    for t in pr:land worktree:rm learn:record-review learn:propose learn:mark; do
       [ -e '{f.fx}'/"no-$t" ] || echo "$t  a task"
     done ;;
   "which shipkit") [ ! -e '{f.fx}/no-shipkit' ] || exit 1; echo /bin/shipkit ;;
@@ -177,20 +179,72 @@ case "$*" in
     echo "env ignored=$MISE_IGNORED_CONFIG_PATHS caller=$DOTFILES_CALLER_DIR" >> '{f.calls}'
     [ ! -e '{f.fx}/dirty-after-record' ] || echo late > '{f.wt}/late.txt'
     [ ! -e '{f.fx}/switch-after-record' ] || git -C '{f.wt}' checkout -q -b other
+    [ ! -e '{f.fx}/repin' ] || cp '{f.fx}/repin' '{f.wt}/mise.local.toml'
+    [ ! -e '{f.fx}/late-hold' ] || cp '{f.fx}/late-hold' "$XDG_STATE_HOME/dotfiles-v2/lockstep/hold"
     mkdir -p "$XDG_STATE_HOME/agy-learn"
     echo '{{"plan_id": "PID", "worktree_slug": "fixture", "outcome": "no_new_proposals", "timestamp_unix_ns": 4102444800000000000}}' >> "$XDG_STATE_HOME/agy-learn/reviews.jsonl" ;;
+  *worktree:rm*)
+    [ "$PWD" = '{guest_main}' ] && [ "$*" = "-C {guest_main} run worktree:rm fixture" ] || exit 21
+    git worktree remove '{f.wt}' && git branch -d wt/fixture ;;
   *pr:land*)
-    git -C '{guest_main}' worktree remove --force "$PWD" && git -C '{guest_main}' branch -D wt/fixture >/dev/null
+    [ "$PWD" = '{f.wt}' ] && cd '{guest_main}' || exit 20
+    mkdir -p .planning
+    cp -Rp '{f.wt}/.planning/PID' .planning/
+    git update-ref refs/remotes/origin/main refs/heads/wt/fixture
+    git update-ref refs/heads/main refs/remotes/origin/main
+    stamp="- Landed: PR #9 merged $(git rev-parse HEAD) (plan closed by pr:land)"
+    grep -Fqx -- "$stamp" .planning/PID/progress.md 2>/dev/null || echo "$stamp" >> .planning/PID/progress.md
+    [ ! -e '{f.fx}/corrupt' ] || echo changed >> .planning/PID/progress.md
+    git worktree remove '{f.wt}' && git branch -d wt/fixture || exit 22
     [ ! -e '{f.fx}/red-guest' ] || {{ {red_doctor("guest-red")} }} ;;
 esac
 """
     )
     stub.chmod(0o755)
+    (f.fx / "phase-status.sh").write_text(
+        'test "$1 $2" = "1 complete" || exit 23\n'
+        'p="$PWF_PLAN_ROOT/.planning/$PLAN_ID/task_plan.md"\n'
+        'sed s/in_progress/complete/ "$p" > "$p.new" && mv "$p.new" "$p"\n'
+    )
+    # No test may reach the user's Herdr. The list has the launch cwd and a
+    # flat status. Only get has the current foreground and process identity.
+    hc = f.bin / "hc"
+    hc.write_text(f"""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+d = Path({str(f.fx)!r})
+with open({str(f.calls)!r}, 'a') as log:
+    print('hc', *sys.argv[1:], file=log)
+file = d / ('after' if (d/'merged').exists() and (d/'after').exists() else 'tabs')
+rows = json.loads(file.read_text())
+if sys.argv[1] == 'ls':
+    print(json.dumps(dict(terminals=[dict(address=r['address'], cwd=r['cwd'],
+        state='live', status=r['status']['state'], agent=r['status']['app']) for r in rows])))
+else:
+    row = next(r for r in rows if r['address'] == sys.argv[2])
+    if row.get('unreadable'):
+        sys.exit(1)
+    if sys.argv[1] == 'get' and (d/'merged').exists() and row.get('late'):
+        if (d/'seen').exists():
+            row['status']['state'] = 'working'
+        (d/'seen').touch()
+    if sys.argv[1] == 'kill':
+        row['state'] = 'finished'
+    if sys.argv[1] == 'rm':
+        assert row['state'] == 'finished'
+        rows.remove(row)
+        row = dict(removed=row['address'])
+    if sys.argv[1] != 'get':
+        file.write_text(json.dumps(rows))
+    print(json.dumps(row))
+""")
+    hc.chmod(0o755)
+    f.put("tabs", [])
     return f, mac
 
 
-def guest_finish(f, mac, *extra, sha="", env=None):
-    argv = ["--guest", "vm", *extra]
+def guest_finish(f, mac, *extra, sha="", env=None, guest="vm"):
+    argv = ["--guest", guest, *extra]
     return subprocess.run(
         [
             sys.executable,
@@ -208,6 +262,255 @@ def guest_finish(f, mac, *extra, sha="", env=None):
         capture_output=True,
         text=True,
     )
+
+
+def container_fx(tmp_path, *, tracked=True, shell="sh"):
+    f, mac = guest_fx(tmp_path, shell)
+    plan = f.wt / ".planning/PID/task_plan.md"
+    plan.write_text(
+        "### Phase 1: Work\n- [x] Checked\n- **Status:** in_progress\n"
+        + plan.read_text()
+    )
+    (f.wt / ".planning/loose").write_text("keep")
+    (f.wt / ".planning/link").symlink_to("loose")
+    (f.wt / ".planning/other").mkdir()
+    (f.wt / ".planning/other/notes").write_text("private")
+    if tracked:
+        git(f.wt, "branch", "--set-upstream-to=origin/main")
+    git(f.wt, "commit", "-qm", "task", "--allow-empty")
+    f.sha = git(f.wt, "rev-parse", "HEAD")
+    seed_review_receipt(f.main, f.wt, f.sha)
+    for name in ("view.json", "view_merged.json"):
+        view = json.loads((f.fx / name).read_text())
+        f.put(name, dict(view, headRefOid=f.sha, mergeCommit={"oid": f.sha}))
+    remote = tmp_path / "remote"
+    git(f.main, "clone", "--bare", "-q", str(f.main), str(remote))
+    git(remote, "update-ref", "refs/heads/main", f.sha)
+    wrapper = f.bin / "git"
+    wrapper.write_text(wrapper.read_text().replace(f"url.{f.main}.", f"url.{remote}."))
+    hold = f.state / "dotfiles-v2/lockstep/hold"
+    hold.parent.mkdir(parents=True)
+    hold.write_text(json.dumps({"targets": ["ctr-mac"], "reason": "toolchain frozen"}))
+    return f, mac, hold
+
+
+@pytest.mark.parametrize(
+    "case", ["held", "dry", "unreadable", "no-upstream", "merged", "late"]
+)
+def test_held_guest_never_moves_its_main(tmp_path, case):
+    f, mac, hold = container_fx(tmp_path, tracked=case != "no-upstream")
+    old = git(f.main, "rev-parse", "HEAD")
+    assert old != f.sha
+    if case == "unreadable":
+        hold.unlink()
+        hold.mkdir()
+    if case == "merged":
+        (f.fx / "merged").touch()
+    if case == "late":
+        hold.rename(f.fx / "late-hold")
+    if case == "held":
+        (f.fx / "no-pr:land").touch()
+        (f.fx / "no-gh-auth").touch()
+        git(f.wt, "update-index", "--assume-unchanged", ".gitignore")
+        other = tmp_path / "another"
+        git(f.main, "worktree", "add", "-q", "--detach", str(other))
+        shutil.copytree(f.wt / ".planning/PID", other / ".planning/PID")
+    dry = case == "dry"
+    r = guest_finish(f, mac, *NO_NEW, *(["--dry-run"] if dry else []), guest="ctr-mac")
+    assert git(f.main, "rev-parse", "HEAD") == old, r.stdout + r.stderr
+    assert "on hold" in r.stdout and "ctr-mac" in r.stdout
+    assert ("unreadable" if case == "unreadable" else "toolchain frozen") in r.stdout
+    assert all(
+        item in r.stdout for item in ("dependencies", "dotfiles", "hook approvals")
+    )
+    assert "run pr:land" not in f.log() + r.stdout
+    assert ("gh pr merge" in f.log()) == (case not in ("dry", "merged"))
+    assert git(f.main, "rev-parse", "origin/main") == (old if dry else f.sha)
+    assert (f.state / "agy-learn/reviews.jsonl").is_file() != dry
+    saved = list((f.main / ".planning").glob("saved-*"))
+    if dry:
+        assert r.returncode == 0 and not saved and f.wt.exists()
+        return
+    assert len(saved) == 1, r.stdout + r.stderr
+    copy = saved[0]
+    assert copy.stat().st_mode & 0o777 == 0o700
+    assert (copy / "link").is_symlink() and (copy / "loose").read_text() == "keep"
+    assert (copy / "other/notes").read_text() == "private"
+    assert "**Status:** complete" in (copy / "PID/task_plan.md").read_text()
+    assert f"PR #9 merged {f.sha}" in (copy / "PID/progress.md").read_text()
+    deferred = case == "no-upstream"
+    assert (
+        f.wt.exists() == bool(git(f.main, "branch", "--list", "wt/fixture")) == deferred
+    )
+    assert ("run worktree:rm fixture" in f.log()) != deferred
+    assert "--force" not in f.log()
+    if deferred:
+        assert r.returncode == 14 and outcome(r)["result"] == "merged-held"
+        assert "landing waits for the hold" in r.stderr and "kept worktree" in r.stderr
+        hold.unlink()
+        retry = guest_finish(f, mac, *NO_NEW, guest="ctr-mac")
+        assert retry.returncode == 0 and not f.wt.exists(), retry.stdout + retry.stderr
+        assert "run pr:land" in f.log() and git(f.main, "rev-parse", "HEAD") == f.sha
+        assert (
+            f.log().count("gh pr merge")
+            == f.log().count("run learn:record-review")
+            == 1
+        )
+    else:
+        assert r.returncode == 0 and git(mac, "rev-parse", "HEAD") == f.sha
+        if case == "held":
+            assert not (other / ".planning/PID/progress.md").exists()
+            retry = guest_finish(f, mac, *NO_NEW, guest="ctr-mac")
+            assert retry.returncode == 0 and "already landed" in retry.stdout
+            assert git(f.main, "rev-parse", "HEAD") == old
+            assert f.log().count("run worktree:rm") == 1
+
+
+def terminal(f, state="idle", address="t7", pid=333):
+    return dict(
+        address=address,
+        state="live",
+        pid=pid,
+        created_ms=123,
+        status_ms=234,
+        cwd=str(f.wt),
+        status=dict(app="codex", state=state),
+        foreground=dict(cwd=str(f.wt), pid=pid, name="codex", argv=["codex"]),
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "idle",
+        "done",
+        "working",
+        "unreadable",
+        "two",
+        "reused",
+        "busy-later",
+        "appeared",
+        "below",
+        "none",
+        "dry",
+        "held",
+        "other",
+        "foreign-app",
+        "restarted",
+        "last-check",
+        "foreground-below",
+        "remote",
+    ],
+)
+def test_guest_sessions_bound_across_merge(tmp_path, case):
+    f, mac, hold = container_fx(tmp_path)
+    if case != "held":
+        hold.unlink()
+    tab = terminal(f, case if case in ("done", "working") else "idle")
+    if case == "unreadable":
+        tab["unreadable"] = True
+    if case == "below":
+        tab["foreground"]["cwd"] = tab["cwd"] = str(f.wt / "sub")
+    if case == "foreground-below":
+        tab["cwd"] = str(f.main)
+        tab["foreground"]["cwd"] = str(f.wt / "sub")
+    if case == "other":
+        tab["foreground"]["cwd"] = tab["cwd"] = str(f.wt) + "-other"
+    if case == "remote":
+        tab["address"] = "remote/t7"
+    if case == "foreign-app":
+        tab["foreground"].update(name="sh", argv=["sh"])
+    if case == "last-check":
+        tab["late"] = True
+    if case == "restarted":
+        f.put("after", [dict(tab, created_ms=555)])
+    tabs = [] if case in ("none", "appeared") else [tab]
+    if case == "two":
+        tabs.append(terminal(f, "done", "t8", 444))
+    if case in ("reused", "busy-later", "appeared"):
+        f.put(
+            "after",
+            [
+                terminal(
+                    f,
+                    "working" if case == "busy-later" else "idle",
+                    pid=555 if case == "reused" else 333,
+                )
+            ],
+        )
+    f.put("tabs", tabs)
+    dry = case == "dry"
+    r = guest_finish(f, mac, *NO_NEW, *(["--dry-run"] if dry else []), guest="ctr-mac")
+    log = f.log()
+    assert "hc ls --json" in log, r.stdout + r.stderr
+    if tabs and case not in ("other", "remote"):
+        assert "t7" in r.stdout and "codex" in r.stdout
+    if dry:
+        assert "idle" in r.stdout and "gh pr merge" not in log and "hc kill" not in log
+        assert f.wt.exists() and r.returncode == 0
+        return
+    assert log.index("hc ls --json") < log.index("gh pr merge")
+    if case in ("idle", "done", "held", "none", "other", "remote"):
+        land = "run worktree:rm" if case == "held" else "run pr:land"
+        assert r.returncode == 0, r.stdout + r.stderr
+        if case not in ("none", "other", "remote"):
+            assert (
+                log.index("hc get t7")
+                < log.index("gh pr merge")
+                < log.rindex("hc get t7")
+            )
+            assert (
+                log.index("gh pr merge")
+                < log.index("hc kill t7")
+                < log.index("hc rm t7")
+                < log.index(land)
+            )
+            assert json.loads((f.fx / "tabs").read_text()) == []
+        else:
+            assert "hc kill" not in log and land in log
+            assert "hc get remote" not in log and "t7 codex" not in r.stdout
+        if case != "held":
+            assert "kept only in " in r.stdout and '"loose"' in r.stdout
+        assert not f.wt.exists()
+    else:
+        assert r.returncode == 10 and f.wt.exists(), r.stdout + r.stderr
+        assert "hc kill t7" in r.stdout + r.stderr
+        if case == "two":
+            assert "t8" in r.stdout + r.stderr
+        assert not any(
+            cmd in log for cmd in ("hc kill", "hc rm", "run pr:land", "run worktree:rm")
+        )
+
+
+@pytest.mark.parametrize(
+    "case", ["hidden", "skip", "mode", "main", "common", "repin", "corrupt"]
+)
+def test_guest_keeps_plan_on_unsafe_cleanup(tmp_path, case):
+    f, mac, hold = container_fx(tmp_path)
+    if case in ("hidden", "skip", "mode"):
+        flag = "--skip-worktree" if case == "skip" else "--assume-unchanged"
+        git(f.wt, "update-index", flag, ".gitignore")
+        hidden = f.wt / ".gitignore"
+        if case == "mode":
+            hidden.chmod(0o755)
+        else:
+            hidden.write_text(".planning/\nmise.local.toml\nlocal\n")
+        assert not git(f.wt, "status", "--porcelain")
+    elif case in ("main", "common"):
+        archive = f.main if case == "main" else f.main / ".git"
+        (archive / ".planning/PID").mkdir(parents=True)
+    elif case == "repin":
+        (f.fx / "repin").write_text('[env]\nPLAN_ID="OTHER"\n')
+    else:
+        hold.unlink()
+        (f.fx / "corrupt").touch()
+    r = guest_finish(f, mac, *NO_NEW, guest="ctr-mac")
+    assert r.returncode == 10, r.stdout + r.stderr
+    if case == "corrupt":
+        assert "landed plan differs" in r.stderr
+        assert list((f.main / ".planning").glob("saved-*/PID/task_plan.md"))
+    else:
+        assert f.wt.exists() and "run worktree:rm" not in f.log()
 
 
 def test_guest_finish_checks_receipts_against_the_stack_parent(tmp_path):
@@ -505,6 +808,23 @@ def test_a_vanished_worktree_without_a_landed_merge_is_refused(tmp_path):
         and "has no worktree on wt/fixture" in r.stderr
     )
     assert "land-after" not in f.log()
+
+
+@pytest.mark.parametrize(("guest", "shell"), [("vm", "zsh -f"), ("ctr-mac", "bash")])
+def test_missing_held_copy_stops_retry_before_host_sync(tmp_path, guest, shell):
+    if not shutil.which(shell.split()[0]):
+        pytest.skip(f"{shell} unavailable")
+    f, mac, hold = container_fx(tmp_path, shell=shell)
+    hold.write_text(json.dumps({"targets": [guest]}))
+    git(f.main, "update-ref", "refs/remotes/origin/main", f.sha)
+    (f.fx / "merged").touch()
+    view = json.loads((f.fx / "view_merged.json").read_text())
+    f.put("view_merged.json", {**view, "headRefName": "wt/missing"})
+
+    r = guest_finish(f, mac, *NO_NEW, guest=guest)
+    assert r.returncode == pf.EXIT_LATER_STEP
+    assert "has no worktree on wt/missing" in r.stderr, r.stderr
+    assert "land-after" not in f.log() and "pr merge" not in f.log()
 
 
 def test_foreign_origin_refusal_does_not_echo_credentials(tmp_path):

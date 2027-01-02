@@ -184,7 +184,8 @@ Start with [review and receipts](review-and-receipts.md#steps). The [lock-step s
    `tasks/pr/land` re-runs the same helper read-only (`--check`) after shipkit returns and exits 1 with an ERROR while entries
    still differ. It then closes the finished Herdr agent tabs that worked in the removed worktree
    (`shipkit herdr tidy --apply --cwd`). Shipkit refuses removal when another live agent occupies the worktree.
-   `--force-live-tabs` records resume IDs before stopping the named tabs. Self-land hands off to an independent terminal
+   Shipkit 0.1.10's `--force-live-tabs` tries to record resume IDs via the retired `roll:session` task and can stop working agents.
+   Guest finishes never use it. Self-land hands off to an independent terminal
    in the main checkout before closing the caller. Its result and log live under `~/.local/state/dotfiles-v2/land/`.
    Use `mise run pr:land --resume <pr>` from main to finish an interrupted handoff. Verify the
    change is live afterwards. For tabs left by worktrees landed some other way, `mise run herdr:tidy` lists finished agent
@@ -214,6 +215,7 @@ mise pass the exit code on unchanged.
 | 11 | `queued` | the wait ended or was stopped while the PR was in the merge queue | the same command waits again |
 | 12 | `unknown`, `merged-elsewhere` | GitHub could not be read, or the run was stopped before it had read the queue, or another finisher or a landing worker holds this PR, so nothing is claimed; or GitHub merged the PR at another commit or into another base | read the PR on GitHub before anything else |
 | 13 | `merged-checks-red` | merged and landed; only live doctor checks are red | fix the checks in `live_checks`; the merge is done |
+| 14 | `merged-held` | GitHub merged the PR. The guest kept its worktree and branch because safe deletion must wait for the hold. | After release, repeat the same `pr:finish --guest` command. It skips the merge. |
 
 Any other code comes from the launcher (2) or [`gate:slot`](gate-slots.md) (64, 70, 73, 75, 126, 127): `pr:finish` did not run and there is no result line.
 Without a result line nothing is known about the merge. One case keeps its exit code: when nobody reads the output of a stopped run for two seconds,
@@ -312,17 +314,42 @@ the bot-comment gate, the merge queue wait and every refusal are those of step 6
 | Plan and its errors table | `<wt>/.planning/<PLAN_ID>/task_plan.md` bytes (sha256 and error count computed on the Mac) | the file exists |
 | Merge receipt | the trusted `pr_ship_receipts.py --merge-receipt <sha>` streamed to the guest, judging the guest's git common dir and review queue | the local refusal |
 | Review ledger | `$XDG_STATE_HOME/agy-learn/{reviews,proposals}.jsonl` of the guest | the "already recorded" predicate, `--closes-proposal` ids, writable |
-| Tooling | `mise tasks ls`, `mise which shipkit` in the guest's main checkout, whose task definitions the guest steps use | `pr:land`, `learn:record-review` (plus `learn:propose`, `learn:mark` when used) and `shipkit` exist, found before the merge |
+| Tooling | `mise tasks ls`, `mise which shipkit` in the guest's main checkout | The guest has `shipkit`, `learn:record-review`, any needed `learn:propose` and `learn:mark`, and either `worktree:rm` on hold or `pr:land` when free. |
 | Main checkouts | the guest's and the Mac's: branch, tracked changes, and the Mac's `origin` | `main` and clean, so the guest land and the fast-forward below can run; the Mac checkout is of the PR's repository |
 
 **After a remote merge** the lead reuses the task agent's review. If it is missing, the lead records it before landing.
 The required `learn:propose`, `learn:record-review` and `learn:mark` steps run in the guest with the task directory set to the verified
 worktree and the task definitions taken from the guest's main checkout (`mise -C <guest main> run`, `DOTFILES_CALLER_DIR=<worktree>`), as the sanctioned
 launcher pins them on the Mac, so a PR cannot change the steps that finish it. `shipkit pr land` reads the guest's own ledger, so the review is recorded there. <!-- env-policy: ok the guest transport is a mechanism, not a rule -->
-`pr:land --pr N` then runs the same way (worktree and `wt/*` branch removed, guest main fast-forwarded, its post-land hooks). The Mac confirms the branch is
-gone and the merge commit is on the guest's `main`, fetches `origin/main`, requires the merge commit on it, fast-forwards its main checkout to that tip
-(`merge --ff-only`, never a reset; commits only on the Mac's main stop it) and runs `tasks/pr/land-dotfiles --apply` then `tasks/pr/land-after` (host trust,
-lock-step sync trigger, dotfiles check). The Mac's `.venv` and roadmap post-land steps are not run; lock-step sync covers the targets.
+
+**Herdr sessions.** Before a merge into `main`, the lead sees each local Herdr address, AI and state for the worktree and its subdirectories.
+After the merge, `pr:finish` checks again. It ends a single idle or done agent only when its launch and foreground directories
+both equal the worktree and the terminal, process IDs and status still match. Explicit `hc kill` clears resume data.
+`hc rm` then removes the finished terminal. With multiple occupants, a subdirectory, a changed process, a working agent or an
+unreadable session, it ends none and stops before landing. Inspect the named inner address with `hc get <address> --json` in
+the guest. Let the work finish, resolve the occupancy and retry. An unreadable inventory stops the run before the merge.
+
+**Holds.** The caller reads the same hold file as lock-step sync and checks again after the merge queue.
+An unreadable file holds all targets. A `pc` hold also covers `ctr-pc` and project containers.
+`--dry-run` shows the reason and skipped steps. A held guest still goes through the merge and learn checks.
+It fetches `origin/main` without moving its main checkout (`/workspace` for dotfiles containers), closes the pinned plan
+and saves it. It skips guest `pr:land`, dependency updates, dotfiles re-application and hook approvals.
+Shipkit 0.1.10 can remove the tree before `git branch -d` refuses the branch. The lead runs unforced `worktree:rm`
+only if the task commit is on fetched `origin/main` and the branch's upstream, or local HEAD when no upstream is set.
+Otherwise both tree and branch stay in place and the result is `merged-held` (exit 14).
+The standard `worktree:rm` task refreshes project and folder trust through `host:trust`. Hook approvals belong to
+`codex:hook-trust` in the skipped `land-after` step.
+
+**Plan copies.** Before either removal, the guest checks for uncommitted changes, including present files marked
+assume-unchanged or skip-worktree. It refuses a plan name collision in main or the shared Git directory.
+It copies the whole `.planning/` tree, including other plans, loose files and links as links, into a new private
+`.planning/saved-<worktree>-…` directory under guest main. `SAVED` gives the path after size and SHA-256 comparison.
+Keep the copy. On a free target, `pr:land --pr N` fast-forwards guest main, runs its hooks and removes the worktree and branch.
+The lead compares the landed plan with the copy, allowing phase edits, re-attestation and the exact landing entry in
+`progress.md`. The output names the entries preserved only in the private copy.
+
+For dotfiles guests the Mac still fetches `origin/main`, requires the merge commit on it, fast-forwards its own main checkout
+and runs `tasks/pr/land-dotfiles --apply` and `tasks/pr/land-after` to trigger lock-step sync. Sync observes the same holds.
 
 **Project guests.** Run `pr:finish` in the PR's linked worktree of `/project` without `--guest`.
 The lease registration, checkout origin, PR repository, branch and READY head must agree.
@@ -334,13 +361,14 @@ Both routes reject a conflicting `--repo` and use the project's own checks and l
 | Mac main checkout (preflight, fast-forward, `land-dotfiles`, `land-after`, lock-step sync) | not run: the project's own `pr:land` in the container fast-forwards its main and runs its hooks; the Mac checkout of that repository is never touched |
 | Stage 1/2 merge receipt | not required: those receipts are the dotfiles-v2 protocol; the project's own `pr:ship` gates apply |
 | Required checks | the repository's required checks; when it reports none (a free-plan private repository cannot hold rulesets), the checks its `.shipkit.toml [ship] required_checks` names must each exist and pass; none declared refuses |
-| `pr:land` and `learn:*` tasks | must exist in the project guest (found before the merge; `pr:land` also in the verified worktree, where a project guest runs it); a project without a `pr:land` mise task is refused before anything merges |
+| Landing and `learn:*` tasks | The required tasks above must exist. When a project uses `pr:land`, the verified worktree must also provide it. |
 | Red lock-step sync gate | dotfiles-v2 merges only, as before |
 `--dry-run` performs every read above (the guest login shell starts as it does for any `vm:shell` or `container:shell`; the scripts themselves write nothing) and prints each write as `would run in guest <name>`.
 
 **Resume:** a re-run after a late failure skips the merge when the PR is MERGED at `--sha`. When the guest has no worktree on the branch, the run goes on only <!-- env-policy: ok the guest transport is a mechanism, not a rule -->
-with positive evidence that the guest landed (the branch ref is gone and the merge commit is an ancestor of the guest's `main`), then finishes the Mac main
-checkout; otherwise it refuses. A review already recorded is not recorded twice (the predicate is read from the guest's ledger).
+with positive evidence that the branch ref is gone and the merge commit is on guest `main`. A held guest can instead show
+the merge on fetched `origin/main` and a saved copy for that merge. The lead then finishes the Mac main checkout.
+The guest ledger prevents duplicate reviews.
 
 Guest ledgers are not aggregated on the Mac, as before; a guest `pr:land` runs the guest's own post-land hooks, as for any agent landing there.
 
