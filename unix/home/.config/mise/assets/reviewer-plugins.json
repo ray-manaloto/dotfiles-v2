@@ -46,15 +46,15 @@
   "codex": {
     "marketplaces": {
       "egm": "google/elephant-goldfish-model",
-      "gemini-skills": "google-gemini/gemini-skills@74ef0a6020769b4ed583c8093179850a16ab9f2a",
+      "gemini-skills": "google-gemini/gemini-skills@f4f25e3c8b55af599231b0a00f97dfd56d031cb2",
       "graphify": "Graphify-Labs/graphify-codex-plugin",
       "greptile-plugin": "greptileai/skills",
       "hyperresearch": "jordan-gibbs/hyperresearch",
       "last30days-skill": "mvanhorn/last30days-skill",
       "mattpocock": "mattpocock/skills",
-      "planning-with-files": "OthmanAdi/planning-with-files@3cc19dff50082b3e3bb79b92a48393ce1fcb91ce",
+      "planning-with-files": "OthmanAdi/planning-with-files@9aad6a45c050258d7d90aee304f18338f073f45a",
       "ray-manaloto-skills": "ray-manaloto/skills",
-      "repowise": "repowise-dev/repowise@1336a2f50a234c06697a561659e58cb426a77b71",
+      "repowise": "repowise-dev/repowise@168b5f8c5f0c60f1fb729ccb94eba1aedd04a743",
       "skillopt": "microsoft/SkillOpt",
       "tokeneconomizer": "microsoft/TokenEconomizer@7cdeb264383e9600445b1d86a6d5a4304a540ead"
     },
