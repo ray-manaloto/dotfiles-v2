@@ -442,7 +442,7 @@ def run_local_leaf(
             enforce_cap=enforce_cap,
             cap_now=cap_now,
         )
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError) as exc:
         errors.append(
             _err(FleetErrorCode.ERR_COMMAND_FAILED, str(exc), target=target.host.value)
         )

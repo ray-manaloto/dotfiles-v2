@@ -413,6 +413,10 @@ def test_r10_fails_when_the_sample_is_not_the_probe_child(tmp_path: Path) -> Non
     assert "filename=/elsewhere" in checks[0]["evidence"]
 
 
+def _uname_release(release: str) -> str:
+    return f'#!/bin/sh\n[ "$1" = -r ] && {{ echo {release}; exit 0; }}\nexec /usr/bin/uname "$@"\n'
+
+
 @pytest.mark.parametrize(
     ("findmnt", "env"),
     [
@@ -425,24 +429,33 @@ def test_r10_fails_when_the_sample_is_not_the_probe_child(tmp_path: Path) -> Non
 def test_r9_r10_fail_closed_without_findmnt_or_an_explicit_target(
     tmp_path: Path, findmnt: str | None, env: dict[str, str]
 ) -> None:
-    tools = dict(SUDO_OK)
+    # LinuxKit would select Docker Desktop before the probe checks the mount.
+    tools = {**SUDO_OK, "uname": _uname_release("6.8.0-generic")}
     if findmnt is not None:
         tools["findmnt"] = findmnt
     elif Path("/usr/bin/findmnt").exists() or Path("/bin/findmnt").exists():
         pytest.skip("this host ships findmnt in /usr/bin or /bin")
     checks = _probe(tmp_path, "R9,R10", tools, target="local", env=env)
     assert [c["status"] for c in checks] == ["FAIL", "FAIL"], checks
+    assert all("tracefs at /sys/kernel/tracing" in c["evidence"] for c in checks)
 
 
-def test_r9_r10_unsupported_on_a_local_guest_without_tracefs(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("release", "reason"),
+    [("6.8.0-generic", "pc tracefs bind"), ("6.8.0-linuxkit", "Docker Desktop")],
+)
+def test_r9_r10_unsupported_on_a_local_guest_without_tracefs(
+    tmp_path: Path, release: str, reason: str
+) -> None:
     checks = _probe(
         tmp_path,
         "R9,R10",
-        {**SUDO_OK, "findmnt": "#!/bin/sh\nexit 1\n"},
+        {**SUDO_OK, "findmnt": "#!/bin/sh\nexit 1\n", "uname": _uname_release(release)},
         target="local",
     )
     assert [(c["id"], c["status"]) for c in checks] == [("R9", "N/A"), ("R10", "N/A")]
     assert all("unsupported-on-target" in c["evidence"] for c in checks)
+    assert all(reason in c["evidence"] for c in checks)
 
 
 def test_r8_failure_reports_the_seccomp_mode(tmp_path: Path) -> None:

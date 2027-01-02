@@ -198,13 +198,14 @@ def _check_clock() -> float:
     return now
 
 
-def _retention_days(mode: str) -> int:
-    days = os.environ.get("DOTFILES_TRASH_RETENTION_DAYS", "")
+def _retention_days(mode: str, *, scratch: bool = False) -> int:
+    name = "DOTFILES_TRASH_RETENTION_DAYS"
+    if scratch:
+        name = "DOTFILES_SCRATCH_RETENTION_DAYS"
+    days = os.environ.get(name, "")
     if not re.fullmatch(r"[1-9][0-9]{0,4}", days) or int(days) > 36500:
-        raise ValueError(
-            "DOTFILES_TRASH_RETENTION_DAYS must be an integer from 1 to 36500"
-        )
-    return int(days) + (2 if mode == "check" else 0)
+        raise ValueError(f"{name} must be an integer from 1 to 36500")
+    return int(days) + (2 if mode == "check" and not scratch else 0)
 
 
 def _run_bounded(
@@ -2251,7 +2252,7 @@ class ScratchRetention:
         self.repos_root = repos_root
         self.failed = False
         self.now = _check_clock()
-        self.days = _retention_days(mode)
+        self.days = _retention_days(mode, scratch=True)
         self.cutoff = self.now - self.days * DAY
         self._trash_target: tuple[int, int | None] | None = None
         self._worktrees: set[str] = set()
@@ -3156,6 +3157,10 @@ def main() -> int:
     parser.add_argument("--repos-root", default=None)
     args = parser.parse_args()
     mode = args.mode
+    # Reject bad settings before either stage can change files, even if a root is absent.
+    _retention_days(mode)
+    if not args.trash_only:
+        _retention_days(mode, scratch=True)
     if sys.platform not in ("linux", "darwin"):
         raise ValueError("only Linux and macOS are supported")
     home = os.environ.get("HOME", "")

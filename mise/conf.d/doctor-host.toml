@@ -24,6 +24,17 @@ run = "sh tasks/py/host_check.sh mise run fleet:status --target host --check dis
 timeout = "180s"
 hint = "Preview what can go with `mise run host:reclaim`, then add --apply (docs/fleet-registry.md). Details: `mise run doctor:explain disk-pressure`."
 
+[doctor.checks.rollback-containers-protected]
+description = "The fleet registry protects dated rollback containers on both Docker hosts"
+timeout = "30s"
+run = '''
+jq -e '
+  [.workloads[] | select(.kind == "container" and .name == ("before-" + "[0-9]" * 8 + "-?*")
+    and .lifecycle == "protected") | .host] | sort == ["mac", "pc"]
+' unix/home/.config/mise/assets/fleet-registry.json
+'''
+hint = "Restore the protected before-YYYYMMDD-<name> container entries for mac and pc in fleet-registry.json."
+
 [doctor.checks.fleet-drift]
 description = "Warn-only, always passes: workloads on this host that the fleet registry does not declare, or declared ones that are missing"
 run = "sh tasks/py/host_check.sh mise run fleet:status --target host --check drift"

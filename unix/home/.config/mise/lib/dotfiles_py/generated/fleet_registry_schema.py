@@ -126,25 +126,9 @@ class FleetRetention(BaseModel):
         populate_by_name=True,
         frozen=True,
     )
-    image_unused_days: Annotated[StrictInt, Field(ge=1)]
-    """
-    An undeclared image no container uses is removed once it is older than this many days.
-    """
-    container_exited_days: Annotated[StrictInt, Field(ge=1)]
-    """
-    An undeclared stopped container is removed once it exited (State.FinishedAt) more than this many days ago.
-    """
-    build_cache_keep_hours: Annotated[StrictInt, Field(ge=1)]
-    """
-    BuildKit records unused for longer than this many hours are pruned (`--filter until=<N>h`). Cache mounts (apt, downloads-cas) are always kept.
-    """
     build_cache_max_used_gb: Annotated[StrictInt, Field(ge=1)]
     """
     BuildKit cache size cap (`docker buildx prune --max-used-space`), least recently used first; it can take records younger than the age bound, so it runs only on an interactive --apply, on a scheduled run with --enforce-cap when disk use is at or above disk_warn_percent, or on a scheduled run with --cap-now (the pc:update window) at any disk use. pc's post-build cleanup caps at the same value.
-    """
-    tart_cache_older_than_days: Annotated[StrictInt, Field(ge=1)]
-    """
-    Tart OCI and IPSW cache entries not accessed for this many days are pruned (`tart prune --entries caches --older-than`). Local VMs are never pruned.
     """
     disk_warn_percent: Annotated[StrictInt, Field(ge=1, le=100)]
     """

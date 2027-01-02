@@ -123,9 +123,9 @@ class OffloadRule(BaseModel):
     """
     Filename fnmatch globs excluded by this rule.
     """
-    min_age_days: Annotated[StrictInt, Field(ge=0)]
+    min_age_days: Annotated[StrictInt | None, Field(ge=0, le=0)] = None
     """
-    Minimum file mtime age in days before an offload rule may delete the local file.
+    Optional placeholder for copy rules, which never remove local files.
     """
     remote_prefix: Annotated[StrictStr, Field(min_length=1)]
     """

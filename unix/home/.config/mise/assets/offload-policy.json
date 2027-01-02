@@ -65,7 +65,6 @@
       "source_dir": "dev/github/ray-manaloto/_backups",
       "include_globs": ["*.tar.zst", "*.tar.zst.age", "*.bundle", "*.tar.gz", "*.zip"],
       "exclude_globs": ["*.part", "*.tmp"],
-      "min_age_days": 14,
       "remote_prefix": "mac/backups",
       "mode": "offload",
       "encryption": "age"
@@ -76,7 +75,6 @@
       "source_dir": "backups",
       "include_globs": ["*.tar.zst", "*.tar.zst.age", "*.bundle", "*.tar.gz", "*.zip"],
       "exclude_globs": ["*.part", "*.tmp"],
-      "min_age_days": 14,
       "remote_prefix": "pc/backups",
       "mode": "offload",
       "encryption": "age"

@@ -1,4 +1,4 @@
-"""Hermetic unit tests for 7-day Trash, scratch, container /tmp and cache retention (#1348)."""
+"""Hermetic unit tests for Trash, scratch, container /tmp and cache retention (#1348, #2002)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from urllib.parse import unquote
@@ -135,6 +135,7 @@ def _run_cli(
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": str(home),
         "DOTFILES_TRASH_RETENTION_DAYS": "7",
+        "DOTFILES_SCRATCH_RETENTION_DAYS": "7",
         "DOTFILES_SCRATCH_ROOT": str(home / "dev/tmp"),
         "XDG_CACHE_HOME": str(home / ".cache"),
         "XDG_STATE_HOME": str(home / ".local/state"),
@@ -160,12 +161,13 @@ def _run_inproc(
     home: Path,
     *args: str,
     now_offset_days: float = 15.0,
-    env_extra: dict[str, str] | None = None,
+    env_extra: Mapping[str, str | None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": str(home),
         "DOTFILES_TRASH_RETENTION_DAYS": "7",
+        "DOTFILES_SCRATCH_RETENTION_DAYS": "7",
         "DOTFILES_SCRATCH_ROOT": str(home / "dev/tmp"),
         "XDG_CACHE_HOME": str(home / ".cache"),
         "XDG_STATE_HOME": str(home / ".local/state"),
@@ -174,14 +176,15 @@ def _run_inproc(
         "DOTFILES_V2_ROOT": str(home / "dev/nonexistent-v2"),
         "DOTFILES_WORKTREE_ROOT": str(home / "dev/worktrees"),
     }
-    if env_extra:
-        env.update(env_extra)
     shifted_now = _REAL_TIME() + now_offset_days * DAY
     out = io.StringIO()
     err = io.StringIO()
     with monkeypatch.context() as mp:
-        for k, v in env.items():
-            mp.setenv(k, v)
+        for k, v in {**env, **(env_extra or {})}.items():
+            if v is None:
+                mp.delenv(k, raising=False)
+            else:
+                mp.setenv(k, v)
         mp.setattr(mod.time, "time", lambda: shifted_now)
         mp.setattr(sys, "argv", [str(SCRIPT), *args])
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -258,7 +261,56 @@ class _OnAnotherDevice:
         return self._st.st_dev + 1
 
 
-def test_single_setting_lifecycle_scratch_to_trash_and_fail_closed(
+def test_scratch_and_trash_have_separate_clocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    (home / "dev/tmp/old").mkdir(parents=True)
+    limits = {
+        "DOTFILES_TRASH_RETENTION_DAYS": "14",
+        "DOTFILES_SCRATCH_RETENTION_DAYS": "4",
+    }
+
+    def run(mode: str, day: int) -> subprocess.CompletedProcess[str]:
+        return _run_inproc(
+            mod, monkeypatch, home, mode, now_offset_days=day, env_extra=limits
+        )
+
+    moved = run("--apply", 6)
+    assert moved.returncode == 0 and "TRASHED scratch/old" in moved.stdout, moved
+    (entry,) = _trash_places(home)[0].iterdir()
+    assert run("--apply", 16).returncode == 0 and entry.exists()
+    assert "older than 14 days" in run("--dry-run", 21).stdout
+    assert run("--check", 21).returncode == 0
+    overdue = run("--check", 23)
+    assert overdue.returncode == 1 and "older than 16 days" in overdue.stderr
+    assert run("--apply", 23).returncode == 0 and not entry.exists()
+
+
+def test_bad_limit_leaves_scratch_and_trash_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
+) -> None:
+    home = tmp_path / "home"
+    old = home / "dev/tmp/old"
+    old.mkdir(parents=True)
+    assert _run_inproc(mod, monkeypatch, home, "--apply").returncode == 0
+    (trashed,) = _trash_places(home)[0].iterdir()
+    old.mkdir()
+    for name in ("DOTFILES_TRASH_RETENTION_DAYS", "DOTFILES_SCRATCH_RETENTION_DAYS"):
+        for bad in (None, "", "0", "01", "abc", "36501"):
+            result = _run_inproc(
+                mod,
+                monkeypatch,
+                home,
+                "--apply",
+                now_offset_days=45,
+                env_extra={name: bad},
+            )
+            assert result.returncode == 1 and name in result.stderr, result
+            assert old.exists() and trashed.exists()
+
+
+def test_lifecycle_scratch_to_trash_and_fail_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mod: ModuleType
 ) -> None:
     home = tmp_path / "home"
@@ -710,7 +762,7 @@ def test_edge_trees_spaces_readonly_unreadable_symlink_mount_longname(
     (mnt_dir / "volume").mkdir(parents=True)
     _age_tree(mnt_dir, 15)
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
+    monkeypatch.setenv("DOTFILES_SCRATCH_RETENTION_DAYS", "7")
     monkeypatch.setattr(mod.time, "time", lambda: _REAL_TIME() + 15 * DAY)
     if sys.platform == "darwin":
         volume = (mnt_dir / "volume").stat().st_ino
@@ -881,6 +933,7 @@ def test_macos_trash_stamp_mdls_post_verify_and_check(
     moved_src.mkdir()
     (moved_src / "f.txt").write_text("hello", encoding="utf-8")
     _age_tree(moved_src, 10)
+    monkeypatch.setenv("DOTFILES_SCRATCH_RETENTION_DAYS", "7")
     monkeypatch.setenv("HOME", str(side_home))
     monkeypatch.setenv("XDG_STATE_HOME", str(side_home / ".local/state"))
     monkeypatch.setattr(
@@ -1053,8 +1106,6 @@ def test_host_prune_and_container_dispatch_filters_running_guests(
     home = tmp_path / "home"
     (home / ".config/mise").mkdir(parents=True)
     (home / ".config/mise/config.toml").write_text("", encoding="utf-8")
-    (home / ".config/dotfiles-v2").mkdir(parents=True)
-    (home / ".config/dotfiles-v2/pc-env.sh").write_text("", encoding="utf-8")
     (home / ".local/share/mise").mkdir(parents=True)
     (home / ".local/state/mise").mkdir(parents=True)
     bindir = tmp_path / "bin"
@@ -1070,6 +1121,10 @@ def test_host_prune_and_container_dispatch_filters_running_guests(
         "mise",
         'case " $* " in *" ls --installed "*|*" doctor "*) echo "{}";; esac\nexit 0\n',
     )
+    # Exercise the task's actual guest dispatch even when the test runs inside a container.
+    stub("uname", "echo Darwin\n")
+    stub("sysctl", "echo 0\n")
+    stub("timeout", 'shift 2\nexec "$@"\n')
     stub(
         "docker",
         f"""printf '%s\\n' "$*" >> '{calls}'
@@ -1091,39 +1146,20 @@ esac
             "HOME": str(home),
             "MISE_DATA_DIR": str(home / ".local/share/mise"),
             "MISE_STATE_DIR": str(home / ".local/state/mise"),
-            "DOTFILES_TRASH_RETENTION_DAYS": "7",
+            "DOTFILES_TRASH_RETENTION_DAYS": "14",
+            "DOTFILES_SCRATCH_RETENTION_DAYS": "4",
         },
         capture_output=True,
         text=True,
         check=False,
     )
-    # Verify container dispatch filters running dotfiles-v2/proj-* guests via maintenance-containers.sh.
-    assert proc.returncode in (0, 1), proc.stdout + proc.stderr
-    mc = ROOT / "unix/home/.config/mise/lib/maintenance-containers.sh"
-    harness = tmp_path / "mc-test.sh"
-    harness.write_text(
-        f"""set -euo pipefail
-source '{mc}'
-role=pc
-run_guest_check() {{
-  run_local_docker "$2" exec -e "DOTFILES_TRASH_RETENTION_DAYS=7" "$1" \\
-    python3 -I -B /home/dev/.config/mise/lib/trash_retention.py --dry-run </dev/null
-}}
-run_container_checks host:prune "Trash and scratch retention (--dry-run)" 600 pc
-""",
-        encoding="utf-8",
-    )
-    res = subprocess.run(
-        ["bash", str(harness)],
-        env={"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(home)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res.returncode == 0, res.stdout + res.stderr
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     logged = calls.read_text(encoding="utf-8")
-    assert "exec -e DOTFILES_TRASH_RETENTION_DAYS=7 dotfiles-v2 python3 -I -B" in logged
-    assert "exec -e DOTFILES_TRASH_RETENTION_DAYS=7 proj-demo python3 -I -B" in logged
+    for guest in ("dotfiles-v2", "proj-demo"):
+        assert (
+            f"exec -e MISE_AUTO_INSTALL=0 {guest} mise -C / exec -- python3 -I -B "
+            "/home/dev/.config/mise/lib/trash_retention.py --dry-run"
+        ) in logged
     assert "proj-demo-candidate-1" not in logged
     assert "proj-demo-failed-1" not in logged
 
@@ -1276,7 +1312,7 @@ def test_prepush_review_regressions_lease_bare_tags_fsmonitor_socket_tmp_mac_toc
     (toctou / "old.txt").write_text("o", encoding="utf-8")
     _age_tree(toctou, 15)
     _undo_but_keep_path(monkeypatch)
-    monkeypatch.setenv("DOTFILES_TRASH_RETENTION_DAYS", "7")
+    monkeypatch.setenv("DOTFILES_SCRATCH_RETENTION_DAYS", "7")
     monkeypatch.setenv("HOME", str(home))
     shifted_now = _REAL_TIME() + 15 * DAY
     monkeypatch.setattr(mod.time, "time", lambda: shifted_now)

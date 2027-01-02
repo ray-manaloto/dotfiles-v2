@@ -8,12 +8,25 @@ last30days_memory_dir = "{% if os() == 'macos' %}{{ [xdg_data_home, 'last30days'
 codex_astra_model = "{{ read_json(path='../data/models.json')['codex']['astra']['model'] }}"
 codex_astra_effort = "{{ read_json(path='../data/models.json')['codex']['astra']['effort'] }}"
 
+# Clean-up limits. Restore the shorter Trash period when #2002 is complete.
+trash_days = "30"
+scratch_days = "7"
+container_exited_days = "7"
+image_unused_days = "14"
+build_cache_keep_hours = "168"
+tart_cache_older_than_days = "14"
+backup_local_days = "14"
+agentsview_pc_days = "365"
+agentsview_macos_days = "90"
+
 [env]
-# Days an entry stays in the Trash (Linux freedesktop Trash, macOS ~/.Trash) and days unused scratch,
-# ~/.cache/gate-remote.* and container /tmp entries wait before `host:prune --apply` moves them to Trash
-# (owner D191 / #1348: "7 days everywhere", one configurable setting). The doctor check trash-retention
-# fails on Trash entries older than this plus 2 days.
-DOTFILES_TRASH_RETENTION_DAYS = "7"
+DOTFILES_TRASH_RETENTION_DAYS = "{{ vars.trash_days }}"
+DOTFILES_SCRATCH_RETENTION_DAYS = "{{ vars.scratch_days }}"
+DOTFILES_CONTAINER_EXITED_DAYS = "{{ vars.container_exited_days }}"
+DOTFILES_IMAGE_UNUSED_DAYS = "{{ vars.image_unused_days }}"
+DOTFILES_BUILD_CACHE_KEEP_HOURS = "{{ vars.build_cache_keep_hours }}"
+DOTFILES_TART_CACHE_OLDER_THAN_DAYS = "{{ vars.tart_cache_older_than_days }}"
+DOTFILES_BACKUP_LOCAL_DAYS = "{{ vars.backup_local_days }}"
 LAST30DAYS_CONFIG_DIR = "{{ vars.last30days_config_dir }}"
 LAST30DAYS_MEMORY_DIR = "{{ vars.last30days_memory_dir }}"
 # YouTube search and transcripts via local yt-dlp only, so an empty ScrapeCreators balance (HTTP 402)

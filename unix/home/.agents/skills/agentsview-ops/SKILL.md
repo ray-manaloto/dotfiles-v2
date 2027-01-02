@@ -19,7 +19,7 @@ is restarted, so a lockstep install of a new binary changes nothing until
 | `mise run agentsview:status` | Read-only: binary path, installed version, config pin, local daemon version/pid, archive/mirror/Trash sizes, disk. |
 | `mise run agentsview:upgrade` | Parity check only: exits 1 when the daemon runs a different version than the installed binary. |
 | `mise run agentsview:upgrade --apply` | Restarts a **running** local daemon and verifies it reports the installed version. Never starts a daemon when none runs (that would violate the pc-only rule on a Mac). |
-| `mise run agentsview:maintenance` | Dry run: how much is past this machine's limit (`DOTFILES_AGENTSVIEW_RETENTION_DAYS`: pc 365 days, Mac and VM 90) and what a compaction would free. |
+| `mise run agentsview:maintenance` | Preview how much is past this machine's limit (`DOTFILES_AGENTSVIEW_RETENTION_DAYS`) and what compaction would free. |
 | `mise run agentsview:maintenance --apply` | Prunes, then compacts when something was pruned. On pc it stops the hub's systemd unit for that time; when nothing is past the limit, the hub keeps running. |
 | `mise run agentsview:maintenance --mirrors --apply` | Also soft-deletes remote-mirror host copies with no file newer than `--mirror-days` (default 30) into the Trash. |
 

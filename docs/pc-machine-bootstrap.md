@@ -509,12 +509,17 @@ verified copy`. A concurrent writer can still race the single unlink of an entry
 check and its removal; the source tree is not isolated during the copy.
 
 `maintenance:daily` runs `host:prune --apply` on the Mac, pc host and VM, and `host:prune` runs the same retention
-script sequentially inside running `dotfiles-v2` and `proj-*` containers (via `lib/maintenance-containers.sh`). Set
-`DOTFILES_TRASH_RETENTION_DAYS` in the global mise config (`unix/home/.config/mise/conf.d/dotfiles.toml`) to choose the
-single retention period (default `7` days, D191 / #1348) for both the Trash (Linux freedesktop Trash and macOS
-`~/.Trash`) and unused scratch (`DOTFILES_SCRATCH_ROOT`, `~/.cache/gate-remote.*`, and dev-owned container `/tmp`
-entries including `/tmp/gate-*`). Preview removals with `mise run host:prune`. Age starts at the later of the deletion
-date in the `.trashinfo` file (on macOS the date the file system gives an entry when it comes into a folder, because
+script sequentially inside running `dotfiles-v2` and `proj-*` containers (via `lib/maintenance-containers.sh`).
+Each machine and container loads the shared mise variables from `unix/home/.config/mise/conf.d/dotfiles.toml`.
+Change them only in dotfiles-v2. A host pause does not reach its guests. Before lifting the pause for #2002,
+sync each guest and verify both settings inside it with `mise -C / exec`.
+`scratch_days` (`DOTFILES_SCRATCH_RETENTION_DAYS`) controls when unused scratch moves to Trash, including
+`DOTFILES_SCRATCH_ROOT`, `~/.cache/gate-remote.*` and dev-owned container `/tmp` entries.
+`trash_days` (`DOTFILES_TRASH_RETENTION_DAYS`) controls when Trash entries expire. A missing or invalid limit stops both
+stages before any changes. A Trash-only run needs just the Trash limit. Preview with `mise run host:prune`.
+
+Trash age starts at the later of the deletion date in the `.trashinfo` file (on macOS the date the file system
+gives an entry when it comes into a folder, because
 Spotlight has none for `~/.Trash`) and the timestamp in the entry name. Entries with no usable
 date or a different owner stay in place. Orphan records must also be older than the retention period by modification
 time. Unused scratch folders are moved to Trash only when their deepest entry mtime is older than the limit and no
@@ -569,13 +574,14 @@ and the number of files that the filter refused or cut; that number counts, so d
 no list there has such a line 1 (copies made before #1855 have none), the entry stays and the run fails. Create the
 folder `aside` beside `scratch` and `tmp`, where the cleanup never looks, and move that copy into it; the
 next run saves the entry again. To let an entry go, look at the originals that our list names, copy elsewhere what you
-need, and delete those originals and their second copies (`same content as`); the rest is moved 7 days later. Where it
-says `(a name that holds a key or password)`, look in the entry for a file with such a name, or delete the entry. A file
+need, and delete those originals and their second copies (`same content as`). The rest can move to Trash once
+`scratch_days` has elapsed. Where it says `(a name that holds a key or password)`, look in the entry for a file
+with such a name, or delete the entry. A file
 left out for its name (`name of a secret`), its kind or its size does not hold the entry back. `--dry-run` does not run
 the filter, so it lists such an entry under `WOULD TRASH`.
 
-An old entry stays if anything in its folders was added or removed in the last 7 days, for example by
-`mv build ~/.Trash/build`. On the Mac this also holds after a removal that stopped half way: the rest goes 7 days later.
+An old Trash entry stays if anything in its folders was added or removed within the Trash retention period,
+for example by `mv build ~/.Trash/build`. On the Mac a removal that stops halfway also restarts that period.
 
 Only one applying run works at a time. A second one touches nothing, the Trash included, and fails only when the
 first has been at it for more than a day.

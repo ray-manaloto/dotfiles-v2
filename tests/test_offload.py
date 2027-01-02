@@ -35,6 +35,7 @@ from offload import cli, core
 ROOT = Path(__file__).resolve().parents[1]
 POLICY_ASSET = ROOT / "unix/home/.config/mise/assets/offload-policy.json"
 NOW = datetime(2026, 12, 1, 22, 0, tzinfo=UTC)
+BACKUP_AGE = {"DOTFILES_BACKUP_LOCAL_DAYS": "3"}
 
 
 def _fake_env() -> dict[str, str]:
@@ -47,6 +48,7 @@ def _fake_env() -> dict[str, str]:
         }
     )
     return {
+        **BACKUP_AGE,
         "RCLONE_GDRIVE_CLIENT_ID": "123456-" + "fakeclient.apps.example",
         "RCLONE_GDRIVE_CLIENT_SECRET": "sec-" + "fakevalue",
         "RCLONE_GDRIVE_TOKEN": token,
@@ -215,7 +217,6 @@ def _make_policy_file(
     host: str = "mac",
     mode: str = "offload",
     encryption: str = "age",
-    min_age_days: int = 14,
     source_dir: str = "backups",
 ) -> Path:
     raw = json.loads(POLICY_ASSET.read_text(encoding="utf-8"))
@@ -226,7 +227,7 @@ def _make_policy_file(
             "source_dir": source_dir,
             "include_globs": ["*.tar.zst", "*.tar.zst.age"],
             "exclude_globs": ["*.part"],
-            "min_age_days": min_age_days,
+            **({"min_age_days": 0} if mode == "copy" else {}),
             "remote_prefix": f"{host}/backups",
             "mode": mode,
             "encryption": encryption,
@@ -253,7 +254,6 @@ def test_shipped_policy_is_schema_valid_and_has_no_private_paths() -> None:
     assert mac.host is OffloadHost.MAC
     assert mac.mode is OffloadMode.OFFLOAD
     assert mac.encryption is OffloadEncryption.AGE
-    assert mac.min_age_days == 14
     assert mac.remote_prefix == "mac/backups"
     assert mac.source_dir == "dev/github/ray-manaloto/_backups"
     pc = by_id["pc-backups"]
@@ -430,7 +430,7 @@ def test_missing_credentials_skip_scheduled_and_fail_interactive(
     rc_sched = cli.run_main(
         ["--apply", "--scheduled", "--policy", str(policy_path)],
         runner=FakeRunner(),
-        env={},
+        env=BACKUP_AGE,
         home=tmp_path,
         state_root=tmp_path / "state",
         platform="darwin",
@@ -441,7 +441,7 @@ def test_missing_credentials_skip_scheduled_and_fail_interactive(
     rc_inter = cli.run_main(
         ["--apply", "--policy", str(policy_path)],
         runner=FakeRunner(),
-        env={},
+        env=BACKUP_AGE,
         home=tmp_path,
         state_root=tmp_path / "state",
         platform="darwin",
@@ -465,7 +465,7 @@ def test_source_dir_schema_pattern_rejects_escapes() -> None:
         "id": "r",
         "host": "mac",
         "include_globs": ["*.zst"],
-        "min_age_days": 1,
+        "min_age_days": 0,
         "remote_prefix": "mac/r",
         "mode": "copy",
     }
@@ -511,15 +511,13 @@ def test_symlinked_parent_of_source_dir_is_never_traversed(tmp_path: Path) -> No
     _write_archive(outside / "inner/x.tar.zst", b"x", age_days=5)
     (tmp_path / "linkparent").symlink_to(outside)
     policy = core.load_policy(
-        _make_policy_file(tmp_path, min_age_days=1, source_dir="linkparent/inner")
+        _make_policy_file(tmp_path, source_dir="linkparent/inner")
     )
     assert core.plan_candidates(policy, OffloadHost.MAC, NOW, home=tmp_path) == []
 
 
 def test_malformed_ledger_run_exits_2_with_json_and_no_rclone(tmp_path: Path) -> None:
-    policy_path = _make_policy_file(
-        tmp_path, mode="copy", encryption="age", min_age_days=1
-    )
+    policy_path = _make_policy_file(tmp_path, mode="copy", encryption="age")
     _write_archive(tmp_path / "backups/a.tar.zst", b"hello", age_days=5)
     state_root = tmp_path / "state"
     ledger = state_root / "dotfiles-v2/offload/uploads.jsonl"
@@ -550,7 +548,7 @@ def test_ledger_that_is_a_directory_fails_closed(tmp_path: Path) -> None:
 def test_receipt_write_failure_keeps_local_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    policy_path = _make_policy_file(tmp_path, mode="offload", min_age_days=1)
+    policy_path = _make_policy_file(tmp_path, mode="offload")
     policy = core.load_policy(policy_path)
     f = _write_archive(tmp_path / "backups/c.tar.zst", b"keepme", age_days=5)
     real_append = core._append_jsonl
@@ -607,9 +605,7 @@ def test_quota_check_local_oserror_honors_json(
 def test_same_remote_name_with_different_content_never_overwrites(
     tmp_path: Path,
 ) -> None:
-    policy_path = _make_policy_file(
-        tmp_path, mode="offload", encryption="age", min_age_days=1
-    )
+    policy_path = _make_policy_file(tmp_path, mode="offload", encryption="age")
     policy = core.load_policy(policy_path)
     state_root = tmp_path / "state"
     f = _write_archive(tmp_path / "backups/b.tar.zst", b"first", age_days=5)
@@ -656,17 +652,21 @@ def test_scheduled_fnox_failure_is_not_a_green_skip(tmp_path: Path) -> None:
     }
     argv = ["--apply", "--scheduled", "--policy", str(policy_path)]
     rc_unprovisioned = cli.run_main(
-        argv, env={"DOTFILES_OFFLOAD_FNOX_ERROR": "fnox unavailable on PATH"}, **common
+        argv,
+        env={**BACKUP_AGE, "DOTFILES_OFFLOAD_FNOX_ERROR": "fnox unavailable on PATH"},
+        **common,
     )
     assert rc_unprovisioned == 0
     rc_fnox_failed = cli.run_main(
-        argv, env={"DOTFILES_OFFLOAD_FNOX_ERROR": "fnox exited 1"}, **common
+        argv,
+        env={**BACKUP_AGE, "DOTFILES_OFFLOAD_FNOX_ERROR": "fnox exited 1"},
+        **common,
     )
     assert rc_fnox_failed == 2
 
 
 def test_scheduled_without_apply_is_dry_run(tmp_path: Path) -> None:
-    policy_path = _make_policy_file(tmp_path, mode="offload", min_age_days=1)
+    policy_path = _make_policy_file(tmp_path, mode="offload")
     archive = _write_archive(tmp_path / "backups/a.tar.zst", b"x", age_days=5)
     runner = FakeRunner()
     rc = cli.run_main(
@@ -713,7 +713,7 @@ def test_ephemeral_rclone_config_permissions_and_cleanup_on_failure(
     monkeypatch.setenv("TMPDIR", str(tmp_dir))
     monkeypatch.setattr(tempfile, "tempdir", None)
 
-    policy_path = _make_policy_file(tmp_path, encryption="none", min_age_days=1)
+    policy_path = _make_policy_file(tmp_path, encryption="none")
     policy = core.load_policy(policy_path)
     _write_archive(tmp_path / "backups/a.tar.zst", b"payload", age_days=5)
     runner = FakeRunner(upload_rc=1)
@@ -760,6 +760,33 @@ def test_ephemeral_rclone_config_permissions_and_cleanup_on_failure(
 # ------------------------------------------------------------------ dry-run, pipeline, TOCTOU, manifest, age
 
 
+@pytest.mark.parametrize("bad", [None, "", "0", "later"])
+def test_offload_refuses_bad_age_before_upload_or_deletion(tmp_path: Path, bad) -> None:
+    policy = core.load_policy(_make_policy_file(tmp_path, encryption="none"))
+    archive = _write_archive(tmp_path / "backups/old.tar.zst", b"keep", age_days=51)
+    runner = FakeRunner()
+    env = _fake_env()
+    if bad is None:
+        env.pop("DOTFILES_BACKUP_LOCAL_DAYS")
+    else:
+        env["DOTFILES_BACKUP_LOCAL_DAYS"] = bad
+    with pytest.raises(
+        ValueError, match=r"DOTFILES_BACKUP_LOCAL_DAYS.*No files uploaded or deleted"
+    ):
+        core.run_offload(
+            policy,
+            OffloadHost.MAC,
+            runner,
+            NOW,
+            apply=True,
+            home=tmp_path,
+            state_root=tmp_path / "state",
+            env=env,
+        )
+    assert runner.calls == []
+    assert archive.read_bytes() == b"keep"
+
+
 def test_dry_run_never_calls_rclone_copy_or_age_or_unlink(tmp_path: Path) -> None:
     policy_path = _make_policy_file(tmp_path, mode="offload", encryption="age")
     policy = core.load_policy(policy_path)
@@ -774,7 +801,7 @@ def test_dry_run_never_calls_rclone_copy_or_age_or_unlink(tmp_path: Path) -> Non
         apply=False,
         home=tmp_path,
         state_root=tmp_path / "state",
-        env={},
+        env=BACKUP_AGE,
     )
     assert resp.apply is False
     assert resp.returns[0].code is CommonReturnCode.RET_DRY_RUN
@@ -786,9 +813,7 @@ def test_dry_run_never_calls_rclone_copy_or_age_or_unlink(tmp_path: Path) -> Non
 
 
 def test_verify_failure_or_mismatch_never_deletes(tmp_path: Path) -> None:
-    policy_path = _make_policy_file(
-        tmp_path, mode="offload", encryption="none", min_age_days=14
-    )
+    policy_path = _make_policy_file(tmp_path, mode="offload", encryption="none")
     policy = core.load_policy(policy_path)
     archive = _write_archive(
         tmp_path / "backups/old.tar.zst", b"real-bytes", age_days=30
@@ -829,11 +854,9 @@ def test_verify_failure_or_mismatch_never_deletes(tmp_path: Path) -> None:
 
 
 def test_young_file_uploaded_and_verified_but_not_deleted(tmp_path: Path) -> None:
-    policy_path = _make_policy_file(
-        tmp_path, mode="offload", encryption="none", min_age_days=14
-    )
+    policy_path = _make_policy_file(tmp_path, mode="offload", encryption="none")
     policy = core.load_policy(policy_path)
-    archive = _write_archive(tmp_path / "backups/fresh.tar.zst", b"fresh", age_days=5)
+    archive = _write_archive(tmp_path / "backups/fresh.tar.zst", b"fresh", age_days=2)
     runner = FakeRunner()
 
     resp = core.run_offload(
@@ -852,9 +875,7 @@ def test_young_file_uploaded_and_verified_but_not_deleted(tmp_path: Path) -> Non
 
 
 def test_copy_mode_rule_never_deletes_even_when_aged(tmp_path: Path) -> None:
-    policy_path = _make_policy_file(
-        tmp_path, host="pc", mode="copy", encryption="none", min_age_days=14
-    )
+    policy_path = _make_policy_file(tmp_path, host="pc", mode="copy", encryption="none")
     policy = core.load_policy(policy_path)
     archive = _write_archive(tmp_path / "backups/pc.tar.zst", b"pc-data", age_days=90)
     runner = FakeRunner()
@@ -877,9 +898,7 @@ def test_copy_mode_rule_never_deletes_even_when_aged(tmp_path: Path) -> None:
 def test_manifest_written_before_unlink_on_aged_verified_offload(
     tmp_path: Path, monkeypatch
 ) -> None:
-    policy_path = _make_policy_file(
-        tmp_path, mode="offload", encryption="none", min_age_days=14
-    )
+    policy_path = _make_policy_file(tmp_path, mode="offload", encryption="none")
     policy = core.load_policy(policy_path)
     archive = _write_archive(
         tmp_path / "backups/aged.tar.zst", b"aged-bytes", age_days=20
@@ -921,9 +940,7 @@ def test_manifest_written_before_unlink_on_aged_verified_offload(
 def test_toctou_guard_refuses_delete_if_size_or_mtime_changes(
     tmp_path: Path,
 ) -> None:
-    policy_path = _make_policy_file(
-        tmp_path, mode="offload", encryption="none", min_age_days=14
-    )
+    policy_path = _make_policy_file(tmp_path, mode="offload", encryption="none")
     policy = core.load_policy(policy_path)
     archive = _write_archive(tmp_path / "backups/mut.tar.zst", b"original", age_days=20)
 
@@ -954,9 +971,7 @@ def test_toctou_guard_refuses_delete_if_size_or_mtime_changes(
 def test_age_staging_encrypts_verifies_and_cleans_up_even_on_error(
     tmp_path: Path,
 ) -> None:
-    policy_path = _make_policy_file(
-        tmp_path, mode="offload", encryption="age", min_age_days=14
-    )
+    policy_path = _make_policy_file(tmp_path, mode="offload", encryption="age")
     policy = core.load_policy(policy_path)
     archive = _write_archive(
         tmp_path / "backups/sec.tar.zst", b"secret-zip", age_days=20
@@ -999,9 +1014,7 @@ def test_age_staging_encrypts_verifies_and_cleans_up_even_on_error(
 
 
 def test_verify_fallback_hashsum_when_lsjson_lacks_sha256(tmp_path: Path) -> None:
-    policy_path = _make_policy_file(
-        tmp_path, mode="copy", encryption="none", min_age_days=14
-    )
+    policy_path = _make_policy_file(tmp_path, mode="copy", encryption="none")
     policy = core.load_policy(policy_path)
     payload = b"fallback-payload"
     _write_archive(tmp_path / "backups/fb.tar.zst", payload, age_days=5)
@@ -1232,6 +1245,7 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
     )
     _write_archive(tmp_path / "backups/demo.tar.zst", b"demo", age_days=20)
     env = {
+        **BACKUP_AGE,
         "HOME": str(tmp_path),
         "TMPDIR": str(fake_tmpdir),
         "XDG_STATE_HOME": str(tmp_path / "state"),
@@ -1318,10 +1332,8 @@ def test_scheduling_fnox_and_task_wrappers_wired(tmp_path: Path) -> None:
     assert list(fake_tmpdir.iterdir()) == []
 
 
-def test_future_mtime_not_deleted_even_when_min_age_zero(tmp_path: Path) -> None:
-    policy_path = _make_policy_file(
-        tmp_path, mode="offload", encryption="none", min_age_days=0
-    )
+def test_future_mtime_not_deleted(tmp_path: Path) -> None:
+    policy_path = _make_policy_file(tmp_path, mode="offload", encryption="none")
     policy = core.load_policy(policy_path)
     archive = _write_archive(tmp_path / "backups/future.tar.zst", b"fut", age_days=-3)
     runner = FakeRunner()
@@ -1397,7 +1409,7 @@ def test_lsjson_rejects_dir_and_non_hex_sha256(tmp_path: Path) -> None:
 
 def test_ctime_change_is_detected_by_toctou_guard(tmp_path: Path) -> None:
     f = _write_archive(tmp_path / "backups/c.tar.zst", b"data", age_days=5)
-    policy = core.load_policy(_make_policy_file(tmp_path, min_age_days=1))
+    policy = core.load_policy(_make_policy_file(tmp_path))
     (cand,) = core.plan_candidates(policy, OffloadHost.MAC, NOW, home=tmp_path)
     assert core._check_candidate_unchanged(cand) is None
     cand.ctime_ns -= 1
@@ -1537,9 +1549,7 @@ def test_quota_cache_invalidation_refresh_corrupt_and_about_error(
 
 
 def test_verify_offload_with_age_receipts_and_cli_exit(tmp_path: Path, capsys) -> None:
-    policy_path = _make_policy_file(
-        tmp_path, mode="copy", encryption="age", min_age_days=1
-    )
+    policy_path = _make_policy_file(tmp_path, mode="copy", encryption="age")
     policy = core.load_policy(policy_path)
     a_ok = _write_archive(tmp_path / "backups/ok.tar.zst", b"ok-data", age_days=5)
     a_bad = _write_archive(tmp_path / "backups/bad.tar.zst", b"bad-data", age_days=5)
@@ -1615,9 +1625,7 @@ def test_verify_offload_with_age_receipts_and_cli_exit(tmp_path: Path, capsys) -
 def test_unchanged_age_receipt_reused_without_reencrypt_or_upload(
     tmp_path: Path,
 ) -> None:
-    policy_path = _make_policy_file(
-        tmp_path, mode="copy", encryption="age", min_age_days=1
-    )
+    policy_path = _make_policy_file(tmp_path, mode="copy", encryption="age")
     policy = core.load_policy(policy_path)
     _write_archive(tmp_path / "backups/same.tar.zst", b"stable-data", age_days=5)
     runner = FakeRunner()
@@ -1664,7 +1672,7 @@ def test_per_run_max_transfer_budget_and_limit_abort(tmp_path: Path) -> None:
             "source_dir": "backups",
             "include_globs": ["*.tar.zst"],
             "exclude_globs": [],
-            "min_age_days": 1,
+            "min_age_days": 0,
             "remote_prefix": "mac/backups",
             "mode": "copy",
             "encryption": "none",
@@ -1719,9 +1727,7 @@ def test_per_run_max_transfer_budget_and_limit_abort(tmp_path: Path) -> None:
 
 
 def test_remote_collision_aborts_both_without_unlink(tmp_path: Path) -> None:
-    policy_path = _make_policy_file(
-        tmp_path, mode="offload", encryption="age", min_age_days=1
-    )
+    policy_path = _make_policy_file(tmp_path, mode="offload", encryption="age")
     policy = core.load_policy(policy_path)
     plain = _write_archive(tmp_path / "backups/dup.tar.zst", b"plain", age_days=5)
     already_enc = _write_archive(
@@ -1744,9 +1750,7 @@ def test_remote_collision_aborts_both_without_unlink(tmp_path: Path) -> None:
 
 
 def test_pre_and_post_age_toctou_and_symlinks_never_delete(tmp_path: Path) -> None:
-    policy_path = _make_policy_file(
-        tmp_path, mode="offload", encryption="age", min_age_days=1
-    )
+    policy_path = _make_policy_file(tmp_path, mode="offload", encryption="age")
     policy = core.load_policy(policy_path)
     src = _write_archive(tmp_path / "backups/race.tar.zst", b"before-age", age_days=5)
     (tmp_path / "backups/dir.tar.zst").mkdir()
@@ -1835,16 +1839,14 @@ def test_credential_and_path_validation_hardening(tmp_path: Path) -> None:
     real_dir.mkdir()
     _write_archive(real_dir / "x.tar.zst", b"x", age_days=5)
     (tmp_path / "backups").symlink_to(real_dir)
-    policy = core.load_policy(_make_policy_file(tmp_path, min_age_days=1))
+    policy = core.load_policy(_make_policy_file(tmp_path))
     assert core.plan_candidates(policy, OffloadHost.MAC, NOW, home=tmp_path) == []
 
 
 def test_age_failure_cleans_up_temp_and_manifest_hashes_differ(
     tmp_path: Path, capsys
 ) -> None:
-    policy_path = _make_policy_file(
-        tmp_path, mode="copy", encryption="age", min_age_days=1
-    )
+    policy_path = _make_policy_file(tmp_path, mode="copy", encryption="age")
     policy = core.load_policy(policy_path)
     _write_archive(tmp_path / "backups/a.tar.zst", b"hello-age", age_days=5)
 
@@ -1907,7 +1909,7 @@ def test_rule_filter_unknown_rule_and_exclude_globs(tmp_path: Path, capsys) -> N
             "source_dir": "backups/r1",
             "include_globs": ["*.tar.zst"],
             "exclude_globs": ["*.part"],
-            "min_age_days": 1,
+            "min_age_days": 0,
             "remote_prefix": "mac/r1",
             "mode": "copy",
             "encryption": "none",
@@ -1918,7 +1920,7 @@ def test_rule_filter_unknown_rule_and_exclude_globs(tmp_path: Path, capsys) -> N
             "source_dir": "backups/r2",
             "include_globs": ["*.tar.zst"],
             "exclude_globs": [],
-            "min_age_days": 1,
+            "min_age_days": 0,
             "remote_prefix": "mac/r2",
             "mode": "copy",
             "encryption": "none",
@@ -1940,14 +1942,14 @@ def test_rule_filter_unknown_rule_and_exclude_globs(tmp_path: Path, capsys) -> N
         rule_id="r1",
         home=tmp_path,
         state_root=tmp_path / "state",
-        env={},
+        env=BACKUP_AGE,
     )
     assert [Path(a.source_path).name for a in resp.actions] == ["a.tar.zst"]
 
     rc_unknown = cli.run_main(
         ["--rule", "nonexistent", "--json", "--policy", str(p)],
         runner=FakeRunner(),
-        env={},
+        env=BACKUP_AGE,
         home=tmp_path,
         state_root=tmp_path / "state",
         platform="darwin",

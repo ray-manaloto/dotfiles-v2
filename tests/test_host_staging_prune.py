@@ -14,6 +14,11 @@ from pathlib import Path
 import pytest
 from tasks_py_loader import load_module
 
+_PRUNE_LIMITS = {
+    "DOTFILES_TRASH_RETENTION_DAYS": "23",
+    "DOTFILES_SCRATCH_RETENTION_DAYS": "5",
+}
+
 
 @pytest.fixture(autouse=True)
 def _no_staging_min_age(monkeypatch):
@@ -407,6 +412,7 @@ printf '%s\\n' '/bin/zsh -i' '{fx["proc_dir"]}/agentsview serve'
     # Keep python3 accessible while overriding mise and ps first on PATH.
     sys_py_dir = str(Path(shutil.which("python3") or sys.executable).parent)
     base_env = {
+        **_PRUNE_LIMITS,
         "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin",
         "GIT_DIR": str(tmp_path / "other.git"),
         "HOME": str(fx["home"]),
@@ -734,6 +740,7 @@ esac
 
     sys_py_dir = str(Path(shutil.which("python3") or sys.executable).parent)
     base_env = {
+        **_PRUNE_LIMITS,
         "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin:/usr/sbin",  # macOS sysctl
         "HOME": str(home),
         "MISE_DATA_DIR": str(data),
@@ -1069,6 +1076,7 @@ esac
     )
     sys_py_dir = str(Path(shutil.which("python3") or sys.executable).parent)
     env = {
+        **_PRUNE_LIMITS,
         "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin",
         "HOME": str(home),
         "MISE_DATA_DIR": str(data),
@@ -1232,6 +1240,7 @@ def test_host_prune_stops_foreign_configs_from_restoring_their_wrappers(
         return subprocess.run(
             ["bash", str(_repo_root() / "unix/home/.config/mise/tasks/host/prune")],
             env={
+                **_PRUNE_LIMITS,
                 "PATH": f"{bin_dir}:{Path(sys.executable).parent}:/usr/bin:/bin",
                 "HOME": str(home),
                 "MISE_DATA_DIR": str(tmp_path / "data"),
@@ -1651,6 +1660,7 @@ printf '%s\\n' '/bin/zsh -i'
     proc = subprocess.run(
         ["bash", str(_repo_root() / "unix/home/.config/mise/tasks/host/prune")],
         env={
+            **_PRUNE_LIMITS,
             "PATH": f"{bin_dir}:{sys_py_dir}:/usr/bin:/bin",
             "HOME": str(fx["home"]),
             "MISE_DATA_DIR": str(fx["data_dir"]),

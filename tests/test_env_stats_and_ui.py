@@ -1069,6 +1069,8 @@ def test_herdr_realtime_stats_and_prune_tasks(tmp_path: Path) -> None:
         env={
             "HOME": str(fake_home),
             "MISE_DATA_DIR": str(tmp_path / "mise_data"),
+            "DOTFILES_TRASH_RETENTION_DAYS": "23",
+            "DOTFILES_SCRATCH_RETENTION_DAYS": "5",
             "PATH": f"{bin_stub}:{Path(sys.executable).parent}:/usr/bin:/bin:/usr/sbin:/sbin",
             "usage_apply": "true",
         },

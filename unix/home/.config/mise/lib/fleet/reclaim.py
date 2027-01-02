@@ -1,6 +1,6 @@
 """host:reclaim planning and execution: built-in prune tools only, dry run unless applied.
 
-Policy (from the registry `retention` block):
+Policy (mise supplies ages, the registry supplies size and disk thresholds):
 - stopped containers not declared persistent or protected that exited more than
   `container_exited_days` ago (State.FinishedAt): `docker rm <full ID>`;
 - dangling images older than 24h that no container uses: `docker rmi <ID>...` (never a
@@ -39,6 +39,7 @@ import orjson
 
 import flock_exec
 import mise_cache_owner
+from dotfiles_py.cleanup import cleanup_limit
 from dotfiles_py.generated.fleet_registry_schema import (
     FleetHost,
     FleetKind,
@@ -168,10 +169,11 @@ def _docker_actions(
     runner: Runner,
     now: datetime,
     *,
+    container_days: int,
+    image_unused_days: int,
     include_volumes: bool,
     scheduled: bool,
 ) -> list[ReclaimAction]:
-    r = registry.retention
     host = target.host
     docker = target.docker()
     containers = docker_json(target, runner, ["ps", "-a"])
@@ -195,7 +197,7 @@ def _docker_actions(
         target,
         runner,
         sorted(candidates),
-        now - timedelta(days=r.container_exited_days),
+        now - timedelta(days=container_days),
     )
     stale = sorted(exited, key=lambda short: candidates[short])
     if stale:
@@ -264,7 +266,7 @@ def _docker_actions(
         if any(shields(declared(registry, host, FleetKind.IMAGE, ref)) for ref in refs):
             continue
         if not all(
-            older_than(str(row.get("CreatedAt", "")), r.image_unused_days, now)
+            older_than(str(row.get("CreatedAt", "")), image_unused_days, now)
             for row in rows
         ):
             continue
@@ -500,12 +502,12 @@ def _build_cache_actions(
     target: Target,
     runner: Runner,
     *,
+    cache_hours: int,
     scheduled: bool,
     disk=None,
     enforce_cap: bool = False,
     cap_now: bool = False,
 ) -> list[ReclaimAction]:
-    r = registry.retention
     docker = target.docker()
     actions: list[ReclaimAction] = []
     actions.append(
@@ -521,7 +523,7 @@ def _build_cache_actions(
                 "--filter",
                 BUILD_CACHE_KEEP_TYPE,
                 "--filter",
-                f"until={r.build_cache_keep_hours}h",
+                f"until={cache_hours}h",
             ],
             note="age bound; cache mounts are kept",
         )
@@ -540,8 +542,7 @@ def _build_cache_actions(
     return actions
 
 
-def _tool_actions(registry: FleetRegistry, target: Target) -> list[ReclaimAction]:
-    r = registry.retention
+def _tool_actions(target: Target, tart_days: int) -> list[ReclaimAction]:
     actions: list[ReclaimAction] = []
     if target.host is FleetHost.MAC:
         if shutil.which("tart"):
@@ -554,7 +555,7 @@ def _tool_actions(registry: FleetRegistry, target: Target) -> list[ReclaimAction
                         "--entries",
                         "caches",
                         "--older-than",
-                        str(r.tart_cache_older_than_days),
+                        str(tart_days),
                     ],
                     note="OCI and IPSW caches only; local VMs are never pruned",
                 )
@@ -602,6 +603,10 @@ def plan(
         raise ValueError(
             "plan() runs on the machine it reclaims; remote targets run their own leaf"
         )
+    container_days = cleanup_limit("DOTFILES_CONTAINER_EXITED_DAYS")
+    image_unused_days = cleanup_limit("DOTFILES_IMAGE_UNUSED_DAYS")
+    cache_hours = cleanup_limit("DOTFILES_BUILD_CACHE_KEEP_HOURS")
+    tart_days = cleanup_limit("DOTFILES_TART_CACHE_OLDER_THAN_DAYS")
     actions: list[ReclaimAction] = []
     endpoint_error: RuntimeError | None = None
     if docker_available(target, runner):
@@ -629,6 +634,8 @@ def plan(
                     target,
                     runner,
                     now,
+                    container_days=container_days,
+                    image_unused_days=image_unused_days,
                     include_volumes=include_volumes,
                     scheduled=scheduled,
                 )
@@ -651,6 +658,7 @@ def plan(
                 registry,
                 target,
                 runner,
+                cache_hours=cache_hours,
                 scheduled=scheduled,
                 disk=disk,
                 enforce_cap=enforce_cap,
@@ -670,7 +678,7 @@ def plan(
                 skip=True,
             )
         )
-    actions.extend(_tool_actions(registry, target))
+    actions.extend(_tool_actions(target, tart_days))
     return actions
 
 

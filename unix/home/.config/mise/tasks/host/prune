@@ -151,12 +151,8 @@ if [[ -f "${home_dir}/.config/mise/config.toml" ]]; then
 		# shellcheck disable=SC2329 # run_container_checks calls it by name, through past_a_freeze
 		run_guest_check() {
 			local cname="$1" timeout_s="$2"
-			local -a env_args=()
-			if [[ -n ${DOTFILES_TRASH_RETENTION_DAYS:-} ]]; then
-				env_args+=(-e "DOTFILES_TRASH_RETENTION_DAYS=${DOTFILES_TRASH_RETENTION_DAYS}")
-			fi
-			run_local_docker "${timeout_s}" exec "${env_args[@]}" "${cname}" \
-				python3 -I -B /home/dev/.config/mise/lib/trash_retention.py "${trash_mode}" </dev/null
+			run_local_docker "${timeout_s}" exec -e MISE_AUTO_INSTALL=0 "${cname}" \
+				mise -C / exec -- python3 -I -B /home/dev/.config/mise/lib/trash_retention.py "${trash_mode}" </dev/null
 		}
 		run_container_checks host:prune "Trash and scratch retention (${trash_mode})" 600 "${prune_role}" || ((trash_rc)) || trash_rc=$?
 	fi

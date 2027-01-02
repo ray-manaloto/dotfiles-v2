@@ -147,15 +147,7 @@
       "type": "object",
       "description": "One host-scoped cold archive copy or offload rule.",
       "additionalProperties": false,
-      "required": [
-        "id",
-        "host",
-        "source_dir",
-        "include_globs",
-        "min_age_days",
-        "remote_prefix",
-        "mode"
-      ],
+      "required": ["id", "host", "source_dir", "include_globs", "remote_prefix", "mode"],
       "properties": {
         "id": {
           "type": "string",
@@ -190,7 +182,8 @@
         "min_age_days": {
           "type": "integer",
           "minimum": 0,
-          "description": "Minimum file mtime age in days before an offload rule may delete the local file."
+          "maximum": 0,
+          "description": "Optional placeholder for copy rules, which never remove local files."
         },
         "remote_prefix": {
           "type": "string",

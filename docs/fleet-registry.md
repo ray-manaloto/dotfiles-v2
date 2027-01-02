@@ -1,7 +1,7 @@
 # Fleet registry, drift and disk reclaim
 
 `unix/home/.config/mise/assets/fleet-registry.json` declares every long-running workload that should
-exist on the Mac host, pc and the Tart VM, plus the retention policy for reclaiming disk. The schema
+exist on the Mac host, pc and the Tart VM, plus the size and disk thresholds for reclaiming space. The schema
 is `schemas/fleet_registry.schema.json`.
 
 ## Lifecycles
@@ -13,7 +13,7 @@ fnmatch glob (`pc-x86-*`). For an image, the name is a repository, optionally wi
 |---|---|
 | `persistent` | Should exist. Its absence is drift. |
 | `ephemeral` | Comes and goes, such as CI runners, throwaway builds and base images. Never drift. Old, unused copies are still reclaimed. |
-| `protected` | Never touched by any automation. Its absence is drift. None is declared today (the owner deleted the last one, the `cs-guest` VM, on 2026-12-02). |
+| `protected` | Automation leaves it alone. Its absence is drift unless the declaration is optional. |
 
 Anything the registry does not declare is drift. An interactive `host:reclaim --apply` may remove it,
 or an ephemeral object, when the per-type rule below allows it. Persistent and protected
@@ -48,9 +48,11 @@ skips.
 | `mise run host:reclaim --target all --apply` | Fans out the same way: the Mac leaf runs locally, the pc leaf runs `host:reclaim` over ssh, and the VM leaf runs it through `tart exec`. Leaves resolve `host:reclaim` from the same mise config dir as the invoking task. Each remote leaf is told which host it must be (`--target pc` or `--target vm`) and refuses before planning if it is not that machine. A remote leaf counts as successful only when it exits 0 and returns exactly one report for its own target and mode; a matching report from a failed leaf is still shown, so you can see which actions ran. `--registry` is refused here and for any remote target, because each remote leaf applies its own installed registry. |
 | `mise run host:reclaim --include-volumes --apply` | Also removes unused volumes the registry does not declare. Volumes hold state, so this flag is never scheduled. |
 
-## Retention policy (`retention` in the registry)
+## Retention policy
 
-`host:reclaim` calls only built-in tools:
+`host:reclaim` reads the age limits below from the shared `[vars]` block in
+`unix/home/.config/mise/conf.d/dotfiles.toml` through mise's environment. Each host checks all four ages before
+planning any removals. The registry's `retention` block supplies the BuildKit size cap and disk thresholds.
 
 Every Docker and BuildKit command is pinned to the target's own context and builder
 (`desktop-linux` on the Mac, `default` on pc) and runs with `DOCKER_HOST`, `DOCKER_CONTEXT`,
@@ -70,6 +72,9 @@ instead of running. ID lists go to Docker in batches of 100. A `docker inspect` 
 every error says the object no longer exists; anything else stops the plan. On a scheduled run an
 incomplete inventory only skips the report-only rules, and the cache prunes still run. Containers
 are candidates only in the `exited`, `dead` or `created` state with a real name and ID.
+
+The Mac and pc registry entries protect rollback containers named `before-YYYYMMDD-<name>` until the owner
+approves removal by name. Even a stopped container keeps its image and attached volumes in use.
 
 - **Containers:** `docker rm <full ID>` removes stopped containers not declared persistent or protected, once they exited (`State.FinishedAt`) more than `container_exited_days` ago. Removal by ID means a same-named replacement is never the one removed. A container that never started has no exit time, so it is never selected; remove it by hand. A container removed while the plan is being built is simply dropped from it. <!-- env-policy: ok reclaim acts per resource kind, a mechanism -->
 - **Dangling images:** `docker rmi <ID>...` removes untagged images older than 24h that no container uses. There is no daemon-wide `docker image prune`. Docker refuses to remove a dangling image that is still the parent of a tagged one; that action then shows as failed, and the rest of the run continues.
@@ -144,8 +149,8 @@ a failed run rather than a silent no-op. Every status and reclaim run is also lo
 
 `maintenance:daily` runs `host:prune --apply`, `agentsview:maintenance --scheduled`
 (prune, then `db compact` when something was pruned) and `host:lock-reap` (kernel-proven lock cleanup, see "Lock reaper" in
-`docs/shipping/lockstep-sync.md`) on the fleet host. `DOTFILES_AGENTSVIEW_RETENTION_DAYS` holds each machine's limit: 365 days in
-`config.pc.toml`, 90 in `config.macos.toml` (D288). On `pc` the hub owns the archive, so the clean-up stops the hub's systemd
+`docs/shipping/lockstep-sync.md`) on the fleet host. The machine profile sets `DOTFILES_AGENTSVIEW_RETENTION_DAYS`
+from `agentsview_pc_days` on pc or `agentsview_macos_days` on the Mac and VM (D288). On `pc` the hub owns the archive, so the clean-up stops the hub's systemd
 unit: at most once a week, from 02:00 to 05:00, under the Omarchy update lock, and only when a session is past the limit.
 One that could not run prints `DUE`, which `maintenance-last-run` repeats as a warning; after two weeks it fails the run. It also runs the read-only
 `gh:login-check` (owner `gh` login scopes and email probe, `docs/secrets.md`), so a narrowed or expired login fails the
@@ -193,11 +198,8 @@ one. A copy is recorded again when mise runs there. One that declares a tool, ve
 config lacks keeps its record, and so does a file that is not mise's own TOML, such as `.tool-versions`, or that cannot
 be read.
 The row `tracked-configs` fails above 8,000 records and names the biggest folders (#1563).
-`host:prune` runs the single 7-day Trash and scratch retention policy (`DOTFILES_TRASH_RETENTION_DAYS`, D191 / #1348)
-via `lib/trash_retention.py` on the Mac, pc host and VM, and sequentially inside running `dotfiles-v2` and `proj-*`
-containers (via `lib/maintenance-containers.sh`), covering Linux/macOS Trash, `DOTFILES_SCRATCH_ROOT`,
-`~/.cache/gate-remote.*`, and dev-owned container `/tmp` entries (including `/tmp/gate-*`). It keeps every scratch entry
-and fails if Docker does not answer although there is a trace of an engine ([rules](pc-machine-bootstrap.md)).
+`host:prune` applies the [scratch and Trash limits](pc-machine-bootstrap.md#removing-scratch-files)
+from each host or container's own mise configuration.
 `host:prune` collects every failed step (`mise prune --configs`, cache prune, reshim) and exits
 non-zero at the end instead of aborting the later sections. It fails closed when the native prune
 probe or its reference check is blocked, so the schedule surfaces the break instead of skipping it;

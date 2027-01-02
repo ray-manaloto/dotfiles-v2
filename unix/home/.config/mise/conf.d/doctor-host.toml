@@ -45,6 +45,48 @@ run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" != repo ] && [ -z "${CI:-}" ]; then
 hint = "Run mise run backup:plans and check the pc connection and Mac Drive sign-in. See docs/offload.md."
 timeout = "150s"
 
+[doctor.checks.cleanup-limits]
+description = "Clean-up limits match the installed mise declarations and the dotfiles-v2 checkout"
+run = '''
+root=$(GIT_OPTIONAL_LOCKS=0 git -C {{ cwd | quote }} rev-parse --show-toplevel 2>/dev/null) || root={{ cwd | quote }}
+repo="$root/unix/home/.config/mise/conf.d"
+config={{ mise_config_dir | quote }}/conf.d/dotfiles.toml
+live=true
+if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then
+  # Other projects and branches predating this check have no declarations to validate.
+  grep -Fqx '[doctor.checks.cleanup-limits]' "$repo/doctor-host.toml" 2>/dev/null || { echo "SKIP: host check"; exit 0; }
+  config="$repo/dotfiles.toml"
+  live=false
+fi
+pc_days={{ vars.agentsview_pc_days | quote }}
+mac_days={{ vars.agentsview_macos_days | quote }}
+{% if 'pc' in mise_env | default(value=[]) %}pc_days="${DOTFILES_AGENTSVIEW_RETENTION_DAYS:-}"
+{% elif os() == 'macos' %}mac_days="${DOTFILES_AGENTSVIEW_RETENTION_DAYS:-}"
+{% else %}if "$live" && [ -n "${DOTFILES_AGENTSVIEW_RETENTION_DAYS:-}" ]; then echo "cleanup-limits: unexpected chat limit" >&2; exit 1; fi
+{% endif %}
+set -- trash_days {{ vars.trash_days | quote }} "${DOTFILES_TRASH_RETENTION_DAYS:-}" \
+       scratch_days {{ vars.scratch_days | quote }} "${DOTFILES_SCRATCH_RETENTION_DAYS:-}" \
+       container_exited_days {{ vars.container_exited_days | quote }} "${DOTFILES_CONTAINER_EXITED_DAYS:-}" \
+       image_unused_days {{ vars.image_unused_days | quote }} "${DOTFILES_IMAGE_UNUSED_DAYS:-}" \
+       build_cache_keep_hours {{ vars.build_cache_keep_hours | quote }} "${DOTFILES_BUILD_CACHE_KEEP_HOURS:-}" \
+       tart_cache_older_than_days {{ vars.tart_cache_older_than_days | quote }} "${DOTFILES_TART_CACHE_OLDER_THAN_DAYS:-}" \
+       backup_local_days {{ vars.backup_local_days | quote }} "${DOTFILES_BACKUP_LOCAL_DAYS:-}" \
+       agentsview_pc_days {{ vars.agentsview_pc_days | quote }} "$pc_days" \
+       agentsview_macos_days {{ vars.agentsview_macos_days | quote }} "$mac_days"
+while [ "$#" -gt 0 ]; do
+  value=$(mise config get -f "$config" "vars.$1") || exit 1
+  case "$value" in ''|0*|*[!0-9]*) echo "cleanup-limits: invalid $1" >&2; exit 1 ;; esac
+  if ! "$live"; then shift 3; continue; fi
+  [ "$2" = "$value" ] && [ "$3" = "$value" ] || { echo "cleanup-limits: $1 overridden" >&2; exit 1; }
+  if [ -d "$repo" ]; then
+    source_value=$(mise config get -f "$repo/dotfiles.toml" "vars.$1") || exit 1
+    [ "$value" = "$source_value" ] || { echo "cleanup-limits: $1 differs from the checkout" >&2; exit 1; }
+  fi
+  shift 3
+done
+'''
+hint = "Check the project and local overrides against the clean-up limits in conf.d/dotfiles.toml. An intentional pause fails this check. Keep it until the rollout is verified."
+
 [doctor.checks.trash-retention]
 description = "Trash holds no unfinished prune or entry older than DOTFILES_TRASH_RETENTION_DAYS + 2 days"
 run = 'if [ "${DOTFILES_DOCTOR_SCOPE:-full}" = repo ] || [ -n "${CI:-}" ]; then echo "SKIP: host check"; else python3 -I -B "${MISE_CONFIG_DIR:-$HOME/.config/mise}/lib/trash_retention.py" --check; fi'
