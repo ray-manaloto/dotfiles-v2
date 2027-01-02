@@ -198,19 +198,14 @@ def _check_clock() -> float:
     return now
 
 
-def _configured_days(name: str) -> int:
+def _retention_days(mode: str, *, scratch: bool = False) -> int:
+    name = "DOTFILES_TRASH_RETENTION_DAYS"
+    if scratch:
+        name = "DOTFILES_SCRATCH_RETENTION_DAYS"
     days = os.environ.get(name, "")
     if not re.fullmatch(r"[1-9][0-9]{0,4}", days) or int(days) > 36500:
         raise ValueError(f"{name} must be an integer from 1 to 36500")
-    return int(days)
-
-
-def _retention_days(mode: str, *, scratch: bool = False) -> int:
-    # Validate the Trash limit before any move. Older callers supply only this setting.
-    days = _configured_days("DOTFILES_TRASH_RETENTION_DAYS")
-    if scratch and "DOTFILES_SCRATCH_RETENTION_DAYS" in os.environ:
-        return _configured_days("DOTFILES_SCRATCH_RETENTION_DAYS")
-    return days + (2 if mode == "check" else 0)
+    return int(days) + (2 if mode == "check" and not scratch else 0)
 
 
 def _run_bounded(
@@ -3149,7 +3144,7 @@ def _has_cache_gate_remote(cache_dir: str | None) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(allow_abbrev=False)
     group = parser.add_mutually_exclusive_group(required=True)
-    for action in ("apply", "check", "dry-run", "validate-limits"):
+    for action in ("apply", "check", "dry-run"):
         group.add_argument(
             "--" + action, action="store_const", dest="mode", const=action
         )
@@ -3162,9 +3157,10 @@ def main() -> int:
     parser.add_argument("--repos-root", default=None)
     args = parser.parse_args()
     mode = args.mode
-    if mode == "validate-limits":
+    # Reject bad settings before either stage can change files, even if a root is absent.
+    _retention_days(mode)
+    if not args.trash_only:
         _retention_days(mode, scratch=True)
-        return 0
     if sys.platform not in ("linux", "darwin"):
         raise ValueError("only Linux and macOS are supported")
     home = os.environ.get("HOME", "")

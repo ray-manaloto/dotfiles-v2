@@ -510,13 +510,13 @@ check and its removal; the source tree is not isolated during the copy.
 
 `maintenance:daily` runs `host:prune --apply` on the Mac, pc host and VM, and `host:prune` runs the same retention
 script sequentially inside running `dotfiles-v2` and `proj-*` containers (via `lib/maintenance-containers.sh`).
-The host applies both limits from `unix/home/.config/mise/conf.d/dotfiles.toml` after mise loads each guest's
-configuration. Until a guest gets the updated script, its daily cleanup uses the host's 30 days for both stages.
-`DOTFILES_SCRATCH_RETENTION_DAYS` keeps the 7-day wait (D191 / #1348) before moving unused scratch
-(`DOTFILES_SCRATCH_ROOT`, `~/.cache/gate-remote.*`, and dev-owned container `/tmp` entries including `/tmp/gate-*`).
-`DOTFILES_TRASH_RETENTION_DAYS` gives each entry another 30 days in the Linux freedesktop Trash or macOS
-`~/.Trash`. Return that limit to 7 only after #2002 is complete. Older callers that supply only the Trash limit
-use it for both stages. Preview removals with `mise run host:prune`. Trash age starts at the later of the deletion
+Each machine and container loads its own mise settings. Sync every guest before lifting the pause for #2002.
+`DOTFILES_SCRATCH_RETENTION_DAYS` controls when unused scratch moves to Trash, including
+`DOTFILES_SCRATCH_ROOT`, `~/.cache/gate-remote.*` and dev-owned container `/tmp` entries.
+`DOTFILES_TRASH_RETENTION_DAYS` controls when Trash entries expire. A missing or invalid limit stops both
+stages before any changes. A Trash-only run needs just the Trash limit. Preview with `mise run host:prune`.
+
+Trash age starts at the later of the deletion
 date in the `.trashinfo` file (on macOS the date the file system gives an entry when it comes into a folder, because
 Spotlight has none for `~/.Trash`) and the timestamp in the entry name. Entries with no usable
 date or a different owner stay in place. Orphan records must also be older than the retention period by modification
@@ -591,9 +591,9 @@ Before moving an expired Linux Trash entry into `Trash/.prune-staging/payload`, 
 The original `.trashinfo` stays in place until removal. Neither staging nor rollback can overwrite another file.
 A later run retries an interrupted removal only with a matching recovery record. Inspect any unpaired objects manually.
 The `trash-retention` doctor check uses the same scanner without writing. It fails on unfinished staging (Linux), an
-unsafe layout or clock, inspection errors, or a live Trash entry more than two days past retention (currently older
-than 32 days). On Linux an entry without a deletion date is named in a warning and does not fail the check.
-On macOS it fails, because the file system dates every entry, also one put into the Trash by hand.
+unsafe layout or clock, inspection errors, or a live Trash entry more than two days past retention. On Linux an entry
+without a deletion date is named in a warning and does not fail the check. On macOS it fails, because the file system
+dates every entry, also one put into the Trash by hand.
 
 On the Mac, macOS lets a program started in the background move things into `~/.Trash` but not open or list it (#1793).
 The nightly run therefore only moves. Entries are deleted by a run that may list the folder: a landing

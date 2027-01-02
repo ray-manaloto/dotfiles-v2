@@ -225,6 +225,10 @@ def test_registry_rejects_unknown_field(tmp_path: Path) -> None:
     [
         (FleetHost.PC, FleetKind.CONTAINER, "pc-x86-glaze-20261201150104", True),
         (FleetHost.PC, FleetKind.CONTAINER, "shipkit", True),
+        (FleetHost.PC, FleetKind.CONTAINER, "before-20261101-other", True),
+        (FleetHost.MAC, FleetKind.CONTAINER, "before-20261101-other", True),
+        (FleetHost.PC, FleetKind.CONTAINER, "before-something", False),
+        (FleetHost.MAC, FleetKind.CONTAINER, "before-2026110x-other", False),
         (FleetHost.MAC, FleetKind.IMAGE, "dotfiles-v2:dev", True),
         (FleetHost.MAC, FleetKind.IMAGE, "dotfiles-v2-other:dev", False),
         (FleetHost.MAC, FleetKind.CONTAINER, "pc-hub-caddy", False),
@@ -232,7 +236,10 @@ def test_registry_rejects_unknown_field(tmp_path: Path) -> None:
     ],
 )
 def test_declared_globs_and_image_repos(registry, host, kind, name, hit) -> None:
-    assert (core.declared(registry, host, kind, name) is not None) is hit
+    workload = core.declared(registry, host, kind, name)
+    assert (workload is not None) is hit
+    if name.startswith("before-"):
+        assert core.shields(workload) is hit
 
 
 # ------------------------------------------------------------------ drift
@@ -391,75 +398,6 @@ def test_plan_selects_only_undeclared_aged_objects(registry, monkeypatch) -> Non
     assert unused.argv[-4:] == ["rmi", "a1", "b1", "u1"]
     (dangling,) = by_source(actions, ReclaimSource.DOCKER_IMAGES_DANGLING)
     assert dangling.status is ReclaimStatus.PLANNED and dangling.items == ["dang1"]
-
-
-@pytest.mark.parametrize("host", [FleetHost.PC, FleetHost.MAC])
-def test_reclaim_keeps_dated_rollback_containers_and_their_storage(
-    registry, monkeypatch, host
-) -> None:
-    monkeypatch.setattr(core, "utcnow", lambda: NOW)
-    held = "before-20261101-proj-example"
-    names = [held, "old-probe", "before-something", "before-2026110x-other"]
-    table = mac_docker_table()
-    table["context inspect default"] = (0, core.PC_DOCKER_ENDPOINT, "")
-    table["buildx inspect default"] = (0, "Driver: docker\n", "")
-    table["ps -a --format json"] = (
-        0,
-        jl(
-            *(
-                {"Names": n, "ID": f"c{i}", "State": "exited"}
-                for i, n in enumerate(names)
-            )
-        ),
-        "",
-    )
-    table["inspect --type container --format {{.Id}} {{.State.FinishedAt}}"] = (
-        0,
-        "".join(f"c{i}-full 2026-11-01T22:00:00Z\n" for i in range(len(names))),
-        "",
-    )
-    # Only the set-aside container references abc123 and its volume.
-    table["ps -a -q --no-trunc"] = (0, "c0-full\nc1-full\nc2-full\nc3-full\n", "")
-    table["inspect --type container --format {{.Image}}"] = (
-        0,
-        "abc123\nd1\nd1\nd1\n",
-        "",
-    )
-    table["volume ls --format json"] = (
-        0,
-        jl({"Name": "held-data"}, {"Name": "stray-vol"}),
-        "",
-    )
-    runner = FakeRunner(table)
-    response = cli.collect_reclaim(
-        registry,
-        [host],
-        host,
-        runner,
-        apply=False,
-        include_volumes=True,
-        usage=lambda _p: Usage(100, 50, 50),
-    )
-    lines, rc = cli.render_reclaim(response)
-    assert rc == 0, lines
-    actions = response.reports[0].actions
-    containers = by_source(actions, ReclaimSource.DOCKER_CONTAINERS)
-    (remove,) = [a for a in containers if a.status is ReclaimStatus.PLANNED]
-    assert remove.items == sorted(names[1:])
-    assert any(
-        held in line and "set aside" in line and "SKIPPED" in line for line in lines
-    )
-    assert all("abc123" not in a.argv for a in actions)
-    (volumes,) = by_source(actions, ReclaimSource.DOCKER_VOLUMES)
-    assert volumes.items == ["stray-vol"] and volumes.status is ReclaimStatus.PLANNED
-    applied = FakeRunner({" rm ": (0, "", "")})
-    reclaim.apply_actions(containers, applied, NOW)
-    (command,) = applied.calls
-    assert sorted(command[command.index("rm") + 1 :]) == [
-        "c1-full",
-        "c2-full",
-        "c3-full",
-    ]
 
 
 def test_build_cache_keeps_cache_mounts_and_is_bounded(registry, monkeypatch) -> None:

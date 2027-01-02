@@ -71,10 +71,8 @@ every error says the object no longer exists; anything else stops the plan. On a
 incomplete inventory only skips the report-only rules, and the cache prunes still run. Containers
 are candidates only in the `exited`, `dead` or `created` state with a real name and ID.
 
-On the Mac and pc the registry protects containers named `before-YYYYMMDD-<name>` (eight digits and a nonempty name).
-These rollback copies are optional. Reclaim names each stopped copy as set aside, including with `--target all`.
-Only the owner can approve removal by name. Even a stopped container keeps its image in use and its volumes out of
-the unused list, including with `--include-volumes`. A name like `before-something` follows the usual rules.
+The Mac and pc registry entries protect rollback containers named `before-YYYYMMDD-<name>` until the owner
+approves removal by name. Even a stopped container keeps its image and attached volumes in use.
 
 - **Containers:** `docker rm <full ID>` removes stopped containers not declared persistent or protected, once they exited (`State.FinishedAt`) more than `container_exited_days` ago. Removal by ID means a same-named replacement is never the one removed. A container that never started has no exit time, so it is never selected; remove it by hand. A container removed while the plan is being built is simply dropped from it. <!-- env-policy: ok reclaim acts per resource kind, a mechanism -->
 - **Dangling images:** `docker rmi <ID>...` removes untagged images older than 24h that no container uses. There is no daemon-wide `docker image prune`. Docker refuses to remove a dangling image that is still the parent of a tagged one; that action then shows as failed, and the rest of the run continues.
@@ -198,14 +196,8 @@ one. A copy is recorded again when mise runs there. One that declares a tool, ve
 config lacks keeps its record, and so does a file that is not mise's own TOML, such as `.tool-versions`, or that cannot
 be read.
 The row `tracked-configs` fails above 8,000 records and names the biggest folders (#1563).
-`host:prune` moves unused scratch to Trash after 7 days (`DOTFILES_SCRATCH_RETENTION_DAYS`, D191 / #1348).
-Trash entries stay for 30 days (`DOTFILES_TRASH_RETENTION_DAYS`) until #2002 is complete.
-`lib/trash_retention.py` applies these limits on the Mac, pc host and VM. The host passes both limits to running
-`dotfiles-v2` and `proj-*` containers in sequence via `lib/maintenance-containers.sh`.
-The host skips container cleanup if the Trash limit is missing or either supplied limit is invalid.
-Scratch includes `DOTFILES_SCRATCH_ROOT`,
-`~/.cache/gate-remote.*`, and dev-owned container `/tmp` entries (including `/tmp/gate-*`). The scanner keeps every scratch entry
-and fails if Docker does not answer although there is a trace of an engine ([rules](pc-machine-bootstrap.md)).
+`host:prune` applies the [scratch and Trash limits](pc-machine-bootstrap.md#removing-scratch-files)
+from each host or container's own mise configuration.
 `host:prune` collects every failed step (`mise prune --configs`, cache prune, reshim) and exits
 non-zero at the end instead of aborting the later sections. It fails closed when the native prune
 probe or its reference check is blocked, so the schedule surfaces the break instead of skipping it;
