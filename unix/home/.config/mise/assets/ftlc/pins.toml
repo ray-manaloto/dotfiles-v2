@@ -1,16 +1,7 @@
-# Source of truth for the FTLC pins consumed by every ray-manaloto project.
-# The installed compiler is the mise http:ftlc tool in config.container.toml.
-# Do not copy these digests into another repository as an install pin.
-
-version = "0.6.2"
-asset = "ftlc-x64-linux"
-url = "https://github.com/rysana-os/ftlc/releases/download/0.6.2/ftlc-x64-linux"
-sha256 = "67616cd9ab90d3e6ac9d6ac946d29fc38cf2ae6886465ee05f58a2b10b506d68"
-source_asset = "ftlc-0.6.2-src.tar.gz"
-source_url = "https://github.com/rysana-os/ftlc/releases/download/0.6.2/ftlc-0.6.2-src.tar.gz"
-source_sha256 = "34b1ab971edf00cf742eac02ee9b9ee227d3cfef5c7bacbe1580c7673a09244f"
-
-# Community tools have no release assets. They stay unbuilt until a reviewed
+# Community FTLC tools have no release assets. They stay unbuilt until a reviewed
 # recipe pins a source archive digest. Recorded commits are the tips read on 2027-01-01.
+# The compiler and plugin compiler are the mise github:rysana-os/ftlc tools in config.toml.
+# Their checksums live in mise.lock.
+
 ftlc_format_commit = "02cf8f9262921f5c52b8c9f929decfe4a806d42c"
 krampus_commit = "38c6468a95cf2c60abac8f66fee037e0347cbd51"

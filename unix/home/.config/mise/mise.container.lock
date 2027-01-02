@@ -2,18 +2,6 @@
 
 lockfile_version = 5
 
-[[tools."http:ftlc"]]
-version = "0.6.2"
-backend = "http:ftlc"
-specifiers = ["0.6.2"]
-
-[tools."http:ftlc".options]
-rename_exe = "ftlc"
-
-[tools."http:ftlc"."platforms.linux-x64"]
-checksum = "sha256:67616cd9ab90d3e6ac9d6ac946d29fc38cf2ae6886465ee05f58a2b10b506d68"
-url = "https://github.com/rysana-os/ftlc/releases/download/0.6.2/ftlc-x64-linux"
-
 [[tools."http:tailscale"]]
 version = "1.106.6"
 backend = "http:tailscale"

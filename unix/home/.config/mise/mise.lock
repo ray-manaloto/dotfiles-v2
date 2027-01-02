@@ -484,6 +484,58 @@ url = "https://github.com/jdx/fnox/releases/download/v1.55.0/fnox-aarch64-apple-
 signer = "sigstore-oidc:https://github.com/jdx/fnox/.github/workflows/release.yml"
 repository_ids = { repository = "1078762196" }
 
+[[tools.ftlc]]
+version = "0.6.2"
+backend = "github:rysana-os/ftlc"
+specifiers = ["0.6.2"]
+
+[tools.ftlc.options]
+asset_pattern = 'ftlc-{{ arch(x64="x64", arm64="a64") }}-{{ os() }}'
+
+[tools.ftlc."platforms.linux-arm64"]
+checksum = "sha256:6d856ee44332223061b4c559b2f54d5510e0407d660e20d5649019a7e4adeed6"
+url = "https://github.com/rysana-os/ftlc/releases/download/0.6.2/ftlc-a64-linux"
+url_api = "https://api.github.com/repos/rysana-os/ftlc/releases/assets/984953216"
+provenance = "github-attestations"
+
+[tools.ftlc."platforms.linux-x64"]
+checksum = "sha256:67616cd9ab90d3e6ac9d6ac946d29fc38cf2ae6886465ee05f58a2b10b506d68"
+url = "https://github.com/rysana-os/ftlc/releases/download/0.6.2/ftlc-x64-linux"
+url_api = "https://api.github.com/repos/rysana-os/ftlc/releases/assets/984953769"
+provenance = "github-attestations"
+
+[tools.ftlc."platforms.macos-arm64"]
+checksum = "sha256:3f081ea65947327bc62a0c39e0326e93cad166b48c94a3a820c9c88a1a7d5bd2"
+url = "https://github.com/rysana-os/ftlc/releases/download/0.6.2/ftlc-a64-macos"
+url_api = "https://api.github.com/repos/rysana-os/ftlc/releases/assets/984953230"
+provenance = "github-attestations"
+
+[[tools.ftlc-plugins]]
+version = "0.6.2"
+backend = "github:rysana-os/ftlc"
+specifiers = ["0.6.2"]
+
+[tools.ftlc-plugins.options]
+asset_pattern = "ftlc-{{ version }}-src.tar.gz"
+
+[tools.ftlc-plugins."platforms.linux-arm64"]
+checksum = "sha256:34b1ab971edf00cf742eac02ee9b9ee227d3cfef5c7bacbe1580c7673a09244f"
+url = "https://github.com/rysana-os/ftlc/releases/download/0.6.2/ftlc-0.6.2-src.tar.gz"
+url_api = "https://api.github.com/repos/rysana-os/ftlc/releases/assets/984953179"
+provenance = "github-attestations"
+
+[tools.ftlc-plugins."platforms.linux-x64"]
+checksum = "sha256:34b1ab971edf00cf742eac02ee9b9ee227d3cfef5c7bacbe1580c7673a09244f"
+url = "https://github.com/rysana-os/ftlc/releases/download/0.6.2/ftlc-0.6.2-src.tar.gz"
+url_api = "https://api.github.com/repos/rysana-os/ftlc/releases/assets/984953179"
+provenance = "github-attestations"
+
+[tools.ftlc-plugins."platforms.macos-arm64"]
+checksum = "sha256:34b1ab971edf00cf742eac02ee9b9ee227d3cfef5c7bacbe1580c7673a09244f"
+url = "https://github.com/rysana-os/ftlc/releases/download/0.6.2/ftlc-0.6.2-src.tar.gz"
+url_api = "https://api.github.com/repos/rysana-os/ftlc/releases/assets/984953179"
+provenance = "github-attestations"
+
 [[tools.fzf]]
 version = "0.77.0"
 backend = "aqua:junegunn/fzf"

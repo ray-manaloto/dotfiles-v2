@@ -1,44 +1,80 @@
-# FTLC is installed only in the x86-64 Linux container. Other platforms skip.
+# FTLC installs on linux/x64, linux/arm64 and macos/arm64. linux/x64 is the stable build:
+# those checks fail. The other two platforms are experimental: a failed check warns.
+# The pc host disables the tools (D120) and skips both checks.
 
 [doctor.checks.ftlc-pinned]
-description = "On x86-64 Linux the container FTLC pin is installed, reports 0.6.2, and matches the release SHA-256; other platforms skip because those FTLC builds are experimental"
+description = "FTLC 0.6.2 is installed and matches the mise.lock checksum; linux/x64 fails, linux/arm64 and macos/arm64 warn"
 timeout = "30s"
 run = '''
 set -eu
-if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
-  echo "SKIP: FTLC is experimental on $(uname -s) $(uname -m); the pin is linux/x64 only"
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
+  else shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) platform=linux-x64; experimental=0 ;;
+  Linux-aarch64|Linux-arm64) platform=linux-arm64; experimental=1 ;;
+  Darwin-arm64) platform=macos-arm64; experimental=1 ;;
+  *) echo "SKIP: FTLC is not installed on $(uname -s) $(uname -m)"; exit 0 ;;
+esac
+if [ "${MISE_ENV:-}" = pc ] && [ ! -f /.dockerenv ]; then
+  echo "SKIP: the pc host disables FTLC"
   exit 0
 fi
-if [ "${MISE_ENV:-}" != container ] && [ ! -f /.dockerenv ]; then
-  echo "SKIP: FTLC is pinned for the x86-64 Linux container"
-  exit 0
-fi
-pins="${MISE_CONFIG_DIR:-$HOME/.config/mise}/assets/ftlc/pins.toml"
-want_ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$pins")
-want_sha=$(sed -n 's/^sha256 = "\(.*\)"$/\1/p' "$pins")
-bin=$(MISE_AUTO_INSTALL=0 mise which ftlc) || { echo "ftlc-pinned: mise which ftlc failed" >&2; exit 1; }
-got_sha=$(sha256sum "$bin" | awk '{print $1}')
-[ "$got_sha" = "$want_sha" ] || { echo "ftlc-pinned: $bin sha256 $got_sha, want $want_sha" >&2; exit 1; }
+report() {
+  if [ "$experimental" = 1 ]; then echo "WARN: $1"; exit 0; fi
+  echo "$1" >&2
+  exit 1
+}
+lock="${MISE_CONFIG_DIR:-$HOME/.config/mise}/mise.lock"
+want_sha=$(python3 -I -c 'import sys, tomllib
+lock = tomllib.load(open(sys.argv[1], "rb"))
+entry = lock["tools"]["ftlc"][0]["platforms." + sys.argv[2]]["checksum"]
+print(entry.removeprefix("sha256:"))' "$lock" "$platform") || want_sha=""
+[ -n "$want_sha" ] || report "ftlc-pinned: mise.lock has no ftlc checksum for $platform"
+bin=$(MISE_AUTO_INSTALL=0 mise which ftlc) || report "ftlc-pinned: mise which ftlc failed"
+got_sha=$(sha256 "$bin")
+[ "$got_sha" = "$want_sha" ] || report "ftlc-pinned: $bin sha256 $got_sha, want $want_sha"
 got_ver=$("$bin" --version)
-[ "$got_ver" = "ftlc ${want_ver} (x64-linux)" ] || { echo "ftlc-pinned: $bin reports '$got_ver'" >&2; exit 1; }
+case "$got_ver" in
+  ftlc\ 0.6.2\ \(*) ;;
+  *) report "ftlc-pinned: $bin reports '$got_ver'" ;;
+esac
 '''
-hint = "In the pc container run `MISE_ENV=container mise install --locked http:ftlc`. The pin is unix/home/.config/mise/config.container.toml. Do not download FTLC from another repository."
+hint = "Run `mise install --locked ftlc`. The pin is unix/home/.config/mise/config.toml and the checksum is in mise.lock. Do not download FTLC from another repository."
 
 [doctor.checks.ftlc-libclang]
-description = "On x86-64 Linux the container LLVM 23 tree provides libclang for ftlc-refactor; other platforms skip"
+description = "libclang for ftlc-refactor is present; linux/x64 fails, linux/arm64 and macos/arm64 warn"
 timeout = "15s"
 run = '''
 set -eu
-if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
-  echo "SKIP: libclang for FTLC tools is checked on x86-64 Linux"
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64) experimental=0 ;;
+  Linux-aarch64|Linux-arm64|Darwin-arm64) experimental=1 ;;
+  *) echo "SKIP: libclang for FTLC tools is checked on linux/x64, linux/arm64 and macos/arm64"; exit 0 ;;
+esac
+if [ "${MISE_ENV:-}" = pc ] && [ ! -f /.dockerenv ]; then
+  echo "SKIP: the pc host disables FTLC"
   exit 0
 fi
-if [ "${MISE_ENV:-}" != container ] && [ ! -f /.dockerenv ]; then
-  echo "SKIP: libclang for FTLC tools is checked in the x86-64 Linux container"
+report() {
+  if [ "$experimental" = 1 ]; then echo "WARN: $1"; exit 0; fi
+  echo "$1" >&2
+  exit 1
+}
+if [ "$(uname -s)" = Darwin ]; then
+  prefix="${HOMEBREW_PREFIX:-}"
+  if [ -z "$prefix" ] && command -v brew >/dev/null 2>&1; then prefix=$(brew --prefix); fi
+  found=""
+  for candidate in "$prefix/opt/llvm/lib/libclang.dylib"; do
+    [ -e "$candidate" ] && found=$candidate && break
+  done
+  [ -n "$found" ] || report "ftlc-libclang: Homebrew LLVM libclang is missing"
   exit 0
 fi
-[ -d /usr/lib/llvm-23/lib ] || { echo "ftlc-libclang: /usr/lib/llvm-23/lib is missing" >&2; exit 1; }
+[ -d /usr/lib/llvm-23/lib ] || report "ftlc-libclang: /usr/lib/llvm-23/lib is missing"
 found=$(find /usr/lib/llvm-23 \( -name 'libclang.so' -o -name 'libclang.so.*' \) | head -n 1)
-[ -n "$found" ] || { echo "ftlc-libclang: no libclang under /usr/lib/llvm-23" >&2; exit 1; }
+[ -n "$found" ] || report "ftlc-libclang: no libclang under /usr/lib/llvm-23"
 '''
-hint = "The Ubuntu container image already installs LLVM 23 at /usr/lib/llvm-23. Do not add a second libclang from another repository."
+hint = "Linux containers use the image LLVM 23 tree at /usr/lib/llvm-23. macOS uses libclang from Homebrew LLVM."
