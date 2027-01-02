@@ -249,7 +249,7 @@ def test_shipped_policy_is_schema_valid_and_has_no_private_paths() -> None:
     assert policy.remote_name == "gdrive"
     assert policy.remote_root == "Offload"
     by_id = {r.id: r for r in policy.rules}
-    assert set(by_id) == {"mac-backups", "pc-backups"}
+    assert set(by_id) == {"first-plans", "mac-backups", "pc-backups", "plans"}
     mac = by_id["mac-backups"]
     assert mac.host is OffloadHost.MAC
     assert mac.mode is OffloadMode.OFFLOAD
@@ -264,9 +264,54 @@ def test_shipped_policy_is_schema_valid_and_has_no_private_paths() -> None:
     assert pc.source_dir == "backups"
 
 
+def test_plans_upload_immediately_and_remain_after_fourteen_days(
+    tmp_path: Path,
+) -> None:
+    policy = core.load_policy(POLICY_ASSET)
+    backups = tmp_path / "backups/mac-plan-files"
+    archives = [
+        _write_archive(backups / "mac-20261201.tar.zst.age", b"mac", age_days=0),
+        _write_archive(backups / "pc-20261101.tar.zst.age", b"pc", age_days=30),
+        _write_archive(
+            tmp_path / "dev/tmp/work-lead/backup/out/mac-plan-files-manual.tar.zst.age",
+            b"first",
+            age_days=20,
+        ),
+    ]
+    _write_archive(backups / "torn.age.tmp", b"incomplete", age_days=30)
+    _write_archive(backups / "other.tar.zst.age", b"unrelated", age_days=30)
+    runner = FakeRunner()
+    result = core.run_offload(
+        policy,
+        OffloadHost.MAC,
+        runner,
+        NOW,
+        apply=True,
+        home=tmp_path,
+        state_root=tmp_path / "state",
+        env=_fake_env(),
+    )
+    assert not result.errors
+    assert len(result.actions) == len(archives)
+    assert all(a.status is OffloadActionStatus.VERIFIED for a in result.actions)
+    assert runner.remote_hashes == {
+        f"gdrive:Offload/mac/plans/{a.name}": core.sha256_file(a) for a in archives
+    }
+    assert all(a.is_file() for a in archives)
+    assert not core.plan_candidates(
+        policy, OffloadHost.PC, NOW, home=tmp_path, rule_id="pc-backups"
+    )
+
+
 @pytest.mark.parametrize(
     ("mutator", "pattern"),
     [
+        (lambda r: r["plans"].__setitem__("days", 0), "days"),
+        (lambda r: r["plans"].__setitem__("months", -1), "months"),
+        (lambda r: r["plans"].__setitem__("max_bytes", 5_000_001), "max_bytes"),
+        (lambda r: r["plans"].__setitem__("mac", []), "mac"),
+        (lambda r: r["plans"].__setitem__("pc", []), "pc"),
+        (lambda r: r["plans"].__setitem__("exclude", ""), "exclude"),
         (
             lambda r: r["limits"].__setitem__("quota_warn_percent", 95),
             "quota_warn_percent",
