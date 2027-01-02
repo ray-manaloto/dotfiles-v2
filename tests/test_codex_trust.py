@@ -1276,8 +1276,9 @@ def test_managed_repair_keeps_a_valid_approval_while_codex_runs(
 
 
 def test_managed_repair_keeps_git_data_while_one_hook_is_still_approved(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _proc(tmp_path, monkeypatch, "mnt:[1]")
     case, _ = _approved_with_git(tmp_path)
     listed = case["client"]._hooks_rows_fn
     case["client"]._hooks_rows_fn = lambda: [
@@ -1290,9 +1291,10 @@ def test_managed_repair_keeps_git_data_while_one_hook_is_still_approved(
 
 
 def test_managed_repair_asks_again_for_sessions_after_the_checkout(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The checkout uses the network, so a session can start meanwhile."""
+    _proc(tmp_path, monkeypatch, "mnt:[1]")
     case, approved = _approved_with_git(tmp_path)
     seen = iter([NO_CODEX])
     resp = repair_hook_trust(
